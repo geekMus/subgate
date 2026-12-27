@@ -117,6 +117,8 @@ impl RuleSet {
     }
 }
 
+const MAX_RATE_BUCKET_KEYS: usize = 20_000;
+
 fn push_bucket(
     map: &mut HashMap<String, Vec<i64>>,
     key: &str,
@@ -127,6 +129,24 @@ fn push_bucket(
         bucket.retain(|&t| t > cutoff);
         bucket.push(now);
         return bucket.len();
+    }
+    if map.len() >= MAX_RATE_BUCKET_KEYS {
+        map.retain(|_, entries| {
+            entries.retain(|&t| t > cutoff);
+            !entries.is_empty()
+        });
+        if map.len() >= MAX_RATE_BUCKET_KEYS {
+            let target = MAX_RATE_BUCKET_KEYS * 3 / 4;
+            let mut by_last: Vec<(String, i64)> = map
+                .iter()
+                .map(|(k, v)| (k.clone(), v.last().copied().unwrap_or(0)))
+                .collect();
+            by_last.sort_unstable_by_key(|(_, ts)| *ts);
+            let remove_count = map.len().saturating_sub(target);
+            for (old_key, _) in by_last.into_iter().take(remove_count) {
+                map.remove(&old_key);
+            }
+        }
     }
     map.insert(key.to_string(), vec![now]);
     1
@@ -182,7 +202,7 @@ impl GuardEngine {
 
         // 1. Check blacklist rules
         let matched = {
-            let ruleset = self.rules.read().expect("rules rwlock poisoned");
+            let ruleset = self.rules.read().unwrap_or_else(|e| e.into_inner());
             let lower_ua = ruleset
                 .has_ua
                 .then(|| user_agent.to_lowercase());
@@ -227,7 +247,15 @@ impl GuardEngine {
         };
 
         if let Some(rule) = matched {
-            self.db.record_blacklist_hit(rule.id);
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                let db = Arc::clone(&self.db);
+                let rule_id = rule.id;
+                handle.spawn_blocking(move || {
+                    db.record_blacklist_hit(rule_id);
+                });
+            } else {
+                self.db.record_blacklist_hit(rule.id);
+            }
             return GuardDecision {
                 allowed: false,
                 action: RequestAction::Block,
@@ -242,7 +270,7 @@ impl GuardEngine {
             let window_ms = window_ms(settings.rate_limit_window_sec);
             let cutoff = now.saturating_sub(window_ms);
             let over_limit = {
-                let mut map = self.rate_buckets.lock().expect("rate mutex poisoned");
+                let mut map = self.rate_buckets.lock().unwrap_or_else(|e| e.into_inner());
                 push_bucket(&mut map, &norm_ip, cutoff, now) as u32 > settings.rate_limit_max
             };
 
@@ -308,7 +336,7 @@ impl GuardEngine {
         let mut map = self
             .short_link_buckets
             .lock()
-            .expect("short link rate mutex poisoned");
+            .unwrap_or_else(|e| e.into_inner());
         push_bucket(&mut map, key, cutoff, now) <= limit
     }
 
@@ -321,7 +349,7 @@ impl GuardEngine {
     ) {
         let cutoff = now.saturating_sub(window_ms.max(600_000));
         let should_ban = {
-            let mut map = self.auto_ban_strikes.lock().expect("strike mutex poisoned");
+            let mut map = self.auto_ban_strikes.lock().unwrap_or_else(|e| e.into_inner());
             let count = push_bucket(&mut map, norm_ip, cutoff, now);
             let triggered = count as u32 >= settings.auto_ban_threshold;
             if triggered {
@@ -627,4 +655,14 @@ mod tests {
             Some(BlacklistType::SubId)
         );
     }
+
+    #[test]
+    fn push_bucket_caps_high_cardinality_keys() {
+        let mut map = HashMap::new();
+        for i in 0..(MAX_RATE_BUCKET_KEYS + 500) {
+            push_bucket(&mut map, &format!("k-{i}"), 0, (i as i64) + 1);
+        }
+        assert!(map.len() <= MAX_RATE_BUCKET_KEYS);
+    }
+
 }

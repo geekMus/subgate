@@ -12,7 +12,7 @@ import {
   Trash2,
 } from "lucide-vue-next";
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
-import { api, type LogQueryParams } from "../api";
+import { ApiError, api, type LogQueryParams } from "../api";
 import { URL_MASK_EVENT, STAR_STATUS_EVENT } from "../composables/useStarStatus";
 import { ensureIpGeo, ipGeoText } from "../ipGeo";
 import {
@@ -373,6 +373,8 @@ function matchesAppliedFilter(log: RequestLogRecord): boolean {
   return true;
 }
 
+let sseAuthProbeInFlight = false;
+
 function connectSse() {
   disconnectSse();
   if (!liveEnabled.value) return;
@@ -382,6 +384,18 @@ function connectSse() {
   };
   eventSource.onerror = () => {
     sseConnected.value = false;
+    if (sseAuthProbeInFlight) return;
+    sseAuthProbeInFlight = true;
+    void api
+      .me()
+      .catch((err) => {
+        if (err instanceof ApiError && err.status === 401) {
+          disconnectSse();
+        }
+      })
+      .finally(() => {
+        sseAuthProbeInFlight = false;
+      });
   };
   eventSource.addEventListener("log", (ev) => {
     try {

@@ -200,8 +200,16 @@ async function copyCode() {
   }
 }
 
+function isSafeHttpsUrl(raw: string): boolean {
+  try {
+    return new URL(raw).protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
 function openPage() {
-  if (!link.value) return;
+  if (!link.value || !isSafeHttpsUrl(link.value)) return;
   window.open(link.value, "_blank", "noopener,noreferrer");
 }
 

@@ -754,9 +754,15 @@ where
             if !is_url_key && !key.eq_ignore_ascii_case("config") {
                 continue;
             }
-            let decoded = decode_source_query_cow(&value);
-            for part in decoded.split('|') {
-                let part = part.trim();
+            let normalized_pipes = if value.contains("%7C") || value.contains("%7c") {
+                std::borrow::Cow::Owned(value.replace("%7C", "|").replace("%7c", "|"))
+            } else {
+                std::borrow::Cow::Borrowed(value.as_ref())
+            };
+            for raw_part in normalized_pipes.split('|') {
+                let first_decoded = decode_source_query_cow(raw_part.trim());
+                let second_decoded = decode_source_query_cow(first_decoded.as_ref().trim());
+                let part = second_decoded.as_ref().trim();
                 if part.is_empty() {
                     continue;
                 }
@@ -1083,4 +1089,27 @@ mod tests {
             Some(token)
         );
     }
+
+    #[test]
+    fn mixed_encoded_pipe_sources_cannot_bypass_cycle_detection() {
+        let own = vec!["sub.example.com".to_string()];
+        let lookup = |code: &str| {
+            if code == "self1" {
+                Some("/sub?target=clash&url=https%3A%2F%2Fsub.example.com%2Fd%2Fself1".to_string())
+            } else {
+                None
+            }
+        };
+        for query in [
+            "target=clash&url=https://example.com/ok|https%3A%2F%2Fsub.example.com%2Fd%2Fself1",
+            "target=clash&url=https://example.com/ok%7Chttps%253A%252F%252Fsub.example.com%252Fd%252Fself1",
+        ] {
+            assert_eq!(
+                find_source_cycle_with("/sub", query, || own.clone(), lookup),
+                Some(SOURCE_CYCLE_MESSAGE),
+                "expected mixed-encoding pipe cycle to be rejected: {query}"
+            );
+        }
+    }
+
 }

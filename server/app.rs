@@ -105,6 +105,7 @@ pub struct AppState {
     pub star: crate::star_gate::StarGateStore,
     admin_auth: Arc<RwLock<AdminCredential>>,
     settings: Arc<RwLock<Arc<RuntimeSettings>>>,
+    settings_revision: Arc<AtomicU64>,
     trusted_proxies: Arc<RwLock<Arc<TrustedProxySet>>>,
     pending_totp: Arc<Mutex<Option<String>>>,
 }
@@ -184,13 +185,18 @@ impl AppState {
             star,
             admin_auth: Arc::new(RwLock::new(admin_auth)),
             settings: Arc::new(RwLock::new(Arc::new(initial_settings))),
+            settings_revision: Arc::new(AtomicU64::new(1)),
             trusted_proxies: Arc::new(RwLock::new(Arc::new(initial_trusted_proxies))),
             pending_totp: Arc::new(Mutex::new(None)),
         })
     }
 
     pub fn get_settings(&self) -> Arc<RuntimeSettings> {
-        Arc::clone(&self.settings.read().expect("settings rwlock poisoned"))
+        Arc::clone(&self.settings.read().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    pub fn settings_revision(&self) -> u64 {
+        self.settings_revision.load(Ordering::Acquire)
     }
 
     pub fn set_settings(&self, next: RuntimeSettings) {
@@ -207,9 +213,11 @@ impl AppState {
             let _ = self.outbound.set_proxy(proxy.as_ref());
         }
         let trusted = TrustedProxySet::parse(&next.trusted_proxies).unwrap_or_default();
-        if let Ok(mut guard) = self.settings.write() {
+        {
+            let mut guard = self.settings.write().unwrap_or_else(|e| e.into_inner());
             *guard = Arc::new(next);
         }
+        self.settings_revision.fetch_add(1, Ordering::AcqRel);
         if let Ok(mut guard) = self.trusted_proxies.write() {
             *guard = Arc::new(trusted);
         }
@@ -241,6 +249,14 @@ impl AppState {
                 .read()
                 .expect("trusted proxies rwlock poisoned"),
         )
+    }
+
+    pub async fn verify_admin_password_async(&self, candidate: &str) -> bool {
+        let state = self.clone();
+        let candidate = candidate.to_string();
+        tokio::task::spawn_blocking(move || state.verify_admin_password(&candidate))
+            .await
+            .unwrap_or(false)
     }
 
     pub fn verify_admin_password(&self, candidate: &str) -> bool {
@@ -351,6 +367,19 @@ impl AppState {
     }
 
     pub fn spawn_cleanup_task(&self) -> tokio::task::JoinHandle<()> {
+        let mem_state = self.clone();
+        tokio::spawn(async move {
+            let mut mem_ticker = tokio::time::interval(Duration::from_secs(60));
+            mem_ticker.tick().await;
+            loop {
+                mem_ticker.tick().await;
+                let settings = mem_state.get_settings();
+                mem_state.guard.prune_memory_buckets(
+                    settings.rate_limit_window_sec,
+                    settings.sub_id_rate_limit_window_sec,
+                );
+            }
+        });
         let state = self.clone();
         let interval = Duration::from_secs(state.config.cleanup_interval_sec);
         tokio::spawn(async move {
@@ -366,6 +395,7 @@ impl AppState {
                     let _ = db.prune_logs_older_than_days(prune_settings.log_retention_days);
                     let _ = db.prune_logs_over_max_rows(prune_settings.log_max_rows);
                     let _ = db.prune_audit(5000);
+                    let _ = db.prune_ip_geo(30, 50_000);
                     let _ = db.cleanup_expired_remember_tokens();
                     let _ = db.reclaim_space_if_needed(8 * 1024 * 1024);
                     expired
@@ -11099,5 +11129,54 @@ custom_proxy_group=Proxy`select`.*
         let bad_text = bad.text().await.unwrap();
         assert!(bad_text.contains("不支持的后端适配器类型"), "{bad_text}");
     }
-}
 
+    #[tokio::test]
+    async fn settings_revision_conflict_rejects_stale_put() {
+        let (_state, _public_base, admin_base, client) = test_admin_state().await;
+        let get_res = client
+            .get(format!("{admin_base}/api/admin/settings"))
+            .header("authorization", "Bearer test-admin-secret")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(get_res.status(), StatusCode::OK);
+        let rev1 = get_res
+            .headers()
+            .get("x-settings-revision")
+            .and_then(|v| v.to_str().ok())
+            .unwrap()
+            .to_string();
+        let mut settings: serde_json::Value = get_res.json().await.unwrap();
+        settings["brandName"] = serde_json::json!("RevTest-1");
+
+        let ok_res = client
+            .put(format!("{admin_base}/api/admin/settings"))
+            .header("authorization", "Bearer test-admin-secret")
+            .header("x-settings-revision", &rev1)
+            .json(&settings)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_res.status(), StatusCode::OK);
+        let rev2 = ok_res
+            .headers()
+            .get("x-settings-revision")
+            .and_then(|v| v.to_str().ok())
+            .unwrap()
+            .to_string();
+        assert_ne!(rev1, rev2);
+
+        // Sending the stale rev1 again must be rejected with 409 Conflict.
+        settings["brandName"] = serde_json::json!("StaleOverwrite");
+        let conflict_res = client
+            .put(format!("{admin_base}/api/admin/settings"))
+            .header("authorization", "Bearer test-admin-secret")
+            .header("x-settings-revision", &rev1)
+            .json(&settings)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(conflict_res.status(), StatusCode::CONFLICT);
+    }
+
+}

@@ -338,7 +338,7 @@ impl SessionStore {
         }
         entry.count = entry.count.saturating_add(1);
         if entry.count >= MAX_LOGIN_FAILURES {
-            entry.locked_until = (entry.window_start + LOGIN_WINDOW_MS).max(now + 1_000);
+            entry.locked_until = now + LOGIN_WINDOW_MS;
             entry.count = 0;
         }
     }

@@ -35,14 +35,13 @@ impl DynamicClient {
     pub fn current(&self) -> Client {
         self.inner
             .read()
-            .expect("http client rwlock poisoned")
+            .unwrap_or_else(|err| err.into_inner())
             .clone()
     }
 
     pub fn replace(&self, client: Client) {
-        if let Ok(mut guard) = self.inner.write() {
-            *guard = client;
-        }
+        let mut guard = self.inner.write().unwrap_or_else(|err| err.into_inner());
+        *guard = client;
     }
 }
 

@@ -454,7 +454,7 @@ async function submitForm() {
     sourceIds: [...form.sourceIds],
     includeKeywords: form.includeKeywords,
     excludeKeywords: form.excludeKeywords,
-    regionGroups: false,
+    regionGroups: form.regionGroups,
     prefixSourceName: form.prefixSourceName,
     dedupNodes: form.dedupNodes,
     renameNodes: form.renameNodes,

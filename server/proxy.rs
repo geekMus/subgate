@@ -1998,8 +1998,9 @@ async fn handle_guarded_request(
     let policy_fingerprint = {
         let base = policy_fingerprint_for(&parsed, &settings, dynamic_config_rule.as_ref())
             .unwrap_or_default();
+        let allow_create = is_default_remote_config(&parsed.config_url, &settings.remote_configs);
         let mut extra = format!(
-            "mask={mask_enabled}|name={}|brand={}",
+            "mask={mask_enabled}|ac={allow_create}|name={}|brand={}",
             settings.default_subscription_name, settings.brand_name
         );
         if upstream_query != query_raw {

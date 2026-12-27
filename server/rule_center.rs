@@ -3676,13 +3676,16 @@ async fn fetch_source_rule_text(
     {
         return Err("来源规则内容超过 2 MB 限制".into());
     }
-    let bytes = response
-        .bytes()
+    let bytes = crate::net_guard::read_response_bytes_limited(response, MAX_SOURCE_BYTES)
         .await
-        .map_err(|err| source_fetch_error_message(&err, fake_ip_hint))?;
-    if bytes.len() > MAX_SOURCE_BYTES {
-        return Err("来源规则内容超过 2 MB 限制".into());
-    }
+        .map_err(|err| match err {
+            crate::net_guard::ReadLimitedError::TooLarge => {
+                "来源规则内容超过 2 MB 限制".to_string()
+            }
+            crate::net_guard::ReadLimitedError::Transport(e) => {
+                source_fetch_error_message(&e, fake_ip_hint)
+            }
+        })?;
     Ok(String::from_utf8_lossy(&bytes).to_string())
 }
 

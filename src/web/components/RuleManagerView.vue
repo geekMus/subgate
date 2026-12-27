@@ -1456,7 +1456,7 @@ function onKeydown(event: KeyboardEvent) {
     return;
   }
   const mod = event.ctrlKey || event.metaKey;
-  if (!mod) return;
+  if (!mod || event.altKey || event.defaultPrevented) return;
   if (event.key.toLowerCase() === "s") {
     event.preventDefault();
     void saveDraft();

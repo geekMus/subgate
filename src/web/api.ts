@@ -87,6 +87,8 @@ export class ApiError extends Error {
   }
 }
 
+let lastSettingsRevision: string | null = null;
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
   if (!headers.has("accept-language")) headers.set("accept-language", acceptLanguage());
@@ -116,6 +118,10 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     throw new ApiError(res.status, message, totpRequired);
   }
 
+  const settingsRev = res.headers.get("x-settings-revision");
+  if (settingsRev) {
+    lastSettingsRevision = settingsRev;
+  }
   return (await res.json()) as T;
 }
 
@@ -351,6 +357,7 @@ export const api = {
   saveSettings: (settings: RuntimeSettings) =>
     request<RuntimeSettings>("/api/admin/settings", {
       method: "PUT",
+      headers: lastSettingsRevision ? { "x-settings-revision": lastSettingsRevision } : undefined,
       body: JSON.stringify(settings),
     }),
 

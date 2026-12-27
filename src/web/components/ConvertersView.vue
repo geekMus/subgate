@@ -362,8 +362,11 @@ async function fetchTaskList(silent = false) {
   }
 }
 
+let selectedTaskSeq = 0;
+
 async function fetchSelectedTask(showLoading = false) {
   const id = taskCenter.selectedId;
+  const seq = ++selectedTaskSeq;
   if (id == null) {
     taskCenter.detail = null;
     taskCenter.detailLoading = false;
@@ -372,11 +375,13 @@ async function fetchSelectedTask(showLoading = false) {
   if (showLoading) taskCenter.detailLoading = true;
   try {
     const res = await api.converterTask(id);
-    if (taskCenter.selectedId === id) taskCenter.detail = res.task;
+    if (seq === selectedTaskSeq && taskCenter.selectedId === id) taskCenter.detail = res.task;
   } catch {
-    if (taskCenter.selectedId === id && showLoading) taskCenter.detail = null;
+    if (seq === selectedTaskSeq && taskCenter.selectedId === id && showLoading) {
+      taskCenter.detail = null;
+    }
   } finally {
-    if (taskCenter.selectedId === id) taskCenter.detailLoading = false;
+    if (seq === selectedTaskSeq && taskCenter.selectedId === id) taskCenter.detailLoading = false;
   }
 }
 

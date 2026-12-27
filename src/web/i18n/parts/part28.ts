@@ -427,4 +427,5 @@ export const part28: Record<string, string> = {
   "确认删除已选中的 {count} 条规则？": "Delete {count} selected rules?",
   "确认移出": "Confirm remove",
   "确认将此规则从公开规则配置中移出？公开页将不再展示该项。": "Remove this rule from public rule configs? It will no longer appear on the public portal.",
+  "支持宿主机绝对路径或命名卷；挂载系统目录或敏感路径时请确认权限，建议优先勾选只读。": "Supports host absolute paths or named volumes; verify permissions when mounting system or sensitive paths, and prefer read-only when possible.",
 };

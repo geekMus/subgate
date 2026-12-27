@@ -3730,5 +3730,25 @@
   {
     "zh": "后端 {} (#{}) 连接检测失败：{}",
     "en": "Backend {} (#{}) probe failed: {}"
+  },
+  {
+    "zh": "[secure-store] AES-256-GCM 字段加密失败，拒绝降级为明文",
+    "en": "[secure-store] AES-256-GCM field encryption failed; refusing to fall back to plaintext"
+  },
+  {
+    "zh": "[secure-store] 字段解密失败：{}",
+    "en": "[secure-store] Field decryption failed: {}"
+  },
+  {
+    "zh": "配置已在其他标签页或窗口更新，请刷新后重试",
+    "en": "Settings were updated in another tab or window; please refresh and try again"
+  },
+  {
+    "zh": "保存实例状态失败，正在回滚容器与托管后端",
+    "en": "Failed to persist instance state; rolling back container and managed backend"
+  },
+  {
+    "zh": "保存回滚实例状态失败，正在恢复原容器与托管后端",
+    "en": "Failed to persist rollback instance state; restoring original container and managed backend"
   }
 ]
