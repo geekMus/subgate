@@ -219,5 +219,6 @@ export const publicEnglishMessages: Record<string, string> = {
   "点击按钮唤起本地客户端导入；如需隐藏原地址，可先转为短链。":
     "Click to launch your local client; convert to a short link first to hide the original URL.",
   "点击按钮唤起本地客户端导入。": "Click to launch your local client for import.",
-  "链接较长，转为短链后可扫码": "URL is too long for QR; convert to a short link to scan"
+  "链接较长，转为短链后可扫码": "URL is too long for QR; convert to a short link to scan",
+  "短链暂不可用，已为你生成原始订阅链接": "Short links are temporarily unavailable; generated the full subscription URL instead"
 };

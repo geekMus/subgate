@@ -125,7 +125,7 @@ impl ServerConfig {
             admin_port: parse_u64("ADMIN_PORT", 27101, 1, 65535) as u16,
             admin_password: admin_password_from_env(),
             session_ttl_hours: parse_u64("SESSION_TTL_HOURS", 168, 1, 2160),
-            upstream_timeout_ms: parse_u64("UPSTREAM_TIMEOUT_MS", 25_000, 1_000, 120_000),
+            upstream_timeout_ms: parse_u64("UPSTREAM_TIMEOUT_MS", 35_000, 1_000, 120_000),
             db_path,
             cleanup_interval_sec: parse_u64("CLEANUP_INTERVAL_SEC", 3600, 10, 86_400),
             redirect_root_to_admin: parse_bool("REDIRECT_ROOT_TO_ADMIN", true),

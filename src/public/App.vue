@@ -704,6 +704,10 @@ async function generateLong() {
 }
 
 async function generateShort() {
+  await createShortLink(false);
+}
+
+async function createShortLink(fallbackToLong: boolean) {
   if (creatingShort.value) return;
   if (!shortLinkAvailable.value) {
     notify(shortLinkBlockedReason.value || t("短链功能已关闭，无法生成"), "err");
@@ -711,10 +715,10 @@ async function generateShort() {
   }
   if (!ensureValid()) return;
   creatingShort.value = true;
+  const path = buildSubPath(form);
   try {
     // 请求期间不改动结果状态：结果区完全由 longUrl / shortUrl 驱动，
     // 提前写入会让界面在 loading 中弹出只含长链接的半成品结果。
-    const path = buildSubPath(form);
     const res = await fetch("/api/public/short-links", {
       method: "POST",
       headers: {
@@ -754,10 +758,22 @@ async function generateShort() {
     notify(reused ? t("已复用现有短链") : t("短链已生成"));
     scrollResultIntoView();
   } catch (error) {
-    notify(
-      error instanceof Error ? error.message : t("短链生成失败，请稍后重试"),
-      "err",
-    );
+    if (fallbackToLong) {
+      clearCopyFeedback();
+      longPath.value = path;
+      longUrl.value = `${origin}${path}`;
+      shortUrl.value = "";
+      shortPath.value = "";
+      shortExpiresAt.value = null;
+      shortTtlDays.value = null;
+      notify(t("短链暂不可用，已为你生成原始订阅链接"));
+      scrollResultIntoView();
+    } else {
+      notify(
+        error instanceof Error ? error.message : t("短链生成失败，请稍后重试"),
+        "err",
+      );
+    }
   } finally {
     creatingShort.value = false;
   }
@@ -769,7 +785,7 @@ async function generateRecommended() {
     return;
   }
   if (shortLinkAvailable.value) {
-    await generateShort();
+    await createShortLink(true);
   } else {
     await generateLong();
   }

@@ -950,8 +950,8 @@ impl Default for RoutingSettings {
         Self {
             strategy: "weighted_rr".into(),
             max_attempts: 2,
-            attempt_timeout_ms: 10_000,
-            total_timeout_ms: 25_000,
+            attempt_timeout_ms: 20_000,
+            total_timeout_ms: 35_000,
             probe_interval_sec: 15,
             failure_threshold: 3,
             cooldown_sec: 30,

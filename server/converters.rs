@@ -31,6 +31,8 @@ pub(crate) fn direct_http() -> reqwest::Client {
             reqwest::Client::builder()
                 .no_proxy()
                 .pool_max_idle_per_host(16)
+                .pool_idle_timeout(Duration::from_secs(10))
+                .tcp_keepalive(Duration::from_secs(30))
                 .build()
                 .unwrap_or_else(|_| reqwest::Client::new())
         })

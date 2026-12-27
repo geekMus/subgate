@@ -146,7 +146,7 @@ impl AppState {
         let total_timeout = config.upstream_timeout_ms.clamp(1_000, 300_000);
         let default_routing = RoutingSettings {
             total_timeout_ms: total_timeout,
-            attempt_timeout_ms: (total_timeout / 2).clamp(500, 10_000),
+            attempt_timeout_ms: ((total_timeout * 4) / 7).clamp(500, 30_000).min(total_timeout),
             ..RoutingSettings::default()
         }
         .normalized();
@@ -7343,6 +7343,12 @@ rules:
         });
 
         let (state, public_base, admin_base, client) = test_admin_state().await;
+        {
+            // 该用例验证规则改写；关闭 geo 回退，避免测试依赖外部 DNS 解析结果。
+            let mut settings = (*state.get_settings()).clone();
+            settings.region_policy_geo_fallback = false;
+            state.set_settings(settings);
+        }
         seed_test_backend(&state, "mock", &format!("http://{upstream_addr}"), "");
 
         let config = "https://rules.subgate.invalid/__sg/rules/subgate-online-full-cf.ini";
@@ -8275,7 +8281,8 @@ rules:
         .unwrap();
         assert_eq!(rejected_mode.status(), StatusCode::BAD_REQUEST);
 
-        let target = url::Url::parse("http://proxy-target.test/").unwrap();
+        // 空标签域名在 DNS 层必然解析失败，避免依赖具体网络环境。
+        let target = url::Url::parse("http://proxy..test/").unwrap();
         assert!(state.outbound.check_resolved(&target).await.is_err());
 
         settings["proxyMode"] = json!("proxy");

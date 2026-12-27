@@ -227,6 +227,36 @@ pub(crate) fn is_trusted_callback_origin(
     true
 }
 
+fn docker_internal_callback_origin_from_hostname(hostname: &str, port: u16) -> Option<String> {
+    let host = hostname.trim();
+    if host.is_empty() || host.eq_ignore_ascii_case("localhost") {
+        return None;
+    }
+    if !host
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
+    {
+        return None;
+    }
+    if let Ok(ip) = host.parse::<std::net::IpAddr>()
+        && ip.is_loopback()
+    {
+        return None;
+    }
+    Some(format!("http://{host}:{port}"))
+}
+
+fn docker_internal_callback_origin(port: u16) -> Option<String> {
+    if !std::path::Path::new("/.dockerenv").exists() {
+        return None;
+    }
+    let hostname = std::env::var("HOSTNAME")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .or_else(|| std::fs::read_to_string("/etc/hostname").ok())?;
+    docker_internal_callback_origin_from_hostname(&hostname, port)
+}
+
 pub(crate) fn resolve_service_callback_origin_for_peer(
     state: &AppState,
     settings: &crate::models::RuntimeSettings,
@@ -237,11 +267,20 @@ pub(crate) fn resolve_service_callback_origin_for_peer(
     if !explicit.is_empty() {
         return explicit.to_string();
     }
+    if state.pool.has_enabled_managed_backend()
+        && let Some(origin) = docker_internal_callback_origin(state.config.port)
+    {
+        return origin;
+    }
     let req_url = build_request_url(headers, "/", "", peer_trusted_proxy);
     if let Some(origin) = extract_url_origin(&req_url)
         && is_trusted_callback_origin(&origin, state, settings, peer_trusted_proxy)
     {
         return origin;
+    }
+    let public_base = settings.public_base_url.trim().trim_end_matches('/');
+    if !public_base.is_empty() {
+        return public_base.to_string();
     }
     format!("http://127.0.0.1:{}", state.config.port)
 }
@@ -640,6 +679,7 @@ async fn dispatch_upstream(
         0
     };
     let mut empty_retries_used = 0usize;
+    let mut transient_same_backend_retries_used = 0usize;
 
     let req_method =
         reqwest::Method::from_bytes(method.as_str().as_bytes()).unwrap_or(reqwest::Method::GET);
@@ -892,9 +932,25 @@ async fn dispatch_upstream(
                     outcome: outcome.into(),
                     error: Some(message.clone()),
                 });
+                let is_transient_transport = matches!(outcome, "connect_error" | "body_error");
+                let has_time_left = !deadline.saturating_duration_since(Instant::now()).is_zero();
+                if can_retry
+                    && has_time_left
+                    && is_transient_transport
+                    && transient_same_backend_retries_used == 0
+                    && !state.pool.has_untried_candidate(&tried)
+                {
+                    // Single-backend pool hit a stale keep-alive EOF or transient reset:
+                    // retry once on the same backend without penalizing its circuit breaker.
+                    transient_same_backend_retries_used += 1;
+                    lease.finish_neutral(latency_ms);
+                    last_error = Some(message);
+                    tried.retain(|id| *id != backend.id);
+                    continue;
+                }
                 lease.finish_failure(latency_ms, &message);
                 last_error = Some(message);
-                if can_retry && !deadline.saturating_duration_since(Instant::now()).is_zero() {
+                if can_retry && has_time_left {
                     state.pool.mark_failover_out(backend.id);
                     continue;
                 }
@@ -1785,10 +1841,12 @@ async fn handle_guarded_request(
                 .cloned()
         });
     if let Some(rule) = &dynamic_config_rule {
+        let service_origin =
+            resolve_service_callback_origin_for_peer(state, &settings, headers, peer_trusted_proxy);
         let fetch_url = crate::rule_center::dynamic_rule_fetch_url(
             &rule.id,
             &settings,
-            safe_request_url.as_deref(),
+            Some(service_origin.as_str()),
         );
         let base_query = upstream_query_owned.as_deref().unwrap_or(query_raw);
         if let Some(rewritten) = rewrite_config_query(base_query, &fetch_url) {
@@ -2299,7 +2357,7 @@ pub async fn handle_agg_rule_conversion(
         crate::node_mask::MASK_CALLBACK_PREFIX
     );
     let upstream_config_url = if let Some(rule) = &dynamic_config_rule {
-        crate::rule_center::dynamic_rule_fetch_url(&rule.id, &settings, safe_request_url.as_deref())
+        crate::rule_center::dynamic_rule_fetch_url(&rule.id, &settings, Some(service_origin.as_str()))
     } else if let Some(rule) = builtin_config_rule {
         crate::builtin_rules::upstream_fetch_url_for_request(
             rule,
@@ -2736,6 +2794,142 @@ proxy-groups:
         assert!(!super::has_multiple_config_params(
             "target=clash&config=https://a.com/1.ini"
         ));
+    }
+
+    #[test]
+    fn docker_internal_callback_origin_validates_hostname() {
+        assert_eq!(
+            super::docker_internal_callback_origin_from_hostname("subgate", 27100).as_deref(),
+            Some("http://subgate:27100")
+        );
+        assert_eq!(
+            super::docker_internal_callback_origin_from_hostname("a1b2c3d4e5f6", 27100).as_deref(),
+            Some("http://a1b2c3d4e5f6:27100")
+        );
+        assert_eq!(
+            super::docker_internal_callback_origin_from_hostname("node-1.local", 27100).as_deref(),
+            Some("http://node-1.local:27100")
+        );
+        assert!(super::docker_internal_callback_origin_from_hostname("localhost", 27100).is_none());
+        assert!(super::docker_internal_callback_origin_from_hostname("127.0.0.1", 27100).is_none());
+        assert!(super::docker_internal_callback_origin_from_hostname("::1", 27100).is_none());
+        assert!(super::docker_internal_callback_origin_from_hostname("bad host/path", 27100).is_none());
+        assert!(super::docker_internal_callback_origin_from_hostname(" ", 27100).is_none());
+    }
+
+    #[test]
+    fn default_routing_and_app_timeouts_allow_slow_conversions() {
+        let defaults = crate::models::RoutingSettings::default();
+        assert_eq!(defaults.attempt_timeout_ms, 20_000);
+        assert_eq!(defaults.total_timeout_ms, 35_000);
+
+        let mut cfg = crate::config::ServerConfig::from_env();
+        cfg.db_path = ":memory:".into();
+        cfg.upstream_timeout_ms = 60_000;
+        let state = crate::app::AppState::new(cfg).unwrap();
+        let routing = state.pool.routing();
+        assert_eq!(routing.total_timeout_ms, 60_000);
+        assert_eq!(routing.attempt_timeout_ms, 30_000);
+    }
+
+    #[test]
+    fn callback_origin_falls_back_to_public_base_url_before_loopback() {
+        let mut cfg = crate::config::ServerConfig::from_env();
+        cfg.db_path = ":memory:".into();
+        cfg.port = 27100;
+        let state = crate::app::AppState::new(cfg).unwrap();
+        let mut settings = (*state.get_settings()).clone();
+        settings.node_mask_public_base_url.clear();
+        settings.public_base_url = "https://sub.example.com/".into();
+        let headers = HeaderMap::new();
+        let origin = super::resolve_service_callback_origin_for_peer(&state, &settings, &headers, false);
+        assert_eq!(origin, "https://sub.example.com");
+
+        let fetch_url = crate::rule_center::dynamic_rule_fetch_url("subgate-default", &settings, Some(&origin));
+        assert_eq!(fetch_url, "https://sub.example.com/__sg/rules/subgate-default.ini");
+    }
+
+    #[tokio::test]
+    async fn single_backend_retries_once_on_transient_eof_instead_of_502() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = std::sync::Arc::new(AtomicUsize::new(0));
+        let hits_clone = hits.clone();
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let n = hits_clone.fetch_add(1, Ordering::SeqCst);
+                let mut buf = [0u8; 1024];
+                let _ = socket.read(&mut buf).await;
+                if n == 0 {
+                    // Simulate stale keep-alive / abrupt upstream EOF on first attempt.
+                    drop(socket);
+                } else {
+                    let body = "proxies:
+  - {name: HK, type: ss, server: 1.1.1.1, port: 443}
+";
+                    let resp = format!(
+                        "HTTP/1.1 200 OK
+Content-Type: text/plain
+Content-Length: {}
+Connection: close
+
+{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                    let _ = socket.shutdown().await;
+                }
+            }
+        });
+
+        let mut cfg = crate::config::ServerConfig::from_env();
+        cfg.db_path = ":memory:".into();
+        let state = crate::app::AppState::new(cfg).unwrap();
+        state
+            .db
+            .insert_backend(
+                "solo",
+                &format!("http://{addr}"),
+                "",
+                1,
+                true,
+                false,
+                None,
+                "",
+                "manual",
+            )
+            .unwrap();
+        crate::admin::reload_pool_from_db(&state).unwrap();
+
+        let headers = HeaderMap::new();
+        let parsed = super::parse_subscription_request("/sub", "target=clash&url=https://a.example/sub");
+        let ctx = crate::upstream::SelectionContext::default();
+        let result = super::dispatch_upstream(
+            &state,
+            &axum::http::Method::GET,
+            "/sub",
+            "target=clash&url=https://a.example/sub",
+            &headers,
+            &[],
+            "127.0.0.1",
+            &parsed,
+            None,
+            &ctx,
+        )
+        .await;
+
+        let _ = server.await;
+        assert_eq!(result.response.status, 200);
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+        assert_eq!(result.attempts.len(), 2);
+        assert_eq!(result.attempts[0].outcome, "connect_error");
+        assert_eq!(result.attempts[1].outcome, "success");
     }
 }
 

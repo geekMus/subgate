@@ -1,3 +1,4 @@
+use std::time::Duration;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::{Arc, RwLock};
 
@@ -191,7 +192,9 @@ pub fn apply_proxy(builder: ClientBuilder, proxy: Option<&ResolvedProxy>) -> Cli
 pub fn build_http_client(proxy: Option<&ResolvedProxy>) -> Result<Client, String> {
     let builder = Client::builder()
         .redirect(Policy::none())
-        .pool_max_idle_per_host(16);
+        .pool_max_idle_per_host(16)
+        .pool_idle_timeout(Duration::from_secs(15))
+        .tcp_keepalive(Duration::from_secs(30));
     apply_proxy(builder, proxy)
         .build()
         .map_err(|err| format!("failed to build reqwest client: {err}"))
