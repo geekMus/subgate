@@ -24,12 +24,10 @@ import {
   PlugZap,
   Plus,
   RefreshCw,
-  RotateCcw,
   Save,
   Server,
   Settings2,
   Square,
-  Trash2,
 } from "lucide-vue-next";
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { api } from "../api";
@@ -55,6 +53,7 @@ import {
   isConverterTaskActive,
 } from "../converterTasks";
 import { formatTime } from "../format";
+import ConverterCardMenu from "./ConverterCardMenu.vue";
 import ConverterDockerFields from "./ConverterDockerFields.vue";
 import ConverterTaskCenter from "./ConverterTaskCenter.vue";
 import DockerSocketGuide from "./DockerSocketGuide.vue";
@@ -1427,101 +1426,18 @@ onBeforeUnmount(() => {
                     {{ t("更新") }}
                   </UiButton>
                 </div>
-                <div class="ml-auto flex shrink-0 items-center gap-0.5">
-                  <template v-if="inst.driver === 'docker'">
-                    <UiConfirmPopover
-                      v-if="inst.hasPreviousVersion"
-                      :width="280"
-                      placement="bottom-end"
-                      :confirm-label="t('确认回滚')"
-                      :text="t('确认将「{name}」回滚到上一版本镜像并重建容器？', { name: inst.name })"
-                      @confirm="instanceAction(inst, 'rollback')"
-                    >
-                      <template #reference="{ open: confirmOpen }">
-                        <UiButton
-                          :disabled="isInstanceBusy(inst)"
-                          :variant="confirmOpen ? 'soft' : 'ghost'"
-                          size="sm"
-                          icon-only
-                          class="h-7 w-7"
-                          :title="t('回滚')"
-                          :aria-label="t('回滚')"
-                          :aria-expanded="confirmOpen"
-                        >
-                          <RotateCcw class="h-3.5 w-3.5" />
-                        </UiButton>
-                      </template>
-                    </UiConfirmPopover>
-                    <UiConfirmPopover
-                      :width="268"
-                      placement="bottom-end"
-                      :confirm-label="t('确认重启')"
-                      :text="t('确认重启「{name}」？重启期间转换请求会短暂中断。', { name: inst.name })"
-                      @confirm="instanceAction(inst, 'restart')"
-                    >
-                      <template #reference="{ open: confirmOpen }">
-                        <UiButton
-                          :disabled="isInstanceBusy(inst)"
-                          :variant="confirmOpen ? 'soft' : 'ghost'"
-                          size="sm"
-                          icon-only
-                          class="h-7 w-7"
-                          :title="t('重启')"
-                          :aria-label="t('重启')"
-                          :aria-expanded="confirmOpen"
-                        >
-                          <RefreshCw class="h-3.5 w-3.5" />
-                        </UiButton>
-                      </template>
-                    </UiConfirmPopover>
-                    <UiButton
-                      :disabled="busyKey !== null"
-                      variant="ghost"
-                      size="sm"
-                      icon-only
-                      class="h-7 w-7"
-                      :title="t('日志')"
-                      :aria-label="t('日志')"
-                      @click="viewLogs(inst)"
-                    >
-                      <FileText class="h-3.5 w-3.5" />
-                    </UiButton>
-                    <UiButton
-                      :disabled="isInstanceBusy(inst)"
-                      variant="ghost"
-                      size="sm"
-                      icon-only
-                      class="h-7 w-7"
-                      :title="t('配置')"
-                      :aria-label="t('配置')"
-                      @click="openConfig(inst)"
-                    >
-                      <Settings2 class="h-3.5 w-3.5" />
-                    </UiButton>
-                  </template>
-                  <UiConfirmPopover
-                    :width="288"
-                    placement="bottom-end"
-                    tone="danger"
-                    :confirm-label="t('卸载实例')"
-                    :text="t('确认卸载「{name}」？将移除容器实例及对应托管后端。', { name: inst.name })"
-                    @confirm="confirmDeleteInstance(inst)"
-                  >
-                    <template #reference="{ open: confirmOpen }">
-                      <UiButton
-                        :variant="confirmOpen ? 'danger' : 'danger-quiet'"
-                        size="sm"
-                        icon-only
-                        class="h-7 w-7"
-                        :title="t('卸载实例')"
-                        :aria-label="t('卸载实例')"
-                        :aria-expanded="confirmOpen"
-                        :disabled="isInstanceBusy(inst)"
-                      >
-                        <Trash2 class="h-3.5 w-3.5" />
-                      </UiButton>
-                    </template>
-                  </UiConfirmPopover>
+                <div class="ml-auto flex shrink-0 items-center">
+                  <ConverterCardMenu
+                    :name="inst.name"
+                    :docker="inst.driver === 'docker'"
+                    :has-previous-version="inst.hasPreviousVersion"
+                    :disabled="isInstanceBusy(inst)"
+                    @restart="instanceAction(inst, 'restart')"
+                    @rollback="instanceAction(inst, 'rollback')"
+                    @logs="viewLogs(inst)"
+                    @configure="openConfig(inst)"
+                    @uninstall="confirmDeleteInstance(inst)"
+                  />
                 </div>
               </div>
             </div>
