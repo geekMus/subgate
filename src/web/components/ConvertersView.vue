@@ -1329,7 +1329,7 @@ onBeforeUnmount(() => {
             <div class="mt-auto pt-3">
               <div
                 v-if="inst.driver === 'docker'"
-                class="st-conv-schedule flex flex-wrap items-center justify-between gap-2 border-t border-line pt-2.5 text-[11.5px] text-ink-3"
+                class="st-conv-schedule flex min-h-[34px] flex-wrap items-center justify-between gap-2 border-t border-line pt-2.5 text-[11.5px] text-ink-3"
               >
                 <span class="flex items-center gap-2">
                   <UiSwitch
@@ -1355,8 +1355,8 @@ onBeforeUnmount(() => {
                 </label>
               </div>
 
-              <div class="st-conv-actions mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-2.5">
-                <div v-if="inst.driver === 'docker'" class="flex flex-wrap items-center gap-1.5">
+              <div class="st-conv-actions mt-3 flex flex-wrap items-center justify-between gap-1.5">
+                <div v-if="inst.driver === 'docker'" class="flex shrink-0 items-center gap-1.5">
                   <UiButton
                     v-if="inst.status !== 'running'"
                     :disabled="isInstanceBusy(inst)"
@@ -1426,30 +1426,32 @@ onBeforeUnmount(() => {
                     <Download v-if="!isCheckingUpdate(inst)" class="h-3 w-3" />
                     {{ t("更新") }}
                   </UiButton>
-                  <UiConfirmPopover
-                    v-if="inst.hasPreviousVersion"
-                    :width="280"
-                    placement="bottom-start"
-                    :confirm-label="t('确认回滚')"
-                    :text="t('确认将「{name}」回滚到上一版本镜像并重建容器？', { name: inst.name })"
-                    @confirm="instanceAction(inst, 'rollback')"
-                  >
-                    <template #reference="{ open: confirmOpen }">
-                      <UiButton
-                        :disabled="isInstanceBusy(inst)"
-                        :variant="confirmOpen ? 'soft' : 'ghost'"
-                        size="sm"
-                        class="h-8 px-2.5"
-                        :aria-expanded="confirmOpen"
-                      >
-                        <RotateCcw class="h-3 w-3" />
-                        {{ t("回滚") }}
-                      </UiButton>
-                    </template>
-                  </UiConfirmPopover>
                 </div>
-                <div class="ml-auto flex items-center gap-0.5">
+                <div class="ml-auto flex shrink-0 items-center gap-0.5">
                   <template v-if="inst.driver === 'docker'">
+                    <UiConfirmPopover
+                      v-if="inst.hasPreviousVersion"
+                      :width="280"
+                      placement="bottom-end"
+                      :confirm-label="t('确认回滚')"
+                      :text="t('确认将「{name}」回滚到上一版本镜像并重建容器？', { name: inst.name })"
+                      @confirm="instanceAction(inst, 'rollback')"
+                    >
+                      <template #reference="{ open: confirmOpen }">
+                        <UiButton
+                          :disabled="isInstanceBusy(inst)"
+                          :variant="confirmOpen ? 'soft' : 'ghost'"
+                          size="sm"
+                          icon-only
+                          class="h-7 w-7"
+                          :title="t('回滚')"
+                          :aria-label="t('回滚')"
+                          :aria-expanded="confirmOpen"
+                        >
+                          <RotateCcw class="h-3.5 w-3.5" />
+                        </UiButton>
+                      </template>
+                    </UiConfirmPopover>
                     <UiConfirmPopover
                       :width="268"
                       placement="bottom-end"
@@ -1463,7 +1465,7 @@ onBeforeUnmount(() => {
                           :variant="confirmOpen ? 'soft' : 'ghost'"
                           size="sm"
                           icon-only
-                          class="h-8 w-8"
+                          class="h-7 w-7"
                           :title="t('重启')"
                           :aria-label="t('重启')"
                           :aria-expanded="confirmOpen"
@@ -1477,7 +1479,7 @@ onBeforeUnmount(() => {
                       variant="ghost"
                       size="sm"
                       icon-only
-                      class="h-8 w-8"
+                      class="h-7 w-7"
                       :title="t('日志')"
                       :aria-label="t('日志')"
                       @click="viewLogs(inst)"
@@ -1489,7 +1491,7 @@ onBeforeUnmount(() => {
                       variant="ghost"
                       size="sm"
                       icon-only
-                      class="h-8 w-8"
+                      class="h-7 w-7"
                       :title="t('配置')"
                       :aria-label="t('配置')"
                       @click="openConfig(inst)"
@@ -1510,7 +1512,7 @@ onBeforeUnmount(() => {
                         :variant="confirmOpen ? 'danger' : 'danger-quiet'"
                         size="sm"
                         icon-only
-                        class="h-8 w-8"
+                        class="h-7 w-7"
                         :title="t('卸载实例')"
                         :aria-label="t('卸载实例')"
                         :aria-expanded="confirmOpen"
