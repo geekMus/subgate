@@ -2043,8 +2043,8 @@ onBeforeUnmount(() => {
     <UiDialog
       :open="dynamicDrawerOpen"
       size="lg"
-      :title="t('动态能力与地区策略')"
-      :description="t('可视化配置动态地区分组命名、兜底组、隐藏策略组、选择器分配与测速模板。')"
+      :title="t('动态策略')"
+      :description="t('转换输出 Clash / Mihomo 时实时生效的后处理策略；默认配置已开箱可用，按需微调后保存即可。')"
       @update:open="(val) => { if (!val) { dynamicDrawerOpen = false; scheduleValidate(180); } }"
     >
       <RuleDynamicDrawer
