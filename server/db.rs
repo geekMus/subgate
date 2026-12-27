@@ -1523,6 +1523,8 @@ impl GuardDatabase {
               dedup_nodes INTEGER NOT NULL DEFAULT 0,
               rename_nodes INTEGER NOT NULL DEFAULT 0,
               keep_node_traits INTEGER NOT NULL DEFAULT 1,
+              hide_traffic INTEGER NOT NULL DEFAULT 0,
+              hide_expire INTEGER NOT NULL DEFAULT 0,
               node_sort TEXT NOT NULL DEFAULT 'default',
               rule_config_url TEXT NOT NULL DEFAULT '',
               last_access_at INTEGER,
@@ -1676,6 +1678,18 @@ impl GuardDatabase {
             "agg_profiles",
             "rule_config_url",
             "TEXT NOT NULL DEFAULT ''",
+        )?;
+        ensure_column(
+            &conn,
+            "agg_profiles",
+            "hide_traffic",
+            "INTEGER NOT NULL DEFAULT 0",
+        )?;
+        ensure_column(
+            &conn,
+            "agg_profiles",
+            "hide_expire",
+            "INTEGER NOT NULL DEFAULT 0",
         )?;
         ensure_column(&conn, "short_links", "agg_profile_id", "INTEGER")?;
         conn.execute_batch(

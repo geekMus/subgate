@@ -428,4 +428,8 @@ export const part28: Record<string, string> = {
   "确认移出": "Confirm remove",
   "确认将此规则从公开规则配置中移出？公开页将不再展示该项。": "Remove this rule from public rule configs? It will no longer appear on the public portal.",
   "支持宿主机绝对路径或命名卷；挂载系统目录或敏感路径时请确认权限，建议优先勾选只读。": "Supports host absolute paths or named volumes; verify permissions when mounting system or sensitive paths, and prefer read-only when possible.",
+  "不输出流量信息": "Hide traffic usage",
+  "响应头不附带上传、下载与总流量数据": "Omit upload, download, and total traffic from response headers",
+  "不输出到期时间": "Hide expiration time",
+  "响应头不附带订阅到期时间": "Omit subscription expiration time from response headers",
 };

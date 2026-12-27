@@ -78,6 +78,8 @@ const form = reactive({
   prefixSourceName: false,
   dedupNodes: false,
   renameNodes: false,
+  hideTraffic: false,
+  hideExpire: false,
   nodeSort: "default" as AggNodeSort,
   ruleConfigUrl: "",
   enabled: true,
@@ -392,6 +394,8 @@ function openCreate() {
     prefixSourceName: false,
     dedupNodes: false,
     renameNodes: false,
+    hideTraffic: false,
+    hideExpire: false,
     nodeSort: "default",
     ruleConfigUrl: fallbackRule,
     enabled: true,
@@ -412,6 +416,8 @@ function openEdit(profile: AggProfileView) {
     prefixSourceName: profile.prefixSourceName,
     dedupNodes: profile.dedupNodes,
     renameNodes: profile.renameNodes === true,
+    hideTraffic: profile.hideTraffic === true,
+    hideExpire: profile.hideExpire === true,
     nodeSort: profile.nodeSort || "default",
     ruleConfigUrl: profile.ruleConfigUrl || "",
     enabled: profile.enabled,
@@ -458,6 +464,8 @@ async function submitForm() {
     prefixSourceName: form.prefixSourceName,
     dedupNodes: form.dedupNodes,
     renameNodes: form.renameNodes,
+    hideTraffic: form.hideTraffic,
+    hideExpire: form.hideExpire,
     nodeSort: form.nodeSort,
     ruleConfigUrl: form.ruleConfigUrl.trim(),
     enabled: form.enabled,
@@ -1061,6 +1069,24 @@ onMounted(() => {
                 :placeholder="t('选择或输入规则地址')"
                 :aria-label="t('默认分流规则')"
               />
+            </div>
+          </div>
+
+          <div class="st-agg-toggle-group">
+            <div class="st-agg-toggle-row" :class="{ 'is-active': form.hideTraffic }">
+              <div class="min-w-0 flex-1">
+                <p class="st-agg-toggle-row__title">{{ t("不输出流量信息") }}</p>
+                <p class="st-agg-toggle-row__desc">{{ t("响应头不附带上传、下载与总流量数据") }}</p>
+              </div>
+              <UiSwitch v-model="form.hideTraffic" :label="t('不输出流量信息')" />
+            </div>
+
+            <div class="st-agg-toggle-row" :class="{ 'is-active': form.hideExpire }">
+              <div class="min-w-0 flex-1">
+                <p class="st-agg-toggle-row__title">{{ t("不输出到期时间") }}</p>
+                <p class="st-agg-toggle-row__desc">{{ t("响应头不附带订阅到期时间") }}</p>
+              </div>
+              <UiSwitch v-model="form.hideExpire" :label="t('不输出到期时间')" />
             </div>
           </div>
         </section>
