@@ -216,9 +216,9 @@ async function save() {
     void loadLogStorage();
   } catch (err) {
     const message = err instanceof Error ? err.message : t("未知错误");
-    const field = /代理/.test(message)
+    const field = /代理|proxy|proxies/i.test(message)
       ? "trustedProxies"
-      : /归属地|数据库路径|IP 数据库/.test(message)
+      : /归属地|数据库路径|IP 数据库|geo|database path/i.test(message)
         ? "geoLocalDbPath"
         : null;
     if (field) {

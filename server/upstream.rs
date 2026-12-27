@@ -745,6 +745,26 @@ impl BackendPool {
         trimmed.chars().take(180).collect()
     }
 
+    pub fn has_untried_candidate(&self, tried: &[i64]) -> bool {
+        let Ok(inner) = self.inner.lock() else {
+            return false;
+        };
+        inner
+            .backends
+            .iter()
+            .any(|b| b.enabled && !b.drain && !tried.contains(&b.id))
+    }
+
+    pub fn has_enabled_managed_backend(&self) -> bool {
+        let Ok(inner) = self.inner.lock() else {
+            return false;
+        };
+        inner
+            .backends
+            .iter()
+            .any(|b| b.enabled && !b.drain && b.source == "managed")
+    }
+
     pub fn mark_failover_out(&self, backend_id: i64) {
         if let Ok(mut inner) = self.inner.lock()
             && let Some(rt) = inner.runtime.get_mut(&backend_id) {

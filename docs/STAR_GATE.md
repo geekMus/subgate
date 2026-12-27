@@ -8,6 +8,7 @@ Subgate 默认在管理端对订阅地址进行**保留域名打码**（数据�
 
 - 覆盖优先级：**后台设置**（`starGate.clientId` / `starGate.repo`） → **环境变量**（`GITHUB_CLIENT_ID` / `GITHUB_REPOSITORY`） → **项目内置**。
 - 交互流程：在「系统 → 安全与维护 → GitHub Star」（或侧栏「版本信息」弹窗）发起验证 → GitHub 输入设备码授权 → 自动轮询校验 Star 状态。
+- 头像加载：验证结果里的 GitHub 头像由后台 `GET /api/admin/star/avatar` 代理并按 6 小时缓存（复用「网络设置」里的出站代理），浏览器只访问本站，后台页面 CSP 维持 `img-src 'self' data:`；后台取不到头像时前端回退为登录名首字母，不出现破图。
 
 ## 2. 加密与脱敏规则
 
@@ -32,3 +33,4 @@ Subgate 默认在管理端对订阅地址进行**保留域名打码**（数据�
 | 未返回有效设备码 | Client ID 错误或 OAuth App 未开启 Device Flow |
 | 仓库不存在或不可访问 | 仓库为私有、拼写错误或触发 GitHub API 限流 |
 | 重启后变为未验证 | 记录已过期、执行过解除验证或 `db.key` 丢失，重新验证即可 |
+| 头像显示为首字母占位 | 后台无法取回 GitHub 头像：检查「网络设置」出站代理与 GitHub 可达性；验证状态本身不受影响 |

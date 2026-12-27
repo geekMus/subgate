@@ -13,6 +13,7 @@
   },
   "scripts": {
     "dev": "bun scripts/dev.ts",
+    "dev:mock": "bun scripts/dev-mock.ts",
     "dev:web": "vite --config vite.config.ts",
     "dev:public": "vite --config vite.public.config.ts",
     "dev:server": "bun scripts/dev-server.ts",

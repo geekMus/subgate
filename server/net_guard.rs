@@ -306,13 +306,24 @@ async fn resolve_host_ips(
 
 /// 校验域名解析结果。fake-IP 合成地址保留给连接层，由本地代理按域名转发；
 /// 同一响应里只要出现真实的受保护地址仍然拒绝，避免 DNS 同时返回内网地址绕过防护。
+fn allow_fake_ip_domains() -> bool {
+    match std::env::var("SUBGATE_ALLOW_FAKE_IP") {
+        Ok(raw) => !matches!(
+            raw.trim().to_ascii_lowercase().as_str(),
+            "0" | "false" | "no" | "off"
+        ),
+        Err(_) => true,
+    }
+}
+
 fn resolve_domain_ips(
     resolved: impl IntoIterator<Item = IpAddr>,
     policy: OutboundPolicy,
 ) -> Result<Vec<IpAddr>, OutboundError> {
+    let fake_ip_allowed = allow_fake_ip_domains();
     let mut ips: Vec<IpAddr> = Vec::new();
     for ip in resolved {
-        if !is_fake_ip(ip) && !ip_is_allowed(ip, policy) {
+        if !(fake_ip_allowed && is_fake_ip(ip)) && !ip_is_allowed(ip, policy) {
             return Err(OutboundError::ResolvedBlocked);
         }
         if !ips.contains(&ip) {
@@ -344,9 +355,38 @@ impl Resolve for SafeResolver {
     }
 }
 
+#[derive(Debug)]
+pub enum ReadLimitedError {
+    TooLarge,
+    Transport(reqwest::Error),
+}
+
+pub async fn read_response_bytes_limited(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>, ReadLimitedError> {
+    if let Some(len) = response.content_length()
+        && len > max_bytes as u64
+    {
+        return Err(ReadLimitedError::TooLarge);
+    }
+    let initial_cap = response
+        .content_length()
+        .map(|len| (len as usize).min(max_bytes).min(256 * 1024))
+        .unwrap_or(0);
+    let mut buf = Vec::with_capacity(initial_cap);
+    while let Some(chunk) = response.chunk().await.map_err(ReadLimitedError::Transport)? {
+        if buf.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(ReadLimitedError::TooLarge);
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(buf)
+}
+
 fn redirect_policy(policy: OutboundPolicy) -> Policy {
     Policy::custom(move |attempt| {
-        if attempt.previous().len() > DEFAULT_MAX_REDIRECTS {
+        if attempt.previous().len() >= DEFAULT_MAX_REDIRECTS {
             return attempt.error("too many redirects");
         }
         match validate_url_syntax(attempt.url(), policy) {
@@ -366,7 +406,9 @@ fn build_outbound_proxy_client(
     let builder = Client::builder()
         .redirect(redirect_policy(policy))
         .dns_resolver(Arc::new(SafeResolver { policy }))
-        .pool_max_idle_per_host(8);
+        .pool_max_idle_per_host(8)
+        .pool_idle_timeout(std::time::Duration::from_secs(15))
+        .tcp_keepalive(std::time::Duration::from_secs(30));
     let client = crate::net_proxy::apply_proxy(builder, Some(proxy))
         .build()
         .map_err(|err| format!("failed to build outbound proxy HTTP client: {err}"))?;
@@ -637,4 +679,35 @@ mod tests {
         let err = client.get(&url).unwrap().send().await.unwrap_err();
         assert!(err.is_redirect() || err.to_string().contains("元数据") || err.to_string().contains("metadata"), "{err}");
     }
+
+    #[tokio::test]
+    async fn read_response_bytes_limited_aborts_oversized_chunked_stream() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 512];
+            let _ = sock.read(&mut buf).await;
+            let header = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+            let _ = sock.write_all(header.as_bytes()).await;
+            let chunk_data = "a".repeat(512);
+            let chunk = format!("{:x}\r\n{}\r\n", chunk_data.len(), chunk_data);
+            for _ in 0..8 {
+                if sock.write_all(chunk.as_bytes()).await.is_err() {
+                    break;
+                }
+            }
+            let _ = sock.write_all(b"0\r\n\r\n").await;
+        });
+
+        let client = OutboundClient::new(OutboundPolicy::AllowPrivate, None).unwrap();
+        let url = Url::parse(&format!("http://{addr}/stream")).unwrap();
+        let resp = client.get(&url).unwrap().send().await.unwrap();
+        let err = read_response_bytes_limited(resp, 1024).await.unwrap_err();
+        assert!(matches!(err, ReadLimitedError::TooLarge));
+    }
+
 }

@@ -470,55 +470,68 @@ impl SecureStore {
         }
     }
 
-    /// 加密单个字段；空字符串保持为空，避免噪声。
-    pub fn encrypt(&self, plain: &str) -> String {
+    /// 加密单个字段（显式返回错误，绝不降级明文）。
+    pub fn try_encrypt(&self, plain: &str) -> Result<String, String> {
         if plain.is_empty() {
-            return String::new();
+            return Ok(String::new());
         }
         if is_encrypted(plain) {
-            return plain.to_string();
+            return Ok(plain.to_string());
         }
         let mut nonce_bytes = [0u8; NONCE_LEN];
         rand::rng().fill_bytes(&mut nonce_bytes);
-        let nonce = Nonce::try_from(&nonce_bytes[..]).expect("AES-GCM nonce must be 12 bytes");
-        match self.cipher.encrypt(&nonce, plain.as_bytes()) {
-            Ok(ciphertext) => format!(
-                "{ENC_PREFIX}{}:{}",
-                hex::encode(nonce_bytes),
-                hex::encode(ciphertext)
-            ),
-            // 加密失败时保留明文比丢数据更安全，但明确记录。
-            Err(_) => {
-                eprintln!("[secure-store] 字段加密失败，已写入明文");
-                plain.to_string()
-            }
-        }
+        let nonce = Nonce::try_from(&nonce_bytes[..]).map_err(|_| "invalid AES-GCM nonce".to_string())?;
+        let ciphertext = self
+            .cipher
+            .encrypt(&nonce, plain.as_bytes())
+            .map_err(|_| "AES-256-GCM encryption failed".to_string())?;
+        Ok(format!(
+            "{ENC_PREFIX}{}:{}",
+            hex::encode(nonce_bytes),
+            hex::encode(ciphertext)
+        ))
     }
 
-    /// 解密单个字段；历史明文原样返回，解密失败返回空字符串。
-    pub fn decrypt(&self, stored: &str) -> String {
+    /// 加密单个字段；空字符串保持为空，加密失败时 fail-closed 绝不写入明文。
+    pub fn encrypt(&self, plain: &str) -> String {
+        self.try_encrypt(plain)
+            .expect("[secure-store] AES-256-GCM 字段加密失败，拒绝降级为明文")
+    }
+
+    /// 解密单个字段（显式返回错误，供调用方区分空值与密钥/密文损坏）。
+    pub fn try_decrypt(&self, stored: &str) -> Result<String, String> {
         if stored.is_empty() || !is_encrypted(stored) {
-            return stored.to_string();
+            return Ok(stored.to_string());
         }
         let rest = &stored[ENC_PREFIX.len()..];
         let Some((nonce_hex, ciphertext_hex)) = rest.split_once(':') else {
-            return String::new();
+            return Err("invalid encrypted field format".into());
         };
         let (Ok(nonce_bytes), Ok(ciphertext)) = (hex::decode(nonce_hex), hex::decode(ciphertext_hex))
         else {
-            return String::new();
+            return Err("invalid encrypted field hex".into());
         };
         if nonce_bytes.len() != NONCE_LEN {
-            return String::new();
+            return Err("invalid encrypted field nonce length".into());
         }
-        self.cipher
-            .decrypt(
-                &Nonce::try_from(nonce_bytes.as_slice()).expect("AES-GCM nonce must be 12 bytes"),
-                ciphertext.as_slice(),
-            )
-            .ok()
-            .and_then(|bytes| String::from_utf8(bytes).ok())
-            .unwrap_or_default()
+        let nonce = Nonce::try_from(nonce_bytes.as_slice())
+            .map_err(|_| "invalid AES-GCM nonce".to_string())?;
+        let bytes = self
+            .cipher
+            .decrypt(&nonce, ciphertext.as_slice())
+            .map_err(|_| "AES-256-GCM decryption failed (wrong key or corrupted ciphertext)".to_string())?;
+        String::from_utf8(bytes).map_err(|_| "decrypted field is not valid UTF-8".into())
+    }
+
+    /// 解密单个字段；历史明文原样返回，解密失败记录告警并返回空字符串。
+    pub fn decrypt(&self, stored: &str) -> String {
+        match self.try_decrypt(stored) {
+            Ok(plain) => plain,
+            Err(err) => {
+                eprintln!("[secure-store] 字段解密失败：{}", err);
+                String::new()
+            }
+        }
     }
 
     /// 加密字符串数组并按 JSON 存储（订阅链接列表）。
@@ -793,4 +806,14 @@ mod tests {
         assert!(!inline_reason.contains("abcd9876"));
         assert_eq!(mask_blacklist_reason("来自日志 #12"), "来自日志 #12");
     }
+
+    #[test]
+    fn try_decrypt_reports_wrong_key_explicitly() {
+        let first = SecureStore::ephemeral();
+        let second = SecureStore::ephemeral();
+        let cipher = first.try_encrypt("https://secret.example/sub").unwrap();
+        assert_eq!(first.try_decrypt(&cipher).unwrap(), "https://secret.example/sub");
+        assert!(second.try_decrypt(&cipher).is_err());
+    }
+
 }

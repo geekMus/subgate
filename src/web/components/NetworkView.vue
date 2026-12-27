@@ -277,11 +277,11 @@ async function save() {
     emit("notify", t("网络设置已保存并立即生效"), "ok");
   } catch (err) {
     const message = err instanceof Error ? err.message : t("未知错误");
-    if (/绕过|不使用代理/.test(message)) {
+    if (/绕过|不使用代理|bypass/i.test(message)) {
       clearFieldErrors();
       fieldErrors.proxyBypass = message;
       await scrollToFirstError();
-    } else if (/代理/.test(message)) {
+    } else if (/代理|proxy/i.test(message)) {
       clearFieldErrors();
       fieldErrors.proxyUrl = message;
       await scrollToFirstError();

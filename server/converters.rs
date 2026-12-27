@@ -31,6 +31,8 @@ pub(crate) fn direct_http() -> reqwest::Client {
             reqwest::Client::builder()
                 .no_proxy()
                 .pool_max_idle_per_host(16)
+                .pool_idle_timeout(Duration::from_secs(10))
+                .tcp_keepalive(Duration::from_secs(30))
                 .build()
                 .unwrap_or_else(|_| reqwest::Client::new())
         })
@@ -2664,6 +2666,10 @@ async fn update_instance_inner(
     inst.last_update_at = Some(now_ms());
     inst.last_error = String::new();
     inst.message = format!("已更新到 {}", short_digest(&remote_digest));
+    let old_backend_url = old
+        .backend_id
+        .and_then(|id| state.db.get_backend(id).ok().flatten())
+        .map(|b| b.url);
     reporter.stage("backend", "切换托管后端", "正在将托管后端指向新容器");
     if let Err(err) = sync_managed_backend(state, &mut inst, &new_url, true).await {
         cleanup_container(&docker, &inst.container_id).await;
@@ -2675,7 +2681,17 @@ async fn update_instance_inner(
         return Err(err);
     }
     reporter.success("托管后端已切换到新容器");
-    save_instance(state, &mut inst).await?;
+    if let Err(err) = save_instance(state, &mut inst).await {
+        reporter.warn("保存实例状态失败，正在回滚容器与托管后端");
+        cleanup_container(&docker, &inst.container_id).await;
+        restore_container_name(&docker, &old.container_id, released_name.as_deref()).await;
+        restore_stopped_old(&docker, &old, old_stopped).await;
+        if let Some(prev_url) = old_backend_url.as_deref() {
+            let mut revert = old.clone();
+            let _ = sync_managed_backend(state, &mut revert, prev_url, true).await;
+        }
+        return Err(err);
+    }
     if !old.container_id.is_empty() {
         reporter.info("清理旧容器与临时资源");
         cleanup_container(&docker, &old.container_id).await;
@@ -2854,6 +2870,10 @@ async fn rollback_instance_inner(
     inst.last_error = String::new();
     inst.last_update_at = Some(now_ms());
     inst.message = format!("已回滚到 {}", short_digest(&inst.current_digest));
+    let old_backend_url = old
+        .backend_id
+        .and_then(|id| state.db.get_backend(id).ok().flatten())
+        .map(|b| b.url);
     reporter.stage("backend", "切换托管后端", "正在将托管后端指向回滚容器");
     if let Err(err) = sync_managed_backend(state, &mut inst, &new_url, true).await {
         cleanup_container(&docker, &inst.container_id).await;
@@ -2865,7 +2885,17 @@ async fn rollback_instance_inner(
         return Err(err);
     }
     reporter.success("托管后端已切换到回滚容器");
-    save_instance(state, &mut inst).await?;
+    if let Err(err) = save_instance(state, &mut inst).await {
+        reporter.warn("保存回滚实例状态失败，正在恢复原容器与托管后端");
+        cleanup_container(&docker, &inst.container_id).await;
+        restore_container_name(&docker, &old.container_id, released_name.as_deref()).await;
+        restore_stopped_old(&docker, &old, old_stopped).await;
+        if let Some(prev_url) = old_backend_url.as_deref() {
+            let mut revert = old.clone();
+            let _ = sync_managed_backend(state, &mut revert, prev_url, true).await;
+        }
+        return Err(err);
+    }
     if !old.container_id.is_empty() {
         reporter.info("清理原容器");
         cleanup_container(&docker, &old.container_id).await;
@@ -5160,4 +5190,5 @@ mod tests {
         let text = format_docker_pull_progress(&value, &mut last).expect("progress line");
         assert!(text.contains("100%"), "unexpected progress text: {text}");
     }
+
 }

@@ -66,6 +66,7 @@ import RuleEntryTable from "./rule-manager/RuleEntryTable.vue";
 import RuleGroupSidebar, { type GroupFilterKey } from "./rule-manager/RuleGroupSidebar.vue";
 import RuleInspectReportDialog from "./rule-inspect/RuleInspectReportDialog.vue";
 import ConfirmDialog from "./ui/ConfirmDialog.vue";
+import UiConfirmPopover from "./ui/UiConfirmPopover.vue";
 import DraftSaveBar from "./ui/DraftSaveBar.vue";
 import EmptyState from "./ui/EmptyState.vue";
 import UiButton from "./ui/UiButton.vue";
@@ -1455,7 +1456,7 @@ function onKeydown(event: KeyboardEvent) {
     return;
   }
   const mod = event.ctrlKey || event.metaKey;
-  if (!mod) return;
+  if (!mod || event.altKey || event.defaultPrevented) return;
   if (event.key.toLowerCase() === "s") {
     event.preventDefault();
     void saveDraft();
@@ -2206,10 +2207,28 @@ onBeforeUnmount(() => {
         </div>
       </div>
       <template #footer>
-        <UiButton v-if="publicDialogGroups.length" type="button" variant="quiet" size="sm" :disabled="publicSaving" @click="removeFromPublicConfig">
-          <Trash2 class="h-3.5 w-3.5" />
-          {{ t("移出规则配置") }}
-        </UiButton>
+        <UiConfirmPopover
+          v-if="publicDialogGroups.length"
+          :width="280"
+          placement="top-start"
+          tone="danger"
+          :confirm-label="t('确认移出')"
+          :text="t('确认将此规则从公开规则配置中移出？公开页将不再展示该项。')"
+          @confirm="removeFromPublicConfig"
+        >
+          <template #reference="{ open: confirmOpen }">
+            <UiButton
+              type="button"
+              :variant="confirmOpen ? 'danger' : 'danger-quiet'"
+              size="sm"
+              :disabled="publicSaving"
+              :aria-expanded="confirmOpen"
+            >
+              <Trash2 class="h-3.5 w-3.5" />
+              {{ t("移出规则配置") }}
+            </UiButton>
+          </template>
+        </UiConfirmPopover>
         <UiButton type="button" variant="quiet" size="sm" :disabled="publicSaving" @click="publicDialogOpen = false">
           {{ t("取消") }}
         </UiButton>

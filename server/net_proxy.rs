@@ -1,3 +1,4 @@
+use std::time::Duration;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::{Arc, RwLock};
 
@@ -34,14 +35,13 @@ impl DynamicClient {
     pub fn current(&self) -> Client {
         self.inner
             .read()
-            .expect("http client rwlock poisoned")
+            .unwrap_or_else(|err| err.into_inner())
             .clone()
     }
 
     pub fn replace(&self, client: Client) {
-        if let Ok(mut guard) = self.inner.write() {
-            *guard = client;
-        }
+        let mut guard = self.inner.write().unwrap_or_else(|err| err.into_inner());
+        *guard = client;
     }
 }
 
@@ -191,7 +191,9 @@ pub fn apply_proxy(builder: ClientBuilder, proxy: Option<&ResolvedProxy>) -> Cli
 pub fn build_http_client(proxy: Option<&ResolvedProxy>) -> Result<Client, String> {
     let builder = Client::builder()
         .redirect(Policy::none())
-        .pool_max_idle_per_host(16);
+        .pool_max_idle_per_host(16)
+        .pool_idle_timeout(Duration::from_secs(15))
+        .tcp_keepalive(Duration::from_secs(30));
     apply_proxy(builder, proxy)
         .build()
         .map_err(|err| format!("failed to build reqwest client: {err}"))

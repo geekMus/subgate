@@ -619,6 +619,7 @@ async function refreshOne(item: AggSourceView, quiet = false): Promise<boolean> 
 }
 
 async function refreshSourcesBatch(targets: AggSourceView[]) {
+  if (batchRefreshing.value) return;
   const active = targets.filter((item) => item.enabled && !refreshingIds.has(item.id));
   if (active.length === 0) return;
   batchRefreshing.value = true;

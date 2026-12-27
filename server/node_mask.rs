@@ -3583,14 +3583,17 @@ async fn fetch_mask_source(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_string);
-    let bytes = resp
-        .bytes()
+    let bytes = crate::net_guard::read_response_bytes_limited(resp, MAX_SOURCE_BYTES)
         .await
-        .map_err(|_| MaskedRequestError::upstream(format!("读取原订阅失败（来源 {}）", idx + 1)))?;
-    if bytes.len() > MAX_SOURCE_BYTES {
-        return Err(MaskedRequestError::upstream("原订阅超过最大体积限制"));
-    }
-    Ok((bytes.to_vec(), userinfo))
+        .map_err(|err| match err {
+            crate::net_guard::ReadLimitedError::TooLarge => {
+                MaskedRequestError::upstream("原订阅超过最大体积限制")
+            }
+            crate::net_guard::ReadLimitedError::Transport(_) => {
+                MaskedRequestError::upstream(format!("读取原订阅失败（来源 {}）", idx + 1))
+            }
+        })?;
+    Ok((bytes, userinfo))
 }
 
 pub async fn prepare_masked_request(

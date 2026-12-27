@@ -7,6 +7,7 @@ import { api } from "../api";
 import { copyToClipboard } from "../clipboard";
 import { useCopyFeedback } from "../composables/useCopyFeedback";
 import { useStarStatus } from "../composables/useStarStatus";
+import { onStarAvatarError, starAvatarSrc } from "../starAvatar";
 import UiButton from "./ui/UiButton.vue";
 
 const props = defineProps<{
@@ -199,8 +200,16 @@ async function copyCode() {
   }
 }
 
+function isSafeHttpsUrl(raw: string): boolean {
+  try {
+    return new URL(raw).protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
 function openPage() {
-  if (!link.value) return;
+  if (!link.value || !isSafeHttpsUrl(link.value)) return;
   window.open(link.value, "_blank", "noopener,noreferrer");
 }
 
@@ -232,10 +241,11 @@ function openRepo() {
       <div class="st-star-pending">
         <img
           v-if="pendingSession.avatarUrl"
-          :src="pendingSession.avatarUrl"
+          :src="starAvatarSrc(pendingSession.login, pendingSession.avatarUrl)"
           :alt="pendingSession.login"
           class="st-star-pending-avatar"
           referrerpolicy="no-referrer"
+          @error="onStarAvatarError($event, pendingSession.login)"
         />
         <p class="st-star-pending-title">{{ t("已完成授权：@{login}", { login: pendingSession.login }) }}</p>
         <p class="st-star-eyebrow">{{ message }}</p>

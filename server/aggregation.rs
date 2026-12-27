@@ -1199,14 +1199,14 @@ async fn fetch_source_remote(
         .get("subscription-userinfo")
         .and_then(|value| value.to_str().ok())
         .map(str::to_string);
-    let body = response
-        .bytes()
+    let body_vec = crate::net_guard::read_response_bytes_limited(response, MAX_SOURCE_BODY_BYTES)
         .await
-        .map_err(|err| format!("读取订阅响应失败：{}", err.without_url()))?;
-    if body.len() > MAX_SOURCE_BODY_BYTES {
-        return Err("订阅内容过大（超过 8 MB）".into());
-    }
-    let body_vec = body.to_vec();
+        .map_err(|err| match err {
+            crate::net_guard::ReadLimitedError::TooLarge => "订阅内容过大（超过 8 MB）".to_string(),
+            crate::net_guard::ReadLimitedError::Transport(e) => {
+                format!("读取订阅响应失败：{}", e.without_url())
+            }
+        })?;
     let parse_result = tokio::task::spawn_blocking(move || {
         let outcome = parse_subscription_nodes(&body_vec, content_type.as_deref());
         if outcome.nodes.is_empty() {

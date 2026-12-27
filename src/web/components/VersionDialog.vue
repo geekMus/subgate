@@ -6,6 +6,7 @@ import { computed, ref, watch } from "vue";
 import { useStarStatus } from "../composables/useStarStatus";
 import { formatTime } from "../format";
 import { formatVersionLabel } from "../project";
+import { onStarAvatarError, starAvatarSrc } from "../starAvatar";
 import StarVerifyDialog from "./StarVerifyDialog.vue";
 import UiButton from "./ui/UiButton.vue";
 import UiDialog from "./ui/UiDialog.vue";
@@ -175,10 +176,11 @@ watch(
           <div class="st-version-star-identity">
             <img
               v-if="starSession?.avatarUrl"
-              :src="starSession.avatarUrl"
+              :src="starAvatarSrc(starSession.login, starSession.avatarUrl)"
               :alt="starSession.login"
               class="st-version-star-avatar"
               referrerpolicy="no-referrer"
+              @error="onStarAvatarError($event, starSession.login)"
             />
             <span v-if="starSession?.login" class="st-version-star-login">@{{ starSession.login }}</span>
             <span class="st-pill" :class="starStateClass">

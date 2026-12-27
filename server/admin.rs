@@ -261,7 +261,7 @@ fn retry_after_response(retry_after: u64, message: &str) -> Response {
     res
 }
 
-fn verify_bearer_with_limit(
+async fn verify_bearer_with_limit(
     headers: &HeaderMap,
     peer: Option<SocketAddr>,
     state: &AppState,
@@ -279,7 +279,7 @@ fn verify_bearer_with_limit(
     if state.totp_enabled() {
         return Ok(false);
     }
-    if state.verify_admin_password(&token) {
+    if state.verify_admin_password_async(&token).await {
         state.sessions.clear_login_failures(&ip);
         return Ok(true);
     }
@@ -299,7 +299,7 @@ pub async fn require_admin_auth(
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
         .map(|info| info.0);
-    match verify_bearer_with_limit(req.headers(), peer, &state) {
+    match verify_bearer_with_limit(req.headers(), peer, &state).await {
         Ok(true) => next.run(req).await,
         Ok(false) => err_response(StatusCode::UNAUTHORIZED, "未登录或会话已过期"),
         Err(res) => res,
@@ -332,7 +332,7 @@ pub async fn me(
     let session = cookie_session(&headers, &state);
     let mut auth = match &session {
         Some(session) => Some(Some(session.expires_at)),
-        None => match verify_bearer_with_limit(&headers, Some(addr), &state) {
+        None => match verify_bearer_with_limit(&headers, Some(addr), &state).await {
             Ok(true) => Some(None),
             Ok(false) => None,
             Err(res) => return res,
@@ -438,9 +438,11 @@ pub async fn login(
     }
     let candidate = body.password.as_str();
     let trimmed_candidate = candidate.trim();
-    let matched_password = if state.verify_admin_password(candidate) {
+    let matched_password = if state.verify_admin_password_async(candidate).await {
         candidate
-    } else if trimmed_candidate != candidate && state.verify_admin_password(trimmed_candidate) {
+    } else if trimmed_candidate != candidate
+        && state.verify_admin_password_async(trimmed_candidate).await
+    {
         trimmed_candidate
     } else {
         state.sessions.record_login_failure(&ip);
@@ -561,9 +563,9 @@ pub async fn change_password(
     if current_password == new_password {
         return err_response(StatusCode::BAD_REQUEST, "新密码不能与当前密码相同");
     }
-    if !state.verify_admin_password(current_raw)
+    if !state.verify_admin_password_async(current_raw).await
         && (current_raw == current_password
-            || !state.verify_admin_password(&current_password))
+            || !state.verify_admin_password_async(&current_password).await)
     {
         state.sessions.record_login_failure(&ip);
         audit(
@@ -727,7 +729,7 @@ pub async fn totp_disable_handler(
             &format!("认证失败次数过多，请 {retry_after} 秒后再试"),
         );
     }
-    if !state.verify_admin_password(&body.current_password) {
+    if !state.verify_admin_password_async(&body.current_password).await {
         state.sessions.record_login_failure(&ip);
         return err_response(StatusCode::BAD_REQUEST, "当前密码不正确");
     }
@@ -1745,7 +1747,12 @@ pub async fn get_settings(State(state): State<AppState>, headers: HeaderMap) -> 
         return r;
     }
     let settings = state.get_settings();
-    Json(settings.as_ref()).into_response()
+    let rev = state.settings_revision();
+    let mut res = Json(settings.as_ref()).into_response();
+    if let Ok(val) = HeaderValue::from_str(&rev.to_string()) {
+        res.headers_mut().insert("x-settings-revision", val);
+    }
+    res
 }
 
 
@@ -1815,13 +1822,20 @@ pub async fn fetch_remote_config_import(
     {
         return err_response(StatusCode::BAD_REQUEST, "规则配置导入内容超过 4 MB");
     }
-    let bytes = match response.bytes().await {
+    let bytes = match crate::net_guard::read_response_bytes_limited(
+        response,
+        REMOTE_CONFIG_IMPORT_MAX_BYTES,
+    )
+    .await
+    {
         Ok(bytes) => bytes,
-        Err(_) => return err_response(StatusCode::BAD_REQUEST, "读取规则配置导入内容失败"),
+        Err(crate::net_guard::ReadLimitedError::TooLarge) => {
+            return err_response(StatusCode::BAD_REQUEST, "规则配置导入内容超过 4 MB");
+        }
+        Err(crate::net_guard::ReadLimitedError::Transport(_)) => {
+            return err_response(StatusCode::BAD_REQUEST, "读取规则配置导入内容失败");
+        }
     };
-    if bytes.len() > REMOTE_CONFIG_IMPORT_MAX_BYTES {
-        return err_response(StatusCode::BAD_REQUEST, "规则配置导入内容超过 4 MB");
-    }
     Json(json!({ "text": String::from_utf8_lossy(&bytes) })).into_response()
 }
 
@@ -1832,6 +1846,21 @@ pub async fn save_settings(
 ) -> Response {
     if let Some(r) = require_auth(&headers, &state) {
         return r;
+    }
+    if let Some(raw_rev) = headers
+        .get("x-settings-revision")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        let expected = raw_rev.parse::<u64>().ok();
+        let current = state.settings_revision();
+        if expected != Some(current) {
+            return err_response(
+                StatusCode::CONFLICT,
+                "配置已在其他标签页或窗口更新，请刷新后重试",
+            );
+        }
     }
     body.rate_limit_max = body.rate_limit_max.clamp(1, 100_000);
     body.rate_limit_window_sec = body.rate_limit_window_sec.clamp(1, 3600);
@@ -1977,7 +2006,12 @@ pub async fn save_settings(
             body.proxy_mode
         ),
     );
-    Json(body).into_response()
+    let rev = state.settings_revision();
+    let mut res = Json(body).into_response();
+    if let Ok(val) = HeaderValue::from_str(&rev.to_string()) {
+        res.headers_mut().insert("x-settings-revision", val);
+    }
+    res
 }
 
 pub async fn backend_status(State(state): State<AppState>, headers: HeaderMap) -> Response {

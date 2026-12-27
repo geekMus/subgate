@@ -1560,17 +1560,17 @@ async function save() {
     emit("notify", t("公开服务配置已保存并立即生效"), "ok");
   } catch (err) {
     const message = err instanceof Error ? err.message : t("未知错误");
-    const field = /规则配置/.test(message)
+    const field = /规则配置|remote config/i.test(message)
       ? "remoteConfigs"
-      : /色板/.test(message)
+      : /色板|palette/i.test(message)
         ? "remoteConfigTagPalette"
-        : /公开访问地址/.test(message)
+        : /公开访问地址|public base url/i.test(message)
         ? "publicBaseUrl"
-        : /短链/.test(message)
+        : /短链|short link/i.test(message)
           ? "shortLinkDefaultTtlDays"
-          : /图标/.test(message)
+          : /图标|icon/i.test(message)
             ? "brandIcon"
-            : /站点名称|品牌名称/.test(message)
+            : /站点名称|品牌名称|site name|brand name/i.test(message)
               ? "brandName"
               : null;
     if (field) {

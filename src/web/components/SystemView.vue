@@ -10,10 +10,12 @@ import { useCopyFeedback } from "../composables/useCopyFeedback";
 import { useStarStatus } from "../composables/useStarStatus";
 import { formatFullTime, formatTime } from "../format";
 import { ensureIpGeo, ipGeoText } from "../ipGeo";
+import { onStarAvatarError, starAvatarSrc } from "../starAvatar";
 import { useTableColumns } from "../tableColumns";
 import { useTablePageSize } from "../tablePageSize";
 import StoragePanel from "./StoragePanel.vue";
 import ConfirmDialog from "./ui/ConfirmDialog.vue";
+import UiConfirmPopover from "./ui/UiConfirmPopover.vue";
 import DataTable from "./ui/DataTable.vue";
 import EmptyState from "./ui/EmptyState.vue";
 import MobileCard from "./ui/MobileCard.vue";
@@ -759,10 +761,11 @@ onMounted(() => {
             <div class="st-star-account-identity">
               <img
                 v-if="starSession.avatarUrl"
-                :src="starSession.avatarUrl"
+                :src="starAvatarSrc(starSession.login, starSession.avatarUrl)"
                 :alt="starSession.login"
                 class="st-star-avatar"
                 referrerpolicy="no-referrer"
+                @error="onStarAvatarError($event, starSession.login)"
               />
               <div class="st-star-account-text">
                 <div class="st-star-account-name-row">
@@ -807,16 +810,27 @@ onMounted(() => {
                 <RefreshCw class="h-3.5 w-3.5" />
                 {{ t("刷新状态") }}
               </UiButton>
-              <UiButton
-                variant="danger-quiet"
-                size="sm"
-                :loading="resettingStar"
-                :disabled="refreshingStar || resettingStar"
-                @click="resetStar"
+              <UiConfirmPopover
+                :width="288"
+                placement="bottom-end"
+                tone="danger"
+                :confirm-label="t('解除验证')"
+                :text="t('确认解除 GitHub Star 验证？将删除本地验证记录并恢复订阅地址打码。')"
+                @confirm="resetStar"
               >
-                <Unlink class="h-3.5 w-3.5" />
-                {{ t("解除验证") }}
-              </UiButton>
+                <template #reference="{ open: confirmOpen }">
+                  <UiButton
+                    :variant="confirmOpen ? 'danger' : 'danger-quiet'"
+                    size="sm"
+                    :loading="resettingStar"
+                    :disabled="refreshingStar || resettingStar"
+                    :aria-expanded="confirmOpen"
+                  >
+                    <Unlink class="h-3.5 w-3.5" />
+                    {{ t("解除验证") }}
+                  </UiButton>
+                </template>
+              </UiConfirmPopover>
             </div>
           </div>
 

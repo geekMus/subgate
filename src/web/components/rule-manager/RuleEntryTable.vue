@@ -32,6 +32,7 @@ import {
 import { moveItemForPreview, useSortableDrag } from "../../composables/useSortableDrag";
 import type { GroupFilterKey } from "./RuleGroupSidebar.vue";
 import UiButton from "../ui/UiButton.vue";
+import UiConfirmPopover from "../ui/UiConfirmPopover.vue";
 import UiDialog from "../ui/UiDialog.vue";
 import UiScrollArea from "../ui/UiScrollArea.vue";
 import UiSelect from "../ui/UiSelect.vue";
@@ -835,10 +836,26 @@ function handleRestoreAllPresets() {
         <UiButton type="button" variant="quiet" size="sm" @click="applyBatchEnable(false)">
           {{ t("停用") }}
         </UiButton>
-        <UiButton type="button" variant="danger" size="sm" @click="applyBatchDelete">
-          <Trash2 class="h-3.5 w-3.5" />
-          {{ t("删除") }}
-        </UiButton>
+        <UiConfirmPopover
+          :width="256"
+          placement="top-end"
+          tone="danger"
+          :confirm-label="t('确认删除')"
+          :text="t('确认删除已选中的 {count} 条规则？', { count: selectedIds.length })"
+          @confirm="applyBatchDelete"
+        >
+          <template #reference="{ open: confirmOpen }">
+            <UiButton
+              type="button"
+              :variant="confirmOpen ? 'danger' : 'danger-quiet'"
+              size="sm"
+              :aria-expanded="confirmOpen"
+            >
+              <Trash2 class="h-3.5 w-3.5" />
+              {{ t("删除") }}
+            </UiButton>
+          </template>
+        </UiConfirmPopover>
         <button type="button" class="sg-clear-btn" :aria-label="t('取消选择')" @click="selectedIds = []">
           <X class="h-3.5 w-3.5" />
           <span>{{ t("取消选择") }}</span>

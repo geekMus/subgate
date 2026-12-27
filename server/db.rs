@@ -3501,6 +3501,20 @@ impl GuardDatabase {
         })
     }
 
+    pub fn prune_ip_geo(&self, max_age_days: i64, max_rows: usize) -> rusqlite::Result<usize> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let cutoff = now_ms() - max_age_days.max(1) * 86_400_000;
+        let mut deleted = conn.execute("DELETE FROM ip_geo WHERE updated_at < ?1", params![cutoff])?;
+        if max_rows > 0 {
+            let extra = conn.execute(
+                "DELETE FROM ip_geo WHERE ip NOT IN (SELECT ip FROM ip_geo ORDER BY updated_at DESC LIMIT ?1)",
+                params![max_rows as i64],
+            )?;
+            deleted = deleted.saturating_add(extra);
+        }
+        Ok(deleted)
+    }
+
     pub fn prune_audit(&self, keep: i64) -> rusqlite::Result<usize> {
         let conn = self.conn.lock().expect("db mutex poisoned");
         conn.execute(
@@ -5166,4 +5180,37 @@ mod tests {
         assert_eq!(found_by_exact_url.total, 1);
         assert_eq!(found_by_exact_url.items[0].id, stored.id);
     }
+
+    #[test]
+    fn prune_ip_geo_removes_expired_and_excess_rows() {
+        let db = GuardDatabase::open(":memory:").unwrap();
+        let now = now_ms();
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO ip_geo (ip, country, updated_at) VALUES (?1, 'Old', ?2)",
+                params!["1.1.1.1", now - 40 * 86_400_000],
+            ).unwrap();
+            conn.execute(
+                "INSERT INTO ip_geo (ip, country, updated_at) VALUES (?1, 'Mid', ?2)",
+                params!["2.2.2.2", now - 10_000],
+            ).unwrap();
+            conn.execute(
+                "INSERT INTO ip_geo (ip, country, updated_at) VALUES (?1, 'New', ?2)",
+                params!["3.3.3.3", now],
+            ).unwrap();
+        }
+        let removed = db.prune_ip_geo(30, 1).unwrap();
+        assert_eq!(removed, 2);
+        let conn = db.conn.lock().unwrap();
+        let remaining: Vec<String> = conn
+            .prepare("SELECT ip FROM ip_geo")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(remaining, vec!["3.3.3.3".to_string()]);
+    }
+
 }

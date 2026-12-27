@@ -40,6 +40,13 @@ const RECHECK_BACKOFF_MS: i64 = 15 * 60 * 1000;
 const MAX_ACTIVE_FLOWS: usize = 16;
 /// 仓库 owner 缓存时间：10 分钟，避免每次状态刷新都请求 GitHub API。
 const OWNER_CACHE_TTL_MS: i64 = 10 * 60 * 1000;
+/// 头像代理缓存时间：GitHub 头像地址几乎不变，缓存 6 小时可避免每次开弹窗都回源。
+const AVATAR_CACHE_TTL_MS: i64 = 6 * 60 * 60 * 1000;
+/// 头像代理保留的缓存条目上限（当前实例只有一个验证会话，留少量余量即可）。
+const AVATAR_CACHE_CAPACITY: usize = 8;
+/// 头像体积上限：GitHub 头像通常小于 100KB，超过视为异常响应。
+const AVATAR_MAX_BYTES: u64 = 512 * 1024;
+const AVATAR_TIMEOUT_SECS: u64 = 10;
 const HTTP_TIMEOUT_SECS: u64 = 15;
 const USER_AGENT: &str = concat!("Subgate/", env!("SUBGATE_VERSION"));
 const GITHUB_DEVICE_CODE_URL: &str = "https://github.com/login/device/code";
@@ -160,10 +167,19 @@ struct OwnerCache {
     checked_at: i64,
 }
 
+/// 已取回的头像：`bytes::Bytes` 克隆共享底层缓冲，避免每次响应都复制整张图片。
+#[derive(Clone)]
+struct CachedAvatar {
+    content_type: String,
+    bytes: bytes::Bytes,
+    fetched_at: i64,
+}
+
 #[derive(Default)]
 struct StoreInner {
     flows: HashMap<String, Flow>,
     owners: HashMap<String, OwnerCache>,
+    avatars: HashMap<String, CachedAvatar>,
 }
 
 impl StoreInner {
@@ -171,6 +187,8 @@ impl StoreInner {
         self.flows.retain(|_, flow| flow.expires_at > now);
         self.owners
             .retain(|_, cache| now.saturating_sub(cache.checked_at) < OWNER_CACHE_TTL_MS);
+        self.avatars
+            .retain(|_, item| now.saturating_sub(item.fetched_at) < AVATAR_CACHE_TTL_MS);
     }
 }
 
@@ -378,6 +396,36 @@ impl StarGateStore {
             OwnerCache {
                 owner: owner.to_string(),
                 checked_at: now_ms(),
+            },
+        );
+    }
+
+    fn cached_avatar(&self, url: &str) -> Option<CachedAvatar> {
+        let mut inner = self.lock();
+        inner.prune(now_ms());
+        inner.avatars.get(url).cloned()
+    }
+
+    fn cache_avatar(&self, url: &str, content_type: &str, bytes: bytes::Bytes) {
+        let mut inner = self.lock();
+        let now = now_ms();
+        inner.prune(now);
+        if !inner.avatars.contains_key(url)
+            && inner.avatars.len() >= AVATAR_CACHE_CAPACITY
+            && let Some(oldest) = inner
+                .avatars
+                .iter()
+                .min_by_key(|(_, item)| item.fetched_at)
+                .map(|(key, _)| key.clone())
+        {
+            inner.avatars.remove(&oldest);
+        }
+        inner.avatars.insert(
+            url.to_string(),
+            CachedAvatar {
+                content_type: content_type.to_string(),
+                bytes,
+                fetched_at: now,
             },
         );
     }
@@ -767,6 +815,112 @@ fn build_status(state: &AppState, headers: &HeaderMap) -> StarGateStatus {
             .unwrap_or_else(|| "none".to_string()),
         owner,
         session,
+    }
+}
+
+/// 只允许代理 GitHub 头像域名，避免该接口被当成任意地址代理。
+fn avatar_host_allowed(raw: &str) -> bool {
+    if raw.is_empty() || raw.len() > 2048 {
+        return false;
+    }
+    let Ok(parsed) = url::Url::parse(raw) else {
+        return false;
+    };
+    if parsed.scheme() != "https" {
+        return false;
+    }
+    matches!(
+        parsed.host_str(),
+        Some("avatars.githubusercontent.com") | Some("secure.gravatar.com")
+    )
+}
+
+/// 从 GitHub 取回头像字节，只接受常见图片格式并限制体积。
+async fn fetch_avatar(client: &Client, url: &str) -> Result<(String, bytes::Bytes), String> {
+    let response = client
+        .get(url)
+        .header(header::ACCEPT, "image/*")
+        .header(header::USER_AGENT, USER_AGENT)
+        .timeout(Duration::from_secs(AVATAR_TIMEOUT_SECS))
+        .send()
+        .await
+        .map_err(|err| format!("无法获取 GitHub 头像：{}", err.without_url()))?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(format!("GitHub 头像请求失败（HTTP {}）", status.as_u16()));
+    }
+    let content_type = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    if !matches!(
+        content_type.as_str(),
+        "image/png" | "image/jpeg" | "image/webp" | "image/gif"
+    ) {
+        return Err("GitHub 返回的头像不是受支持的图片格式".into());
+    }
+    if response
+        .content_length()
+        .is_some_and(|len| len > AVATAR_MAX_BYTES)
+    {
+        return Err("GitHub 返回的头像体积过大".into());
+    }
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(|err| format!("读取 GitHub 头像失败：{}", err.without_url()))?;
+    if bytes.len() as u64 > AVATAR_MAX_BYTES {
+        return Err("GitHub 返回的头像体积过大".into());
+    }
+    Ok((content_type, bytes))
+}
+
+fn avatar_response(content_type: &str, bytes: bytes::Bytes) -> Response {
+    let mut response = Response::new(axum::body::Body::from(bytes));
+    let headers = response.headers_mut();
+    if let Ok(value) = HeaderValue::from_str(content_type) {
+        headers.insert(header::CONTENT_TYPE, value);
+    }
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, max-age=21600"),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    response
+}
+
+/// GitHub 头像代理：后台页面 CSP 只允许同源图片（\`img-src 'self' data:\`），
+/// 而 GitHub 头像位于 \`avatars.githubusercontent.com\`；由后台按当前验证会话取回并缓存，
+/// 浏览器只访问本站，同时复用后台出站代理，避免浏览器无法直连 GitHub 时出现破图。
+pub async fn avatar_handler(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Some(response) = crate::admin::require_auth(&headers, &state) {
+        return response;
+    }
+    let Some((_, session)) = current_session(&state, &headers) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let url = session.avatar_url.trim();
+    if !avatar_host_allowed(url) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if let Some(cached) = state.star.cached_avatar(url) {
+        return avatar_response(&cached.content_type, cached.bytes);
+    }
+    match fetch_avatar(&state.http.current(), url).await {
+        Ok((content_type, bytes)) => {
+            state.star.cache_avatar(url, &content_type, bytes.clone());
+            avatar_response(&content_type, bytes)
+        }
+        Err(_) => StatusCode::BAD_GATEWAY.into_response(),
     }
 }
 
@@ -1222,6 +1376,37 @@ mod tests {
             Some("geekMus")
         );
         assert!(store.cached_owner("other/repo").is_none());
+    }
+
+    #[test]
+    fn avatar_proxy_only_allows_github_hosts() {
+        assert!(avatar_host_allowed(
+            "https://avatars.githubusercontent.com/u/1234?v=4"
+        ));
+        assert!(avatar_host_allowed(
+            "https://secure.gravatar.com/avatar/abc123?s=64"
+        ));
+        // 非 https、非 GitHub 域名与相似域名一律拒绝，避免接口被当成任意地址代理。
+        assert!(!avatar_host_allowed(
+            "http://avatars.githubusercontent.com/u/1234"
+        ));
+        assert!(!avatar_host_allowed("https://example.com/avatar.png"));
+        assert!(!avatar_host_allowed(
+            "https://avatars.githubusercontent.com.evil.test/u/1234"
+        ));
+        assert!(!avatar_host_allowed(""));
+    }
+
+    #[test]
+    fn avatar_cache_reuses_fetched_bytes() {
+        let db = std::sync::Arc::new(crate::db::GuardDatabase::open(":memory:").unwrap());
+        let store = StarGateStore::new(db);
+        let url = "https://avatars.githubusercontent.com/u/1234?v=4";
+        assert!(store.cached_avatar(url).is_none());
+        store.cache_avatar(url, "image/png", bytes::Bytes::from_static(b"png"));
+        let cached = store.cached_avatar(url).expect("头像应命中缓存");
+        assert_eq!(cached.content_type, "image/png");
+        assert_eq!(&cached.bytes[..], b"png");
     }
 
     #[test]

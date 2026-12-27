@@ -105,6 +105,7 @@ pub struct AppState {
     pub star: crate::star_gate::StarGateStore,
     admin_auth: Arc<RwLock<AdminCredential>>,
     settings: Arc<RwLock<Arc<RuntimeSettings>>>,
+    settings_revision: Arc<AtomicU64>,
     trusted_proxies: Arc<RwLock<Arc<TrustedProxySet>>>,
     pending_totp: Arc<Mutex<Option<String>>>,
 }
@@ -146,7 +147,7 @@ impl AppState {
         let total_timeout = config.upstream_timeout_ms.clamp(1_000, 300_000);
         let default_routing = RoutingSettings {
             total_timeout_ms: total_timeout,
-            attempt_timeout_ms: (total_timeout / 2).clamp(500, 10_000),
+            attempt_timeout_ms: ((total_timeout * 4) / 7).clamp(500, 30_000).min(total_timeout),
             ..RoutingSettings::default()
         }
         .normalized();
@@ -184,13 +185,18 @@ impl AppState {
             star,
             admin_auth: Arc::new(RwLock::new(admin_auth)),
             settings: Arc::new(RwLock::new(Arc::new(initial_settings))),
+            settings_revision: Arc::new(AtomicU64::new(1)),
             trusted_proxies: Arc::new(RwLock::new(Arc::new(initial_trusted_proxies))),
             pending_totp: Arc::new(Mutex::new(None)),
         })
     }
 
     pub fn get_settings(&self) -> Arc<RuntimeSettings> {
-        Arc::clone(&self.settings.read().expect("settings rwlock poisoned"))
+        Arc::clone(&self.settings.read().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    pub fn settings_revision(&self) -> u64 {
+        self.settings_revision.load(Ordering::Acquire)
     }
 
     pub fn set_settings(&self, next: RuntimeSettings) {
@@ -207,9 +213,11 @@ impl AppState {
             let _ = self.outbound.set_proxy(proxy.as_ref());
         }
         let trusted = TrustedProxySet::parse(&next.trusted_proxies).unwrap_or_default();
-        if let Ok(mut guard) = self.settings.write() {
+        {
+            let mut guard = self.settings.write().unwrap_or_else(|e| e.into_inner());
             *guard = Arc::new(next);
         }
+        self.settings_revision.fetch_add(1, Ordering::AcqRel);
         if let Ok(mut guard) = self.trusted_proxies.write() {
             *guard = Arc::new(trusted);
         }
@@ -241,6 +249,14 @@ impl AppState {
                 .read()
                 .expect("trusted proxies rwlock poisoned"),
         )
+    }
+
+    pub async fn verify_admin_password_async(&self, candidate: &str) -> bool {
+        let state = self.clone();
+        let candidate = candidate.to_string();
+        tokio::task::spawn_blocking(move || state.verify_admin_password(&candidate))
+            .await
+            .unwrap_or(false)
     }
 
     pub fn verify_admin_password(&self, candidate: &str) -> bool {
@@ -351,6 +367,19 @@ impl AppState {
     }
 
     pub fn spawn_cleanup_task(&self) -> tokio::task::JoinHandle<()> {
+        let mem_state = self.clone();
+        tokio::spawn(async move {
+            let mut mem_ticker = tokio::time::interval(Duration::from_secs(60));
+            mem_ticker.tick().await;
+            loop {
+                mem_ticker.tick().await;
+                let settings = mem_state.get_settings();
+                mem_state.guard.prune_memory_buckets(
+                    settings.rate_limit_window_sec,
+                    settings.sub_id_rate_limit_window_sec,
+                );
+            }
+        });
         let state = self.clone();
         let interval = Duration::from_secs(state.config.cleanup_interval_sec);
         tokio::spawn(async move {
@@ -366,6 +395,7 @@ impl AppState {
                     let _ = db.prune_logs_older_than_days(prune_settings.log_retention_days);
                     let _ = db.prune_logs_over_max_rows(prune_settings.log_max_rows);
                     let _ = db.prune_audit(5000);
+                    let _ = db.prune_ip_geo(30, 50_000);
                     let _ = db.cleanup_expired_remember_tokens();
                     let _ = db.reclaim_space_if_needed(8 * 1024 * 1024);
                     expired
@@ -2589,6 +2619,10 @@ pub fn build_admin_router(state: AppState) -> Router {
             get(crate::star_gate::status_handler),
         )
         .route(
+            "/api/admin/star/avatar",
+            get(crate::star_gate::avatar_handler),
+        )
+        .route(
             "/api/admin/star/device/start",
             post(crate::star_gate::start_device_flow),
         )
@@ -2913,6 +2947,44 @@ mod tests {
             .unwrap();
         });
         (format!("http://{public_addr}"), format!("http://{admin_addr}"))
+    }
+
+    #[tokio::test]
+    async fn star_avatar_requires_login_and_verified_session() {
+        let db_path = std::env::temp_dir().join(format!(
+            "subgate-star-avatar-{}.db",
+            crate::db::now_ms()
+        ));
+        let mut cfg = ServerConfig::from_env();
+        cfg.host = "127.0.0.1".into();
+        cfg.port = 0;
+        cfg.admin_host = "127.0.0.1".into();
+        cfg.admin_port = 0;
+        cfg.admin_password = Some("avatar-secret".into());
+        cfg.db_path = db_path.to_string_lossy().to_string();
+        cfg.dev_frontend_url = None;
+        cfg.dev_public_url = None;
+        cfg.default_settings = RuntimeSettings {
+            rate_limit_enabled: false,
+            ..RuntimeSettings::default()
+        };
+        let state = AppState::new(cfg).unwrap();
+        let (_public, admin_base) = spawn_dual(state).await;
+        let client = Client::new();
+        let endpoint = format!("{admin_base}/api/admin/star/avatar");
+
+        // 未登录不能读取头像，避免该接口被当作公开图片代理。
+        let unauthorized = client.get(&endpoint).send().await.unwrap();
+        assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
+
+        // 已登录但还没有验证会话时，没有可代理的头像地址。
+        let no_session = client
+            .get(&endpoint)
+            .header(header::AUTHORIZATION, "Bearer avatar-secret")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(no_session.status(), StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]
@@ -7301,6 +7373,12 @@ rules:
         });
 
         let (state, public_base, admin_base, client) = test_admin_state().await;
+        {
+            // 该用例验证规则改写；关闭 geo 回退，避免测试依赖外部 DNS 解析结果。
+            let mut settings = (*state.get_settings()).clone();
+            settings.region_policy_geo_fallback = false;
+            state.set_settings(settings);
+        }
         seed_test_backend(&state, "mock", &format!("http://{upstream_addr}"), "");
 
         let config = "https://rules.subgate.invalid/__sg/rules/subgate-online-full-cf.ini";
@@ -8233,7 +8311,8 @@ rules:
         .unwrap();
         assert_eq!(rejected_mode.status(), StatusCode::BAD_REQUEST);
 
-        let target = url::Url::parse("http://proxy-target.test/").unwrap();
+        // 空标签域名在 DNS 层必然解析失败，避免依赖具体网络环境。
+        let target = url::Url::parse("http://proxy..test/").unwrap();
         assert!(state.outbound.check_resolved(&target).await.is_err());
 
         settings["proxyMode"] = json!("proxy");
@@ -11050,5 +11129,54 @@ custom_proxy_group=Proxy`select`.*
         let bad_text = bad.text().await.unwrap();
         assert!(bad_text.contains("不支持的后端适配器类型"), "{bad_text}");
     }
-}
 
+    #[tokio::test]
+    async fn settings_revision_conflict_rejects_stale_put() {
+        let (_state, _public_base, admin_base, client) = test_admin_state().await;
+        let get_res = client
+            .get(format!("{admin_base}/api/admin/settings"))
+            .header("authorization", "Bearer test-admin-secret")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(get_res.status(), StatusCode::OK);
+        let rev1 = get_res
+            .headers()
+            .get("x-settings-revision")
+            .and_then(|v| v.to_str().ok())
+            .unwrap()
+            .to_string();
+        let mut settings: serde_json::Value = get_res.json().await.unwrap();
+        settings["brandName"] = serde_json::json!("RevTest-1");
+
+        let ok_res = client
+            .put(format!("{admin_base}/api/admin/settings"))
+            .header("authorization", "Bearer test-admin-secret")
+            .header("x-settings-revision", &rev1)
+            .json(&settings)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_res.status(), StatusCode::OK);
+        let rev2 = ok_res
+            .headers()
+            .get("x-settings-revision")
+            .and_then(|v| v.to_str().ok())
+            .unwrap()
+            .to_string();
+        assert_ne!(rev1, rev2);
+
+        // Sending the stale rev1 again must be rejected with 409 Conflict.
+        settings["brandName"] = serde_json::json!("StaleOverwrite");
+        let conflict_res = client
+            .put(format!("{admin_base}/api/admin/settings"))
+            .header("authorization", "Bearer test-admin-secret")
+            .header("x-settings-revision", &rev1)
+            .json(&settings)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(conflict_res.status(), StatusCode::CONFLICT);
+    }
+
+}

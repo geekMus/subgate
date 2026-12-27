@@ -196,6 +196,13 @@ function addPort() {
             {{ t("添加挂载") }}
           </UiButton>
         </div>
+        <p class="st-help">
+          {{
+            t(
+              "支持宿主机绝对路径或命名卷；挂载系统目录或敏感路径时请确认权限，建议优先勾选只读。",
+            )
+          }}
+        </p>
         <p v-if="errors.mounts" class="st-field-error" role="alert">{{ errors.mounts }}</p>
         <div v-if="form.mounts.length > 0" class="space-y-2">
           <div class="hidden gap-2 sm:grid sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto_auto]">
