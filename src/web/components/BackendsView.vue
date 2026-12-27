@@ -187,6 +187,21 @@ function friendlyBackendError(raw: string): string {
   if (/timed?\s*out|timeout/i.test(text)) return t("连接超时");
   if (/dns error|failed to lookup/i.test(text)) return t("域名解析失败");
   if (/certificate|unknown issuer/i.test(text)) return t("TLS 证书校验失败");
+  const redirectMatch = text.match(/^HTTP\s+(30[12378])\s+redirect(?:\s*->\s*(.+))?$/i);
+  if (redirectMatch) {
+    const status = redirectMatch[1];
+    const target = redirectMatch[2]?.trim();
+    if (target) {
+      return t("后端发生重定向（HTTP {status}）→ {target}，请检查协议或更新后端地址", { status, target });
+    }
+    return t("后端发生重定向（HTTP {status}），请检查协议（如改用 https://）或后端地址", { status });
+  }
+  const legacyRedirectMatch = text.match(/^HTTP\s+(30[12378])\b/i);
+  if (legacyRedirectMatch) {
+    return t("后端发生重定向（HTTP {status}），请检查协议（如改用 https://）或后端地址", {
+      status: legacyRedirectMatch[1],
+    });
+  }
   return text;
 }
 
@@ -1323,7 +1338,7 @@ async function confirmDelete() {
 
         <p
           v-if="b.lastError"
-          class="mt-3 line-clamp-2 rounded-field bg-danger-soft px-3 py-2 text-[11px] leading-relaxed break-all text-danger"
+          class="mt-3 max-h-24 overflow-y-auto overscroll-contain rounded-field bg-danger-soft px-3 py-2 text-[11px] leading-relaxed whitespace-pre-wrap break-all text-danger"
           :title="b.lastError"
         >
           {{ t("最近错误：{error}", { error: friendlyBackendError(b.lastError) }) }}
