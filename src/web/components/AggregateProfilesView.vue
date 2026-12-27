@@ -80,6 +80,7 @@ const form = reactive({
   renameNodes: false,
   hideTraffic: false,
   hideExpire: false,
+  blockBrowser: true,
   nodeSort: "default" as AggNodeSort,
   ruleConfigUrl: "",
   enabled: true,
@@ -396,6 +397,7 @@ function openCreate() {
     renameNodes: false,
     hideTraffic: false,
     hideExpire: false,
+    blockBrowser: true,
     nodeSort: "default",
     ruleConfigUrl: fallbackRule,
     enabled: true,
@@ -418,6 +420,7 @@ function openEdit(profile: AggProfileView) {
     renameNodes: profile.renameNodes === true,
     hideTraffic: profile.hideTraffic === true,
     hideExpire: profile.hideExpire === true,
+    blockBrowser: profile.blockBrowser !== false,
     nodeSort: profile.nodeSort || "default",
     ruleConfigUrl: profile.ruleConfigUrl || "",
     enabled: profile.enabled,
@@ -466,6 +469,7 @@ async function submitForm() {
     renameNodes: form.renameNodes,
     hideTraffic: form.hideTraffic,
     hideExpire: form.hideExpire,
+    blockBrowser: form.blockBrowser,
     nodeSort: form.nodeSort,
     ruleConfigUrl: form.ruleConfigUrl.trim(),
     enabled: form.enabled,
@@ -1087,6 +1091,14 @@ onMounted(() => {
                 <p class="st-agg-toggle-row__desc">{{ t("响应头不附带订阅到期时间") }}</p>
               </div>
               <UiSwitch v-model="form.hideExpire" :label="t('不输出到期时间')" />
+            </div>
+
+            <div class="st-agg-toggle-row" :class="{ 'is-active': form.blockBrowser }">
+              <div class="min-w-0 flex-1">
+                <p class="st-agg-toggle-row__title">{{ t("禁止浏览器访问") }}</p>
+                <p class="st-agg-toggle-row__desc">{{ t("开启后通过浏览器打开订阅链接将返回 404，不影响代理客户端拉取；关闭后浏览器可直接在线查看订阅内容。") }}</p>
+              </div>
+              <UiSwitch v-model="form.blockBrowser" :label="t('禁止浏览器访问')" />
             </div>
           </div>
         </section>

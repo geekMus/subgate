@@ -1278,6 +1278,7 @@ export interface AggProfileView {
   renameNodes: boolean;
   hideTraffic: boolean;
   hideExpire: boolean;
+  blockBrowser: boolean;
   nodeSort: AggNodeSort;
   ruleConfigUrl: string;
   nodeCount: number;
@@ -1307,6 +1308,7 @@ export interface AggProfileInput {
   renameNodes?: boolean;
   hideTraffic?: boolean;
   hideExpire?: boolean;
+  blockBrowser?: boolean;
   nodeSort?: AggNodeSort;
   ruleConfigUrl?: string;
   enabled?: boolean;

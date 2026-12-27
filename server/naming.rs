@@ -155,14 +155,23 @@ pub fn profile_title_header(name: &str) -> String {
     format!("base64:{}", encode_base64_standard(clean.as_bytes()))
 }
 
-/// `content-disposition` 取值：纯安全 ASCII 名直接用 `filename`，含中文或空格时附加 RFC 5987 的 `filename*`。
-pub fn content_disposition(name: &str) -> String {
+fn build_content_disposition(disposition: &str, name: &str) -> String {
     let ascii = file_stem(name).unwrap_or_else(|| FALLBACK_STEM.to_string());
     if name.is_ascii() && ascii == name {
-        return format!("attachment; filename=\"{ascii}\"");
+        return format!("{disposition}; filename=\"{ascii}\"");
     }
     let encoded = percent_encoding::utf8_percent_encode(name, percent_encoding::NON_ALPHANUMERIC).to_string();
-    format!("attachment; filename=\"{ascii}\"; filename*=UTF-8''{encoded}")
+    format!("{disposition}; filename=\"{ascii}\"; filename*=UTF-8''{encoded}")
+}
+
+/// `content-disposition` 下载取值：纯安全 ASCII 名直接用 `filename`，含中文或空格时附加 RFC 5987 的 `filename*`。
+pub fn content_disposition(name: &str) -> String {
+    build_content_disposition("attachment", name)
+}
+
+/// `content-disposition` 在线查看取值：用于浏览器直接预览订阅内容而非触发下载。
+pub fn content_disposition_inline(name: &str) -> String {
+    build_content_disposition("inline", name)
 }
 
 #[cfg(test)]
@@ -236,5 +245,10 @@ mod tests {
         assert_eq!(subscription_name("", ""), "subscription");
         assert_eq!(profile_title_header("国内聚合"), "base64:5Zu95YaF6IGa5ZCI");
         assert_eq!(profile_title_header("My-Sub"), "base64:TXktU3Vi");
+        assert_eq!(
+            content_disposition_inline("国内聚合"),
+            "inline; filename=\"subscription\"; filename*=UTF-8''%E5%9B%BD%E5%86%85%E8%81%9A%E5%90%88"
+        );
+        assert_eq!(content_disposition_inline("My-Sub"), "inline; filename=\"My-Sub\"");
     }
 }

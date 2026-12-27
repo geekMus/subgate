@@ -1128,6 +1128,27 @@ pub async fn probe_backend(http: &Client, backend: &Backend) -> Result<(String, 
         .await
         .map_err(|e| e.without_url().to_string())?;
     let status = res.status().as_u16();
+    if res.status().is_redirection() {
+        let location = res
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(|loc| {
+                if target.url.ends_with("/version") {
+                    loc.strip_suffix("/version")
+                        .filter(|stripped| !stripped.is_empty())
+                        .unwrap_or(loc)
+                } else {
+                    loc
+                }
+            });
+        return Err(match location {
+            Some(loc) => format!("HTTP {status} redirect -> {loc}"),
+            None => format!("HTTP {status} redirect"),
+        });
+    }
     let text = res.text().await.unwrap_or_default();
     let version = adapter.parse_probe_response(status, &text)?;
     Ok((version, start.elapsed().as_millis() as u64))
@@ -1345,5 +1366,55 @@ mod tests {
             assert_eq!(lease.backend().id, 2);
             lease.finish_success(1);
         }
+    }
+
+    #[tokio::test]
+    async fn probe_backend_reports_clean_redirect_target() {
+        use axum::{Router, http::StatusCode, response::IntoResponse, routing::get};
+
+        let app = Router::new()
+            .route(
+                "/with-loc/version",
+                get(|| async {
+                    (
+                        StatusCode::MOVED_PERMANENTLY,
+                        [(reqwest::header::LOCATION, "https://sub.example.com/version")],
+                        "<html><body><h1>301 Moved Permanently</h1></body></html>",
+                    )
+                        .into_response()
+                }),
+            )
+            .route(
+                "/no-loc/version",
+                get(|| async {
+                    (
+                        StatusCode::FOUND,
+                        "<html><body><h1>302 Found</h1></body></html>",
+                    )
+                        .into_response()
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+
+        let b1 = backend(1, "redirect-loc", &format!("http://{addr}/with-loc"), 1);
+        let err1 = probe_backend(&client, &b1).await.unwrap_err();
+        assert_eq!(err1, "HTTP 301 redirect -> https://sub.example.com");
+        assert!(!err1.contains("<html"));
+
+        let b2 = backend(2, "redirect-noloc", &format!("http://{addr}/no-loc"), 1);
+        let err2 = probe_backend(&client, &b2).await.unwrap_err();
+        assert_eq!(err2, "HTTP 302 redirect");
+
+        server.abort();
     }
 }

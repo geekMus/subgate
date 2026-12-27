@@ -79,6 +79,60 @@ fn is_blocked_forward_header(name: &str) -> bool {
 const BROWSER_FALLBACK_USER_AGENT: &str = "clash-verge/v2.6.0";
 const MAX_EMPTY_NODE_RETRIES_PER_REQUEST: usize = 16;
 
+/// 判断请求是否来自常见浏览器（用于聚合分组禁止浏览器访问与浏览器在线预览）。
+/// 已知代理客户端即使携带 `Mozilla/` 也不会被误判为浏览器。
+pub(crate) fn is_browser_request(headers: &HeaderMap) -> bool {
+    let ua = headers
+        .get(axum::http::header::USER_AGENT)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .trim();
+    let ua_lower = ua.to_ascii_lowercase();
+    const PROXY_CLIENT_MARKERS: &[&str] = &[
+        "clash",
+        "mihomo",
+        "flclash",
+        "verge",
+        "shadowrocket",
+        "surge",
+        "loon",
+        "quantumult",
+        "sing-box",
+        "singbox",
+        "v2ray",
+        "stash",
+        "nekobox",
+        "nekoray",
+        "hiddify",
+        "karing",
+        "egern",
+        "subconverter",
+        "sub-store",
+        "substore",
+    ];
+    if PROXY_CLIENT_MARKERS.iter().any(|marker| ua_lower.contains(marker)) {
+        return false;
+    }
+    if headers
+        .get("sec-fetch-mode")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.eq_ignore_ascii_case("navigate"))
+        || headers
+            .get("sec-fetch-dest")
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.eq_ignore_ascii_case("document"))
+    {
+        return true;
+    }
+    if ua_lower.starts_with("mozilla/") {
+        return true;
+    }
+    headers
+        .get(axum::http::header::ACCEPT)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.to_ascii_lowercase().contains("text/html"))
+}
+
 pub(crate) fn upstream_user_agent(headers: &HeaderMap) -> Option<HeaderValue> {
     let value = headers.get("user-agent")?;
     let is_browser = value
@@ -1390,11 +1444,22 @@ fn apply_default_subscription_filename(
         &name,
         default_filename_extension(path, &target),
     );
-    let value = crate::naming::content_disposition(&file_name);
+    let browser_inline = is_browser_request(headers);
+    let value = if browser_inline {
+        crate::naming::content_disposition_inline(&file_name)
+    } else {
+        crate::naming::content_disposition(&file_name)
+    };
     if let Ok(header) = HeaderValue::from_str(&value) {
         response
             .headers_mut()
             .insert(axum::http::header::CONTENT_DISPOSITION, header);
+    }
+    if browser_inline {
+        response.headers_mut().insert(
+            axum::http::header::CONTENT_TYPE,
+            HeaderValue::from_static("text/plain; charset=utf-8"),
+        );
     }
 }
 
@@ -2452,11 +2517,22 @@ pub async fn handle_agg_rule_conversion(
         .headers_mut()
         .insert(axum::http::header::VARY, HeaderValue::from_static("User-Agent"));
     if (200..300).contains(&response.status().as_u16()) {
-        let disposition = crate::naming::content_disposition(&prepared.output.filename);
+        let browser_inline = is_browser_request(headers);
+        let disposition = if browser_inline {
+            crate::naming::content_disposition_inline(&prepared.output.filename)
+        } else {
+            crate::naming::content_disposition(&prepared.output.filename)
+        };
         if let Ok(value) = HeaderValue::from_str(&disposition) {
             response
                 .headers_mut()
                 .insert(axum::http::header::CONTENT_DISPOSITION, value);
+        }
+        if browser_inline {
+            response.headers_mut().insert(
+                axum::http::header::CONTENT_TYPE,
+                HeaderValue::from_static("text/plain; charset=utf-8"),
+            );
         }
         let title = crate::naming::profile_title_header(&prepared.output.filename);
         if let Ok(value) = HeaderValue::from_str(&title) {
@@ -2613,6 +2689,37 @@ mod tests {
         assert!(super::is_clash_family_target("mihomo"));
         assert!(!super::is_clash_family_target("surge"));
         assert!(!super::is_clash_family_target("auto"));
+    }
+
+    #[test]
+    fn browser_request_detection_distinguishes_browsers_from_proxy_clients() {
+        let mut chrome = HeaderMap::new();
+        chrome.insert(
+            "user-agent",
+            HeaderValue::from_static(
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+            ),
+        );
+        assert!(super::is_browser_request(&chrome));
+
+        let mut sec_fetch = HeaderMap::new();
+        sec_fetch.insert("sec-fetch-mode", HeaderValue::from_static("navigate"));
+        assert!(super::is_browser_request(&sec_fetch));
+
+        let mut clash = HeaderMap::new();
+        clash.insert("user-agent", HeaderValue::from_static("clash-verge/v2.6.0"));
+        assert!(!super::is_browser_request(&clash));
+
+        let mut clash_mozilla = HeaderMap::new();
+        clash_mozilla.insert(
+            "user-agent",
+            HeaderValue::from_static("Mozilla/5.0 ClashMetaForAndroid/2.11"),
+        );
+        assert!(!super::is_browser_request(&clash_mozilla));
+
+        let mut curl = HeaderMap::new();
+        curl.insert("user-agent", HeaderValue::from_static("curl/8.7.1"));
+        assert!(!super::is_browser_request(&curl));
     }
 
     #[test]
