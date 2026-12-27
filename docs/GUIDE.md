@@ -12,7 +12,7 @@
 | `/sub` | GET / HEAD | 订阅转换入口 |
 | `/convert`、`/getprofile`、`/getruleset`、`/render`、`/sub2clashr`、`/surge2clash`、`/qx-rewrite`、`/qx-script` | GET | subconverter 兼容路径 |
 | `/d/<code>` | GET / HEAD | 短链跳转（公开创建仅限 `/sub?...`，管理端同时支持 `/agg/<token>`） |
-| `/agg/<token>` | GET / HEAD | 私有聚合订阅（按 UA 自动识别格式，支持 `?target=`、`?format=`、`?config=` 与 `?raw=1`） |
+| `/agg/<token>` | GET / HEAD | 私有聚合订阅（按 UA 自动识别格式，默认禁止浏览器访问，支持 `?target=`、`?format=`、`?config=` 与 `?raw=1`） |
 | `/__sg/rules/<id>.ini` | GET / HEAD | 已发布规则动态渲染（ETag / 304；仅在被公开配置或聚合分组引用时可访问） |
 | `/__sg/f/<token>` | GET / HEAD | 节点脱敏请求级假订阅回调（`no-store`，不写日志） |
 | `/`、`/ui/*` | GET | 公开转换页（后台可关闭） |
@@ -59,13 +59,13 @@
 | 分组 | 页面 | 核心能力 |
 | --- | --- | --- |
 | 监控 | 运行概览 / 请求日志 | 趋势统计、缓存命中、实时日志（SSE）、详情与一键拉黑 |
-| 订阅 | 订阅统计 / 订阅源 / 聚合分组 | 按订阅汇总流量/到期；批量管理订阅源、查看节点、聚合分组（支持按地区自动重命名、规则覆盖、统计与日志） |
+| 订阅 | 订阅统计 / 订阅源 / 聚合分组 | 按订阅汇总流量/到期；管理订阅源（卡片直显地址、节点查看）与聚合分组（地区重命名、隐藏流量/到期、禁止浏览器访问、规则覆盖、统计与日志） |
 | 转换 | 后端池 / 托管转换器 / 规则管理 | 权重轮询/最快优先/固定路由/灰度/熔断/权重建议；Docker 转换器全生命周期；规则编排与检验 |
 | 安全 | 防护与日志 / 黑名单 / 节点脱敏 | 限流、自动封禁、可信代理、日志保留；六类黑名单；脱敏任务明细与还原校验 |
 | 系统 | 网络设置 / 公开服务配置 / 短链管理 / 告警通知 / 安全与维护 | 出站代理（直连/系统/代理）与出口检测；品牌与默认命名；短链；Webhook；密码/TOTP/Star 验证/导入导出/存储清理/版本 |
 
 **常用细节**：
-- **默认订阅命名**：模板默认 `{brand}-{date}-{time}`（`Asia/Shanghai` 实时计算），可在「公开服务配置 → 站点品牌」修改；公开页留空或聚合分组名为中文时自动回退。
+- **默认订阅命名**：模板默认 `{date}-{time}`（`Asia/Shanghai` 实时计算，可选 `{brand}` 占位符），可在「公开服务配置 → 站点品牌」修改；订阅响应不附加扩展名，统一写入 `content-disposition` 与 `profile-title`，聚合分组直接使用分组名。
 - **规则中心**：内置可编辑可恢复的「基于 CM_Online_Full_CF 动态增强规则」（ID `subgate-default`）；CM/ACL 静态包可从 `docs/cm-acl-rule-configs.json` 批量导入。详见 [RULE_ENGINE.md](RULE_ENGINE.md)。
 - **隐私脱敏与 Star 验证**：订阅地址默认保留域名打码，关闭脱敏需完成内置零配置 GitHub Star 验证。详见 [STAR_GATE.md](STAR_GATE.md)。
 - **内存缓存**：仅缓存成功结果，支持并发请求合并与全池失败旧缓存回退；响应头带 `x-subgate-cache` 与 `x-subgate-attempts`。
@@ -93,7 +93,7 @@
 
 ## 6. 数据与备份
 
-所有数据保存在 `DB_PATH`（SQLite，含 `settings`、`request_logs`、`backends`、`blacklist`、`short_links`、`agg_sources`、`agg_profiles`、`converter_instances`、`star_sessions`、`admin_audit`、`admin_remember_tokens`、`ip_geo`）。
+所有数据保存在 `DB_PATH`（SQLite，含 `settings`、`request_logs`、`backends`、`blacklist`、`short_links`、`agg_sources`、`agg_profiles`、`agg_access_logs`、`converter_instances`、`star_sessions`、`admin_audit`、`admin_remember_tokens`、`ip_geo`）。
 
 > 备份与迁移时**必须同时保留 `subgate.db` 与同目录的 `db.key`**（及已配置的 `SUBGATE_SECRET_KEY`），否则已加密的订阅地址、Token 与 Star 会话无法解密。
 
@@ -101,6 +101,6 @@
 
 - 托管转换器仅支持 Docker，不再支持本地进程模式。
 - 规则检验为静态分析，不发真实代理请求；公开页仅可见已发布且被引用的规则。
-- 动态地区分组与动态移除策略组仅对 Clash / Mihomo 生效；其他客户端仅使用静态规则。
-- 「移除仅含 DIRECT 的策略组」默认开启：成员全为 `DIRECT` 的策略组不再输出，引用它的成员与规则自动改指 `DIRECT`，路由结果不变。
+- 动态策略（地区分组、隐藏策略组、清理纯直连组、防 DNS 泄露）仅对 Clash / Mihomo 生效；其他客户端仅使用静态规则。
+- 「防 DNS 泄露」与「移除仅含 DIRECT 的策略组」默认开启，可在「规则管理 → 动态策略」按规则调整。
 - 「系统代理」读取进程环境变量代理，不读取 Windows 注册表 / WinHTTP 设置。
