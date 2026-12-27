@@ -900,44 +900,56 @@ onMounted(() => {
       size="lg"
       @update:open="(value) => !value && closeForm()"
     >
-      <form id="agg-profile-form" class="space-y-4" @submit.prevent="submitForm">
+      <form id="agg-profile-form" class="st-agg-form" @submit.prevent="submitForm">
         <el-alert v-if="formError" :title="formError" type="error" :closable="false" show-icon class="st-el-alert" />
 
-        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div>
-            <label class="st-label st-label--required">{{ t("分组名称") }}</label>
-            <el-input v-model="form.name" maxlength="60" :placeholder="t('例如 主力日常')" />
+        <!-- 区块 1：基础信息 -->
+        <section class="st-agg-form-section">
+          <div class="st-agg-form-section__head">
+            <h3 class="st-agg-form-section__title">{{ t("基础信息") }}</h3>
           </div>
-          <div>
-            <label class="st-label">{{ t("说明（可选）") }}</label>
-            <el-input v-model="form.description" maxlength="200" :placeholder="t('记录用途或包含的机场')" />
+          <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label class="st-label st-label--required">{{ t("分组名称") }}</label>
+              <el-input v-model="form.name" maxlength="60" :placeholder="t('例如 主力日常')" />
+            </div>
+            <div>
+              <label class="st-label">{{ t("说明（可选）") }}</label>
+              <el-input v-model="form.description" maxlength="200" :placeholder="t('记录用途或包含的机场')" />
+            </div>
           </div>
-        </div>
+        </section>
 
-        <div>
-          <div class="mb-1.5 flex flex-wrap items-center justify-between gap-2">
-            <span class="st-label !mb-0">{{ t("订阅源") }}</span>
-            <div class="flex items-center gap-1.5">
-              <UiButton type="button" variant="ghost" size="sm" class="h-7 px-2 text-[11px]" @click="selectAllSources">{{ t("全选") }}</UiButton>
-              <UiButton type="button" variant="ghost" size="sm" class="h-7 px-2 text-[11px]" @click="selectEnabledSources">{{ t("仅选启用") }}</UiButton>
-              <UiButton type="button" variant="ghost" size="sm" class="h-7 px-2 text-[11px]" @click="clearSources">{{ t("清空") }}</UiButton>
+        <!-- 区块 2：订阅源 -->
+        <section class="st-agg-form-section">
+          <div class="st-agg-form-section__head">
+            <div class="flex min-w-0 items-center gap-2">
+              <h3 class="st-agg-form-section__title">{{ t("订阅源") }}</h3>
+              <span class="st-agg-form-count mono">
+                {{ t("已选 {selected} / {total}", { selected: form.sourceIds.length, total: sources.length }) }}
+              </span>
+            </div>
+            <div class="flex shrink-0 items-center gap-1">
+              <UiButton type="button" variant="ghost" size="sm" class="h-7 px-2 text-[11px]" :disabled="sources.length === 0" @click="selectAllSources">{{ t("全选") }}</UiButton>
+              <UiButton type="button" variant="ghost" size="sm" class="h-7 px-2 text-[11px]" :disabled="sources.length === 0" @click="selectEnabledSources">{{ t("仅选启用") }}</UiButton>
+              <UiButton type="button" variant="ghost" size="sm" class="h-7 px-2 text-[11px]" :disabled="sources.length === 0 || form.sourceIds.length === 0" @click="clearSources">{{ t("清空") }}</UiButton>
             </div>
           </div>
           <div
             v-if="sources.length === 0"
-            class="flex flex-wrap items-center justify-between gap-2 rounded-field border border-line bg-soft px-3 py-2.5 text-xs text-ink-2"
+            class="flex flex-wrap items-center justify-between gap-2 rounded-field border border-line bg-soft px-3 py-3 text-xs text-ink-2"
           >
             <span>{{ t("还没有订阅源，请先到「订阅源」页添加。") }}</span>
             <UiButton type="button" variant="quiet" size="sm" @click="goAddSources">
               {{ t("前往添加订阅源") }}
             </UiButton>
           </div>
-          <div v-else class="st-scroll-stable grid max-h-48 grid-cols-1 gap-2 overflow-y-auto pr-1 sm:grid-cols-2">
+          <div v-else class="st-scroll-stable st-agg-source-grid grid max-h-48 grid-cols-1 gap-2 overflow-y-auto pr-1 sm:grid-cols-2">
             <label
               v-for="source in sources"
               :key="source.id"
-              class="flex cursor-pointer items-start gap-2 rounded-field border px-3 py-2 text-xs transition-colors"
-              :class="form.sourceIds.includes(source.id) ? 'border-brand-line bg-brand-soft' : 'border-line bg-soft'"
+              class="st-agg-source-item"
+              :class="{ 'is-selected': form.sourceIds.includes(source.id) }"
             >
               <input
                 v-model="form.sourceIds"
@@ -946,7 +958,7 @@ onMounted(() => {
                 class="mt-0.5 h-4 w-4 shrink-0 accent-[var(--st-brand)]"
               />
               <span class="min-w-0 flex-1">
-                <span class="flex items-center gap-1.5 font-medium text-ink">
+                <span class="flex items-center gap-1.5 text-xs font-medium text-ink">
                   <span class="h-1.5 w-1.5 shrink-0 rounded-full" :class="sourceDotClass(source)" />
                   <span class="truncate">{{ source.name }}</span>
                 </span>
@@ -956,84 +968,102 @@ onMounted(() => {
               </span>
             </label>
           </div>
-        </div>
+        </section>
 
-        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div>
-            <label class="st-label">{{ t("包含关键词（可选）") }}</label>
-            <el-input
-              v-model="form.includeKeywords"
-              type="textarea"
-              :rows="2"
-              :placeholder="t('例如 香港|日本')"
-              spellcheck="false"
-            />
-            <p class="st-hint">{{ t("支持 | 或换行分隔，留空保留全部。") }}</p>
+        <!-- 区块 3：节点筛选与处理 -->
+        <section class="st-agg-form-section">
+          <div class="st-agg-form-section__head">
+            <h3 class="st-agg-form-section__title">{{ t("节点筛选与处理") }}</h3>
           </div>
-          <div>
-            <label class="st-label">{{ t("排除关键词（可选）") }}</label>
-            <el-input
-              v-model="form.excludeKeywords"
-              type="textarea"
-              :rows="2"
-              :placeholder="t('例如 官网|测试|过期')"
-              spellcheck="false"
-            />
-            <p class="st-hint">{{ t("自动过滤流量/到期信息节点并重名编号。") }}</p>
+          <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label class="st-label">{{ t("包含关键词（可选）") }}</label>
+              <el-input
+                v-model="form.includeKeywords"
+                type="textarea"
+                :rows="2"
+                :placeholder="t('例如 香港|日本')"
+                spellcheck="false"
+              />
+              <p class="st-hint">{{ t("支持 | 或换行分隔，留空保留全部。") }}</p>
+            </div>
+            <div>
+              <label class="st-label">{{ t("排除关键词（可选）") }}</label>
+              <el-input
+                v-model="form.excludeKeywords"
+                type="textarea"
+                :rows="2"
+                :placeholder="t('例如 官网|测试|过期')"
+                spellcheck="false"
+              />
+              <p class="st-hint">{{ t("自动过滤流量/到期信息节点并重名编号。") }}</p>
+            </div>
           </div>
-        </div>
 
-        <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
-          <div class="flex items-center justify-between gap-3 rounded-field border border-line bg-soft px-3 py-2.5">
-            <div>
-              <p class="text-xs font-medium text-ink">{{ t("源名前缀") }}</p>
-              <p class="st-hint !mb-0 !mt-0.5">{{ t("节点前追加 [订阅源名]") }}</p>
+          <div class="st-agg-toggle-group">
+            <div class="st-agg-toggle-row" :class="{ 'is-active': form.prefixSourceName }">
+              <div class="min-w-0 flex-1">
+                <p class="st-agg-toggle-row__title">{{ t("源名前缀") }}</p>
+                <p class="st-agg-toggle-row__desc">{{ t("节点前追加 [订阅源名]") }}</p>
+              </div>
+              <UiSwitch v-model="form.prefixSourceName" :label="t('源名前缀')" />
             </div>
-            <UiSwitch v-model="form.prefixSourceName" :label="t('源名前缀')" />
-          </div>
-          <div class="flex items-center justify-between gap-3 rounded-field border border-line bg-soft px-3 py-2.5">
-            <div>
-              <p class="text-xs font-medium text-ink">{{ t("智能去重") }}</p>
-              <p class="st-hint !mb-0 !mt-0.5">{{ t("按协议、地址与端口去重") }}</p>
-            </div>
-            <UiSwitch v-model="form.dedupNodes" :label="t('智能去重')" />
-          </div>
-        </div>
 
-        <div class="rounded-field border border-line bg-soft px-3 py-2.5">
-          <div class="flex items-center justify-between gap-3">
-            <div>
-              <p class="text-xs font-medium text-ink">{{ t("自动重命名节点") }}</p>
-              <p class="st-hint !mb-0 !mt-0.5">
-                {{ t("按「地区 + 序号 + 特性词」重写节点名，自动保留家宽 / 专线 / 高速 / 优选等关键词（最多两个），原机场名与倍率等会被丢弃。") }}
-              </p>
+            <div class="st-agg-toggle-row" :class="{ 'is-active': form.dedupNodes }">
+              <div class="min-w-0 flex-1">
+                <p class="st-agg-toggle-row__title">{{ t("智能去重") }}</p>
+                <p class="st-agg-toggle-row__desc">{{ t("按协议、地址与端口去重") }}</p>
+              </div>
+              <UiSwitch v-model="form.dedupNodes" :label="t('智能去重')" />
             </div>
-            <UiSwitch v-model="form.renameNodes" :label="t('自动重命名节点')" />
+
+            <div class="st-agg-toggle-row is-column-desc" :class="{ 'is-active': form.renameNodes }">
+              <div class="min-w-0 flex-1">
+                <div class="flex items-start justify-between gap-3">
+                  <div class="min-w-0 flex-1">
+                    <p class="st-agg-toggle-row__title">{{ t("自动重命名节点") }}</p>
+                    <p class="st-agg-toggle-row__desc">
+                      {{ t("按「地区 + 序号 + 特性词」重写节点名，自动保留家宽 / 专线 / 高速 / 优选等关键词（最多两个），原机场名与倍率等会被丢弃。") }}
+                    </p>
+                  </div>
+                  <UiSwitch v-model="form.renameNodes" :label="t('自动重命名节点')" />
+                </div>
+                <div class="st-agg-rename-preview" :class="{ 'is-active': form.renameNodes }">
+                  <span class="st-agg-rename-preview__label">{{ t("示例") }}</span>
+                  <span class="st-agg-rename-preview__chip">{{ t("🇭🇰 香港 01 · 家宽 · 高速") }}</span>
+                  <span class="st-agg-rename-preview__fallback">{{ t("无法识别地区时显示为「节点 02」") }}</span>
+                </div>
+              </div>
+            </div>
           </div>
-          <p v-if="form.renameNodes" class="st-hint">
-            {{ t("示例：🇭🇰 香港 01 · 家宽 · 高速；无法识别地区时显示为「节点 02」。") }}
-          </p>
-        </div>
-        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div>
-            <label class="st-label">{{ t("节点排序") }}</label>
-            <UiSelect
-              :model-value="form.nodeSort"
-              :options="sortOptions"
-              :aria-label="t('节点排序')"
-              @update:model-value="(val) => (form.nodeSort = val === 'region' || val === 'name' ? val : 'default')"
-            />
+        </section>
+
+        <!-- 区块 4：输出与分流 -->
+        <section class="st-agg-form-section">
+          <div class="st-agg-form-section__head">
+            <h3 class="st-agg-form-section__title">{{ t("输出与分流") }}</h3>
           </div>
-          <div>
-            <label class="st-label st-label--required">{{ t("默认分流规则") }}</label>
-            <RuleConfigSelect
-              v-model="form.ruleConfigUrl"
-              :items="remoteConfigs"
-              :placeholder="t('选择或输入规则地址')"
-              :aria-label="t('默认分流规则')"
-            />
+          <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label class="st-label">{{ t("节点排序") }}</label>
+              <UiSelect
+                :model-value="form.nodeSort"
+                :options="sortOptions"
+                :aria-label="t('节点排序')"
+                @update:model-value="(val) => (form.nodeSort = val === 'region' || val === 'name' ? val : 'default')"
+              />
+            </div>
+            <div>
+              <label class="st-label st-label--required">{{ t("默认分流规则") }}</label>
+              <RuleConfigSelect
+                v-model="form.ruleConfigUrl"
+                :items="remoteConfigs"
+                :placeholder="t('选择或输入规则地址')"
+                :aria-label="t('默认分流规则')"
+              />
+            </div>
           </div>
-        </div>
+        </section>
       </form>
       <template #footer>
         <UiButton variant="quiet" size="sm" :disabled="saving" @click="closeForm">{{ t("取消") }}</UiButton>
@@ -1306,6 +1336,171 @@ onMounted(() => {
   .st-agg-copy-btn {
     width: 34px;
     height: 34px;
+  }
+}
+.st-agg-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.st-agg-form-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 13px 14px;
+  border: 1px solid var(--st-line);
+  border-radius: 12px;
+  background: var(--st-bg);
+}
+.st-agg-form-section__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.st-agg-form-section__title {
+  margin: 0;
+  color: var(--st-ink);
+  font-size: 12.5px;
+  font-weight: 650;
+  line-height: 1.3;
+}
+.st-agg-form-count {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid var(--st-line);
+  background: var(--st-bg-soft);
+  color: var(--st-ink-2);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1;
+}
+.st-agg-source-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 9px 11px;
+  border: 1px solid var(--st-line);
+  border-radius: 9px;
+  background: var(--st-bg-soft);
+  cursor: pointer;
+  transition:
+    border-color var(--st-t-fast) var(--st-ease),
+    background-color var(--st-t-fast) var(--st-ease);
+}
+@media (hover: hover) and (pointer: fine) {
+  .st-agg-source-item:hover {
+    border-color: var(--st-line-2);
+  }
+}
+.st-agg-source-item.is-selected {
+  border-color: var(--st-brand-line);
+  background: color-mix(in srgb, var(--st-brand-soft) 68%, var(--st-bg));
+}
+.st-agg-toggle-group {
+  overflow: hidden;
+  border: 1px solid var(--st-line);
+  border-radius: 10px;
+  background: var(--st-bg-soft);
+}
+.st-agg-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 13px;
+  border-bottom: 1px solid var(--st-line);
+  transition: background-color var(--st-t-fast) var(--st-ease);
+}
+.st-agg-toggle-row:last-child {
+  border-bottom: 0;
+}
+.st-agg-toggle-row.is-column-desc {
+  align-items: flex-start;
+}
+.st-agg-toggle-row.is-active {
+  background: color-mix(in srgb, var(--st-brand-soft) 36%, var(--st-bg-soft));
+}
+.st-agg-toggle-row__title {
+  margin: 0;
+  color: var(--st-ink);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.st-agg-toggle-row__desc {
+  margin: 2px 0 0;
+  color: var(--st-ink-3);
+  font-size: 11.5px;
+  line-height: 1.48;
+}
+.st-agg-rename-preview {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  margin-top: 8px;
+  padding: 7px 10px;
+  border: 1px solid var(--st-line);
+  border-radius: 8px;
+  background: var(--st-bg);
+  color: var(--st-ink-3);
+  font-size: 11px;
+  line-height: 1.4;
+  transition:
+    border-color var(--st-t-fast) var(--st-ease),
+    background-color var(--st-t-fast) var(--st-ease),
+    color var(--st-t-fast) var(--st-ease);
+}
+.st-agg-rename-preview.is-active {
+  border-color: var(--st-brand-line);
+  background: color-mix(in srgb, var(--st-brand-soft) 45%, var(--st-bg));
+  color: var(--st-ink-2);
+}
+.st-agg-rename-preview__label {
+  flex: none;
+  font-weight: 600;
+  color: var(--st-ink-3);
+}
+.st-agg-rename-preview.is-active .st-agg-rename-preview__label {
+  color: var(--st-brand-text);
+}
+.st-agg-rename-preview__chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border: 1px solid var(--st-line);
+  border-radius: 6px;
+  background: var(--st-bg-soft);
+  color: var(--st-ink-2);
+  font-size: 11px;
+  font-weight: 500;
+  transition:
+    border-color var(--st-t-fast) var(--st-ease),
+    background-color var(--st-t-fast) var(--st-ease),
+    color var(--st-t-fast) var(--st-ease);
+}
+.st-agg-rename-preview.is-active .st-agg-rename-preview__chip {
+  border-color: var(--st-brand-line);
+  background: var(--st-brand-soft);
+  color: var(--st-brand-text);
+}
+.st-agg-rename-preview__fallback {
+  color: var(--st-ink-3);
+}
+@media (max-width: 639px) {
+  .st-agg-form {
+    gap: 10px;
+  }
+  .st-agg-form-section {
+    padding: 11px 12px;
+  }
+  .st-agg-toggle-row {
+    padding: 10px 11px;
   }
 }
 </style>

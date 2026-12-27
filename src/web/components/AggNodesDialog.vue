@@ -368,9 +368,9 @@ async function copyNode(node: AggNodeItem) {
             <strong class="mono text-brand-text">{{ profileMeta.dedupedCount }}</strong>
           </span>
         </template>
-        <span v-if="hasActiveFilter" class="st-nodes-stat ml-auto">
-          <span class="st-nodes-stat-label">{{ t("匹配") }}</span>
-          <strong class="mono text-brand-text">{{ filteredNodes.length }}</strong>
+        <span class="st-nodes-stat ml-auto">
+          <span class="st-nodes-stat-label">{{ hasActiveFilter ? t("匹配") : t("当前") }}</span>
+          <strong class="mono" :class="hasActiveFilter ? 'text-brand-text' : 'text-ink-2'">{{ filteredNodes.length }}</strong>
         </span>
       </div>
 
@@ -450,16 +450,17 @@ async function copyNode(node: AggNodeItem) {
         <span>{{ error }}</span>
         <UiButton variant="quiet" size="sm" @click="load">{{ t("重试") }}</UiButton>
       </div>
-      <EmptyState
-        v-else-if="filteredNodes.length === 0"
-        :icon="Server"
-        :title="nodes.length === 0 ? t('暂无可用节点') : t('没有匹配的节点')"
-        :description="nodes.length === 0 ? t('请先刷新订阅源后再查看。') : t('尝试清空搜索词或切换筛选条件。')"
-      >
-        <template v-if="hasActiveFilter" #action>
-          <UiButton variant="quiet" size="sm" @click="resetFilters">{{ t("重置筛选") }}</UiButton>
-        </template>
-      </EmptyState>
+      <div v-else-if="filteredNodes.length === 0" class="st-nodes-empty">
+        <EmptyState
+          :icon="Server"
+          :title="nodes.length === 0 ? t('暂无可用节点') : t('没有匹配的节点')"
+          :description="nodes.length === 0 ? t('请先刷新订阅源后再查看。') : t('尝试清空搜索词或切换筛选条件。')"
+        >
+          <template v-if="hasActiveFilter" #action>
+            <UiButton variant="quiet" size="sm" @click="resetFilters">{{ t("重置筛选") }}</UiButton>
+          </template>
+        </EmptyState>
+      </div>
       <template v-else>
         <div class="st-nodes-table-card">
           <DataTable
@@ -654,6 +655,17 @@ async function copyNode(node: AggNodeItem) {
   border-radius: 10px;
   color: var(--st-ink-3);
   font-size: 12.5px;
+}
+.st-nodes-empty {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: center;
+  min-height: 220px;
+  padding: 20px 16px;
+  border: 1px dashed var(--st-line);
+  border-radius: 10px;
+  background: var(--st-bg-soft);
 }
 .st-nodes-table-card {
   display: flex;
