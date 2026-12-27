@@ -3420,6 +3420,26 @@
     "en": "Unable to reach the GitHub API: {}"
   },
   {
+    "zh": "无法获取 GitHub 头像：{}",
+    "en": "Unable to fetch the GitHub avatar: {}"
+  },
+  {
+    "zh": "读取 GitHub 头像失败：{}",
+    "en": "Failed to read the GitHub avatar: {}"
+  },
+  {
+    "zh": "GitHub 头像请求失败（HTTP {}）",
+    "en": "GitHub avatar request failed (HTTP {})"
+  },
+  {
+    "zh": "GitHub 返回的头像不是受支持的图片格式",
+    "en": "GitHub returned an avatar in an unsupported image format"
+  },
+  {
+    "zh": "GitHub 返回的头像体积过大",
+    "en": "The GitHub avatar returned is too large"
+  },
+  {
     "zh": "GitHub 仓库不存在或不可公开访问",
     "en": "The GitHub repository does not exist or is not publicly accessible"
   },

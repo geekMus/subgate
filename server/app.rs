@@ -2589,6 +2589,10 @@ pub fn build_admin_router(state: AppState) -> Router {
             get(crate::star_gate::status_handler),
         )
         .route(
+            "/api/admin/star/avatar",
+            get(crate::star_gate::avatar_handler),
+        )
+        .route(
             "/api/admin/star/device/start",
             post(crate::star_gate::start_device_flow),
         )
@@ -2913,6 +2917,44 @@ mod tests {
             .unwrap();
         });
         (format!("http://{public_addr}"), format!("http://{admin_addr}"))
+    }
+
+    #[tokio::test]
+    async fn star_avatar_requires_login_and_verified_session() {
+        let db_path = std::env::temp_dir().join(format!(
+            "subgate-star-avatar-{}.db",
+            crate::db::now_ms()
+        ));
+        let mut cfg = ServerConfig::from_env();
+        cfg.host = "127.0.0.1".into();
+        cfg.port = 0;
+        cfg.admin_host = "127.0.0.1".into();
+        cfg.admin_port = 0;
+        cfg.admin_password = Some("avatar-secret".into());
+        cfg.db_path = db_path.to_string_lossy().to_string();
+        cfg.dev_frontend_url = None;
+        cfg.dev_public_url = None;
+        cfg.default_settings = RuntimeSettings {
+            rate_limit_enabled: false,
+            ..RuntimeSettings::default()
+        };
+        let state = AppState::new(cfg).unwrap();
+        let (_public, admin_base) = spawn_dual(state).await;
+        let client = Client::new();
+        let endpoint = format!("{admin_base}/api/admin/star/avatar");
+
+        // 未登录不能读取头像，避免该接口被当作公开图片代理。
+        let unauthorized = client.get(&endpoint).send().await.unwrap();
+        assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
+
+        // 已登录但还没有验证会话时，没有可代理的头像地址。
+        let no_session = client
+            .get(&endpoint)
+            .header(header::AUTHORIZATION, "Bearer avatar-secret")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(no_session.status(), StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]

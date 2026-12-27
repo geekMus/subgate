@@ -80,7 +80,7 @@
 | 认证安全 | `login`、`logout`、`me`、`password`、`security/totp`（`/setup`/`/enable`/`/disable`） |
 | 监控日志 | `stats`、`events`（SSE）、`logs`、`logs/{id}`、`logs/storage`、`subscriptions`、`audit`、`storage`（`/cleanup`） |
 | 防护与设置 | `blacklist`、`short-links`、`settings`（`/remote-config-import`）、`network/proxy-check`、`node-mask/status`（`/tasks/{id}`） |
-| Star 验证 | `star/status`、`star/device/start`、`star/device/poll`、`star/refresh`、`star/reset`、`subscription-url-mask` |
+| Star 验证 | `star/status`、`star/device/start`、`star/device/poll`、`star/refresh`、`star/reset`、`star/avatar`、`subscription-url-mask` |
 | 后端与转换器 | `backends`（`/{id}/probe`、`/weight-suggestions`）、`backend/status`、`routing`、`cache`、`converters/*` |
 | 规则中心 | `rules`（`/{id}/publish`、`/{id}/public-config`、`/restore-preset`、`/sources`、`/parse`、`/validate`、`/preview`、`/inspect`） |
 | 聚合订阅 | `aggregation/sources/*`、`aggregation/profiles/*`（含 `nodes`/`stats`/`logs`/`short-links`/`reset-token`） |

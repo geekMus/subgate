@@ -10,6 +10,7 @@ import { useCopyFeedback } from "../composables/useCopyFeedback";
 import { useStarStatus } from "../composables/useStarStatus";
 import { formatFullTime, formatTime } from "../format";
 import { ensureIpGeo, ipGeoText } from "../ipGeo";
+import { onStarAvatarError, starAvatarSrc } from "../starAvatar";
 import { useTableColumns } from "../tableColumns";
 import { useTablePageSize } from "../tablePageSize";
 import StoragePanel from "./StoragePanel.vue";
@@ -759,10 +760,11 @@ onMounted(() => {
             <div class="st-star-account-identity">
               <img
                 v-if="starSession.avatarUrl"
-                :src="starSession.avatarUrl"
+                :src="starAvatarSrc(starSession.login, starSession.avatarUrl)"
                 :alt="starSession.login"
                 class="st-star-avatar"
                 referrerpolicy="no-referrer"
+                @error="onStarAvatarError($event, starSession.login)"
               />
               <div class="st-star-account-text">
                 <div class="st-star-account-name-row">
