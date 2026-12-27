@@ -519,7 +519,12 @@ onBeforeUnmount(() => {
 
       <div class="nm-section-body">
         <div class="nm-task-list">
-          <article v-for="task in activeTasks" :key="task.id" class="nm-task-card">
+          <article
+            v-for="task in activeTasks"
+            :key="task.id"
+            class="nm-task-card"
+            :class="{ 'is-active': detailOpen && detailTaskId === task.id }"
+          >
             <div class="nm-task-head">
               <div class="nm-task-heading">
                 <span class="st-pill st-pill--dot st-pill--accent">{{ statusLabel(task) }}</span>
@@ -612,6 +617,7 @@ onBeforeUnmount(() => {
             :key="task.id"
             type="button"
             class="nm-record"
+            :class="{ 'is-active': detailOpen && detailTaskId === task.id }"
             @click="openTaskDetail(task)"
           >
             <span class="st-pill st-pill--dot nm-record-pill" :class="statusClass(task)">
@@ -1211,6 +1217,12 @@ onBeforeUnmount(() => {
 .nm-record:focus-visible {
   outline: 2px solid var(--st-brand);
   outline-offset: -2px;
+}
+.nm-task-card.is-active,
+.nm-record.is-active {
+  border-color: var(--st-brand-line);
+  background: color-mix(in srgb, var(--st-brand) 7%, var(--st-bg));
+  box-shadow: inset 3px 0 0 0 var(--st-brand);
 }
 @media (hover: hover) and (pointer: fine) {
   .nm-record:hover {

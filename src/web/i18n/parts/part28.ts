@@ -490,4 +490,11 @@ export const part28: Record<string, string> = {
   "设置动态地区组的测速方式、测试 URL 与间隔，默认 url-test 已适用多数客户端": "Configure test type, URL, and interval for dynamic region groups; default url-test works for most clients",
   "高级 · 自定义地区识别词": "Advanced · Custom region aliases",
   "当节点名含非常见代称（如「狮城」→ SG）无法自动归类时，可在此补充映射": "Add custom node-name keyword to ISO2 mappings when non-standard names (e.g. Lion City -> SG) are not recognized",
+  "已固定说明，点击取消固定": "Pinned tooltip, click to unpin",
+  "悬停预览，点击固定说明": "Hover to preview, click to pin",
+  "说明": "Info",
+  "已固定": "Pinned",
+  "关闭说明": "Close info",
+  "点击图标可固定显示": "Click icon to pin",
+  "再次点击图标可取消固定": "Click the icon again to unpin",
 };

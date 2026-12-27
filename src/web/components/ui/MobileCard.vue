@@ -59,7 +59,10 @@ const emit = defineEmits<{
 
 .st-mcard.is-active {
   border-color: var(--st-brand-line);
-  box-shadow: 0 0 0 2px var(--st-brand-soft);
+  background: color-mix(in srgb, var(--st-brand) 6%, var(--st-bg));
+  box-shadow:
+    inset 3px 0 0 0 var(--st-brand),
+    0 0 0 2px var(--st-brand-soft);
 }
 
 .st-mcard__main {

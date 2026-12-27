@@ -26,6 +26,10 @@ import UiPagination from "./ui/UiPagination.vue";
 import UiSelect from "./ui/UiSelect.vue";
 import UiButton from "./ui/UiButton.vue";
 
+defineProps<{
+  activeSubscriptionKey?: string | null;
+}>();
+
 const emit = defineEmits<{
   openDetail: [item: SubscriptionInsight];
   quickBan: [payload: { type: BlacklistType; pattern: string; reason: string }];
@@ -538,6 +542,7 @@ onBeforeUnmount(() => {
         :empty="!loading && filtered.length === 0"
         fill
         clickable-rows
+        :active-row-key="activeSubscriptionKey ?? null"
         @row-click="emit('openDetail', $event)"
       >
         <template #cell-sub="{ row: item }">
@@ -641,7 +646,12 @@ onBeforeUnmount(() => {
           </div>
         </template>
         <template #mobile="{ row: item }">
-          <MobileCard clickable :aria-label="t('查看订阅详情')" @click="emit('openDetail', item)">
+          <MobileCard
+            clickable
+            :active="activeSubscriptionKey === item.key"
+            :aria-label="t('查看订阅详情')"
+            @click="emit('openDetail', item)"
+          >
             <template #title>
               <span class="st-mcard-primary break-all">{{ displayTitle(item) }}</span>
               <el-tag class="st-pill shrink-0" :class="expiryMeta(item.expire).className">

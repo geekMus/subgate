@@ -627,12 +627,29 @@ function onClosed() {
           :row-key="(row) => row.id"
           :label="t('最近请求')"
           clickable-rows
-          :row-class="(row) => (detailActiveId === row.id ? 'bg-soft' : '')"
+          :active-row-key="detailActiveId"
           @row-click="selectDetailLog"
         >
           <template #cell-time="{ row }">
-            <span class="whitespace-nowrap sm:hidden">{{ formatClock(row.ts) }}</span>
-            <span class="hidden whitespace-nowrap sm:inline">{{ formatFullTime(row.ts) }}</span>
+            <span class="inline-flex items-center gap-1.5 whitespace-nowrap">
+              <span
+                v-if="detailActiveId === row.id"
+                class="h-1.5 w-1.5 shrink-0 rounded-full bg-brand"
+                aria-hidden="true"
+              ></span>
+              <span class="sm:hidden" :class="detailActiveId === row.id ? 'font-semibold text-brand-text' : ''">
+                {{ formatClock(row.ts) }}
+              </span>
+              <span class="hidden sm:inline" :class="detailActiveId === row.id ? 'font-semibold text-brand-text' : ''">
+                {{ formatFullTime(row.ts) }}
+              </span>
+              <span
+                v-if="detailActiveId === row.id"
+                class="rounded-full bg-brand-soft px-1.5 py-0.5 text-[10px] font-semibold leading-none text-brand-text"
+              >
+                {{ t("查看中") }}
+              </span>
+            </span>
           </template>
           <template #cell-result="{ row }">
             <el-tag class="st-pill st-pill--dot" :class="ACTION_META[row.action].className">
