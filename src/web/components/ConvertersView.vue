@@ -58,10 +58,10 @@ import { formatTime } from "../format";
 import ConverterDockerFields from "./ConverterDockerFields.vue";
 import ConverterTaskCenter from "./ConverterTaskCenter.vue";
 import DockerSocketGuide from "./DockerSocketGuide.vue";
-import ConfirmDialog from "./ui/ConfirmDialog.vue";
 import EmptyState from "./ui/EmptyState.vue";
 import UiButton from "./ui/UiButton.vue";
 import UiCollapse from "./ui/UiCollapse.vue";
+import UiConfirmPopover from "./ui/UiConfirmPopover.vue";
 import UiDialog from "./ui/UiDialog.vue";
 import UiPageLoading from "./ui/UiPageLoading.vue";
 import UiSelect from "./ui/UiSelect.vue";
@@ -313,6 +313,9 @@ function rememberTask(task: ConverterTaskSummary) {
 function handleFinishedTasks(finished: ConverterTaskSummary[]) {
   let needsReload = false;
   for (const task of finished) {
+    if (task.instanceId != null && (task.action === "update" || task.action === "check-update")) {
+      delete updateReady[task.instanceId];
+    }
     const ok = task.status === "success";
     const label = converterTaskActionLabel(task.action);
     emit(
@@ -744,8 +747,9 @@ async function submitInstall() {
 // ---------------------------------------------------------------------------
 // Instance actions
 // ---------------------------------------------------------------------------
-const pendingDelete = ref<ConverterInstanceView | null>(null);
 const deleting = ref(false);
+/** 已确认存在新版本的实例：再次点击「更新」时先弹出按钮级确认层。 */
+const updateReady = reactive<Record<number, { current: string; latest: string }>>({});
 const logsDialog = reactive({
   open: false,
   title: "",
@@ -762,7 +766,6 @@ async function instanceAction(inst: ConverterInstanceView, action: string) {
     start: t("启动"),
     stop: t("停止"),
     restart: t("重启"),
-    check: t("检查更新"),
     update: t("更新"),
     rollback: t("回滚"),
   };
@@ -771,7 +774,6 @@ async function instanceAction(inst: ConverterInstanceView, action: string) {
     if (action === "start") res = await api.startConverterAsync(inst.id);
     else if (action === "stop") res = await api.stopConverterAsync(inst.id);
     else if (action === "restart") res = await api.restartConverterAsync(inst.id);
-    else if (action === "check") res = await api.checkConverterUpdateAsync(inst.id);
     else if (action === "update") res = await api.updateConverterAsync(inst.id);
     else res = await api.rollbackConverterAsync(inst.id);
     await startTrackedTask(res.task);
@@ -865,19 +867,70 @@ async function copyLogs() {
   }
 }
 
-async function confirmDeleteInstance() {
-  const target = pendingDelete.value;
-  if (!target || deleting.value) return;
+async function confirmDeleteInstance(inst: ConverterInstanceView) {
+  if (deleting.value) return;
   deleting.value = true;
   try {
-    const res = await api.deleteConverterAsync(target.id);
-    pendingDelete.value = null;
+    const res = await api.deleteConverterAsync(inst.id);
+    delete updateReady[inst.id];
     await startTrackedTask(res.task);
   } catch (err) {
     emit("notify", t("卸载失败：{reason}", { reason: errMessage(err) }), "err");
   } finally {
     deleting.value = false;
   }
+}
+
+// 「更新」按钮：默认先查更新；发现新版本后再次点击才在按钮处弹出确认层。
+function isCheckingUpdate(inst: ConverterInstanceView): boolean {
+  return busyKey.value === `${inst.id}:check`;
+}
+
+function updateConfirmText(inst: ConverterInstanceView): string {
+  const ready = updateReady[inst.id];
+  const current = ready ? shortDigest(ready.current) : "";
+  const latest = ready ? shortDigest(ready.latest) : "";
+  if (current && latest && current !== "—" && latest !== "—") {
+    return t("已发现新版本 {current} → {latest}，确认更新实例「{name}」？更新期间实例会重启。", {
+      current,
+      latest,
+      name: inst.name,
+    });
+  }
+  return t("确认更新实例「{name}」？更新期间实例会重启。", { name: inst.name });
+}
+
+async function requestInstanceUpdate(inst: ConverterInstanceView) {
+  if (busyKey.value) return;
+  busyKey.value = `${inst.id}:check`;
+  try {
+    const res = await api.checkConverterUpdate(inst.id);
+    await reloadInstances();
+    if (res.updateAvailable) {
+      updateReady[inst.id] = { current: res.current ?? inst.currentDigest, latest: res.latest ?? "" };
+      const latest = res.latest ? shortDigest(res.latest) : "";
+      emit(
+        "notify",
+        latest
+          ? t("发现新版本 {version}，再次点击「更新」确认升级", { version: latest })
+          : t("发现新版本，再次点击「更新」确认升级"),
+        "ok",
+      );
+    } else {
+      delete updateReady[inst.id];
+      emit("notify", t("实例「{name}」已是最新版本", { name: inst.name }), "ok");
+    }
+  } catch (err) {
+    delete updateReady[inst.id];
+    emit("notify", t("检查更新失败：{reason}", { reason: errMessage(err) }), "err");
+  } finally {
+    busyKey.value = null;
+  }
+}
+
+async function confirmInstanceUpdate(inst: ConverterInstanceView) {
+  delete updateReady[inst.id];
+  await instanceAction(inst, "update");
 }
 
 async function runAutoUpdate() {
@@ -1330,11 +1383,40 @@ onBeforeUnmount(() => {
                     <RefreshCw class="h-3 w-3" />
                     {{ t("重启") }}
                   </UiButton>
-                  <UiButton :disabled="isInstanceBusy(inst)" variant="ghost" size="sm" class="h-8 px-2.5" @click="instanceAction(inst, 'check')">
-                    {{ t("查更新") }}
-                  </UiButton>
-                  <UiButton :disabled="isInstanceBusy(inst)" variant="ghost" size="sm" class="h-8 px-2.5" @click="instanceAction(inst, 'update')">
-                    <Download class="h-3 w-3" />
+                  <UiConfirmPopover
+                    v-if="updateReady[inst.id]"
+                    :width="288"
+                    placement="bottom-end"
+                    :confirm-label="t('确认更新')"
+                    :text="updateConfirmText(inst)"
+                    @confirm="confirmInstanceUpdate(inst)"
+                  >
+                    <template #reference="{ open: confirmOpen }">
+                      <UiButton
+                        :disabled="isInstanceBusy(inst)"
+                        :variant="confirmOpen ? 'ghost' : 'soft'"
+                        size="sm"
+                        class="h-8 px-2.5"
+                        :title="t('发现新版本，点击确认更新')"
+                        :aria-label="t('发现新版本，点击确认更新')"
+                        :aria-expanded="confirmOpen"
+                      >
+                        <Download class="h-3 w-3" />
+                        {{ t("更新") }}
+                        <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-brand" aria-hidden="true" />
+                      </UiButton>
+                    </template>
+                  </UiConfirmPopover>
+                  <UiButton
+                    v-else
+                    :disabled="isInstanceBusy(inst)"
+                    :loading="isCheckingUpdate(inst)"
+                    variant="ghost"
+                    size="sm"
+                    class="h-8 px-2.5"
+                    @click="requestInstanceUpdate(inst)"
+                  >
+                    <Download v-if="!isCheckingUpdate(inst)" class="h-3 w-3" />
                     {{ t("更新") }}
                   </UiButton>
                   <UiButton
@@ -1363,18 +1445,29 @@ onBeforeUnmount(() => {
                     {{ t("配置") }}
                   </UiButton>
                 </template>
-                <UiButton
-                  variant="danger-quiet"
-                  size="sm"
-                  class="ml-auto h-8 px-2.5"
-                  :title="t('卸载实例')"
-                  :aria-label="t('卸载实例')"
-                  :disabled="isInstanceBusy(inst)"
-                  @click="pendingDelete = inst"
+                <UiConfirmPopover
+                  :width="288"
+                  placement="bottom-end"
+                  tone="danger"
+                  :confirm-label="t('卸载实例')"
+                  :text="t('确认卸载「{name}」？将移除容器实例及对应托管后端。', { name: inst.name })"
+                  @confirm="confirmDeleteInstance(inst)"
                 >
-                  <Trash2 class="h-3.5 w-3.5" />
-                  <span>{{ t("卸载") }}</span>
-                </UiButton>
+                  <template #reference="{ open: confirmOpen }">
+                    <UiButton
+                      :variant="confirmOpen ? 'danger' : 'danger-quiet'"
+                      size="sm"
+                      class="ml-auto h-8 px-2.5"
+                      :title="t('卸载实例')"
+                      :aria-label="t('卸载实例')"
+                      :aria-expanded="confirmOpen"
+                      :disabled="isInstanceBusy(inst)"
+                    >
+                      <Trash2 class="h-3.5 w-3.5" />
+                      <span>{{ t("卸载") }}</span>
+                    </UiButton>
+                  </template>
+                </UiConfirmPopover>
               </div>
             </div>
           </div>
@@ -1800,14 +1893,5 @@ onBeforeUnmount(() => {
       </template>
     </UiDialog>
 
-    <ConfirmDialog
-      :open="pendingDelete !== null"
-      :title="t('卸载转换器实例')"
-      :message="pendingDelete ? t('确认卸载「{name}」？将移除容器实例及对应托管后端。', { name: pendingDelete.name }) : ''"
-      :confirm-label="t('卸载实例')"
-      :loading="deleting"
-      @update:open="(value) => !value && (pendingDelete = null)"
-      @confirm="confirmDeleteInstance"
-    />
   </div>
 </template>

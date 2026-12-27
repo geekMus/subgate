@@ -22,11 +22,14 @@ bun run dev
 
 前端改动热更新，Rust 改动自动重编重启。将 `DEV_FRONTEND_URL` / `DEV_PUBLIC_URL` 设为空可验证内嵌产物；仅本机访问可设 `ADMIN_HOST=127.0.0.1`。
 
+需要在不启动 Rust 后端与 Docker 的情况下查看界面（例如托管转换器列表）时，运行 `bun run dev:mock`：脚本在 `127.0.0.1:27101` 提供固定 mock API（3 个示例托管实例、检查更新/更新/卸载等交互），并启动管理端 Vite；打开 `http://127.0.0.1:27102/admin/#converters` 即可。该命令占用 27101/27102 端口，与 `bun run dev` 二选一。
+
 ## 2. 常用命令与提交前闸门
 
 | 命令 | 作用 |
 | --- | --- |
 | `bun run dev` | 前后端一键开发 |
+| `bun run dev:mock` | 仅前端联调：mock API + 管理端 Vite（不需要 Docker） |
 | `bun run build:web` / `build:server` / `build` | 构建前端 / Rust release / 全量构建 |
 | `bun run typecheck` | `vue-tsc --noEmit` |
 | `bun run check:i18n` / `check:workflows` | i18n 完整性与工作流规则校验 |
