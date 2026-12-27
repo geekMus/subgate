@@ -146,14 +146,6 @@ impl OutputFormat {
         }
     }
 
-    pub fn ext(self) -> &'static str {
-        match self {
-            Self::Clash => "yaml",
-            Self::SingBox => "json",
-            Self::Base64 | Self::Uri => "txt",
-        }
-    }
-
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Clash => "clash",
@@ -3441,8 +3433,8 @@ fn batch_profile_summaries(
         .collect()
 }
 
-fn profile_filename(name: &str, fallback: &str, format: OutputFormat) -> String {
-    crate::naming::profile_filename(name, fallback, format.ext())
+fn profile_filename(name: &str, fallback: &str, _format: OutputFormat) -> String {
+    crate::naming::subscription_name(name, fallback)
 }
 
 fn cached_profile_output(
@@ -5231,7 +5223,7 @@ mod tests {
         let first = serve_profile_by_token(&db, &profile.token, 10).unwrap().unwrap();
         assert!(first.body.contains("香港 01"));
         assert!(first.body.contains("日本 01"));
-        assert_eq!(first.filename, "Subgate-2026.12.26-21.30.45.yaml");
+        assert_eq!(first.filename, "分组");
 
         // 源刷新后输出必须更新（即使发生在同一毫秒内）。
         let refreshed = vec![
@@ -5551,9 +5543,11 @@ Connection: close
     fn cached_profile_output_invalidates_checks_updated_filename() {
         let mut profile = profile_for(vec![1]);
         profile.name = "My-Sub".into();
-        assert_eq!(profile_filename(&profile.name, "Subgate-2026.12.26-21.30.45", OutputFormat::Clash), "My-Sub.yaml");
-        assert_eq!(profile_filename(&profile.name, "Subgate-2026.12.26-21.30.45", OutputFormat::SingBox), "My-Sub.json");
-        assert_eq!(profile_filename(&profile.name, "Subgate-2026.12.26-21.30.45", OutputFormat::Base64), "My-Sub.txt");
-        assert_eq!(profile_filename(&profile.name, "Subgate-2026.12.26-21.30.45", OutputFormat::Uri), "My-Sub.txt");
+        assert_eq!(profile_filename(&profile.name, "Subgate-2026.12.26-21.30.45", OutputFormat::Clash), "My-Sub");
+        assert_eq!(profile_filename(&profile.name, "Subgate-2026.12.26-21.30.45", OutputFormat::SingBox), "My-Sub");
+        assert_eq!(profile_filename(&profile.name, "Subgate-2026.12.26-21.30.45", OutputFormat::Base64), "My-Sub");
+        assert_eq!(profile_filename(&profile.name, "Subgate-2026.12.26-21.30.45", OutputFormat::Uri), "My-Sub");
+        assert_eq!(profile_filename("主力节点", "Subgate-2026.12.26-21.30.45", OutputFormat::Clash), "主力节点");
+        assert_eq!(profile_filename("  ", "Subgate-2026.12.26-21.30.45", OutputFormat::Clash), "Subgate-2026.12.26-21.30.45");
     }
 }
