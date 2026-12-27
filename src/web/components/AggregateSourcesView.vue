@@ -2,8 +2,10 @@
 import { t } from "@shared/i18n";
 import type { AggProfileView, AggSourceInput, AggSourceView } from "@shared/types";
 import {
+  Check,
   ChevronRight,
   Clock,
+  Copy,
   Lock,
   Pencil,
   Plus,
@@ -16,6 +18,8 @@ import {
 } from "lucide-vue-next";
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from "vue";
 import { api } from "../api";
+import { copyToClipboard } from "../clipboard";
+import { useCopyFeedback } from "../composables/useCopyFeedback";
 import { isMaskedUrl, STAR_STATUS_EVENT, URL_MASK_EVENT, useStarStatus } from "../composables/useStarStatus";
 import { formatBytes, formatFullTime, formatTime } from "../format";
 import AggNodesDialog from "./AggNodesDialog.vue";
@@ -36,6 +40,7 @@ const REFRESH_CONCURRENCY = 6;
 
 const editingUrlMasked = ref(false);
 const { unlockSubscriptionUrls } = useStarStatus();
+const { isCopied, markCopied } = useCopyFeedback();
 
 function unlockMaskedUrl() {
   void unlockSubscriptionUrls((msg, tone) => emit("notify", msg, tone));
@@ -276,12 +281,27 @@ function openCreate() {
   formOpen.value = true;
 }
 
+function isSourceUrlMasked(item: AggSourceView): boolean {
+  return !item.url || item.url === HIDDEN_URL || isMaskedUrl(item.url);
+}
+
 function sourceHostText(item: AggSourceView): string {
   if (item.host) return item.host;
-  if (!item.url || item.url === HIDDEN_URL || isMaskedUrl(item.url)) {
+  if (isSourceUrlMasked(item)) {
     return t("已隐藏（需完成 Star 验证）");
   }
   return t("未知域名");
+}
+
+async function copySourceUrl(item: AggSourceView) {
+  if (isSourceUrlMasked(item)) return;
+  try {
+    await copyToClipboard(item.url);
+    markCopied(`agg-source:${item.id}`);
+    emit("notify", t("已复制订阅链接"), "ok");
+  } catch {
+    emit("notify", t("复制失败，请手动复制"), "err");
+  }
 }
 
 function openEdit(item: AggSourceView) {
@@ -936,6 +956,42 @@ onBeforeUnmount(() => {
             >
               {{ item.lastError }}
             </p>
+
+            <!-- Bottom-pinned source subscription URL bar -->
+            <div class="mt-auto pt-3">
+              <div v-if="!isSourceUrlMasked(item)" class="st-agg-link-bar">
+                <span class="st-agg-auto-badge">{{ t("订阅地址") }}</span>
+                <code class="mono min-w-0 flex-1 truncate text-[11.5px] text-ink-2" :title="item.url">
+                  {{ item.url }}
+                </code>
+                <button
+                  type="button"
+                  class="st-agg-copy-btn"
+                  :class="{ 'is-copied': isCopied(`agg-source:${item.id}`) }"
+                  :title="isCopied(`agg-source:${item.id}`) ? t('已复制') : t('复制')"
+                  :aria-label="isCopied(`agg-source:${item.id}`) ? t('已复制') : t('复制')"
+                  @click="copySourceUrl(item)"
+                >
+                  <Check v-if="isCopied(`agg-source:${item.id}`)" class="h-3.5 w-3.5" />
+                  <Copy v-else class="h-3.5 w-3.5" />
+                </button>
+              </div>
+              <div v-else class="st-agg-link-bar">
+                <span class="st-agg-auto-badge">{{ t("订阅地址") }}</span>
+                <span class="min-w-0 flex-1 truncate text-[11.5px] text-ink-3">
+                  {{ t("已隐藏（需完成 Star 验证）") }}
+                </span>
+                <button
+                  type="button"
+                  class="st-agg-copy-btn"
+                  :title="t('解锁订阅地址')"
+                  :aria-label="t('解锁订阅地址')"
+                  @click="unlockMaskedUrl"
+                >
+                  <Lock class="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
           </div>
 
           <!-- Separated subtle footer -->
@@ -1296,5 +1352,58 @@ onBeforeUnmount(() => {
 }
 .st-agg-meter__fill.is-danger {
   background: var(--st-danger);
+}
+.st-agg-link-bar {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 6px 6px 9px;
+  border: 1px solid var(--st-line);
+  border-radius: 9px;
+  background: var(--st-bg-soft);
+}
+.st-agg-auto-badge {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--st-brand-soft);
+  color: var(--st-brand-text);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+.st-agg-copy-btn {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--st-line);
+  border-radius: 6px;
+  background: var(--st-bg);
+  color: var(--st-ink-2);
+  cursor: pointer;
+  transition:
+    border-color var(--st-t-fast) var(--st-ease),
+    color var(--st-t-fast) var(--st-ease),
+    background-color var(--st-t-fast) var(--st-ease);
+}
+@media (hover: hover) and (pointer: fine) {
+  .st-agg-copy-btn:hover {
+    border-color: var(--st-brand-line);
+    color: var(--st-brand-text);
+  }
+}
+.st-agg-copy-btn.is-copied {
+  border-color: color-mix(in srgb, var(--st-ok) 35%, var(--st-line));
+  background: var(--st-ok-soft);
+  color: var(--st-ok);
+}
+@media (max-width: 639px) {
+  .st-agg-copy-btn {
+    width: 34px;
+    height: 34px;
+  }
 }
 </style>

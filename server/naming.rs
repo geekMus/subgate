@@ -1,11 +1,11 @@
 //! 订阅/配置文件默认命名：品牌与日期时间只在这一处生成。
 //!
-//! 默认模板为 `{brand}-{date}-{time}`（例如 `Subgate-2026.12.26-21.30.45`），
+//! 默认模板为 `{date}-{time}`（例如 `2026.12.26-21.30.45`），
 //! 日期时间按 `Asia/Shanghai` 在每次请求时实时计算，不做持久化。
 
 use chrono::{DateTime, FixedOffset, Utc};
 
-pub const DEFAULT_TEMPLATE: &str = "{brand}-{date}-{time}";
+pub const DEFAULT_TEMPLATE: &str = "{date}-{time}";
 pub const MAX_TEMPLATE_CHARS: usize = 200;
 pub const FALLBACK_BRAND: &str = "Subgate";
 pub const FALLBACK_STEM: &str = "subscription";
@@ -94,14 +94,6 @@ pub fn file_stem(name: &str) -> Option<String> {
     }
 }
 
-/// 文件名优先级：自定义名 → 默认名 → `subscription`，再补扩展名。
-pub fn profile_filename(name: &str, fallback: &str, ext: &str) -> String {
-    let stem = file_stem(name)
-        .or_else(|| file_stem(fallback))
-        .unwrap_or_else(|| FALLBACK_STEM.to_string());
-    format!("{stem}.{}", ext.trim_start_matches('.'))
-}
-
 const BASE64_ALPHABET: &[u8; 64] =
     b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
@@ -188,15 +180,19 @@ mod tests {
     fn renders_brand_date_and_time_with_live_values() {
         assert_eq!(
             render(DEFAULT_TEMPLATE, "Subgate", fixed_now()),
+            "2026.12.26-21.30.45"
+        );
+        assert_eq!(
+            render("{brand}-{date}-{time}", "Subgate", fixed_now()),
             "Subgate-2026.12.26-21.30.45"
         );
         assert_eq!(
             render("{date}", "", fixed_now()),
             "2026.12.26"
         );
-        assert_eq!(render("  ", "  ", fixed_now()), "Subgate-2026.12.26-21.30.45");
+        assert_eq!(render("  ", "  ", fixed_now()), "2026.12.26-21.30.45");
         let rendered = render(DEFAULT_TEMPLATE, "Subgate", now_shanghai());
-        assert!(rendered.starts_with("Subgate-"));
+        assert!(!rendered.starts_with("Subgate-"));
         assert!(rendered.matches('.').count() >= 4);
     }
 
@@ -212,10 +208,9 @@ mod tests {
     }
 
     #[test]
-    fn file_names_prefer_custom_then_default() {
-        assert_eq!(profile_filename("My-Sub", "Subgate-2026.12.26-21.30.45", "yaml"), "My-Sub.yaml");
-        assert_eq!(profile_filename("国内聚合", "Subgate-2026.12.26-21.30.45", "json"), "Subgate-2026.12.26-21.30.45.json");
-        assert_eq!(profile_filename("", "", "txt"), "subscription.txt");
+    fn file_stem_keeps_ascii_and_rejects_blank() {
+        assert_eq!(file_stem("My-Sub"), Some("My-Sub".to_string()));
+        assert_eq!(file_stem("我的面板"), None);
         assert_eq!(file_stem("  "), None);
     }
 

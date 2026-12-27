@@ -68,6 +68,9 @@ pub struct RulePostprocessProfile {
     pub removed_groups: Vec<String>,
     /// 自动移除成员只剩 DIRECT 的策略组，并把规则与成员引用改指 DIRECT。
     pub drop_direct_only_groups: bool,
+    /// 防 DNS 泄露：为 IP-CIDR / IP-CIDR6 / GEOIP / IP-ASN 规则自动追加 no-resolve，
+    /// 并确保已存在的 Clash dns 段使用 fake-ip，避免规则匹配时在本地触发远端域名 DNS 查询。
+    pub prevent_dns_leak: bool,
 }
 
 impl Default for RulePostprocessProfile {
@@ -90,6 +93,7 @@ impl Default for RulePostprocessProfile {
             extra_rules: Vec::new(),
             removed_groups: Vec::new(),
             drop_direct_only_groups: true,
+            prevent_dns_leak: true,
         }
     }
 }
@@ -273,6 +277,7 @@ pub struct RegionPolicyConfig {
     pub extra_rules: Vec<String>,
     pub removed_groups: Vec<String>,
     pub drop_direct_only_groups: bool,
+    pub prevent_dns_leak: bool,
 }
 
 impl Default for RegionPolicyConfig {
@@ -291,6 +296,7 @@ impl Default for RegionPolicyConfig {
             extra_rules: Vec::new(),
             removed_groups: Vec::new(),
             drop_direct_only_groups: false,
+            prevent_dns_leak: false,
         }
     }
 }
@@ -1383,6 +1389,7 @@ fn remove_output_groups(doc: &mut Value, patterns: &[String]) -> bool {
             }
         }
     }
+    rewrite_dns_group_refs(root, &removed);
     true
 }
 
@@ -1508,7 +1515,148 @@ fn drop_direct_only_groups(doc: &mut Value, enabled: bool) -> bool {
             }
         }
     }
+    let dns_replacements: HashMap<String, String> = all_removed
+        .into_iter()
+        .map(|name| (name, "DIRECT".to_string()))
+        .collect();
+    rewrite_dns_group_refs(root, &dns_replacements);
     true
+}
+
+/// 同步更新 Clash / Mihomo `dns` 段中的 `#策略组名` 引用（保留 `&h3=true` 等尾随参数与 `#eth0` 网卡名）。
+/// 映射目标为空字符串时剥离 `#策略组名` 后缀。
+fn rewrite_dns_group_refs(root: &mut Mapping, replacements: &HashMap<String, String>) -> bool {
+    if replacements.is_empty() {
+        return false;
+    }
+    let Some(dns) = map_get_mut(root, "dns").and_then(Value::as_mapping_mut) else {
+        return false;
+    };
+    let mut changed = false;
+    for field in [
+        "default-nameserver",
+        "nameserver",
+        "fallback",
+        "proxy-server-nameserver",
+        "direct-nameserver",
+    ] {
+        if let Some(seq) = map_get_mut(dns, field).and_then(Value::as_sequence_mut) {
+            for item in seq.iter_mut() {
+                if let Some(raw) = item.as_str()
+                    && let Some(updated) = rewrite_dns_entry(raw, replacements)
+                {
+                    *item = Value::String(updated);
+                    changed = true;
+                }
+            }
+        }
+    }
+    if let Some(policy) = map_get_mut(dns, "nameserver-policy").and_then(Value::as_mapping_mut) {
+        for (_, val) in policy.iter_mut() {
+            if let Some(raw) = val.as_str() {
+                if let Some(updated) = rewrite_dns_entry(raw, replacements) {
+                    *val = Value::String(updated);
+                    changed = true;
+                }
+            } else if let Some(seq) = val.as_sequence_mut() {
+                for item in seq.iter_mut() {
+                    if let Some(raw) = item.as_str()
+                        && let Some(updated) = rewrite_dns_entry(raw, replacements)
+                    {
+                        *item = Value::String(updated);
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+    changed
+}
+
+fn rewrite_dns_entry(entry: &str, replacements: &HashMap<String, String>) -> Option<String> {
+    let (base, fragment) = entry.split_once('#')?;
+    let (group_part, trailing_params) = match fragment.split_once('&') {
+        Some((g, rest)) => (g, Some(rest)),
+        None => (fragment, None),
+    };
+    let target = replacements.get(group_part.trim())?;
+    let rewritten = if target.is_empty() {
+        base.to_string()
+    } else if let Some(rest) = trailing_params {
+        format!("{base}#{target}&{rest}")
+    } else {
+        format!("{base}#{target}")
+    };
+    (rewritten != entry).then_some(rewritten)
+}
+
+fn collect_group_names(doc: &Value) -> HashSet<String> {
+    let mut names = HashSet::new();
+    let Some(root) = doc.as_mapping() else {
+        return names;
+    };
+    let seq = map_get(root, "proxy-groups")
+        .or_else(|| map_get(root, "Proxy Group"))
+        .and_then(Value::as_sequence);
+    if let Some(groups) = seq {
+        for group in groups {
+            if let Some(name) = group.get("name").and_then(Value::as_str) {
+                names.insert(name.to_string());
+            }
+        }
+    }
+    names
+}
+
+/// 防 DNS 泄露后处理：
+/// 1. 为 `IP-CIDR` / `IP-CIDR6` / `GEOIP` / `IP-ASN` 规则补齐 `no-resolve`，
+///    防止规则模式匹配到这些规则时被迫在本地解析未命中域名规则的海外域名。
+/// 2. 若文档已包含 `dns:` 段且 `enhanced-mode` 非 `fake-ip`（如 `redir-host`），
+///    统一调整为 `fake-ip`，确保 TUN 模式下也直接把域名交给所选代理节点解析。
+fn apply_dns_leak_prevention(doc: &mut Value, enabled: bool) -> bool {
+    if !enabled {
+        return false;
+    }
+    let Some(root) = doc.as_mapping_mut() else {
+        return false;
+    };
+    let mut changed = false;
+    if let Some(rules) = map_get_mut(root, "rules").and_then(Value::as_sequence_mut) {
+        for rule in rules.iter_mut() {
+            let Some(text) = rule.as_str() else {
+                continue;
+            };
+            let parts: Vec<&str> = text.split(',').collect();
+            if parts.len() < 2 {
+                continue;
+            }
+            let kind = parts[0].trim();
+            if !(kind.eq_ignore_ascii_case("IP-CIDR")
+                || kind.eq_ignore_ascii_case("IP-CIDR6")
+                || kind.eq_ignore_ascii_case("GEOIP")
+                || kind.eq_ignore_ascii_case("IP-ASN"))
+            {
+                continue;
+            }
+            let has_no_resolve = parts[2..]
+                .iter()
+                .any(|part| part.trim().eq_ignore_ascii_case("no-resolve"));
+            if !has_no_resolve {
+                *rule = Value::String(format!("{},no-resolve", text.trim_end()));
+                changed = true;
+            }
+        }
+    }
+    if let Some(dns) = map_get_mut(root, "dns").and_then(Value::as_mapping_mut) {
+        let is_fake_ip = map_get(dns, "enhanced-mode")
+            .and_then(Value::as_str)
+            .is_some_and(|mode| mode.trim().eq_ignore_ascii_case("fake-ip"));
+        if !is_fake_ip {
+            map_set(dns, "enhanced-mode", Value::String("fake-ip".into()));
+            changed = true;
+        }
+    }
+    changed
 }
 
 
@@ -1523,6 +1671,7 @@ pub fn process_clash_document(
         report.duration_ms = started.elapsed().as_millis() as u64;
         RegionPolicyOutcome { body, report }
     };
+    let original_groups = collect_group_names(&doc);
     let rewritten = match rewrite_document(&mut doc, geo_by_server, cfg, &mut report) {
         Ok(changed) => changed,
         Err(reason) => {
@@ -1530,8 +1679,24 @@ pub fn process_clash_document(
             return finish(None, report);
         }
     };
+    let pruned_dns = if !original_groups.is_empty() {
+        let after_rewrite = collect_group_names(&doc);
+        let pruned_map: HashMap<String, String> = original_groups
+            .difference(&after_rewrite)
+            .map(|name| (name.clone(), String::new()))
+            .collect();
+        if let Some(root) = doc.as_mapping_mut() {
+            rewrite_dns_group_refs(root, &pruned_map)
+        } else {
+            false
+        }
+    } else {
+        false
+    };
     let dropped = drop_direct_only_groups(&mut doc, cfg.drop_direct_only_groups);
-    let changed = dropped || remove_output_groups(&mut doc, &cfg.removed_groups) || rewritten;
+    let removed = remove_output_groups(&mut doc, &cfg.removed_groups);
+    let dns_guarded = apply_dns_leak_prevention(&mut doc, cfg.prevent_dns_leak);
+    let changed = rewritten || pruned_dns || dropped || removed || dns_guarded;
     if !changed {
         return finish(None, report);
     }
@@ -2960,6 +3125,7 @@ rules:
             extra_rules: profile.extra_rules.clone(),
             removed_groups: profile.removed_groups.clone(),
             drop_direct_only_groups: profile.drop_direct_only_groups,
+            prevent_dns_leak: profile.prevent_dns_leak,
         };
         let yaml = r#"
 proxies:
@@ -2984,5 +3150,157 @@ rules:
             "{rendered}"
         );
         assert_eq!(group_members(&doc, "Main").join("|"), "DIRECT|HK-01");
+    }
+
+    #[test]
+    fn prevent_dns_leak_appends_no_resolve_upgrades_fake_ip_and_remaps_dns_groups() {
+        let yaml = r#"
+proxies:
+  - name: "🇯🇵 日本 01"
+    type: ss
+    server: jp.example.com
+    port: 443
+    cipher: aes-128-gcm
+    password: secret
+dns:
+  enable: true
+  enhanced-mode: redir-host
+  nameserver:
+    - "https://1.1.1.1/dns-query#🌐 DNS 出口"
+    - "https://223.5.5.5/dns-query#eth0"
+  fallback:
+    - "https://dns.google/dns-query#🌐 DNS 出口&h3=true"
+  nameserver-policy:
+    "+.biliapi.net": "https://223.5.5.5/dns-query#📺 哔哩哔哩"
+    "+.example.org":
+      - "https://1.1.1.1/dns-query#🇭🇰 香港节点"
+proxy-groups:
+  - name: "🚀 节点选择"
+    type: select
+    proxies:
+      - "🇯🇵 日本 01"
+  - name: "🌐 DNS 出口"
+    type: select
+    proxies:
+      - "🚀 节点选择"
+      - "🇯🇵 日本 01"
+  - name: "📺 哔哩哔哩"
+    type: select
+    proxies:
+      - "DIRECT"
+  - name: "🇭🇰 香港节点"
+    type: url-test
+    proxies:
+      - "DIRECT"
+  - name: "🐟 漏网之鱼"
+    type: select
+    proxies:
+      - "🚀 节点选择"
+      - "DIRECT"
+rules:
+  - "DOMAIN-SUFFIX,baidu.com,DIRECT"
+  - "IP-CIDR,104.16.0.0/12,🐟 漏网之鱼"
+  - "IP-CIDR6,2400:cb00::/32,🐟 漏网之鱼"
+  - "IP-ASN,13335,🐟 漏网之鱼"
+  - "GEOIP,cloudflare,🐟 漏网之鱼"
+  - "GEOIP,CN,DIRECT"
+  - "GEOIP,LAN,DIRECT,no-resolve"
+  - "MATCH,🐟 漏网之鱼"
+"#;
+        let cfg = RegionPolicyConfig {
+            drop_direct_only_groups: true,
+            removed_groups: vec!["🌐 DNS 出口".into()],
+            prevent_dns_leak: true,
+            ..RegionPolicyConfig::default()
+        };
+        let out = process_clash_yaml(yaml.as_bytes(), &HashMap::new(), &cfg);
+        let body = out.body.expect("document should be rewritten");
+        let doc: Value = serde_yaml::from_slice(&body).unwrap();
+
+        let dns = doc.get("dns").and_then(Value::as_mapping).unwrap();
+        assert_eq!(dns.get("enhanced-mode").and_then(Value::as_str), Some("fake-ip"));
+        let ns: Vec<&str> = dns
+            .get("nameserver")
+            .and_then(Value::as_sequence)
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(
+            ns,
+            vec![
+                "https://1.1.1.1/dns-query#🚀 节点选择",
+                "https://223.5.5.5/dns-query#eth0",
+            ]
+        );
+        let fb: Vec<&str> = dns
+            .get("fallback")
+            .and_then(Value::as_sequence)
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(fb, vec!["https://dns.google/dns-query#🚀 节点选择&h3=true"]);
+        let policy = dns
+            .get("nameserver-policy")
+            .and_then(Value::as_mapping)
+            .unwrap();
+        assert_eq!(
+            policy.get("+.biliapi.net").and_then(Value::as_str),
+            Some("https://223.5.5.5/dns-query#DIRECT")
+        );
+        let hk_policy: Vec<&str> = policy
+            .get("+.example.org")
+            .and_then(Value::as_sequence)
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(hk_policy, vec!["https://1.1.1.1/dns-query"]);
+
+        // Simulate Mihomo Rule-mode evaluation for an unlisted DNS-leak probe domain
+        // (e.g. abc123.test.ipfinal.com) in both System Proxy and TUN fake-ip mode:
+        // verify ZERO local DNS resolutions are triggered before MATCH!
+        let rules: Vec<&str> = doc
+            .get("rules")
+            .and_then(Value::as_sequence)
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(rules.contains(&"IP-CIDR,104.16.0.0/12,🐟 漏网之鱼,no-resolve"));
+        assert!(rules.contains(&"IP-CIDR6,2400:cb00::/32,🐟 漏网之鱼,no-resolve"));
+        assert!(rules.contains(&"IP-ASN,13335,🐟 漏网之鱼,no-resolve"));
+        assert!(rules.contains(&"GEOIP,cloudflare,🐟 漏网之鱼,no-resolve"));
+        assert!(rules.contains(&"GEOIP,CN,DIRECT,no-resolve"));
+        assert!(rules.contains(&"GEOIP,LAN,DIRECT,no-resolve"));
+
+        let mut local_dns_queries = 0usize;
+        let mut matched_target = "";
+        for rule in &rules {
+            let parts: Vec<&str> = rule.split(',').collect();
+            let kind = parts[0];
+            if kind == "DOMAIN-SUFFIX" && "abc123.test.ipfinal.com".ends_with(parts[1]) {
+                matched_target = parts[2];
+                break;
+            }
+            if matches!(kind, "IP-CIDR" | "IP-CIDR6" | "GEOIP" | "IP-ASN") {
+                let has_no_resolve = parts[2..].iter().any(|p| p.eq_ignore_ascii_case("no-resolve"));
+                if !has_no_resolve {
+                    local_dns_queries += 1;
+                }
+                continue;
+            }
+            if kind == "MATCH" {
+                matched_target = parts[1];
+                break;
+            }
+        }
+        assert_eq!(local_dns_queries, 0, "unlisted domain must never trigger local DNS");
+        assert_eq!(matched_target, "🐟 漏网之鱼");
+
+        // Idempotent on second pass
+        let second = process_clash_yaml(&body, &HashMap::new(), &cfg);
+        assert!(second.body.is_none(), "second pass must be a no-op");
     }
 }

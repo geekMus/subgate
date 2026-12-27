@@ -5,8 +5,8 @@ import type {
   RuleGroupSpec,
   RulePostprocessProfile,
 } from "@shared/types";
-import { ChevronDown, ChevronUp, Plus, Sparkles, Trash2 } from "lucide-vue-next";
-import { computed, nextTick, ref } from "vue";
+import { ChevronDown, ChevronUp, Info, Plus, Sparkles, Trash2 } from "lucide-vue-next";
+import { computed, ref } from "vue";
 import { formatRegionPreview } from "./ruleStudio";
 import UiButton from "../ui/UiButton.vue";
 import UiCollapse from "../ui/UiCollapse.vue";
@@ -41,6 +41,7 @@ function setAliasTokenRef(index: number, el: unknown) {
   }
 }
 
+const selectorsOpen = ref(false);
 const templateOpen = ref(false);
 const aliasesOpen = ref(false);
 const advancedRemovedOpen = ref(false);
@@ -62,6 +63,13 @@ const regionPreviewList = computed(() =>
 
 const groupNames = computed(() => props.groups.map((g) => g.name.trim()).filter(Boolean));
 const groupOptions = computed(() => groupNames.value.map((name) => ({ label: name, value: name })));
+
+const configuredSelectorCount = computed(() => {
+  const s = props.modelValue.regionSelectors;
+  const bucketTotal = SELECTOR_KEYS.reduce((sum, key) => sum + (s[key]?.length ?? 0), 0);
+  const preferredTotal = Object.keys(s.preferred ?? {}).length;
+  return bucketTotal + preferredTotal;
+});
 
 // ---------------------------------------------------------------------------
 // Removed groups visual checklist + wildcard patterns
@@ -111,30 +119,30 @@ function removeCustomPattern(val: string) {
 function selectorLabel(key: SelectorKey): string {
   switch (key) {
     case "all":
-      return t("全量地区组（all）");
+      return t("保留原成员 + 加入全部地区组");
     case "regions":
-      return t("仅地区组（regions）");
+      return t("仅保留地区组（替换原成员）");
     case "append":
-      return t("追加地区组（append）");
+      return t("保留原成员 + 追加地区组（不含兜底）");
     case "keep":
-      return t("保持原样（keep）");
+      return t("保持原成员不变");
     default:
-      return t("不追加（none）");
+      return t("不自动调整地区引用");
   }
 }
 
 function selectorHint(key: SelectorKey): string {
   switch (key) {
     case "all":
-      return t("在保留原有成员的基础上引用全部地区组（含非空兜底分组）");
+      return t("适合「🚀 节点选择」「🐟 漏网之鱼」等主选择器：保留原有选项，并插入全部地区组与非空兜底组");
     case "regions":
-      return t("将成员替换为当前全部地区组（含非空兜底分组），移除其他引用");
+      return t("适合只需切换地区的分组：成员全部替换为当前地区组（含非空兜底组）");
     case "append":
-      return t("在保留原有成员的基础上追加当前地区组（不含兜底分组）");
+      return t("适合流媒体/AI 等分流组：保留原有成员并追加主要地区组，不附带兜底分组");
     case "keep":
-      return t("保持选择器原有成员不变，不自动增删地区组引用");
+      return t("原封不动保留该策略组的成员列表，不自动增删地区组");
     default:
-      return t("不处理该选择器的地区引用（空组裁剪仍可能移除失效引用）");
+      return t("不主动插入地区组（空组裁剪仍会移除已失效的地区引用）");
   }
 }
 
@@ -245,59 +253,69 @@ function removeAlias(index: number) {
 
 <template>
   <div class="space-y-3">
+    <!-- Top orientation & live status bar -->
+    <div class="sg-dyn-guide">
+      <div class="flex items-start gap-2">
+        <Info class="mt-0.5 h-3.5 w-3.5 shrink-0 text-brand-text" />
+        <div class="min-w-0 flex-1 space-y-1.5">
+          <p class="text-xs leading-relaxed text-ink-2">
+            {{ t("不确定如何配置时保持默认即可；调整后关闭此窗口并点击右上角「保存」即会在下次订阅拉取时生效。") }}
+          </p>
+          <div class="flex flex-wrap items-center gap-1.5">
+            <span class="sg-status-pill" :class="{ 'is-on': modelValue.preventDnsLeak }">
+              {{ modelValue.preventDnsLeak ? t("防 DNS 泄露：已开启") : t("防 DNS 泄露：已关闭") }}
+            </span>
+            <span class="sg-status-pill" :class="{ 'is-on': modelValue.removedGroups.length > 0 }">
+              {{ t("已隐藏策略组：{count}", { count: modelValue.removedGroups.length }) }}
+            </span>
+            <span class="sg-status-pill" :class="{ 'is-on': configuredSelectorCount > 0 }">
+              {{ t("进阶选择器：{count} 项", { count: configuredSelectorCount }) }}
+            </span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 1. Common switches -->
     <section class="sg-dyn-card">
       <div class="flex items-start gap-2.5">
         <span class="st-head-icon st-head-icon--violet shrink-0">
           <Sparkles class="h-3.5 w-3.5" />
         </span>
         <div>
-          <h4 class="st-settings-block-title">{{ t("动态地区分组") }}</h4>
+          <h4 class="st-settings-block-title">{{ t("常用开关") }}</h4>
           <p class="st-settings-block-desc">
-            {{ t("以下配置由 Subgate 网关在每次转换时根据实际订阅节点动态应用，不会写入静态规则内容") }}
+            {{ t("大多数场景只需关注这几项，由网关在转换输出时自动执行，不会改动左侧静态规则内容。") }}
           </p>
         </div>
       </div>
 
-      <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 mt-3">
-        <div>
-          <label class="st-label">{{ t("地区组命名格式") }}</label>
-          <el-input
-            v-model="modelValue.regionNamingFormat"
-            :disabled="disabled"
-            class="mono"
-            :aria-label="t('地区组命名格式')"
-            placeholder="{flag} {name}"
-            @blur="emit('validate')"
-          />
-        </div>
-        <div>
-          <label class="st-label">{{ t("兜底分组名称") }}</label>
-          <el-input
-            v-model="modelValue.regionFallbackName"
-            :disabled="disabled"
-            :aria-label="t('兜底分组名称')"
-            @blur="emit('validate')"
-          />
-        </div>
-      </div>
-
-      <div class="mt-2.5 flex flex-wrap items-center gap-1.5">
-        <span class="text-[11px] text-ink-3 mr-1">{{ t("实时预览：") }}</span>
-        <span v-for="chip in regionPreviewList" :key="chip" class="sg-preview-chip">
-          {{ chip }}
-        </span>
-      </div>
-
-      <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2 mt-3">
+      <div class="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
         <div class="sg-dyn-switch-row">
           <div>
-            <p class="text-xs font-medium text-ink">{{ t("生成兜底分组") }}</p>
-            <p class="text-[11px] text-ink-3">{{ t("存在未识别节点时生成兜底分组") }}</p>
+            <p class="text-xs font-medium text-ink">{{ t("防 DNS 泄露（IP / GEOIP 追加 no-resolve）") }}</p>
+            <p class="text-[11px] text-ink-3">
+              {{ t("为 IP-CIDR / IP-CIDR6 / GEOIP / IP-ASN 规则自动补齐 no-resolve，并确保 DNS 段使用 fake-ip，让系统代理与 TUN 模式下海外域名由当前所选节点解析。") }}
+            </p>
           </div>
           <UiSwitch
-            v-model="modelValue.regionFallbackEnabled"
+            v-model="modelValue.preventDnsLeak"
             :disabled="disabled"
-            :label="t('启用兜底分组')"
+            :label="t('防 DNS 泄露（IP / GEOIP 追加 no-resolve）')"
+            @update:model-value="emit('validate')"
+          />
+        </div>
+        <div class="sg-dyn-switch-row">
+          <div>
+            <p class="text-xs font-medium text-ink">{{ t("移除仅含 DIRECT 的策略组") }}</p>
+            <p class="text-[11px] text-ink-3">
+              {{ t("成员全部为 DIRECT 的策略组不再输出，引用它的成员与规则自动改指 DIRECT。") }}
+            </p>
+          </div>
+          <UiSwitch
+            v-model="modelValue.dropDirectOnlyGroups"
+            :disabled="disabled"
+            :label="t('移除仅含 DIRECT 的策略组')"
             @update:model-value="emit('validate')"
           />
         </div>
@@ -313,35 +331,33 @@ function removeAlias(index: number) {
             @update:model-value="emit('validate')"
           />
         </div>
+        <div class="sg-dyn-switch-row">
+          <div>
+            <p class="text-xs font-medium text-ink">{{ t("生成兜底分组") }}</p>
+            <p class="text-[11px] text-ink-3">{{ t("存在未识别节点时生成兜底分组") }}</p>
+          </div>
+          <UiSwitch
+            v-model="modelValue.regionFallbackEnabled"
+            :disabled="disabled"
+            :label="t('启用兜底分组')"
+            @update:model-value="emit('validate')"
+          />
+        </div>
       </div>
     </section>
 
+    <!-- 2. Hide / remove specific proxy groups -->
     <section class="sg-dyn-card">
       <div class="flex items-start justify-between gap-2">
         <div>
-          <h4 class="st-settings-block-title">{{ t("动态隐藏 / 移除策略组") }}</h4>
+          <h4 class="st-settings-block-title">{{ t("隐藏策略组") }}</h4>
           <p class="st-settings-block-desc">
-            {{ t("直接勾选要在 Clash / Mihomo 输出中移除的策略组，引用它的规则会自动回退到组内首个成员。") }}
+            {{ t("点击下方策略组标签即可切换隐藏（标红表示输出时移除，相关规则会自动回退到组内首个成员）。") }}
           </p>
         </div>
         <span v-if="modelValue.removedGroups.length" class="st-pill st-pill--compact shrink-0">
-          {{ modelValue.removedGroups.length }}
+          {{ t("已隐藏 {count}", { count: modelValue.removedGroups.length }) }}
         </span>
-      </div>
-
-      <div class="sg-dyn-switch-row mt-2.5">
-        <div>
-          <p class="text-xs font-medium text-ink">{{ t("移除仅含 DIRECT 的策略组") }}</p>
-          <p class="text-[11px] text-ink-3">
-            {{ t("成员全部为 DIRECT 的策略组不再输出，引用它的成员与规则自动改指 DIRECT。") }}
-          </p>
-        </div>
-        <UiSwitch
-          v-model="modelValue.dropDirectOnlyGroups"
-          :disabled="disabled"
-          :label="t('移除仅含 DIRECT 的策略组')"
-          @update:model-value="emit('validate')"
-        />
       </div>
 
       <div v-if="groupNames.length" class="mt-2.5 flex flex-wrap gap-1.5">
@@ -366,226 +382,321 @@ function removeAlias(index: number) {
           :aria-expanded="advancedRemovedOpen"
           @click="advancedRemovedOpen = !advancedRemovedOpen"
         >
-          <span class="text-xs font-medium text-ink-2">{{ t("自定义名称或 * 通配符") }}</span>
+          <span class="text-xs font-medium text-ink-2">{{ t("按名称或 * 通配符批量隐藏") }}</span>
           <ChevronUp v-if="advancedRemovedOpen" class="h-3.5 w-3.5 shrink-0 text-ink-3" />
           <ChevronDown v-else class="h-3.5 w-3.5 shrink-0 text-ink-3" />
         </button>
         <UiCollapse :open="advancedRemovedOpen">
           <div class="space-y-2 pt-2">
-          <div v-if="!disabled" class="flex gap-2">
-            <el-input
-              v-model="patternDraft"
-              size="small"
-              class="mono flex-1"
-              :aria-label="t('自定义移除规则')"
-              :placeholder="t('例如：*广告*')"
-              @keyup.enter="addCustomRemovedPattern"
-            />
-            <UiButton type="button" variant="quiet" size="sm" @click="addCustomRemovedPattern">
-              <Plus class="h-3.5 w-3.5" />
-              {{ t("添加") }}
-            </UiButton>
+            <div v-if="!disabled" class="flex gap-2">
+              <el-input
+                v-model="patternDraft"
+                size="small"
+                class="mono flex-1"
+                :aria-label="t('自定义移除规则')"
+                :placeholder="t('例如：*广告*')"
+                @keyup.enter="addCustomRemovedPattern"
+              />
+              <UiButton type="button" variant="quiet" size="sm" @click="addCustomRemovedPattern">
+                <Plus class="h-3.5 w-3.5" />
+                {{ t("添加") }}
+              </UiButton>
+            </div>
+            <div v-if="customRemovedPatterns.length" class="flex flex-wrap gap-1.5">
+              <span v-for="pat in customRemovedPatterns" :key="pat" class="sg-tag-chip mono">
+                {{ pat }}
+                <button
+                  v-if="!disabled"
+                  type="button"
+                  class="ml-1 text-ink-3 hover:text-danger"
+                  :aria-label="t('移除')"
+                  @click="removeCustomPattern(pat)"
+                >
+                  ×
+                </button>
+              </span>
+            </div>
           </div>
-          <div v-if="customRemovedPatterns.length" class="flex flex-wrap gap-1.5">
-            <span v-for="pat in customRemovedPatterns" :key="pat" class="sg-tag-chip mono">
-              {{ pat }}
-              <button
-                v-if="!disabled"
-                type="button"
-                class="ml-1 text-ink-3 hover:text-danger"
-                :aria-label="t('移除')"
-                @click="removeCustomPattern(pat)"
-              >
-                ×
-              </button>
-            </span>
-          </div>
-        </div>
         </UiCollapse>
       </div>
     </section>
 
+    <!-- 3. Region naming & preview -->
     <section class="sg-dyn-card">
       <div>
-        <h4 class="st-settings-block-title">{{ t("选择器地区组策略") }}</h4>
+        <h4 class="st-settings-block-title">{{ t("地区分组命名与预览") }}</h4>
         <p class="st-settings-block-desc">
-          {{ t("点选策略组标签分配动态地区引用方式，无需手敲组名。") }}
+          {{ t("自动按节点归属生成地区分组时的显示名称，修改后下方立即预览效果。") }}
         </p>
       </div>
 
-      <div class="mt-3 space-y-3">
-        <div v-for="key in SELECTOR_KEYS" :key="key" class="sg-selector-bucket">
-          <div class="flex items-center justify-between gap-2">
-            <span class="text-xs font-semibold text-ink">{{ selectorLabel(key) }}</span>
-            <span class="text-[11px] text-ink-3">{{ modelValue.regionSelectors[key].length }}</span>
-          </div>
-          <p class="text-[11px] text-ink-3 mt-0.5">{{ selectorHint(key) }}</p>
-          <div v-if="groupNames.length" class="mt-2 flex flex-wrap gap-1.5">
-            <button
-              v-for="name in groupNames"
-              :key="key + '-' + name"
-              type="button"
-              class="sg-toggle-chip sg-toggle-chip--sm"
-              :class="{
-                'is-active': modelValue.regionSelectors[key].includes(name),
-                'is-muted': assignedSelectorFor(name) !== null && assignedSelectorFor(name) !== key,
-              }"
-              :disabled="disabled"
-              @click="toggleSelectorGroup(key, name)"
-            >
-              {{ name }}
-            </button>
-          </div>
+      <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 mt-3">
+        <div>
+          <label class="st-label">{{ t("地区组命名格式") }}</label>
+          <el-input
+            v-model="modelValue.regionNamingFormat"
+            :disabled="disabled"
+            class="mono"
+            :aria-label="t('地区组命名格式')"
+            placeholder="{flag} {name}"
+            @blur="emit('validate')"
+          />
+          <p class="st-hint mt-1">{{ t("可用占位符：{flag} 国旗、{name} 中文名、{code} 地区码") }}</p>
+        </div>
+        <div>
+          <label class="st-label">{{ t("兜底分组名称") }}</label>
+          <el-input
+            v-model="modelValue.regionFallbackName"
+            :disabled="disabled"
+            :aria-label="t('兜底分组名称')"
+            @blur="emit('validate')"
+          />
+          <p class="st-hint mt-1">{{ t("无法识别归属地区时，节点会归入此分组") }}</p>
         </div>
       </div>
 
-      <div class="mt-3 pt-3 border-t border-line space-y-2">
-        <div class="flex items-center justify-between">
-          <span class="text-xs font-semibold text-ink">{{ t("首选地区顺序（preferred）") }}</span>
-        </div>
-        <div v-if="!disabled" class="flex flex-wrap gap-2">
-          <UiSelect
-            v-model="newPreferredSelector"
-            :options="groupOptions"
-            class="w-40"
-            :aria-label="t('选择器名称')"
-          />
-          <el-input
-            v-model="newPreferredRegions"
-            size="small"
-            class="mono flex-1 min-w-[140px]"
-            :aria-label="t('地区代码')"
-            placeholder="HK, SG, JP, US"
-            @keyup.enter="addPreferred"
-          />
-          <UiButton type="button" variant="quiet" size="sm" @click="addPreferred">
-            <Plus class="h-3.5 w-3.5" />
-            {{ t("添加") }}
-          </UiButton>
-        </div>
-        <div v-if="preferredEntries.length" class="space-y-1.5">
-          <div v-for="row in preferredEntries" :key="row.selector" class="sg-pref-row">
-            <span class="text-xs font-medium text-ink truncate">{{ row.selector }}</span>
-            <span class="mono text-xs text-ink-3 flex-1 truncate">{{ row.regions }}</span>
-            <button
-              v-if="!disabled"
-              type="button"
-              class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-ink-3 hover:text-danger"
-              :aria-label="t('移除')"
-              @click="removePreferred(row.selector)"
-            >
-              <Trash2 class="h-3.5 w-3.5" />
-              <span>{{ t("移除") }}</span>
-            </button>
-          </div>
-        </div>
+      <div class="mt-2.5 flex flex-wrap items-center gap-1.5">
+        <span class="text-[11px] text-ink-3 mr-1">{{ t("实时预览：") }}</span>
+        <span v-for="chip in regionPreviewList" :key="chip" class="sg-preview-chip">
+          {{ chip }}
+        </span>
       </div>
     </section>
 
+    <!-- 4. Advanced: selector region assignment (collapsed by default) -->
+    <section class="sg-dyn-card">
+      <button
+        type="button"
+        class="sg-collapse-head"
+        :aria-expanded="selectorsOpen"
+        @click="selectorsOpen = !selectorsOpen"
+      >
+        <div class="min-w-0">
+          <div class="flex flex-wrap items-center gap-2">
+            <h4 class="st-settings-block-title">{{ t("进阶 · 策略组如何引用地区组") }}</h4>
+            <span v-if="configuredSelectorCount" class="st-pill st-pill--compact">
+              {{ t("已自定义 {count} 项", { count: configuredSelectorCount }) }}
+            </span>
+          </div>
+          <p class="st-settings-block-desc">
+            {{ t("控制哪些策略组自动插入地区节点组及地区排序；默认已适配常见模板，按需展开微调。") }}
+          </p>
+        </div>
+        <ChevronUp v-if="selectorsOpen" class="h-4 w-4 shrink-0 text-ink-3" />
+        <ChevronDown v-else class="h-4 w-4 shrink-0 text-ink-3" />
+      </button>
+
+      <UiCollapse :open="selectorsOpen">
+        <div class="mt-3 space-y-3">
+          <div v-for="key in SELECTOR_KEYS" :key="key" class="sg-selector-bucket">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-xs font-semibold text-ink">{{ selectorLabel(key) }}</span>
+              <span class="text-[11px] text-ink-3">{{ modelValue.regionSelectors[key].length }}</span>
+            </div>
+            <p class="text-[11px] text-ink-3 mt-0.5">{{ selectorHint(key) }}</p>
+            <div v-if="groupNames.length" class="mt-2 flex flex-wrap gap-1.5">
+              <button
+                v-for="name in groupNames"
+                :key="key + '-' + name"
+                type="button"
+                class="sg-toggle-chip sg-toggle-chip--sm"
+                :class="{
+                  'is-active': modelValue.regionSelectors[key].includes(name),
+                  'is-muted': assignedSelectorFor(name) !== null && assignedSelectorFor(name) !== key,
+                }"
+                :disabled="disabled"
+                @click="toggleSelectorGroup(key, name)"
+              >
+                {{ name }}
+              </button>
+            </div>
+          </div>
+
+          <div class="pt-3 border-t border-line space-y-2">
+            <div>
+              <span class="text-xs font-semibold text-ink">{{ t("指定策略组的首选地区顺序") }}</span>
+              <p class="text-[11px] text-ink-3 mt-0.5">
+                {{ t("可选：例如让「🤖 OpenAi」优先排 US、JP，其余地区顺延；不填则按默认顺序。") }}
+              </p>
+            </div>
+            <div v-if="!disabled" class="flex flex-wrap gap-2">
+              <UiSelect
+                v-model="newPreferredSelector"
+                :options="groupOptions"
+                :placeholder="t('选择策略组')"
+                class="w-40"
+                :aria-label="t('选择器名称')"
+              />
+              <el-input
+                v-model="newPreferredRegions"
+                size="small"
+                class="mono flex-1 min-w-[140px]"
+                :aria-label="t('地区代码')"
+                placeholder="HK, SG, JP, US"
+                @keyup.enter="addPreferred"
+              />
+              <UiButton type="button" variant="quiet" size="sm" @click="addPreferred">
+                <Plus class="h-3.5 w-3.5" />
+                {{ t("添加") }}
+              </UiButton>
+            </div>
+            <div v-if="preferredEntries.length" class="space-y-1.5">
+              <div v-for="row in preferredEntries" :key="row.selector" class="sg-pref-row">
+                <span class="text-xs font-medium text-ink truncate">{{ row.selector }}</span>
+                <span class="mono text-xs text-ink-3 flex-1 truncate">{{ row.regions }}</span>
+                <button
+                  v-if="!disabled"
+                  type="button"
+                  class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-ink-3 hover:text-danger"
+                  :aria-label="t('移除')"
+                  @click="removePreferred(row.selector)"
+                >
+                  <Trash2 class="h-3.5 w-3.5" />
+                  <span>{{ t("移除") }}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </UiCollapse>
+    </section>
+
+    <!-- 5. Advanced: speed test template (collapsed by default) -->
     <section class="sg-dyn-card">
       <button type="button" class="sg-collapse-head" :aria-expanded="templateOpen" @click="templateOpen = !templateOpen">
         <div>
-          <h4 class="st-settings-block-title">{{ t("地区组测速模板") }}</h4>
-          <p class="st-settings-block-desc">{{ t("动态生成的地区组默认使用以下测速参数") }}</p>
+          <h4 class="st-settings-block-title">{{ t("高级 · 地区组测速模板") }}</h4>
+          <p class="st-settings-block-desc">{{ t("设置动态地区组的测速方式、测试 URL 与间隔，默认 url-test 已适用多数客户端") }}</p>
         </div>
         <ChevronUp v-if="templateOpen" class="h-4 w-4 shrink-0 text-ink-3" />
         <ChevronDown v-else class="h-4 w-4 shrink-0 text-ink-3" />
       </button>
       <UiCollapse :open="templateOpen">
         <div class="grid grid-cols-1 gap-3 pt-3 sm:grid-cols-2">
-        <div>
-          <label class="st-label">{{ t("测速类型") }}</label>
-          <UiSelect
-            v-model="modelValue.regionGroupTemplate.type"
-            :options="TEMPLATE_TYPE_OPTIONS"
-            :disabled="disabled"
-            :aria-label="t('测速类型')"
-            @update:model-value="emit('validate')"
-          />
+          <div>
+            <label class="st-label">{{ t("测速类型") }}</label>
+            <UiSelect
+              v-model="modelValue.regionGroupTemplate.type"
+              :options="TEMPLATE_TYPE_OPTIONS"
+              :disabled="disabled"
+              :aria-label="t('测速类型')"
+              @update:model-value="emit('validate')"
+            />
+          </div>
+          <div v-if="modelValue.regionGroupTemplate.type !== 'select'">
+            <label class="st-label">{{ t("测速地址") }}</label>
+            <el-input
+              v-model="modelValue.regionGroupTemplate.url"
+              :disabled="disabled"
+              class="mono"
+              :aria-label="t('测速地址')"
+              placeholder="http://www.gstatic.com/generate_204"
+              @blur="emit('validate')"
+            />
+          </div>
+          <div v-if="modelValue.regionGroupTemplate.type !== 'select'">
+            <label class="st-label">{{ t("测速间隔（秒）") }}</label>
+            <el-input v-model="intervalValue" :disabled="disabled" class="mono" :aria-label="t('测速间隔（秒）')" @blur="emit('validate')" />
+          </div>
+          <div v-if="modelValue.regionGroupTemplate.type === 'url-test'">
+            <label class="st-label">{{ t("容差（毫秒）") }}</label>
+            <el-input v-model="toleranceValue" :disabled="disabled" class="mono" :aria-label="t('容差（毫秒）')" @blur="emit('validate')" />
+          </div>
+          <div v-if="modelValue.regionGroupTemplate.type !== 'select'">
+            <label class="st-label">{{ t("测速超时（秒）") }}</label>
+            <el-input v-model="timeoutValue" :disabled="disabled" class="mono" :aria-label="t('测速超时（秒）')" placeholder="5" @blur="emit('validate')" />
+          </div>
         </div>
-        <div v-if="modelValue.regionGroupTemplate.type !== 'select'">
-          <label class="st-label">{{ t("测速地址") }}</label>
-          <el-input
-            v-model="modelValue.regionGroupTemplate.url"
-            :disabled="disabled"
-            class="mono"
-            :aria-label="t('测速地址')"
-            placeholder="http://www.gstatic.com/generate_204"
-            @blur="emit('validate')"
-          />
-        </div>
-        <div v-if="modelValue.regionGroupTemplate.type !== 'select'">
-          <label class="st-label">{{ t("测速间隔（秒）") }}</label>
-          <el-input v-model="intervalValue" :disabled="disabled" class="mono" :aria-label="t('测速间隔（秒）')" @blur="emit('validate')" />
-        </div>
-        <div v-if="modelValue.regionGroupTemplate.type === 'url-test'">
-          <label class="st-label">{{ t("容差（毫秒）") }}</label>
-          <el-input v-model="toleranceValue" :disabled="disabled" class="mono" :aria-label="t('容差（毫秒）')" @blur="emit('validate')" />
-        </div>
-        <div v-if="modelValue.regionGroupTemplate.type !== 'select'">
-          <label class="st-label">{{ t("测速超时（秒）") }}</label>
-          <el-input v-model="timeoutValue" :disabled="disabled" class="mono" :aria-label="t('测速超时（秒）')" placeholder="5" @blur="emit('validate')" />
-        </div>
-      </div>
       </UiCollapse>
     </section>
 
+    <!-- 6. Advanced: custom region aliases (collapsed by default) -->
     <section class="sg-dyn-card">
       <button type="button" class="sg-collapse-head" :aria-expanded="aliasesOpen" @click="aliasesOpen = !aliasesOpen">
-        <div>
-          <h4 class="st-settings-block-title">{{ t("自定义地区识别词") }}</h4>
-          <p class="st-settings-block-desc">{{ t("补充自定义节点关键词到 ISO2 国家/地区代码的映射") }}</p>
+        <div class="min-w-0">
+          <div class="flex flex-wrap items-center gap-2">
+            <h4 class="st-settings-block-title">{{ t("高级 · 自定义地区识别词") }}</h4>
+            <span v-if="modelValue.regionAliases.length" class="st-pill st-pill--compact">
+              {{ modelValue.regionAliases.length }}
+            </span>
+          </div>
+          <p class="st-settings-block-desc">{{ t("当节点名含非常见代称（如「狮城」→ SG）无法自动归类时，可在此补充映射") }}</p>
         </div>
         <ChevronUp v-if="aliasesOpen" class="h-4 w-4 shrink-0 text-ink-3" />
         <ChevronDown v-else class="h-4 w-4 shrink-0 text-ink-3" />
       </button>
       <UiCollapse :open="aliasesOpen">
         <div class="space-y-2 pt-3">
-        <div v-for="(alias, idx) in modelValue.regionAliases" :key="idx" class="flex items-center gap-2">
-          <el-input
-            :ref="(el: unknown) => setAliasTokenRef(idx, el)"
-            v-model="alias.token"
-            :disabled="disabled"
-            size="small"
-            class="flex-1"
-            :aria-label="t('关键词')"
-            :placeholder="t('例如：狮城')"
-            @blur="emit('validate')"
-          />
-          <el-input
-            :model-value="alias.iso2"
-            :disabled="disabled"
-            size="small"
-            class="w-24 mono"
-            maxlength="2"
-            :aria-label="t('ISO2 代码')"
-            placeholder="SG"
-            @update:model-value="(val: string) => (alias.iso2 = val.toUpperCase())"
-            @blur="emit('validate')"
-          />
-          <UiButton
-            v-if="!disabled"
-            type="button"
-            variant="quiet"
-            size="sm"
-            :aria-label="t('删除')"
-            @click="removeAlias(idx)"
-          >
-            <Trash2 class="h-3.5 w-3.5" />
-            <span>{{ t("删除") }}</span>
+          <div v-for="(alias, idx) in modelValue.regionAliases" :key="idx" class="flex items-center gap-2">
+            <el-input
+              :ref="(el: unknown) => setAliasTokenRef(idx, el)"
+              v-model="alias.token"
+              :disabled="disabled"
+              size="small"
+              class="flex-1"
+              :aria-label="t('关键词')"
+              :placeholder="t('例如：狮城')"
+              @blur="emit('validate')"
+            />
+            <el-input
+              :model-value="alias.iso2"
+              :disabled="disabled"
+              size="small"
+              class="w-24 mono"
+              maxlength="2"
+              :aria-label="t('ISO2 代码')"
+              placeholder="SG"
+              @update:model-value="(val: string) => (alias.iso2 = val.toUpperCase())"
+              @blur="emit('validate')"
+            />
+            <UiButton
+              v-if="!disabled"
+              type="button"
+              variant="quiet"
+              size="sm"
+              :aria-label="t('删除')"
+              @click="removeAlias(idx)"
+            >
+              <Trash2 class="h-3.5 w-3.5" />
+              <span>{{ t("删除") }}</span>
+            </UiButton>
+          </div>
+          <UiButton v-if="!disabled" type="button" variant="quiet" size="sm" @click="addAlias">
+            <Plus class="h-3.5 w-3.5" />
+            {{ t("添加识别词") }}
           </UiButton>
         </div>
-        <UiButton v-if="!disabled" type="button" variant="quiet" size="sm" @click="addAlias">
-          <Plus class="h-3.5 w-3.5" />
-          {{ t("添加识别词") }}
-        </UiButton>
-      </div>
       </UiCollapse>
     </section>
   </div>
 </template>
 
 <style scoped>
+.sg-dyn-guide {
+  border: 1px solid var(--st-brand-line);
+  border-radius: var(--st-r-xl);
+  background: color-mix(in srgb, var(--st-brand-soft) 55%, var(--st-bg));
+  padding: 11px 13px;
+}
+
+.sg-status-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--st-line);
+  background: var(--st-bg);
+  color: var(--st-ink-3);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.sg-status-pill.is-on {
+  border-color: var(--st-brand-line);
+  color: var(--st-brand-text);
+  font-weight: 500;
+}
+
 .sg-dyn-card {
   border: 1px solid var(--st-line);
   border-radius: var(--st-r-xl);
