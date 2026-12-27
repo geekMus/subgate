@@ -1401,24 +1401,21 @@ fn has_multiple_config_params(query_raw: &str) -> bool {
     false
 }
 
-fn has_explicit_filename(query_raw: &str) -> bool {
-    form_urlencoded::parse(query_raw.as_bytes())
-        .any(|(key, value)| key.eq_ignore_ascii_case("filename") && !value.trim().is_empty())
+fn extract_explicit_filename(query_raw: &str) -> Option<String> {
+    form_urlencoded::parse(query_raw.as_bytes()).find_map(|(key, value)| {
+        if key.eq_ignore_ascii_case("filename") {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+        None
+    })
 }
 
-fn default_filename_extension(path: &str, target: &str) -> &'static str {
-    if path.eq_ignore_ascii_case("/getruleset") {
-        return "list";
-    }
-    match target {
-        "clash" | "clashr" | "mihomo" => "yaml",
-        "singbox" | "sing-box" => "json",
-        _ => "txt",
-    }
-}
-
-/// 用户没有自定义 `filename` 时，用设置里的默认名称补 `content-disposition`，
-/// 让客户端导入后显示「品牌 + 日期时间」而不是后端自带的默认名。
+/// 统一设置订阅响应的 `content-disposition` 与 `profile-title`（不附加文件扩展名）：
+/// - 若请求显式传了 `filename`，直接使用该名称；
+/// - 否则按设置中的默认订阅命名模板（默认 `{date}-{time}`）实时渲染。
 fn apply_default_subscription_filename(
     state: &AppState,
     response: &mut Response,
@@ -1426,34 +1423,37 @@ fn apply_default_subscription_filename(
     query_raw: &str,
     headers: &HeaderMap,
 ) {
-    if !is_guarded_path(path) || !(200..300).contains(&response.status().as_u16()) {
+    if !is_guarded_path(path)
+        || path.eq_ignore_ascii_case("/getruleset")
+        || !(200..300).contains(&response.status().as_u16())
+    {
         return;
     }
-    if has_explicit_filename(query_raw) {
-        return;
-    }
-    let settings = state.get_settings();
-    let name = crate::naming::render(
-        &settings.default_subscription_name,
-        &settings.brand_name,
-        crate::naming::now_shanghai(),
-    );
-    let target = effective_output_target(query_raw, headers);
-    let file_name = crate::naming::profile_filename(
-        &name,
-        &name,
-        default_filename_extension(path, &target),
-    );
+    let sub_name = if let Some(custom) = extract_explicit_filename(query_raw) {
+        crate::naming::subscription_name(&custom, &custom)
+    } else {
+        let settings = state.get_settings();
+        let rendered = crate::naming::render(
+            &settings.default_subscription_name,
+            &settings.brand_name,
+            crate::naming::now_shanghai(),
+        );
+        crate::naming::subscription_name(&rendered, &rendered)
+    };
     let browser_inline = is_browser_request(headers);
     let value = if browser_inline {
-        crate::naming::content_disposition_inline(&file_name)
+        crate::naming::content_disposition_inline(&sub_name)
     } else {
-        crate::naming::content_disposition(&file_name)
+        crate::naming::content_disposition(&sub_name)
     };
     if let Ok(header) = HeaderValue::from_str(&value) {
         response
             .headers_mut()
             .insert(axum::http::header::CONTENT_DISPOSITION, header);
+    }
+    let title = crate::naming::profile_title_header(&sub_name);
+    if let Ok(header) = HeaderValue::from_str(&title) {
+        response.headers_mut().insert("profile-title", header);
     }
     if browser_inline {
         response.headers_mut().insert(
@@ -2649,15 +2649,17 @@ mod tests {
     }
 
     #[test]
-    fn default_filename_helpers_follow_explicit_input_and_target() {
-        assert!(super::has_explicit_filename("filename=my-sub&target=clash"));
-        assert!(!super::has_explicit_filename("filename=%20&target=clash"));
-        assert!(!super::has_explicit_filename("target=clash"));
-        assert_eq!(super::default_filename_extension("/sub", "clash"), "yaml");
-        assert_eq!(super::default_filename_extension("/sub", "mihomo"), "yaml");
-        assert_eq!(super::default_filename_extension("/sub", "singbox"), "json");
-        assert_eq!(super::default_filename_extension("/sub", "surge"), "txt");
-        assert_eq!(super::default_filename_extension("/getruleset", "clash"), "list");
+    fn default_filename_helpers_follow_explicit_input_and_strip_extensions() {
+        assert_eq!(
+            super::extract_explicit_filename("filename=my-sub&target=clash").as_deref(),
+            Some("my-sub")
+        );
+        assert_eq!(
+            super::extract_explicit_filename("filename=%E4%B8%BB%E5%8A%9B%E8%AE%A2%E9%98%85&target=clash").as_deref(),
+            Some("主力订阅")
+        );
+        assert_eq!(super::extract_explicit_filename("filename=%20&target=clash"), None);
+        assert_eq!(super::extract_explicit_filename("target=clash"), None);
     }
 
     #[test]

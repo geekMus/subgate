@@ -1514,7 +1514,7 @@ function settingsPayload(): RuntimeSettings {
     ...f,
     brandName: f.brandName.trim(),
     brandIcon: f.brandIcon,
-    defaultSubscriptionName: f.defaultSubscriptionName.trim() || "{brand}-{date}-{time}",
+    defaultSubscriptionName: f.defaultSubscriptionName.trim() || "{date}-{time}",
     versionProvider: f.versionProvider.trim(),
     publicBaseUrl: publicBase,
     shortLinkDefaultTtlDays: inRange(f.shortLinkDefaultTtlDays, 1, 3650)
@@ -2382,7 +2382,7 @@ onMounted(() => {
                     v-model="form.defaultSubscriptionName"
                     :aria-label="t('默认订阅命名')"
                     maxlength="200"
-                    placeholder="{brand}-{date}-{time}"
+                    placeholder="{date}-{time}"
                     :class="{ 'st-field-invalid': Boolean(fieldErrors.defaultSubscriptionName) }"
                     :aria-invalid="Boolean(fieldErrors.defaultSubscriptionName)"
                   />
@@ -2390,7 +2390,7 @@ onMounted(() => {
                     {{ fieldErrors.defaultSubscriptionName }}
                   </p>
                   <p v-else class="st-hint">
-                    {{ t("支持 {brand}、{date} 与 {time} 占位符，按 Asia/Shanghai 实时生成；留空使用 {brand}-{date}-{time}。") }}
+                    {{ t("支持 {brand}、{date} 与 {time} 占位符，按 Asia/Shanghai 实时生成；留空使用 {date}-{time}。") }}
                   </p>
                 </div>
                 <div class="st-brand-scope">

@@ -436,4 +436,6 @@ export const part28: Record<string, string> = {
   "开启后通过浏览器打开订阅链接将返回 404，不影响代理客户端拉取；关闭后浏览器可直接在线查看订阅内容。": "Return 404 when opened in a browser without affecting proxy clients; when disabled, browsers display the subscription inline.",
   "后端发生重定向（HTTP {status}）→ {target}，请检查协议或更新后端地址": "Backend redirected (HTTP {status}) -> {target}. Check the protocol or update the backend URL",
   "后端发生重定向（HTTP {status}），请检查协议（如改用 https://）或后端地址": "Backend redirected (HTTP {status}). Check the protocol (e.g. use https://) or backend URL",
+  "订阅地址": "Sub URL",
+  "解锁订阅地址": "Unlock subscription URL",
 };
