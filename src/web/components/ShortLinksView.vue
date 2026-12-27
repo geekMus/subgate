@@ -686,6 +686,7 @@ onBeforeUnmount(() => {
           :empty="!loading && items.length === 0"
           fill
           clickable-rows
+          :active-row-key="detailOpen ? selected?.code ?? null : null"
           row-class="group"
           @row-click="openDetail"
         >
@@ -755,7 +756,12 @@ onBeforeUnmount(() => {
             </div>
           </template>
           <template #mobile="{ row }">
-            <MobileCard clickable :aria-label="t('查看短链详情')" @click="openDetail(row)">
+            <MobileCard
+              clickable
+              :active="detailOpen && selected?.code === row.code"
+              :aria-label="t('查看短链详情')"
+              @click="openDetail(row)"
+            >
               <template #title>
                 <el-tag class="st-pill st-pill--dot" :class="statusClass(row)">{{ statusLabel(row) }}</el-tag>
                 <code class="st-mcard-primary">/d/{{ row.code }}</code>

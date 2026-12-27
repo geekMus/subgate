@@ -14,6 +14,7 @@ const props = withDefaults(
     empty?: boolean;
     emptyText?: string;
     clickableRows?: boolean;
+    activeRowKey?: string | number | null;
     rowClass?: string | ((row: T) => string);
     rowAttrs?: (row: T) => Record<string, unknown>;
     tableClass?: string;
@@ -27,6 +28,7 @@ const props = withDefaults(
     empty: undefined,
     emptyText: "",
     clickableRows: false,
+    activeRowKey: null,
     rowClass: "",
     rowAttrs: undefined,
     tableClass: "",
@@ -345,8 +347,11 @@ function alignValue(align?: string): "left" | "center" | "right" {
 }
 
 function rowClassFor({ row }: { row: T }): string {
-  if (typeof props.rowClass === "function") return props.rowClass(row);
-  return props.rowClass || "";
+  const base = typeof props.rowClass === "function" ? props.rowClass(row) : props.rowClass || "";
+  // rowKeyOf 统一返回字符串，而调用方可能传数字 id，比较前需归一化。
+  const isCurrent = props.activeRowKey != null && rowKeyOf(row) === String(props.activeRowKey);
+  if (!isCurrent) return base;
+  return base ? `${base} st-data-table__row--current` : "st-data-table__row--current";
 }
 
 function cellValue(row: T, column: DataTableColumn<T>): unknown {

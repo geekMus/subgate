@@ -43,6 +43,7 @@ import UiSelect from "./ui/UiSelect.vue";
 const props = defineProps<{
   presetFilter?: { ip?: string; domain?: string; subId?: string; target?: string } | null;
   backends?: BackendView[];
+  activeLogId?: number | null;
 }>();
 
 const emit = defineEmits<{
@@ -689,6 +690,7 @@ onBeforeUnmount(() => {
         :empty="!loading && items.length === 0"
         fill
         clickable-rows
+        :active-row-key="activeLogId ?? null"
         row-class="group"
         @row-click="emit('openDetail', $event)"
       >
@@ -792,6 +794,7 @@ onBeforeUnmount(() => {
         <template #mobile="{ row }">
           <MobileCard
             clickable
+            :active="activeLogId === row.id"
             :aria-label="t('查看请求详情')"
             @click="emit('openDetail', row)"
           >

@@ -1608,11 +1608,53 @@ fn collect_group_names(doc: &Value) -> HashSet<String> {
     names
 }
 
+/// 构造最小可用的 `fake-ip` DNS 段（仅在原配置完全缺失 `dns:` 段且开启防 DNS 泄露时注入）：
+/// - 使用国内 IP 字面量 DoH（阿里 / 腾讯 DNSPod），避免明文 UDP 53 引导与运营商劫持，也不依赖可能被删的 `#策略组名`；
+/// - `fake-ip-filter` 放行局域网、Windows 联网检测与 NTP，避免任务栏断网误报或对时失败。
+fn build_default_fake_ip_dns() -> Value {
+    let mut dns = Mapping::new();
+    let seq = |items: &[&str]| {
+        Value::Sequence(items.iter().map(|s| Value::String((*s).into())).collect())
+    };
+    let domestic_doh = &[
+        "https://223.5.5.5/dns-query",
+        "https://1.12.12.12/dns-query",
+    ];
+    map_set(&mut dns, "enable", Value::Bool(true));
+    map_set(&mut dns, "ipv6", Value::Bool(false));
+    map_set(&mut dns, "enhanced-mode", Value::String("fake-ip".into()));
+    map_set(&mut dns, "fake-ip-range", Value::String("198.18.0.1/16".into()));
+    map_set(
+        &mut dns,
+        "fake-ip-filter",
+        seq(&[
+            "*.lan",
+            "*.local",
+            "localhost",
+            "*.arpa",
+            "+.msftconnecttest.com",
+            "+.msftncsi.com",
+            "time.*.com",
+            "ntp.*.com",
+        ]),
+    );
+    map_set(&mut dns, "respect-rules", Value::Bool(false));
+    map_set(
+        &mut dns,
+        "default-nameserver",
+        seq(&["223.5.5.5", "119.29.29.29"]),
+    );
+    map_set(&mut dns, "proxy-server-nameserver", seq(domestic_doh));
+    map_set(&mut dns, "nameserver", seq(domestic_doh));
+    map_set(&mut dns, "direct-nameserver", seq(domestic_doh));
+    Value::Mapping(dns)
+}
+
 /// 防 DNS 泄露后处理：
 /// 1. 为 `IP-CIDR` / `IP-CIDR6` / `GEOIP` / `IP-ASN` 规则补齐 `no-resolve`，
 ///    防止规则模式匹配到这些规则时被迫在本地解析未命中域名规则的海外域名。
 /// 2. 若文档已包含 `dns:` 段且 `enhanced-mode` 非 `fake-ip`（如 `redir-host`），
-///    统一调整为 `fake-ip`，确保 TUN 模式下也直接把域名交给所选代理节点解析。
+///    统一调整为 `fake-ip`；若文档完全缺少 `dns:` 段，自动注入最小 `fake-ip` DNS 段。
 fn apply_dns_leak_prevention(doc: &mut Value, enabled: bool) -> bool {
     if !enabled {
         return false;
@@ -1655,6 +1697,9 @@ fn apply_dns_leak_prevention(doc: &mut Value, enabled: bool) -> bool {
             map_set(dns, "enhanced-mode", Value::String("fake-ip".into()));
             changed = true;
         }
+    } else {
+        map_set(root, "dns", build_default_fake_ip_dns());
+        changed = true;
     }
     changed
 }
@@ -3300,6 +3345,93 @@ rules:
         assert_eq!(matched_target, "🐟 漏网之鱼");
 
         // Idempotent on second pass
+        let second = process_clash_yaml(&body, &HashMap::new(), &cfg);
+        assert!(second.body.is_none(), "second pass must be a no-op");
+    }
+
+    #[test]
+    fn prevent_dns_leak_injects_default_fake_ip_dns_when_missing_and_is_idempotent() {
+        let yaml = r#"
+proxies:
+  - name: "JP 01"
+    type: ss
+    server: 1.2.3.4
+    port: 443
+proxy-groups:
+  - name: "🚀 节点选择"
+    type: select
+    proxies:
+      - "JP 01"
+      - "DIRECT"
+rules:
+  - "GEOIP,CN,DIRECT"
+  - "MATCH,🚀 节点选择"
+"#;
+        // Disabled: must not inject dns section
+        let disabled_cfg = RegionPolicyConfig {
+            prevent_dns_leak: false,
+            ..RegionPolicyConfig::default()
+        };
+        let disabled_out = process_clash_yaml(yaml.as_bytes(), &HashMap::new(), &disabled_cfg);
+        if let Some(body) = disabled_out.body {
+            let doc: Value = serde_yaml::from_slice(&body).unwrap();
+            assert!(doc.get("dns").is_none());
+        }
+
+        // Enabled: injects minimal fake-ip dns with domestic IP-literal DoH & safe fake-ip-filter
+        let cfg = RegionPolicyConfig {
+            prevent_dns_leak: true,
+            ..RegionPolicyConfig::default()
+        };
+        let out = process_clash_yaml(yaml.as_bytes(), &HashMap::new(), &cfg);
+        let body = out.body.expect("document without dns should be rewritten");
+        let doc: Value = serde_yaml::from_slice(&body).unwrap();
+
+        let dns = doc.get("dns").and_then(Value::as_mapping).expect("dns injected");
+        assert_eq!(dns.get("enable").and_then(Value::as_bool), Some(true));
+        assert_eq!(dns.get("ipv6").and_then(Value::as_bool), Some(false));
+        assert_eq!(dns.get("enhanced-mode").and_then(Value::as_str), Some("fake-ip"));
+        assert_eq!(dns.get("respect-rules").and_then(Value::as_bool), Some(false));
+
+        let filters: Vec<&str> = dns
+            .get("fake-ip-filter")
+            .and_then(Value::as_sequence)
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(filters.contains(&"*.lan"));
+        assert!(filters.contains(&"+.msftconnecttest.com"));
+        assert!(filters.contains(&"ntp.*.com"));
+
+        for key in ["nameserver", "direct-nameserver", "proxy-server-nameserver"] {
+            let list: Vec<&str> = dns
+                .get(key)
+                .and_then(Value::as_sequence)
+                .unwrap()
+                .iter()
+                .filter_map(Value::as_str)
+                .collect();
+            assert_eq!(
+                list,
+                vec![
+                    "https://223.5.5.5/dns-query",
+                    "https://1.12.12.12/dns-query",
+                ]
+            );
+            assert!(list.iter().all(|item| !item.contains('#')));
+        }
+
+        let rules: Vec<&str> = doc
+            .get("rules")
+            .and_then(Value::as_sequence)
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(rules.contains(&"GEOIP,CN,DIRECT,no-resolve"));
+
+        // Second pass must be idempotent
         let second = process_clash_yaml(&body, &HashMap::new(), &cfg);
         assert!(second.body.is_none(), "second pass must be a no-op");
     }

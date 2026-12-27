@@ -849,6 +849,7 @@ onBeforeUnmount(() => {
             key="logs"
             :preset-filter="logPreset"
             :backends="pool?.items ?? []"
+            :active-log-id="logDetail.open ? logDetail.id : null"
             @consume-preset="logPreset = null"
             @open-detail="openLogDetail"
             @quick-ban="openQuickBan"
@@ -883,6 +884,7 @@ onBeforeUnmount(() => {
           <SubscriptionsView
             v-else-if="activeTab === 'subscriptions'"
             key="subscriptions"
+            :active-subscription-key="subscriptionDetail.open ? (subscriptionDetail.item?.key ?? subscriptionDetail.key) : null"
             @open-detail="openSubscriptionDetail"
             @quick-ban="openQuickBan"
             @notify="notify"

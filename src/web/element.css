@@ -448,7 +448,21 @@ html.dark {
   cursor: pointer;
 }
 .st-data-table .el-table__row.st-data-table__row--current > td.el-table__cell {
-  background: var(--st-bg-soft);
+  background: color-mix(in srgb, var(--st-brand) 9%, var(--st-bg));
+  border-bottom-color: color-mix(in srgb, var(--st-brand) 22%, var(--st-line));
+}
+.st-data-table .el-table__row.st-data-table__row--current:hover > td.el-table__cell {
+  background: color-mix(in srgb, var(--st-brand) 13%, var(--st-bg));
+}
+.st-data-table .el-table__row.st-data-table__row--current > td.el-table__cell:first-child {
+  box-shadow: inset 3px 0 0 0 var(--st-brand);
+}
+.dark .st-data-table .el-table__row.st-data-table__row--current > td.el-table__cell {
+  background: color-mix(in srgb, var(--st-brand) 17%, var(--st-bg));
+  border-bottom-color: color-mix(in srgb, var(--st-brand) 32%, var(--st-line));
+}
+.dark .st-data-table .el-table__row.st-data-table__row--current:hover > td.el-table__cell {
+  background: color-mix(in srgb, var(--st-brand) 22%, var(--st-bg));
 }
 .st-data-table .el-loading-mask {
   background: color-mix(in srgb, var(--st-bg) 78%, transparent);

@@ -11,6 +11,7 @@ import { formatRegionPreview } from "./ruleStudio";
 import UiButton from "../ui/UiButton.vue";
 import UiCollapse from "../ui/UiCollapse.vue";
 import UiSelect from "../ui/UiSelect.vue";
+import UiHelpTip from "../ui/UiHelpTip.vue";
 import UiSwitch from "../ui/UiSwitch.vue";
 
 type SelectorKey = "all" | "regions" | "append" | "keep" | "none";
@@ -292,25 +293,50 @@ function removeAlias(index: number) {
 
       <div class="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
         <div class="sg-dyn-switch-row">
-          <div>
-            <p class="text-xs font-medium text-ink">{{ t("防 DNS 泄露（IP / GEOIP 追加 no-resolve）") }}</p>
-            <p class="text-[11px] text-ink-3">
-              {{ t("为 IP-CIDR / IP-CIDR6 / GEOIP / IP-ASN 规则自动补齐 no-resolve，并确保 DNS 段使用 fake-ip，让系统代理与 TUN 模式下海外域名由当前所选节点解析。") }}
-            </p>
+          <div class="min-w-0">
+            <div class="flex items-center gap-1">
+              <p class="text-xs font-medium text-ink">{{ t("防 DNS 泄露") }}</p>
+              <UiHelpTip :title="t('防 DNS 泄露')" :label="t('防 DNS 泄露说明')" :width="312">
+                <div class="sg-help-card">
+                  <p class="sg-help-card-title">
+                    <span class="sg-help-dot is-brand" aria-hidden="true" />
+                    {{ t("网关自动处理") }}
+                  </p>
+                  <p class="sg-help-card-desc">
+                    {{ t("为 IP-CIDR / IP-CIDR6 / GEOIP / IP-ASN 补齐 no-resolve；输出缺少 dns 段时自动注入最小 fake-ip + 国内 DoH（已有 dns 段时统一设为 fake-ip）。") }}
+                  </p>
+                </div>
+                <div class="sg-help-card is-warn">
+                  <p class="sg-help-card-title">
+                    <span class="sg-help-dot is-warn" aria-hidden="true" />
+                    {{ t("客户端配合") }}
+                  </p>
+                  <p class="sg-help-card-desc">
+                    {{ t("无论使用虚拟网卡（TUN）还是系统代理，都建议在客户端开启严格路由（strict-route）；浏览器防 WebRTC 泄露建议搭配扩展限制非代理 UDP。") }}
+                  </p>
+                </div>
+              </UiHelpTip>
+            </div>
+            <p class="text-[11px] text-ink-3">{{ t("补齐 no-resolve 并自动启用 fake-ip") }}</p>
           </div>
           <UiSwitch
             v-model="modelValue.preventDnsLeak"
             :disabled="disabled"
-            :label="t('防 DNS 泄露（IP / GEOIP 追加 no-resolve）')"
+            :label="t('防 DNS 泄露')"
             @update:model-value="emit('validate')"
           />
         </div>
         <div class="sg-dyn-switch-row">
-          <div>
-            <p class="text-xs font-medium text-ink">{{ t("移除仅含 DIRECT 的策略组") }}</p>
-            <p class="text-[11px] text-ink-3">
-              {{ t("成员全部为 DIRECT 的策略组不再输出，引用它的成员与规则自动改指 DIRECT。") }}
-            </p>
+          <div class="min-w-0">
+            <div class="flex items-center gap-1">
+              <p class="text-xs font-medium text-ink">{{ t("移除仅含 DIRECT 的策略组") }}</p>
+              <UiHelpTip
+                :title="t('移除仅含 DIRECT 的策略组')"
+                :label="t('移除仅含 DIRECT 策略组说明')"
+                :text="t('成员全部为 DIRECT 的策略组不再输出，引用它的策略组与规则自动改指 DIRECT，路由结果不变。')"
+              />
+            </div>
+            <p class="text-[11px] text-ink-3">{{ t("隐藏只剩 DIRECT 的空壳分组") }}</p>
           </div>
           <UiSwitch
             v-model="modelValue.dropDirectOnlyGroups"
@@ -320,8 +346,15 @@ function removeAlias(index: number) {
           />
         </div>
         <div class="sg-dyn-switch-row">
-          <div>
-            <p class="text-xs font-medium text-ink">{{ t("裁剪无节点的地区组") }}</p>
+          <div class="min-w-0">
+            <div class="flex items-center gap-1">
+              <p class="text-xs font-medium text-ink">{{ t("裁剪无节点的地区组") }}</p>
+              <UiHelpTip
+                :title="t('裁剪无节点的地区组')"
+                :label="t('裁剪无节点地区组说明')"
+                :text="t('转换时仅保留实际匹配到节点的地区分组，自动清理空组并同步移除其他选择器及 DNS 段中的悬空引用。')"
+              />
+            </div>
             <p class="text-[11px] text-ink-3">{{ t("自动移除当前订阅中无节点的空组") }}</p>
           </div>
           <UiSwitch
@@ -332,9 +365,16 @@ function removeAlias(index: number) {
           />
         </div>
         <div class="sg-dyn-switch-row">
-          <div>
-            <p class="text-xs font-medium text-ink">{{ t("生成兜底分组") }}</p>
-            <p class="text-[11px] text-ink-3">{{ t("存在未识别节点时生成兜底分组") }}</p>
+          <div class="min-w-0">
+            <div class="flex items-center gap-1">
+              <p class="text-xs font-medium text-ink">{{ t("生成兜底分组") }}</p>
+              <UiHelpTip
+                :title="t('生成兜底分组')"
+                :label="t('生成兜底分组说明')"
+                :text="t('当存在无法按名称或 IP 归属地识别地区的节点时，自动创建下方配置的兜底分组收纳这些节点。')"
+              />
+            </div>
+            <p class="text-[11px] text-ink-3">{{ t("未识别地区的节点归入兜底分组") }}</p>
           </div>
           <UiSwitch
             v-model="modelValue.regionFallbackEnabled"
@@ -810,5 +850,43 @@ function removeAlias(index: number) {
   background: transparent;
   text-align: left;
   cursor: pointer;
+}
+
+.sg-help-card {
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--st-line);
+  background: color-mix(in srgb, var(--st-brand) 4%, var(--st-bg-soft));
+}
+.sg-help-card.is-warn {
+  border-color: color-mix(in srgb, var(--st-warn) 28%, var(--st-line));
+  background: color-mix(in srgb, var(--st-warn) 7%, var(--st-bg-soft));
+}
+.sg-help-card-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 3px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--st-ink);
+}
+.sg-help-card-desc {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--st-ink-2);
+}
+.sg-help-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  flex-shrink: 0;
+}
+.sg-help-dot.is-brand {
+  background: var(--st-brand);
+}
+.sg-help-dot.is-warn {
+  background: var(--st-warn);
 }
 </style>
