@@ -1095,6 +1095,55 @@ fn migrate_default_subscription_name(conn: &Connection) -> rusqlite::Result<()> 
     Ok(())
 }
 
+const MIGRATE_PREVENT_DNS_LEAK_FLAG: &str = "migration.prevent_dns_leak.v1";
+
+/// One-time migration: 「防 DNS 泄露（IP/GEOIP 追加 no-resolve）」默认开启。
+/// 已存动态规则统一开启一次；迁移完成后用户可在「动态策略」中手动关闭，后续启动不再覆盖。
+fn migrate_prevent_dns_leak(conn: &Connection) -> rusqlite::Result<()> {
+    let done: Option<String> = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = ?1",
+            [MIGRATE_PREVENT_DNS_LEAK_FLAG],
+            |row| row.get(0),
+        )
+        .ok();
+    if done.as_deref() == Some("true") {
+        return Ok(());
+    }
+    let now = now_ms();
+    let rules_raw: Option<String> = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'dynamicRules'",
+            [],
+            |row| row.get(0),
+        )
+        .ok();
+    if let Some(raw) = rules_raw
+        && let Ok(mut rules) = serde_json::from_str::<Vec<crate::rule_center::DynamicRule>>(&raw)
+    {
+        let mut changed = false;
+        for rule in &mut rules {
+            if !rule.profile.prevent_dns_leak {
+                rule.profile.prevent_dns_leak = true;
+                changed = true;
+            }
+        }
+        if changed
+            && let Ok(updated) = serde_json::to_string(&rules)
+        {
+            conn.execute(
+                "INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES ('dynamicRules', ?1, ?2)",
+                params![updated, now],
+            )?;
+        }
+    }
+    conn.execute(
+        "INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES (?1, 'true', ?2)",
+        params![MIGRATE_PREVENT_DNS_LEAK_FLAG, now],
+    )?;
+    Ok(())
+}
+
 const MIGRATE_DROP_DIRECT_ONLY_FLAG: &str = "migration.drop_direct_only_groups.v1";
 
 /// One-time migration: 「移除仅含 DIRECT 的策略组」由默认关闭改为默认开启。
@@ -1763,6 +1812,7 @@ impl GuardDatabase {
         migrate_default_dynamic_rule(&conn)?;
         migrate_default_rule_display_name(&conn)?;
         migrate_drop_direct_only_groups(&conn)?;
+        migrate_prevent_dns_leak(&conn)?;
         migrate_builtin_remote_config_group(&conn)?;
         migrate_rule_source_group(&conn)?;
         migrate_builtin_group_label(&conn)?;

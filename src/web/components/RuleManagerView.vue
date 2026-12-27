@@ -348,6 +348,7 @@ function emptyDraft(): RuleDraft {
       extraRules: [],
       removedGroups: [],
       dropDirectOnlyGroups: true,
+      preventDnsLeak: true,
     },
     createdAt: 0,
     updatedAt: 0,

@@ -344,6 +344,21 @@ function removeAlias(index: number) {
         />
       </div>
 
+      <div class="sg-dyn-switch-row mt-2.5">
+        <div>
+          <p class="text-xs font-medium text-ink">{{ t("防 DNS 泄露（IP / GEOIP 追加 no-resolve）") }}</p>
+          <p class="text-[11px] text-ink-3">
+            {{ t("为 IP-CIDR / IP-CIDR6 / GEOIP / IP-ASN 规则自动补齐 no-resolve，并确保 DNS 段使用 fake-ip，让系统代理与 TUN 模式下海外域名由当前所选节点解析。") }}
+          </p>
+        </div>
+        <UiSwitch
+          v-model="modelValue.preventDnsLeak"
+          :disabled="disabled"
+          :label="t('防 DNS 泄露（IP / GEOIP 追加 no-resolve）')"
+          @update:model-value="emit('validate')"
+        />
+      </div>
+
       <div v-if="groupNames.length" class="mt-2.5 flex flex-wrap gap-1.5">
         <button
           v-for="name in groupNames"

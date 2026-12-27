@@ -438,4 +438,6 @@ export const part28: Record<string, string> = {
   "后端发生重定向（HTTP {status}），请检查协议（如改用 https://）或后端地址": "Backend redirected (HTTP {status}). Check the protocol (e.g. use https://) or backend URL",
   "订阅地址": "Sub URL",
   "解锁订阅地址": "Unlock subscription URL",
+  "防 DNS 泄露（IP / GEOIP 追加 no-resolve）": "Prevent DNS leaks (append no-resolve to IP / GEOIP)",
+  "为 IP-CIDR / IP-CIDR6 / GEOIP / IP-ASN 规则自动补齐 no-resolve，并确保 DNS 段使用 fake-ip，让系统代理与 TUN 模式下海外域名由当前所选节点解析。": "Automatically append no-resolve to IP-CIDR / IP-CIDR6 / GEOIP / IP-ASN rules and enforce fake-ip in Clash DNS so overseas domains resolve through the selected proxy node in both System Proxy and TUN modes.",
 };

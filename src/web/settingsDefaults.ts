@@ -53,6 +53,7 @@ export const DEFAULT_SETTINGS: RuntimeSettings = {
     extraRules: [],
     removedGroups: [],
     dropDirectOnlyGroups: true,
+    preventDnsLeak: true,
   },
   dynamicRules: [],
   shortLinkEnabled: true,

@@ -89,6 +89,7 @@ export function cloneRulePostprocessProfile(profile: RulePostprocessProfile): Ru
     extraRules: [...(profile.extraRules ?? [])],
     removedGroups: [...(profile.removedGroups ?? [])],
     dropDirectOnlyGroups: profile.dropDirectOnlyGroups === true,
+    preventDnsLeak: profile.preventDnsLeak !== false,
   };
 }
 
@@ -252,5 +253,6 @@ export function mergeRulePostprocessProfile(
     extraRules: stringArrayOr(record.extraRules, base.extraRules),
     removedGroups: stringArrayOr(record.removedGroups, base.removedGroups),
     dropDirectOnlyGroups: boolOr(record.dropDirectOnlyGroups, base.dropDirectOnlyGroups),
+    preventDnsLeak: boolOr(record.preventDnsLeak, base.preventDnsLeak),
   };
 }

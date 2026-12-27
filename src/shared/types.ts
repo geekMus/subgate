@@ -233,6 +233,7 @@ export interface RulePostprocessProfile {
   removedGroups: string[];
   /** 自动移除成员只剩 DIRECT 的策略组 */
   dropDirectOnlyGroups: boolean;
+  preventDnsLeak: boolean;
 }
 
 export interface RuleSourceInfo {
