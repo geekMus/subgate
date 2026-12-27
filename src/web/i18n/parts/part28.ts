@@ -432,4 +432,6 @@ export const part28: Record<string, string> = {
   "响应头不附带上传、下载与总流量数据": "Omit upload, download, and total traffic from response headers",
   "不输出到期时间": "Hide expiration time",
   "响应头不附带订阅到期时间": "Omit subscription expiration time from response headers",
+  "禁止浏览器访问": "Block browser access",
+  "开启后通过浏览器打开订阅链接将返回 404，不影响代理客户端拉取；关闭后浏览器可直接在线查看订阅内容。": "Return 404 when opened in a browser without affecting proxy clients; when disabled, browsers display the subscription inline.",
 };

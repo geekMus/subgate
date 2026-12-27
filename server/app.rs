@@ -2315,17 +2315,30 @@ async fn public_service_gate(
     next.run(req).await
 }
 
-fn build_agg_public_response(output: crate::aggregation::PublicProfileOutput, is_head: bool) -> Response {
+fn build_agg_public_response(
+    output: crate::aggregation::PublicProfileOutput,
+    is_head: bool,
+    browser_inline: bool,
+) -> Response {
+    let content_type = if browser_inline {
+        "text/plain; charset=utf-8"
+    } else {
+        output.content_type
+    };
     let mut res = body_response(
         StatusCode::OK,
-        output.content_type,
+        content_type,
         output.body,
         is_head,
         "no-store",
     );
     res.headers_mut()
         .insert(header::VARY, HeaderValue::from_static("User-Agent"));
-    let disposition = crate::naming::content_disposition(&output.filename);
+    let disposition = if browser_inline {
+        crate::naming::content_disposition_inline(&output.filename)
+    } else {
+        crate::naming::content_disposition(&output.filename)
+    };
     if let Ok(value) = HeaderValue::from_str(&disposition) {
         res.headers_mut().insert(header::CONTENT_DISPOSITION, value);
     }
@@ -2405,7 +2418,7 @@ async fn handle_agg_public_request(
     let config_override = origin_cfg.or(target_cfg);
     let raw_mode = origin_raw || target_raw;
 
-    let (_profile_id, profile_rule_url) = match crate::aggregation::lookup_enabled_profile_meta_by_token(
+    let (_profile_id, profile_rule_url, block_browser) = match crate::aggregation::lookup_enabled_profile_meta_by_token(
         &state.db,
         raw_token,
     ) {
@@ -2420,6 +2433,11 @@ async fn handle_agg_public_request(
             );
         }
     };
+
+    let browser_request = crate::proxy::is_browser_request(headers);
+    if block_browser && browser_request {
+        return public_error_response(&method, headers, StatusCode::NOT_FOUND, state);
+    }
 
     let effective_rule = if raw_mode {
         String::new()
@@ -2537,7 +2555,7 @@ async fn handle_agg_public_request(
         short_code.unwrap_or(""),
         "",
     ) {
-        Ok(Some(output)) => build_agg_public_response(output, method == Method::HEAD),
+        Ok(Some(output)) => build_agg_public_response(output, method == Method::HEAD, browser_request),
         Ok(None) => public_error_response(&method, headers, StatusCode::NOT_FOUND, state),
         Err(_) => public_error_response(
             &method,
@@ -9884,6 +9902,54 @@ rules:
         let token = created_profile["token"].as_str().unwrap().to_string();
         assert_eq!(created_profile["nodeCount"], 2);
         assert_eq!(created_profile["link"], format!("/agg/{token}"));
+        assert_eq!(created_profile["blockBrowser"], true);
+
+        // 默认开启禁止浏览器访问：浏览器 UA 返回 404。
+        let browser_blocked = client
+            .get(format!("{public_base}/agg/{token}"))
+            .header(
+                "user-agent",
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(browser_blocked.status(), StatusCode::NOT_FOUND);
+
+        // 关闭禁止浏览器访问后，浏览器返回 200 且以 inline + text/plain 直接查看，不触发下载。
+        let allow_browser: serde_json::Value = auth(
+            client.patch(format!("{admin_base}/api/admin/aggregation/profiles/{profile_id}")),
+        )
+        .json(&json!({ "blockBrowser": false }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+        assert_eq!(allow_browser["blockBrowser"], false);
+
+        let browser_allowed = client
+            .get(format!("{public_base}/agg/{token}"))
+            .header(
+                "user-agent",
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(browser_allowed.status(), StatusCode::OK);
+        assert_eq!(
+            browser_allowed.headers().get("content-type").unwrap().to_str().unwrap(),
+            "text/plain; charset=utf-8"
+        );
+        let browser_cd = browser_allowed
+            .headers()
+            .get("content-disposition")
+            .unwrap()
+            .to_str()
+            .unwrap();
+        assert!(browser_cd.starts_with("inline;"));
 
         let agg = client
             .get(format!("{public_base}/agg/{token}"))
