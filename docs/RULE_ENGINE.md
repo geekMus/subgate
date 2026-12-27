@@ -29,7 +29,7 @@ Subgate 采用「基础规则 + 静态编排 + 动态后处理」的分层模型
 
 ## 3. 动态后处理（仅 Clash / Mihomo）
 
-- **防 DNS 泄露**：默认开启。为 `IP-CIDR` / `IP-CIDR6` / `GEOIP` / `IP-ASN` 规则补齐 `no-resolve`，并将已存在的 `dns.enhanced-mode` 统一为 `fake-ip`，避免规则匹配在本地触发远端域名解析。
+- **防 DNS 泄露**：默认开启。为 `IP-CIDR` / `IP-CIDR6` / `GEOIP` / `IP-ASN` 规则补齐 `no-resolve`；输出已有 `dns:` 段时统一将 `enhanced-mode` 设为 `fake-ip`，缺少 `dns:` 段时自动注入最小 `fake-ip` + 国内 IP 字面量 DoH（含常用局域网/Windows 检测/NTP `fake-ip-filter`，不写死 `#策略组名`）。无论使用虚拟网卡（TUN）还是系统代理，均建议在客户端开启严格路由（`strict-route`）。
 - **动态地区分组**：基于 ISO 3166-1 250 条词表仅为实际存在的节点生成地区组，清理空组与悬空引用；支持服务器 IP 归属地补位、名称/归属地冲突策略（`name_first` / `geo_first`）及地区优先级。
 - **隐藏策略组**：在「动态策略 → 隐藏策略组」点选组名或配置 `*` 通配符；输出时移除匹配组定义与成员引用，并将规则目标回退至原组首个保留成员（无可用成员则 `DIRECT`）。
 - **清理纯直连组**：默认开启。自动剔除成员仅剩 `DIRECT` 的无效策略组并改指 `DIRECT`，路由结果不变；可在「动态策略」关闭。
