@@ -22,6 +22,8 @@ import { ensureIpGeo, ipGeoText } from "../ipGeo";
 import { useCopyFeedback } from "../composables/useCopyFeedback";
 import { formatFullTime, formatTime } from "../format";
 import ConfirmDialog from "./ui/ConfirmDialog.vue";
+import DataTable from "./ui/DataTable.vue";
+import type { DataTableColumn } from "./ui/dataTable";
 import EmptyState from "./ui/EmptyState.vue";
 import UiButton from "./ui/UiButton.vue";
 import UiDialog from "./ui/UiDialog.vue";
@@ -447,6 +449,57 @@ async function confirmClearLogs() {
 function logRowKey(row: AggProfileAccessLog): number {
   return row.id;
 }
+
+const logColumns = computed<DataTableColumn<AggProfileAccessLog>[]>(() => [
+  {
+    key: "ts",
+    label: t("订阅时间"),
+    width: 158,
+    maxWidth: 168,
+    grow: 0,
+    tdClass: "mono whitespace-nowrap text-[11.5px] text-ink",
+  },
+  {
+    key: "via",
+    label: t("访问方式"),
+    width: 130,
+    maxWidth: 150,
+    grow: 0.2,
+    tdClass: "whitespace-nowrap",
+  },
+  {
+    key: "format",
+    label: t("格式"),
+    width: 92,
+    maxWidth: 104,
+    grow: 0,
+    tdClass: "whitespace-nowrap",
+  },
+  {
+    key: "clientIp",
+    label: t("客户端 IP"),
+    width: 148,
+    maxWidth: 185,
+    grow: 0.4,
+    tdClass: "min-w-0 text-[11.5px] text-ink-2",
+  },
+  {
+    key: "userAgent",
+    label: t("客户端 (User-Agent)"),
+    minWidth: 180,
+    grow: 1.5,
+    tdClass: "min-w-0 text-[11.5px] text-ink-2",
+  },
+  {
+    key: "nodeCount",
+    label: t("节点"),
+    align: "right",
+    width: 72,
+    maxWidth: 80,
+    grow: 0,
+    tdClass: "mono text-[11.5px] text-ink-2",
+  },
+]);
 </script>
 
 <template>
@@ -512,8 +565,12 @@ function logRowKey(row: AggProfileAccessLog): number {
       </div>
 
       <!-- Tab 1: Issued Links & Breakdown -->
-      <div v-if="activeTab === 'links'" class="space-y-3">
+      <div v-if="activeTab === 'links'" class="st-agg-stats-pane space-y-3">
         <p v-if="statsError" class="rounded-field bg-danger-soft px-3 py-2 text-xs text-danger">{{ statsError }}</p>
+        <div v-else-if="stats === null && statsLoading" class="st-agg-loading-box">
+          <RefreshCw class="h-4 w-4 animate-spin text-ink-3" />
+          <span>{{ t("正在加载统计数据...") }}</span>
+        </div>
 
         <!-- Anonymous subscription link with reset/toggle controls -->
         <section class="st-agg-stats-panel">
@@ -639,7 +696,7 @@ function logRowKey(row: AggProfileAccessLog): number {
 
         <!-- 7-day trend + styled breakdowns -->
         <section v-if="stats" class="grid grid-cols-1 gap-3 md:grid-cols-2">
-          <div class="st-agg-stats-panel">
+          <div class="st-agg-stats-panel st-agg-stats-panel--flex">
             <div class="st-agg-stats-panel-head">
               <span class="text-xs font-semibold text-ink">{{ t("近 7 天订阅趋势") }}</span>
               <span class="mono text-[11px] text-ink-3">{{ t("近 7d {count} 次", { count: stats.access7d }) }}</span>
@@ -663,7 +720,7 @@ function logRowKey(row: AggProfileAccessLog): number {
             </div>
           </div>
 
-          <div class="st-agg-stats-panel">
+          <div class="st-agg-stats-panel st-agg-stats-panel--flex">
             <div class="st-agg-stats-panel-head">
               <span class="text-xs font-semibold text-ink">{{ t("格式与方式分布") }}</span>
             </div>
@@ -725,8 +782,8 @@ function logRowKey(row: AggProfileAccessLog): number {
       </div>
 
       <!-- Tab 2: Access Logs -->
-      <div v-else class="space-y-3">
-        <div class="flex flex-wrap items-center gap-2">
+      <div v-else class="st-agg-logs-pane">
+        <div class="flex flex-none flex-wrap items-center gap-2">
           <form class="min-w-[180px] flex-1" @submit.prevent="applyLogSearch">
             <el-input
               v-model="logsSearch"
@@ -754,93 +811,89 @@ function logRowKey(row: AggProfileAccessLog): number {
           </UiButton>
         </div>
 
-        <p v-if="logsError" class="rounded-field bg-danger-soft px-3 py-2 text-xs text-danger">{{ logsError }}</p>
+        <p v-if="logsError" class="flex-none rounded-field bg-danger-soft px-3 py-2 text-xs text-danger">{{ logsError }}</p>
 
         <div v-else-if="logsLoading && logsData.items.length === 0" class="st-agg-loading-box">
           <RefreshCw class="h-4 w-4 animate-spin text-ink-3" />
           <span>{{ t("正在加载日志...") }}</span>
         </div>
 
-        <EmptyState
-          v-else-if="!logsLoading && logsData.items.length === 0"
-          :icon="Search"
-          :title="t('暂无订阅日志')"
-          :description="t('客户端通过直链、短链或规则转换拉取订阅后，会在此记录具体时间与来源。')"
-        />
+        <div v-else-if="!logsLoading && logsData.items.length === 0" class="st-agg-logs-empty">
+          <EmptyState
+            :icon="Search"
+            :title="t('暂无订阅日志')"
+            :description="t('客户端通过直链、短链或规则转换拉取订阅后，会在此记录具体时间与来源。')"
+          />
+        </div>
 
         <template v-else>
-          <!-- Desktop table -->
-          <div class="st-agg-logs-table-wrap hidden sm:block">
-            <table class="st-table w-full">
-              <thead>
-                <tr>
-                  <th class="w-40">{{ t("订阅时间") }}</th>
-                  <th class="w-32">{{ t("访问方式") }}</th>
-                  <th class="w-24">{{ t("格式") }}</th>
-                  <th class="w-32">{{ t("客户端 IP") }}</th>
-                  <th>{{ t("客户端 (User-Agent)") }}</th>
-                  <th class="w-20 text-right">{{ t("节点") }}</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="row in logsData.items" :key="logRowKey(row)" class="st-table__row">
-                  <td class="mono whitespace-nowrap text-[11.5px] text-ink">{{ formatFullTime(row.ts) }}</td>
-                  <td class="whitespace-nowrap">
-                    <div class="flex items-center gap-1">
-                      <el-tag class="st-pill st-pill--compact" :class="viaPillClass(row.via)">
-                        {{ viaLabel(row.via) }}
-                      </el-tag>
-                      <span v-if="row.shortCode" class="mono text-[10.5px] text-ink-3">/d/{{ row.shortCode }}</span>
-                    </div>
-                  </td>
-                  <td>
-                    <el-tag class="st-pill st-pill--compact mono uppercase">{{ row.format || "auto" }}</el-tag>
-                  </td>
-                  <td class="text-[11.5px] text-ink-2">
-                    <span class="mono block truncate" :title="row.clientIp">{{ row.clientIp || "—" }}</span>
-                    <span
-                      v-if="ipGeoText(row.clientIp)"
-                      class="block truncate text-[10.5px] text-ink-3"
-                      :title="ipGeoText(row.clientIp)"
-                    >
-                      {{ ipGeoText(row.clientIp) }}
-                    </span>
-                  </td>
-                  <td class="max-w-[260px] truncate text-[11.5px] text-ink-2" :title="row.userAgent">
-                    {{ row.userAgent || "—" }}
-                  </td>
-                  <td class="mono text-right text-[11.5px] text-ink-2">{{ row.nodeCount }}</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-
-          <!-- Mobile borderless divider list -->
-          <div class="st-agg-logs-mobile sm:hidden">
-            <div v-for="row in logsData.items" :key="logRowKey(row)" class="st-agg-logs-mobile-row">
-              <div class="flex flex-wrap items-center justify-between gap-1.5">
-                <span class="mono text-xs font-medium text-ink">{{ formatFullTime(row.ts) }}</span>
+          <div class="st-agg-logs-table-card">
+            <DataTable
+              :columns="logColumns"
+              :rows="logsData.items"
+              :row-key="logRowKey"
+              :label="t('订阅日志')"
+              :max-height="360"
+            >
+              <template #cell-ts="{ row }">
+                {{ formatFullTime(row.ts) }}
+              </template>
+              <template #cell-via="{ row }">
                 <div class="flex items-center gap-1">
-                  <el-tag class="st-pill st-pill--compact" :class="viaPillClass(row.via)">{{ viaLabel(row.via) }}</el-tag>
-                  <el-tag class="st-pill st-pill--compact mono uppercase">{{ row.format || "auto" }}</el-tag>
+                  <el-tag class="st-pill st-pill--compact" :class="viaPillClass(row.via)">
+                    {{ viaLabel(row.via) }}
+                  </el-tag>
+                  <span v-if="row.shortCode" class="mono text-[10.5px] text-ink-3">/d/{{ row.shortCode }}</span>
                 </div>
-              </div>
-              <p class="mt-1 break-all text-[11.5px] text-ink-2">
-                <span class="mono">{{ row.clientIp || "—" }}</span>
-                <span v-if="ipGeoText(row.clientIp)" class="text-ink-3"> · {{ ipGeoText(row.clientIp) }}</span>
-                <span v-if="row.shortCode" class="mono text-ink-3"> · /d/{{ row.shortCode }}</span>
-                <span class="text-ink-3"> · {{ t("{count} 节点", { count: row.nodeCount }) }}</span>
-              </p>
-              <p v-if="row.userAgent" class="mt-0.5 break-all text-[11px] text-ink-3">{{ row.userAgent }}</p>
-            </div>
+              </template>
+              <template #cell-format="{ row }">
+                <el-tag class="st-pill st-pill--compact mono uppercase">{{ row.format || "auto" }}</el-tag>
+              </template>
+              <template #cell-clientIp="{ row }">
+                <span class="mono block truncate" :title="row.clientIp">{{ row.clientIp || "—" }}</span>
+                <span
+                  v-if="ipGeoText(row.clientIp)"
+                  class="block truncate text-[10.5px] text-ink-3"
+                  :title="ipGeoText(row.clientIp)"
+                >
+                  {{ ipGeoText(row.clientIp) }}
+                </span>
+              </template>
+              <template #cell-userAgent="{ row }">
+                <span class="block truncate" :title="row.userAgent">{{ row.userAgent || "—" }}</span>
+              </template>
+              <template #cell-nodeCount="{ row }">
+                {{ row.nodeCount }}
+              </template>
+              <template #mobile="{ row }">
+                <div class="st-agg-logs-mobile-row">
+                  <div class="flex flex-wrap items-center justify-between gap-1.5">
+                    <span class="mono text-xs font-medium text-ink">{{ formatFullTime(row.ts) }}</span>
+                    <div class="flex items-center gap-1">
+                      <el-tag class="st-pill st-pill--compact" :class="viaPillClass(row.via)">{{ viaLabel(row.via) }}</el-tag>
+                      <el-tag class="st-pill st-pill--compact mono uppercase">{{ row.format || "auto" }}</el-tag>
+                    </div>
+                  </div>
+                  <p class="mt-1 break-all text-[11.5px] text-ink-2">
+                    <span class="mono">{{ row.clientIp || "—" }}</span>
+                    <span v-if="ipGeoText(row.clientIp)" class="text-ink-3"> · {{ ipGeoText(row.clientIp) }}</span>
+                    <span v-if="row.shortCode" class="mono text-ink-3"> · /d/{{ row.shortCode }}</span>
+                    <span class="text-ink-3"> · {{ t("{count} 节点", { count: row.nodeCount }) }}</span>
+                  </p>
+                  <p v-if="row.userAgent" class="mt-0.5 break-all text-[11px] text-ink-3">{{ row.userAgent }}</p>
+                </div>
+              </template>
+            </DataTable>
           </div>
 
-          <UiPagination
-            v-model:page="logsPage"
-            v-model:page-size="logsPageSize"
-            :total="logsData.total"
-            :unit="t('条记录')"
-          />
+          <div class="flex-none pt-0.5">
+            <UiPagination
+              v-model:page="logsPage"
+              v-model:page-size="logsPageSize"
+              :total="logsData.total"
+              :unit="t('条记录')"
+            />
+          </div>
         </template>
       </div>
     </div>
@@ -898,8 +951,18 @@ function logRowKey(row: AggProfileAccessLog): number {
   gap: 12px;
   min-width: 0;
 }
+.st-agg-stats-pane {
+  min-width: 0;
+}
+.st-agg-logs-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
 .st-agg-stats-kpis {
   display: grid;
+  flex: none;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   border: 1px solid var(--st-line);
   border-radius: 12px;
@@ -927,6 +990,11 @@ function logRowKey(row: AggProfileAccessLog): number {
   border-radius: 12px;
   background: var(--st-bg);
 }
+.st-agg-stats-panel--flex {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
 .st-agg-stats-panel-head {
   display: flex;
   flex-wrap: wrap;
@@ -949,11 +1017,22 @@ function logRowKey(row: AggProfileAccessLog): number {
   align-items: center;
   justify-content: center;
   gap: 8px;
-  min-height: 110px;
+  min-height: 248px;
   border: 1px dashed var(--st-line);
   border-radius: 10px;
+  background: var(--st-bg-soft);
   color: var(--st-ink-3);
   font-size: 12.5px;
+}
+.st-agg-logs-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 248px;
+  padding: 20px 16px;
+  border: 1px dashed var(--st-line);
+  border-radius: 10px;
+  background: var(--st-bg-soft);
 }
 .st-agg-short-list {
   display: flex;
@@ -978,6 +1057,8 @@ function logRowKey(row: AggProfileAccessLog): number {
 /* 7-day vertical bar chart with explicit track height */
 .st-agg-trend {
   display: grid;
+  flex: 1 1 auto;
+  align-items: end;
   grid-template-columns: repeat(7, minmax(0, 1fr));
   gap: 8px;
   padding-top: 4px;
@@ -1021,7 +1102,9 @@ function logRowKey(row: AggProfileAccessLog): number {
 /* Horizontal proportion breakdown */
 .st-dist-sections {
   display: flex;
+  flex: 1 1 auto;
   flex-direction: column;
+  justify-content: center;
   gap: 12px;
 }
 .st-dist-group {
@@ -1107,28 +1190,24 @@ function logRowKey(row: AggProfileAccessLog): number {
   font-size: 11.5px;
   text-align: center;
 }
-.st-agg-logs-table-wrap {
-  max-height: 360px;
-  overflow: auto;
-  border: 1px solid var(--st-line);
-  border-radius: 10px;
-}
-.st-agg-logs-table-wrap thead th {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  background: var(--st-bg-soft);
-}
-.st-agg-logs-mobile {
+.st-agg-logs-table-card {
   display: flex;
   flex-direction: column;
+  min-width: 0;
+  border: 1px solid var(--st-line);
+  border-radius: 10px;
+  background: var(--st-bg);
+  overflow: hidden;
 }
 .st-agg-logs-mobile-row {
-  padding: 10px 2px;
-  border-bottom: 1px solid var(--st-line);
+  padding: 2px 0;
 }
-.st-agg-logs-mobile-row:last-child {
-  border-bottom: 0;
+@media (max-width: 639px) {
+  .st-agg-logs-table-card {
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+  }
 }
 @media (max-width: 767px) {
   .st-agg-stats-kpis {

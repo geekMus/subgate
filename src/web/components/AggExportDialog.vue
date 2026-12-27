@@ -8,6 +8,7 @@ import {
   Copy,
   ExternalLink,
   Globe,
+  QrCode,
   Smartphone,
   Sparkles,
 } from "lucide-vue-next";
@@ -283,13 +284,25 @@ function goConfigureBaseUrl() {
 
         <!-- Rule selection: required, shared selector with the profile editor -->
         <div v-if="publicConvertEnabled" class="st-exp-section">
-          <div class="flex items-center justify-between gap-2">
+          <div class="flex flex-wrap items-center justify-between gap-2">
             <p class="st-exp-label">{{ t("分流规则") }}</p>
             <span
-              v-if="profile.ruleConfigUrl && sameRuleConfigUrl(selectedRule, profile.ruleConfigUrl)"
-              class="text-[11px] text-ink-3"
+              class="text-[11px]"
+              :class="
+                !hasRule
+                  ? 'text-warn'
+                  : profile.ruleConfigUrl && sameRuleConfigUrl(selectedRule, profile.ruleConfigUrl)
+                    ? 'text-ink-3'
+                    : 'text-brand-text'
+              "
             >
-              {{ t("已沿用分组默认规则") }}
+              {{
+                !hasRule
+                  ? t("待选择分流规则")
+                  : profile.ruleConfigUrl && sameRuleConfigUrl(selectedRule, profile.ruleConfigUrl)
+                    ? t("已沿用分组默认规则")
+                    : t("已自定义导出规则")
+              }}
             </span>
           </div>
           <RuleConfigSelect
@@ -298,8 +311,8 @@ function goConfigureBaseUrl() {
             :placeholder="t('选择或输入规则地址')"
             :aria-label="t('分流规则')"
           />
-          <p v-if="ruleError" class="st-field-error" role="alert">{{ ruleError }}</p>
-          <p v-else class="text-[11px] text-ink-3">
+          <p v-if="ruleError" class="st-field-error !mt-0 !text-[11px] !leading-[1.5]" role="alert">{{ ruleError }}</p>
+          <p v-else class="text-[11px] leading-[1.5] text-ink-3">
             {{ t("后端将在请求该匿名链接时直接调用转换服务套用所选分流规则，不会暴露任何上游订阅源地址。") }}
           </p>
         </div>
@@ -336,42 +349,62 @@ function goConfigureBaseUrl() {
           </div>
         </div>
 
-        <!-- One-click import & QR code (always encodes displayUrl) -->
-        <div v-if="importLinks" class="st-exp-quick">
+        <!-- One-click import & QR code (always mounted to prevent layout shift) -->
+        <div class="st-exp-quick" :class="{ 'is-disabled': !importLinks }">
           <div class="min-w-0 flex-1 space-y-2.5">
             <div class="flex items-center gap-1.5">
               <Smartphone class="h-3.5 w-3.5 text-ink-3" />
               <span class="text-xs font-semibold text-ink">{{ t("一键导入客户端") }}</span>
             </div>
             <div class="grid grid-cols-2 gap-2">
-              <a
-                :href="importLinks.clash"
-                class="st-exp-import-btn"
-                @click="handleClientImportClick($event, 'Clash / Verge', importLinks.clash)"
-              >
-                <ExternalLink class="h-3.5 w-3.5 shrink-0" />
-                <span>Clash / Verge</span>
-              </a>
-              <a
-                :href="importLinks.shadowrocket"
-                class="st-exp-import-btn"
-                @click="handleClientImportClick($event, 'Shadowrocket', importLinks.shadowrocket)"
-              >
-                <ExternalLink class="h-3.5 w-3.5 shrink-0" />
-                <span>Shadowrocket</span>
-              </a>
-              <a
-                :href="importLinks.singbox"
-                class="st-exp-import-btn"
-                @click="handleClientImportClick($event, 'Sing-Box', importLinks.singbox)"
-              >
-                <ExternalLink class="h-3.5 w-3.5 shrink-0" />
-                <span>Sing-Box</span>
-              </a>
-              <a :href="importLinks.open" target="_blank" rel="noopener noreferrer" class="st-exp-import-btn">
-                <ExternalLink class="h-3.5 w-3.5 shrink-0" />
-                <span>{{ t("浏览器打开") }}</span>
-              </a>
+              <template v-if="importLinks">
+                <a
+                  :href="importLinks.clash"
+                  class="st-exp-import-btn"
+                  @click="handleClientImportClick($event, 'Clash / Verge', importLinks.clash)"
+                >
+                  <ExternalLink class="h-3.5 w-3.5 shrink-0" />
+                  <span>Clash / Verge</span>
+                </a>
+                <a
+                  :href="importLinks.shadowrocket"
+                  class="st-exp-import-btn"
+                  @click="handleClientImportClick($event, 'Shadowrocket', importLinks.shadowrocket)"
+                >
+                  <ExternalLink class="h-3.5 w-3.5 shrink-0" />
+                  <span>Shadowrocket</span>
+                </a>
+                <a
+                  :href="importLinks.singbox"
+                  class="st-exp-import-btn"
+                  @click="handleClientImportClick($event, 'Sing-Box', importLinks.singbox)"
+                >
+                  <ExternalLink class="h-3.5 w-3.5 shrink-0" />
+                  <span>Sing-Box</span>
+                </a>
+                <a :href="importLinks.open" target="_blank" rel="noopener noreferrer" class="st-exp-import-btn">
+                  <ExternalLink class="h-3.5 w-3.5 shrink-0" />
+                  <span>{{ t("浏览器打开") }}</span>
+                </a>
+              </template>
+              <template v-else>
+                <button type="button" disabled class="st-exp-import-btn is-disabled">
+                  <ExternalLink class="h-3.5 w-3.5 shrink-0" />
+                  <span>Clash / Verge</span>
+                </button>
+                <button type="button" disabled class="st-exp-import-btn is-disabled">
+                  <ExternalLink class="h-3.5 w-3.5 shrink-0" />
+                  <span>Shadowrocket</span>
+                </button>
+                <button type="button" disabled class="st-exp-import-btn is-disabled">
+                  <ExternalLink class="h-3.5 w-3.5 shrink-0" />
+                  <span>Sing-Box</span>
+                </button>
+                <button type="button" disabled class="st-exp-import-btn is-disabled">
+                  <ExternalLink class="h-3.5 w-3.5 shrink-0" />
+                  <span>{{ t("浏览器打开") }}</span>
+                </button>
+              </template>
             </div>
             <p class="text-[11px] leading-relaxed text-ink-3">
               {{ t("聚合链接已使用匿名令牌隔离原始订阅源，可直接扫码或一键导入客户端；如需作废旧链接，可在「统计与日志」中重置。") }}
@@ -390,6 +423,12 @@ function goConfigureBaseUrl() {
               <path :d="qrData.path" fill="#0b1220" />
             </svg>
             <span class="text-[11px] text-ink-3">{{ t("扫码订阅") }}</span>
+          </div>
+          <div v-else class="st-exp-qr-box is-placeholder" aria-hidden="true">
+            <div class="st-exp-qr-placeholder">
+              <QrCode class="h-7 w-7 text-ink-3" />
+            </div>
+            <span class="text-[11px] text-ink-3">{{ t("待完善分流规则") }}</span>
           </div>
         </div>
       </template>
@@ -566,6 +605,13 @@ function goConfigureBaseUrl() {
     color: var(--st-brand-text);
   }
 }
+.st-exp-import-btn.is-disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+.st-exp-quick.is-disabled {
+  opacity: 0.85;
+}
 .st-exp-qr-box {
   display: flex;
   flex: none;
@@ -577,10 +623,23 @@ function goConfigureBaseUrl() {
   border-radius: 10px;
   background: #ffffff;
 }
+.st-exp-qr-box.is-placeholder {
+  background: var(--st-bg);
+  border-style: dashed;
+}
 .st-exp-qr-svg {
   width: 112px;
   height: 112px;
   display: block;
+}
+.st-exp-qr-placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 112px;
+  height: 112px;
+  border-radius: 6px;
+  background: var(--st-bg-soft);
 }
 @media (max-width: 639px) {
   .st-exp-formats {
