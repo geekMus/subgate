@@ -1338,7 +1338,7 @@ async function confirmDelete() {
 
         <p
           v-if="b.lastError"
-          class="mt-3 max-h-24 overflow-y-auto overscroll-contain rounded-field bg-danger-soft px-3 py-2 text-[11px] leading-relaxed whitespace-pre-wrap break-all text-danger"
+          class="mt-3 max-h-24 overflow-y-auto rounded-field bg-danger-soft px-3 py-2 text-[11px] leading-relaxed whitespace-pre-wrap break-all text-danger"
           :title="b.lastError"
         >
           {{ t("最近错误：{error}", { error: friendlyBackendError(b.lastError) }) }}

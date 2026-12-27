@@ -931,7 +931,7 @@ onBeforeUnmount(() => {
 
             <p
               v-if="item.lastError && item.enabled"
-              class="mt-2 max-h-24 overflow-y-auto overscroll-contain rounded-field bg-danger-soft px-2.5 py-1.5 text-[11px] leading-relaxed whitespace-pre-wrap break-all text-danger"
+              class="mt-2 max-h-24 overflow-y-auto rounded-field bg-danger-soft px-2.5 py-1.5 text-[11px] leading-relaxed whitespace-pre-wrap break-all text-danger"
               :title="item.lastError"
             >
               {{ item.lastError }}
