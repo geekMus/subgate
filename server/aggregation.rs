@@ -36,7 +36,7 @@ const OBFS_PASSWORD_KEY: &str = concat!("obfs-", "pass", "word");
 
 const SOURCE_COLUMNS: &str = "id, name, url, user_agent, note, enabled, sort_order, last_fetch_at, last_status, last_error, format, node_count, upload, download, total, expire_at, nodes_json, created_at, updated_at, refresh_interval_minutes, pause_refresh";
 const SOURCE_META_COLUMNS: &str = "id, name, url, user_agent, note, enabled, sort_order, last_fetch_at, last_status, last_error, format, node_count, upload, download, total, expire_at, created_at, updated_at, refresh_interval_minutes, pause_refresh";
-const PROFILE_COLUMNS: &str = "id, name, description, token, enabled, sort_order, source_ids_json, include_keywords, exclude_keywords, region_groups, prefix_source_name, dedup_nodes, node_sort, rule_config_url, last_access_at, access_count, created_at, updated_at, rename_nodes, keep_node_traits";
+const PROFILE_COLUMNS: &str = "id, name, description, token, enabled, sort_order, source_ids_json, include_keywords, exclude_keywords, region_groups, prefix_source_name, dedup_nodes, node_sort, rule_config_url, last_access_at, access_count, created_at, updated_at, rename_nodes, keep_node_traits, hide_traffic, hide_expire";
 
 const MAX_CONCURRENT_REFRESHES: usize = 8;
 const MAX_CONCURRENT_BG_REFRESHES: usize = 6;
@@ -121,6 +121,8 @@ pub struct AggProfileRow {
     pub rename_nodes: bool,
     /// 特性词已内置为始终保留；字段保留用于兼容存量数据列。
     pub keep_node_traits: bool,
+    pub hide_traffic: bool,
+    pub hide_expire: bool,
     pub node_sort: String,
     pub rule_config_url: String,
     pub last_access_at: Option<i64>,
@@ -143,14 +145,6 @@ impl OutputFormat {
             Self::Clash => "text/yaml; charset=utf-8",
             Self::SingBox => "application/json; charset=utf-8",
             Self::Base64 | Self::Uri => "text/plain; charset=utf-8",
-        }
-    }
-
-    pub fn ext(self) -> &'static str {
-        match self {
-            Self::Clash => "yaml",
-            Self::SingBox => "json",
-            Self::Base64 | Self::Uri => "txt",
         }
     }
 
@@ -350,6 +344,8 @@ fn profile_fingerprint(profile: &AggProfileRow, sources: &[AggSourceRow]) -> u64
     profile.dedup_nodes.hash(&mut hasher);
     profile.rename_nodes.hash(&mut hasher);
     profile.keep_node_traits.hash(&mut hasher);
+    profile.hide_traffic.hash(&mut hasher);
+    profile.hide_expire.hash(&mut hasher);
     profile.node_sort.hash(&mut hasher);
     for source_id in &profile.source_ids {
         source_id.hash(&mut hasher);
@@ -550,6 +546,8 @@ fn map_profile_row(row: &Row<'_>) -> rusqlite::Result<AggProfileRow> {
         updated_at: row.get(17)?,
         rename_nodes: row.get::<_, i64>(18)? != 0,
         keep_node_traits: row.get::<_, i64>(19)? != 0,
+        hide_traffic: row.get::<_, i64>(20)? != 0,
+        hide_expire: row.get::<_, i64>(21)? != 0,
     })
 }
 
@@ -901,6 +899,8 @@ fn insert_profile_conn(
     dedup_nodes: bool,
     rename_nodes: bool,
     keep_node_traits: bool,
+    hide_traffic: bool,
+    hide_expire: bool,
     node_sort: &str,
     rule_config_url: &str,
     enabled: bool,
@@ -910,7 +910,7 @@ fn insert_profile_conn(
     let sort_order = next_sort_order(conn, "agg_profiles")?;
     let source_ids_json = serde_json::to_string(source_ids).unwrap_or_else(|_| "[]".into());
     conn.execute(
-        "INSERT INTO agg_profiles (name, description, token, enabled, sort_order, source_ids_json, include_keywords, exclude_keywords, region_groups, prefix_source_name, dedup_nodes, node_sort, rule_config_url, created_at, updated_at, rename_nodes, keep_node_traits) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+        "INSERT INTO agg_profiles (name, description, token, enabled, sort_order, source_ids_json, include_keywords, exclude_keywords, region_groups, prefix_source_name, dedup_nodes, node_sort, rule_config_url, created_at, updated_at, rename_nodes, keep_node_traits, hide_traffic, hide_expire) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
         params![
             name,
             description,
@@ -928,7 +928,9 @@ fn insert_profile_conn(
             now,
             now,
             if rename_nodes { 1 } else { 0 },
-            if keep_node_traits { 1 } else { 0 }
+            if keep_node_traits { 1 } else { 0 },
+            if hide_traffic { 1 } else { 0 },
+            if hide_expire { 1 } else { 0 }
         ],
     )?;
     let id = conn.last_insert_rowid();
@@ -944,7 +946,7 @@ fn update_profile_conn(
     let source_ids_json =
         serde_json::to_string(&row.source_ids).unwrap_or_else(|_| "[]".into());
     conn.execute(
-        "UPDATE agg_profiles SET name = ?1, description = ?2, enabled = ?3, source_ids_json = ?4, include_keywords = ?5, exclude_keywords = ?6, region_groups = ?7, prefix_source_name = ?8, dedup_nodes = ?9, node_sort = ?10, rule_config_url = ?11, updated_at = ?12, rename_nodes = ?13, keep_node_traits = ?14 WHERE id = ?15",
+        "UPDATE agg_profiles SET name = ?1, description = ?2, enabled = ?3, source_ids_json = ?4, include_keywords = ?5, exclude_keywords = ?6, region_groups = ?7, prefix_source_name = ?8, dedup_nodes = ?9, node_sort = ?10, rule_config_url = ?11, updated_at = ?12, rename_nodes = ?13, keep_node_traits = ?14, hide_traffic = ?15, hide_expire = ?16 WHERE id = ?17",
         params![
             row.name,
             row.description,
@@ -960,6 +962,8 @@ fn update_profile_conn(
             now,
             if row.rename_nodes { 1 } else { 0 },
             if row.keep_node_traits { 1 } else { 0 },
+            if row.hide_traffic { 1 } else { 0 },
+            if row.hide_expire { 1 } else { 0 },
             row.id
         ],
     )?;
@@ -2814,7 +2818,12 @@ fn build_uri_lines(built: &BuiltProfile) -> String {
 
 fn aggregate_userinfo_header<'a>(
     sources: impl IntoIterator<Item = &'a AggSourceRow>,
+    include_traffic: bool,
+    include_expire: bool,
 ) -> Option<String> {
+    if !include_traffic && !include_expire {
+        return None;
+    }
     let mut upload = 0i64;
     let mut download = 0i64;
     let mut total = 0i64;
@@ -2824,7 +2833,8 @@ fn aggregate_userinfo_header<'a>(
         if !source.enabled {
             continue;
         }
-        if let Some(t) = source.total
+        if include_traffic
+            && let Some(t) = source.total
             && t > 0
         {
             has_traffic = true;
@@ -2832,7 +2842,8 @@ fn aggregate_userinfo_header<'a>(
             upload = upload.saturating_add(source.upload.unwrap_or(0).max(0));
             download = download.saturating_add(source.download.unwrap_or(0).max(0));
         }
-        if let Some(e) = source.expire_at
+        if include_expire
+            && let Some(e) = source.expire_at
             && e > 0
         {
             expire = Some(match expire {
@@ -3318,6 +3329,8 @@ fn profile_view(
         "prefixSourceName": profile.prefix_source_name,
         "dedupNodes": profile.dedup_nodes,
         "renameNodes": profile.rename_nodes,
+        "hideTraffic": profile.hide_traffic,
+        "hideExpire": profile.hide_expire,
         "nodeSort": profile.node_sort,
         "ruleConfigUrl": profile.rule_config_url,
         "nodeCount": summary.node_count,
@@ -3441,8 +3454,8 @@ fn batch_profile_summaries(
         .collect()
 }
 
-fn profile_filename(name: &str, fallback: &str, format: OutputFormat) -> String {
-    crate::naming::profile_filename(name, fallback, format.ext())
+fn profile_filename(name: &str, fallback: &str, _format: OutputFormat) -> String {
+    crate::naming::subscription_name(name, fallback)
 }
 
 fn cached_profile_output(
@@ -3497,7 +3510,7 @@ fn cached_profile_output(
         .iter()
         .filter_map(|id| loaded.iter().find(|(s, _)| s.id == *id).map(|(s, _)| s))
         .collect();
-    let userinfo = aggregate_userinfo_header(active_sources.iter().copied());
+    let userinfo = aggregate_userinfo_header(active_sources.iter().copied(), !profile.hide_traffic, !profile.hide_expire);
     let update_interval_hours =
         aggregate_update_interval_hours(active_sources.iter().copied(), default_refresh_minutes);
     if current_mutation_gen() == generation {
@@ -3580,6 +3593,8 @@ pub struct ProfileInput {
     pub dedup_nodes: Option<bool>,
     #[serde(default)]
     pub rename_nodes: Option<bool>,
+    pub hide_traffic: Option<bool>,
+    pub hide_expire: Option<bool>,
     #[serde(default)]
     pub node_sort: Option<String>,
     pub rule_config_url: Option<String>,
@@ -4202,6 +4217,8 @@ pub async fn preview_profile_handler(
         dedup_nodes: input.dedup_nodes.unwrap_or(false),
         rename_nodes: input.rename_nodes.unwrap_or(false),
         keep_node_traits: true,
+        hide_traffic: input.hide_traffic.unwrap_or(false),
+        hide_expire: input.hide_expire.unwrap_or(false),
         node_sort: normalize_node_sort(input.node_sort.as_deref().unwrap_or("default")).to_string(),
         rule_config_url: String::new(),
         last_access_at: None,
@@ -4300,6 +4317,8 @@ pub async fn create_profile_handler(
     let dedup_nodes = input.dedup_nodes.unwrap_or(false);
     let rename_nodes = input.rename_nodes.unwrap_or(false);
     let keep_node_traits = true;
+    let hide_traffic = input.hide_traffic.unwrap_or(false);
+    let hide_expire = input.hide_expire.unwrap_or(false);
     let node_sort = normalize_node_sort(input.node_sort.as_deref().unwrap_or("default"));
     let rule_config_url = match sanitize_rule_config_url(input.rule_config_url.as_deref()) {
         Ok(value) => value,
@@ -4320,6 +4339,8 @@ pub async fn create_profile_handler(
             dedup_nodes,
             rename_nodes,
             keep_node_traits,
+            hide_traffic,
+            hide_expire,
             node_sort,
             &rule_config_url,
             enabled,
@@ -4399,6 +4420,12 @@ pub async fn update_profile_handler(
     }
     if let Some(rename_nodes) = input.rename_nodes {
         next.rename_nodes = rename_nodes;
+    }
+    if let Some(hide_traffic) = input.hide_traffic {
+        next.hide_traffic = hide_traffic;
+    }
+    if let Some(hide_expire) = input.hide_expire {
+        next.hide_expire = hide_expire;
     }
     if let Some(node_sort) = input.node_sort.as_deref() {
         next.node_sort = normalize_node_sort(node_sort).to_string();
@@ -5201,6 +5228,8 @@ mod tests {
             dedup_nodes: false,
             rename_nodes: false,
             keep_node_traits: true,
+            hide_traffic: false,
+            hide_expire: false,
             node_sort: "default".into(),
             rule_config_url: String::new(),
             last_access_at: None,
@@ -5225,13 +5254,13 @@ mod tests {
         .unwrap();
         let profile = db
             .with_conn(|conn| {
-                insert_profile_conn(conn, "分组", "", &[source.id], "", "", true, false, false, false, true, "default", "", true, 3)
+                insert_profile_conn(conn, "分组", "", &[source.id], "", "", true, false, false, false, true, false, false, "default", "", true, 3)
             })
             .unwrap();
         let first = serve_profile_by_token(&db, &profile.token, 10).unwrap().unwrap();
         assert!(first.body.contains("香港 01"));
         assert!(first.body.contains("日本 01"));
-        assert_eq!(first.filename, "Subgate-2026.12.26-21.30.45.yaml");
+        assert_eq!(first.filename, "分组");
 
         // 源刷新后输出必须更新（即使发生在同一毫秒内）。
         let refreshed = vec![
@@ -5392,7 +5421,7 @@ Connection: close
             .with_conn(|conn| insert_source_conn(conn, "机场A", "https://example.com/sub", "", "", true, false, 0, 1))
             .unwrap();
         let profile = db
-            .with_conn(|conn| insert_profile_conn(conn, "分组", "", &[source.id], "", "", true, false, false, false, true, "default", "", true, 1))
+            .with_conn(|conn| insert_profile_conn(conn, "分组", "", &[source.id], "", "", true, false, false, false, true, false, false, "default", "", true, 1))
             .unwrap();
         assert!(valid_token(&profile.token));
         assert_eq!(profile.token.len(), TOKEN_LEN);
@@ -5459,9 +5488,18 @@ Connection: close
         s2.total = Some(200);
         s2.expire_at = Some(1500);
         assert_eq!(
-            aggregate_userinfo_header([&s1, &s2]).as_deref(),
+            aggregate_userinfo_header([&s1, &s2], true, true).as_deref(),
             Some("upload=15; download=35; total=300; expire=1500")
         );
+        assert_eq!(
+            aggregate_userinfo_header([&s1, &s2], false, true).as_deref(),
+            Some("expire=1500")
+        );
+        assert_eq!(
+            aggregate_userinfo_header([&s1, &s2], true, false).as_deref(),
+            Some("upload=15; download=35; total=300")
+        );
+        assert_eq!(aggregate_userinfo_header([&s1, &s2], false, false), None);
     }
 
     #[test]
@@ -5551,9 +5589,11 @@ Connection: close
     fn cached_profile_output_invalidates_checks_updated_filename() {
         let mut profile = profile_for(vec![1]);
         profile.name = "My-Sub".into();
-        assert_eq!(profile_filename(&profile.name, "Subgate-2026.12.26-21.30.45", OutputFormat::Clash), "My-Sub.yaml");
-        assert_eq!(profile_filename(&profile.name, "Subgate-2026.12.26-21.30.45", OutputFormat::SingBox), "My-Sub.json");
-        assert_eq!(profile_filename(&profile.name, "Subgate-2026.12.26-21.30.45", OutputFormat::Base64), "My-Sub.txt");
-        assert_eq!(profile_filename(&profile.name, "Subgate-2026.12.26-21.30.45", OutputFormat::Uri), "My-Sub.txt");
+        assert_eq!(profile_filename(&profile.name, "Subgate-2026.12.26-21.30.45", OutputFormat::Clash), "My-Sub");
+        assert_eq!(profile_filename(&profile.name, "Subgate-2026.12.26-21.30.45", OutputFormat::SingBox), "My-Sub");
+        assert_eq!(profile_filename(&profile.name, "Subgate-2026.12.26-21.30.45", OutputFormat::Base64), "My-Sub");
+        assert_eq!(profile_filename(&profile.name, "Subgate-2026.12.26-21.30.45", OutputFormat::Uri), "My-Sub");
+        assert_eq!(profile_filename("主力节点", "Subgate-2026.12.26-21.30.45", OutputFormat::Clash), "主力节点");
+        assert_eq!(profile_filename("  ", "Subgate-2026.12.26-21.30.45", OutputFormat::Clash), "Subgate-2026.12.26-21.30.45");
     }
 }

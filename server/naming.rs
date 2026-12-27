@@ -102,10 +102,63 @@ pub fn profile_filename(name: &str, fallback: &str, ext: &str) -> String {
     format!("{stem}.{}", ext.trim_start_matches('.'))
 }
 
-/// `content-disposition` 取值：ASCII 名直接用 `filename`，含中文时附加 RFC 5987 的 `filename*`。
+const BASE64_ALPHABET: &[u8; 64] =
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+fn encode_base64_standard(input: &[u8]) -> String {
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as usize;
+        let b1 = if chunk.len() > 1 { chunk[1] as usize } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as usize } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(BASE64_ALPHABET[(n >> 18) & 0x3f] as char);
+        out.push(BASE64_ALPHABET[(n >> 12) & 0x3f] as char);
+        if chunk.len() > 1 {
+            out.push(BASE64_ALPHABET[(n >> 6) & 0x3f] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(BASE64_ALPHABET[n & 0x3f] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+/// 清理订阅展示名称（保留中文与空格等可读字符，去掉控制字符与路径分隔符）。
+pub fn sanitize_display_name(raw: &str) -> Option<String> {
+    let cleaned: String = raw
+        .chars()
+        .filter(|ch| !ch.is_control() && *ch != '/' && *ch != '\\' && *ch != '"')
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+/// 订阅展示名优先级：自定义名（如聚合分组名）→ 默认名 → `subscription`，不拼文件扩展名。
+pub fn subscription_name(name: &str, fallback: &str) -> String {
+    sanitize_display_name(name)
+        .or_else(|| sanitize_display_name(fallback))
+        .unwrap_or_else(|| FALLBACK_STEM.to_string())
+}
+
+/// `profile-title` 响应头值：采用 `base64:<UTF-8>` 格式，主流代理客户端原生支持中文且无后缀。
+pub fn profile_title_header(name: &str) -> String {
+    let clean = sanitize_display_name(name).unwrap_or_else(|| FALLBACK_STEM.to_string());
+    format!("base64:{}", encode_base64_standard(clean.as_bytes()))
+}
+
+/// `content-disposition` 取值：纯安全 ASCII 名直接用 `filename`，含中文或空格时附加 RFC 5987 的 `filename*`。
 pub fn content_disposition(name: &str) -> String {
     let ascii = file_stem(name).unwrap_or_else(|| FALLBACK_STEM.to_string());
-    if name.is_ascii() {
+    if name.is_ascii() && ascii == name {
         return format!("attachment; filename=\"{ascii}\"");
     }
     let encoded = percent_encoding::utf8_percent_encode(name, percent_encoding::NON_ALPHANUMERIC).to_string();
@@ -163,5 +216,25 @@ mod tests {
         let value = content_disposition("我的面板-2026.12.26-21.30.45.yaml");
         assert!(value.contains("filename=\"2026.12.26-21.30.45.yaml\""));
         assert!(value.contains("filename*=UTF-8''"));
+        let zh = content_disposition("国内聚合");
+        assert_eq!(
+            zh,
+            "attachment; filename=\"subscription\"; filename*=UTF-8''%E5%9B%BD%E5%86%85%E8%81%9A%E5%90%88"
+        );
+        let spaced = content_disposition("My Sub");
+        assert_eq!(
+            spaced,
+            "attachment; filename=\"My-Sub\"; filename*=UTF-8''My%20Sub"
+        );
+    }
+
+    #[test]
+    fn subscription_name_preserves_chinese_without_extension() {
+        assert_eq!(subscription_name("国内聚合", "Subgate-2026.12.26-21.30.45"), "国内聚合");
+        assert_eq!(subscription_name("My-Sub", "Subgate-2026.12.26-21.30.45"), "My-Sub");
+        assert_eq!(subscription_name("  ", "Subgate-2026.12.26-21.30.45"), "Subgate-2026.12.26-21.30.45");
+        assert_eq!(subscription_name("", ""), "subscription");
+        assert_eq!(profile_title_header("国内聚合"), "base64:5Zu95YaF6IGa5ZCI");
+        assert_eq!(profile_title_header("My-Sub"), "base64:TXktU3Vi");
     }
 }

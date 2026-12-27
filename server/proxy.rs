@@ -2451,25 +2451,28 @@ pub async fn handle_agg_rule_conversion(
     response
         .headers_mut()
         .insert(axum::http::header::VARY, HeaderValue::from_static("User-Agent"));
-    if !response
-        .headers()
-        .contains_key(axum::http::header::CONTENT_DISPOSITION)
-        && let Ok(value) = HeaderValue::from_str(&format!(
-            "attachment; filename=\"{}\"",
-            prepared.output.filename
-        ))
-    {
-        response
-            .headers_mut()
-            .insert(axum::http::header::CONTENT_DISPOSITION, value);
+    if (200..300).contains(&response.status().as_u16()) {
+        let disposition = crate::naming::content_disposition(&prepared.output.filename);
+        if let Ok(value) = HeaderValue::from_str(&disposition) {
+            response
+                .headers_mut()
+                .insert(axum::http::header::CONTENT_DISPOSITION, value);
+        }
+        let title = crate::naming::profile_title_header(&prepared.output.filename);
+        if let Ok(value) = HeaderValue::from_str(&title) {
+            response.headers_mut().insert("profile-title", value);
+        }
     }
-    if !response.headers().contains_key("subscription-userinfo")
-        && let Some(userinfo) = prepared.output.userinfo.as_deref()
-        && let Ok(value) = HeaderValue::from_str(userinfo)
-    {
-        response
-            .headers_mut()
-            .insert("subscription-userinfo", value);
+    if (200..300).contains(&response.status().as_u16()) {
+        if let Some(userinfo) = prepared.output.userinfo.as_deref()
+            && let Ok(value) = HeaderValue::from_str(userinfo)
+        {
+            response
+                .headers_mut()
+                .insert("subscription-userinfo", value);
+        } else {
+            response.headers_mut().remove("subscription-userinfo");
+        }
     }
     if !response.headers().contains_key("profile-update-interval")
         && let Ok(value) = HeaderValue::from_str(&prepared.output.update_interval_hours.to_string())

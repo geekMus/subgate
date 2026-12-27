@@ -2325,10 +2325,13 @@ fn build_agg_public_response(output: crate::aggregation::PublicProfileOutput, is
     );
     res.headers_mut()
         .insert(header::VARY, HeaderValue::from_static("User-Agent"));
-    if let Ok(value) =
-        HeaderValue::from_str(&format!("attachment; filename=\"{}\"", output.filename))
-    {
+    let disposition = crate::naming::content_disposition(&output.filename);
+    if let Ok(value) = HeaderValue::from_str(&disposition) {
         res.headers_mut().insert(header::CONTENT_DISPOSITION, value);
+    }
+    let title = crate::naming::profile_title_header(&output.filename);
+    if let Ok(value) = HeaderValue::from_str(&title) {
+        res.headers_mut().insert("profile-title", value);
     }
     if let Some(userinfo) = output.userinfo.as_deref()
         && let Ok(value) = HeaderValue::from_str(userinfo)
