@@ -2366,6 +2366,22 @@ async fn probe_capability_with_inspect(
         fallback_from: docker_fallback_from,
     } = connected;
 
+    if !in_container {
+        return (
+            evaluate_capability(&ProbeInput {
+                docker_connected: true,
+                docker_endpoint: docker_url,
+                docker_fallback_from,
+                in_container: false,
+                current_version,
+                target_version,
+                data_writable,
+                ..ProbeInput::default()
+            }),
+            None,
+        );
+    }
+
     let Some(inspect) = inspect_self_container(&docker, &data_dir).await else {
         return (
             evaluate_capability(&ProbeInput {
@@ -2455,7 +2471,7 @@ async fn probe_capability_with_inspect(
         docker_error: String::new(),
         docker_endpoint: docker_url.clone(),
         docker_fallback_from,
-        in_container: true,
+        in_container,
         container_id,
         container_name,
         container_hostname,
@@ -4182,5 +4198,15 @@ mod tests {
         assert_eq!(val, "after_initial_backup");
         drop(verify);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn host_mode_rejects_even_when_docker_connected_and_container_id_present() {
+        let mut input = valid_standalone_input();
+        input.in_container = false;
+        let cap = evaluate_capability(&input);
+        assert!(!cap.available);
+        assert!(!cap.in_container);
+        assert_eq!(cap.mode, "host");
     }
 }
