@@ -1066,21 +1066,24 @@ pub fn build_helper_container_spec(
         }),
     );
 
-    // In Docker proxy/TCP/HTTP mode, join the primary network at create time (Docker Engine < 25
-    // rejects >1 endpoint in NetworkingConfig) and attach any remaining networks via /networks/{name}/connect.
-    if !is_unix_socket {
-        let (primary_net, _) = extract_helper_networks(old_inspect);
-        if let Some(net_name) = primary_net {
-            if matches!(net_name.as_str(), "host" | "none") {
+    // Join the target container's primary network at create time (Docker Engine < 25 rejects >1
+    // endpoint in NetworkingConfig) so the helper can reach both docker-socket-proxy (when in TCP
+    // mode) and the recreated container's HTTP /healthz endpoints without needing docker exec.
+    let (primary_net, _) = extract_helper_networks(old_inspect);
+    if let Some(net_name) = primary_net {
+        if net_name == "host" {
+            host_config.insert("NetworkMode".into(), Value::String(net_name));
+        } else if net_name == "none" {
+            if is_unix_socket {
                 host_config.insert("NetworkMode".into(), Value::String(net_name));
-            } else {
-                let mut endpoints = Map::new();
-                endpoints.insert(net_name, json!({}));
-                payload.insert(
-                    "NetworkingConfig".into(),
-                    json!({ "EndpointsConfig": endpoints }),
-                );
             }
+        } else {
+            let mut endpoints = Map::new();
+            endpoints.insert(net_name, json!({}));
+            payload.insert(
+                "NetworkingConfig".into(),
+                json!({ "EndpointsConfig": endpoints }),
+            );
         }
     }
 
@@ -1499,6 +1502,132 @@ pub fn restore_db_backup(
 }
 
 
+/// Extracts ordered container IP literals (IPv4 and bracketed IPv6) from `docker inspect`
+/// for direct HTTP health probing from the helper container over the shared Docker network.
+pub fn extract_container_probe_ips(container_inspect: &Value) -> Vec<String> {
+    let mut ips: Vec<String> = Vec::new();
+    let mut push_ip = |raw: &str, ipv6: bool| {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let formatted = if ipv6 {
+            format!("[{}]", trimmed.trim_matches(['[', ']']))
+        } else {
+            trimmed.to_string()
+        };
+        if !ips.contains(&formatted) {
+            ips.push(formatted);
+        }
+    };
+
+    if let Some(networks) = container_inspect
+        .pointer("/NetworkSettings/Networks")
+        .and_then(Value::as_object)
+    {
+        let mut names: Vec<String> = networks.keys().cloned().collect();
+        names.sort();
+        if let Some(primary) = pick_primary_network_name(container_inspect, &names)
+            && let Some(pos) = names.iter().position(|n| n == &primary)
+        {
+            let p = names.remove(pos);
+            names.insert(0, p);
+        }
+        for name in names {
+            if let Some(net) = networks.get(&name) {
+                if let Some(v4) = net.get("IPAddress").and_then(Value::as_str) {
+                    push_ip(v4, false);
+                }
+                if let Some(v6) = net.get("GlobalIPv6Address").and_then(Value::as_str) {
+                    push_ip(v6, true);
+                }
+            }
+        }
+    }
+    if let Some(v4) = container_inspect
+        .pointer("/NetworkSettings/IPAddress")
+        .and_then(Value::as_str)
+    {
+        push_ip(v4, false);
+    }
+    if let Some(v6) = container_inspect
+        .pointer("/NetworkSettings/GlobalIPv6Address")
+        .and_then(Value::as_str)
+    {
+        push_ip(v6, true);
+    }
+    ips
+}
+
+fn rewrite_url_with_host(url: &str, host: &str) -> Option<String> {
+    let rest = url.strip_prefix("http://")?;
+    let (authority, path) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, ""),
+    };
+    let port = if let Some(after_bracket) = authority.strip_prefix('[') {
+        after_bracket.split_once("]:")?.1
+    } else {
+        authority.rsplit_once(':')?.1
+    };
+    Some(format!("http://{host}:{port}{path}"))
+}
+
+/// Builds direct HTTP health probe URL groups reachable from inside the helper container.
+/// - `host` network mode: probes loopback URLs directly (helper shares host network).
+/// - `none` network mode: returns `None` (no container network; must fall back to docker exec).
+/// - bridge / user-defined network: rewrites target URLs to the container's assigned network IP(s).
+pub fn build_http_health_targets_for_container(
+    container_inspect: &Value,
+    loopback_groups: &[Vec<String>],
+) -> Option<Vec<Vec<String>>> {
+    let network_mode = container_inspect
+        .pointer("/HostConfig/NetworkMode")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    if network_mode == "none" {
+        return None;
+    }
+    if network_mode == "host" {
+        return Some(loopback_groups.to_vec());
+    }
+    let ips = extract_container_probe_ips(container_inspect);
+    if ips.is_empty() {
+        return None;
+    }
+    let mut groups = Vec::with_capacity(loopback_groups.len());
+    for group in loopback_groups {
+        let mut urls = Vec::new();
+        for base in group {
+            for ip in &ips {
+                if let Some(rewritten) = rewrite_url_with_host(base, ip)
+                    && !urls.contains(&rewritten)
+                {
+                    urls.push(rewritten);
+                }
+            }
+        }
+        groups.push(urls);
+    }
+    Some(groups)
+}
+
+async fn probe_health_url_via_http(http: &reqwest::Client, url: &str) -> Result<(), String> {
+    let resp = http
+        .get(url)
+        .timeout(Duration::from_secs(3))
+        .send()
+        .await
+        .map_err(|err| format!("HTTP 健康检查 {url} 失败：{err}"))?;
+    if resp.status().is_success() {
+        Ok(())
+    } else {
+        Err(format!("HTTP 健康检查 {url} 返回状态码 {}", resp.status()))
+    }
+}
+
 async fn probe_health_url_via_exec(
     docker: &DockerClient,
     container_id: &str,
@@ -1527,6 +1656,7 @@ async fn probe_health_url_via_exec(
 
 async fn check_container_dual_health(
     docker: &DockerClient,
+    http: &reqwest::Client,
     container_id: &str,
     target_groups: &[Vec<String>],
     max_attempts: usize,
@@ -1556,23 +1686,48 @@ async fn check_container_dual_health(
             return Err(format!("容器未能保持运行状态（当前：{status_text}）"));
         }
 
+        // Prefer direct HTTP health checks over the shared container network (works with EXEC=0
+        // in docker-socket-proxy). Only fall back to docker exec when the container has no
+        // reachable network IP (e.g., network_mode=none).
+        let http_groups = build_http_health_targets_for_container(&info, target_groups);
         let mut all_ok = true;
-        for candidates in target_groups {
-            let mut port_ok = false;
-            for url in candidates {
-                match probe_health_url_via_exec(docker, container_id, url).await {
-                    Ok(()) => {
-                        port_ok = true;
-                        break;
-                    }
-                    Err(err) => {
-                        last_err = err;
+        if let Some(groups) = http_groups {
+            for candidates in &groups {
+                let mut port_ok = false;
+                for url in candidates {
+                    match probe_health_url_via_http(http, url).await {
+                        Ok(()) => {
+                            port_ok = true;
+                            break;
+                        }
+                        Err(err) => {
+                            last_err = err;
+                        }
                     }
                 }
+                if !port_ok {
+                    all_ok = false;
+                    break;
+                }
             }
-            if !port_ok {
-                all_ok = false;
-                break;
+        } else {
+            for candidates in target_groups {
+                let mut port_ok = false;
+                for url in candidates {
+                    match probe_health_url_via_exec(docker, container_id, url).await {
+                        Ok(()) => {
+                            port_ok = true;
+                            break;
+                        }
+                        Err(err) => {
+                            last_err = err;
+                        }
+                    }
+                }
+                if !port_ok {
+                    all_ok = false;
+                    break;
+                }
             }
         }
         if all_ok {
@@ -1616,6 +1771,7 @@ pub fn decide_rollback_outcome(
 
 async fn perform_rollback(
     docker: &DockerClient,
+    http: &reqwest::Client,
     state_path: &Path,
     db_path: &Path,
     status: &mut SelfUpdateStatus,
@@ -1726,7 +1882,7 @@ async fn perform_rollback(
 
     // 6. Check old container dual-port health
     let old_health_ok = if start_old_ok {
-        check_container_dual_health(docker, &old_id, health_urls, 10, Duration::from_secs(2))
+        check_container_dual_health(docker, http, &old_id, health_urls, 10, Duration::from_secs(2))
             .await
             .is_ok()
     } else {
@@ -1924,7 +2080,7 @@ async fn run_self_update_helper_inner(
                 let _ = write_state_atomic(state_path, &status);
                 return 0;
             }
-            perform_rollback(&docker, state_path, db_path, &mut status, &err, &health_urls).await;
+            perform_rollback(&docker, &http, state_path, db_path, &mut status, &err, &health_urls).await;
             return 0;
         }
     }
@@ -1943,7 +2099,7 @@ async fn run_self_update_helper_inner(
         status.push_step("renaming", format!("正在将旧容器重命名为 {backup_name}"));
         let _ = write_state_atomic(state_path, &status);
         if let Err(err) = docker.rename_container(&old_id, &backup_name).await {
-            perform_rollback(&docker, state_path, db_path, &mut status, &err, &health_urls).await;
+            perform_rollback(&docker, &http, state_path, db_path, &mut status, &err, &health_urls).await;
             return 0;
         }
     }
@@ -1976,7 +2132,7 @@ async fn run_self_update_helper_inner(
                 id
             }
             Err(err) => {
-                perform_rollback(&docker, state_path, db_path, &mut status, &err, &health_urls)
+                perform_rollback(&docker, &http, state_path, db_path, &mut status, &err, &health_urls)
                     .await;
                 return 0;
             }
@@ -2004,7 +2160,7 @@ async fn run_self_update_helper_inner(
             let _ = write_state_atomic(state_path, &status);
             if let Err(err) = docker.connect_network(net_name, &new_id, ep_cfg).await {
                 let msg = format!("挂载附加网络 {net_name} 失败：{err}");
-                perform_rollback(&docker, state_path, db_path, &mut status, &msg, &health_urls)
+                perform_rollback(&docker, &http, state_path, db_path, &mut status, &msg, &health_urls)
                     .await;
                 return 0;
             }
@@ -2023,7 +2179,7 @@ async fn run_self_update_helper_inner(
         status.push_step("starting", "正在启动新容器");
         let _ = write_state_atomic(state_path, &status);
         if let Err(err) = docker.start_container(&new_id).await {
-            perform_rollback(&docker, state_path, db_path, &mut status, &err, &health_urls).await;
+            perform_rollback(&docker, &http, state_path, db_path, &mut status, &err, &health_urls).await;
             return 0;
         }
     }
@@ -2032,10 +2188,10 @@ async fn run_self_update_helper_inner(
     status.push_step("health_checking", "正在验证新容器公网与管理端口健康状态");
     let _ = write_state_atomic(state_path, &status);
     if let Err(err) =
-        check_container_dual_health(&docker, &new_id, &health_urls, 15, Duration::from_secs(3))
+        check_container_dual_health(&docker, &http, &new_id, &health_urls, 15, Duration::from_secs(3))
             .await
     {
-        perform_rollback(&docker, state_path, db_path, &mut status, &err, &health_urls).await;
+        perform_rollback(&docker, &http, state_path, db_path, &mut status, &err, &health_urls).await;
         return 0;
     }
 
@@ -3819,5 +3975,50 @@ mod tests {
         );
         assert_eq!(health_check_hosts("fe80::1"), vec!["127.0.0.1".to_string()]);
         assert_eq!(health_check_hosts("localhost"), vec!["127.0.0.1".to_string()]);
+    }
+
+    #[test]
+    fn http_health_targets_use_container_network_ip_host_loopback_and_none_fallback() {
+        let loopback = vec![
+            vec!["http://127.0.0.1:27100/healthz".to_string()],
+            vec!["http://127.0.0.1:27101/healthz".to_string()],
+        ];
+
+        // Bridge/custom network: probe container IP directly without docker exec
+        let bridge_inspect = json!({
+            "HostConfig": { "NetworkMode": "subgate_net" },
+            "NetworkSettings": {
+                "Networks": {
+                    "subgate_net": { "IPAddress": "172.28.0.12" }
+                }
+            }
+        });
+        assert_eq!(
+            build_http_health_targets_for_container(&bridge_inspect, &loopback),
+            Some(vec![
+                vec!["http://172.28.0.12:27100/healthz".to_string()],
+                vec!["http://172.28.0.12:27101/healthz".to_string()],
+            ])
+        );
+
+        // Host network: helper shares host network and probes loopback directly
+        let host_inspect = json!({
+            "HostConfig": { "NetworkMode": "host" },
+            "NetworkSettings": { "Networks": { "host": {} } }
+        });
+        assert_eq!(
+            build_http_health_targets_for_container(&host_inspect, &loopback),
+            Some(loopback.clone())
+        );
+
+        // None network: returns None to signal exec fallback
+        let none_inspect = json!({
+            "HostConfig": { "NetworkMode": "none" },
+            "NetworkSettings": { "Networks": { "none": {} } }
+        });
+        assert_eq!(
+            build_http_health_targets_for_container(&none_inspect, &loopback),
+            None
+        );
     }
 }

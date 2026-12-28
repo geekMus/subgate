@@ -10,7 +10,7 @@ services:
     container_name: subgate-docker-proxy
     restart: unless-stopped
     environment:
-      # 仅放行托管转换器所需的只读查询与容器生命周期/镜像拉取接口，其余默认拒绝
+      # 仅放行托管转换器与容器自更新所需的最小接口（自更新健康检查走容器网络直连 HTTP，无需 EXEC）
       CONTAINERS: 1
       IMAGES: 1
       NETWORKS: 1
