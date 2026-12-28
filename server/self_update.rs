@@ -1945,11 +1945,23 @@ pub async fn capability_handler(
     res
 }
 
+/// Localizes user-visible `error` and `steps[].message` fields according to the active request locale
+/// without mutating the canonical Chinese state persisted on disk.
+pub fn localize_self_update_status(status: &mut SelfUpdateStatus) {
+    if let Some(err) = status.error.as_deref() {
+        status.error = Some(loc(err));
+    }
+    for step in &mut status.steps {
+        step.message = loc(&step.message);
+    }
+}
+
 pub async fn status_handler(State(state): State<AppState>, headers: HeaderMap) -> Response {
     if let Some(r) = crate::admin::require_auth(&headers, &state) {
         return r;
     }
-    let status = read_status_with_helper(&state).await;
+    let mut status = read_status_with_helper(&state).await;
+    localize_self_update_status(&mut status);
     let mut res = (StatusCode::OK, Json(status)).into_response();
     res.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -2204,6 +2216,7 @@ pub async fn start_handler(State(state): State<AppState>, headers: HeaderMap) ->
         &format!("helper={helper_name}, backup={}", backup_db_path.display()),
     );
 
+    localize_self_update_status(&mut status);
     let mut res = (StatusCode::ACCEPTED, Json(status)).into_response();
     res.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -2864,5 +2877,40 @@ mod tests {
             .expect("request start");
         assert_eq!(r3.status(), StatusCode::UNAUTHORIZED);
         server.abort();
+    }
+
+    #[test]
+    fn localize_self_update_status_translates_steps_and_error_in_english() {
+        let mut status = SelfUpdateStatus::idle();
+        status.push_step("inspecting", "已完成镜像拉取与数据库备份，准备启动更新助手（ghcr.io/geekmus/subgate:2026.12.28）");
+        status.push_step("rolling_back", "已从备份恢复数据库（保留备份文件与 db.key）");
+        status.push_step("failed", "启动更新助手容器失败：timeout");
+        status.error = Some("更新状态文件损坏或无法解析，请检查容器状态与数据目录".to_string());
+
+        let mut zh_copy = status.clone();
+        crate::i18n::with_locale_sync(crate::i18n::Locale::Zh, || {
+            localize_self_update_status(&mut zh_copy);
+        });
+        assert_eq!(zh_copy.steps[0].message, "已完成镜像拉取与数据库备份，准备启动更新助手（ghcr.io/geekmus/subgate:2026.12.28）");
+        assert_eq!(
+            zh_copy.error.as_deref(),
+            Some("更新状态文件损坏或无法解析，请检查容器状态与数据目录")
+        );
+
+        let mut en_copy = status.clone();
+        crate::i18n::with_locale_sync(crate::i18n::Locale::En, || {
+            localize_self_update_status(&mut en_copy);
+        });
+        assert_ne!(en_copy.steps[0].message, status.steps[0].message);
+        assert_ne!(en_copy.steps[1].message, status.steps[1].message);
+        assert_ne!(en_copy.steps[2].message, status.steps[2].message);
+        assert!(en_copy.steps[2].message.contains("timeout"));
+        assert_ne!(en_copy.error, status.error);
+        // No leftover Chinese characters in localized English fields.
+        let has_han = |s: &str| s.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c));
+        assert!(!has_han(en_copy.error.as_deref().unwrap()));
+        for step in &en_copy.steps {
+            assert!(!has_han(&step.message), "untranslated step: {}", step.message);
+        }
     }
 }
