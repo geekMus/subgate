@@ -23,6 +23,7 @@ import {
   ScanSearch,
   Scissors,
   Server,
+  Settings2,
   ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
@@ -1388,12 +1389,15 @@ onMounted(async () => {
                     </template>
                     <div class="pub-preset-menu">
                       <div class="pub-preset-menu__head">
-                        <strong class="pub-preset-menu__title">{{ t("本地预设") }}</strong>
-                        <span class="pub-preset-menu__scope">{{ t("仅保存在此浏览器") }}</span>
+                        <div class="pub-preset-menu__title-wrap">
+                          <strong class="pub-preset-menu__title">{{ t("本地预设") }}</strong>
+                          <PubHelp
+                            :title="t('本地预设')"
+                            :desc="t('仅保存在此浏览器，不包含订阅源链接。')"
+                            :example="t('最多保存 {max} 个预设', { max: MAX_LOCAL_PRESETS })"
+                          />
+                        </div>
                       </div>
-                      <p class="pub-preset-menu__note">
-                        {{ t("仅保存生成类型、规则与过滤等参数，不包含订阅源链接。") }}
-                      </p>
                       <ul v-if="localPresets.length > 0" class="pub-preset-menu__list">
                         <li
                           v-for="preset in localPresets"
@@ -1420,13 +1424,13 @@ onMounted(async () => {
                         </li>
                       </ul>
                       <p v-else class="pub-preset-menu__empty">
-                        {{ t("暂无本地预设，可保存当前常用参数以便下次一键套用。") }}
+                        {{ t("暂无本地预设") }}
                       </p>
                       <div class="pub-preset-menu__foot">
                         <el-button
                           native-type="button"
-                          size="small"
                           type="primary"
+                          class="pub-preset-foot-btn"
                           :icon="Plus"
                           @click="openPresetDialog"
                         >
@@ -1434,7 +1438,9 @@ onMounted(async () => {
                         </el-button>
                         <el-button
                           native-type="button"
-                          size="small"
+                          plain
+                          class="pub-preset-foot-btn pub-preset-foot-btn--quiet"
+                          :icon="Settings2"
                           @click="openPresetDialog"
                         >
                           {{ t("管理预设") }}
@@ -2642,11 +2648,17 @@ onMounted(async () => {
       class="pub-dialog pub-preset-dialog"
       width="520px"
       align-center
-      :title="t('管理本地预设')"
     >
-      <p class="pub-dialog-desc">
-        {{ t("仅保存在此浏览器，不会上传服务器，也不包含订阅源链接。最多保存 {max} 个预设。", { max: MAX_LOCAL_PRESETS }) }}
-      </p>
+      <template #header="{ titleId, titleClass }">
+        <div class="pub-preset-dialog__title-row">
+          <span :id="titleId" :class="titleClass">{{ t("管理本地预设") }}</span>
+          <PubHelp
+            :title="t('本地预设')"
+            :desc="t('仅保存在此浏览器，不会上传服务器，也不包含订阅源链接。')"
+            :example="t('最多保存 {max} 个预设', { max: MAX_LOCAL_PRESETS })"
+          />
+        </div>
+      </template>
 
       <div class="pub-preset-save-row">
         <label class="pub-field-label" for="preset-name-input">{{ t("保存当前表单参数") }}</label>
@@ -2665,6 +2677,7 @@ onMounted(async () => {
           <el-button
             type="primary"
             native-type="button"
+            class="pub-preset-save-btn"
             :icon="Plus"
             :disabled="!presetNameInput.trim()"
             @click="saveCurrentPreset"
@@ -2696,12 +2709,12 @@ onMounted(async () => {
             <span>{{ targetLabelForKey(preset.options.targetKey) }} · {{ formatDateTime(preset.updatedAt) }}</span>
           </div>
           <div class="pub-preset-manage-item__actions">
-            <el-button native-type="button" size="small" @click="applyLocalPreset(preset)">
+            <el-button native-type="button" class="pub-preset-item-btn" @click="applyLocalPreset(preset)">
               {{ t("应用") }}
             </el-button>
             <el-button
               native-type="button"
-              size="small"
+              class="pub-preset-item-btn pub-preset-item-btn--icon"
               :icon="Trash2"
               :aria-label="t('删除预设')"
               @click="deleteLocalPreset(preset)"
@@ -2710,11 +2723,11 @@ onMounted(async () => {
         </li>
       </ul>
       <p v-else class="pub-preset-menu__empty">
-        {{ t("暂无已保存预设。") }}
+        {{ t("暂无本地预设") }}
       </p>
 
       <template #footer>
-        <el-button @click="presetDialogOpen = false">{{ t("关闭") }}</el-button>
+        <el-button class="pub-preset-close-btn" @click="presetDialogOpen = false">{{ t("关闭") }}</el-button>
       </template>
     </el-dialog>
 

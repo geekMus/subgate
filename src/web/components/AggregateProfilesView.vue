@@ -36,6 +36,7 @@ import ConfirmDialog from "./ui/ConfirmDialog.vue";
 import EmptyState from "./ui/EmptyState.vue";
 import UiButton from "./ui/UiButton.vue";
 import UiDialog from "./ui/UiDialog.vue";
+import UiHelpTip from "./ui/UiHelpTip.vue";
 import UiPageLoading from "./ui/UiPageLoading.vue";
 import UiSegmented from "./ui/UiSegmented.vue";
 import UiSelect from "./ui/UiSelect.vue";
@@ -1133,16 +1134,22 @@ onMounted(() => {
             </div>
 
             <div class="pt-1">
-              <label class="st-label">{{ t("最大访问次数（留空不限）") }}</label>
+              <label class="st-label inline-flex items-center gap-1">
+                <span>{{ t("最大访问次数") }}</span>
+                <UiHelpTip
+                  :title="t('最大访问次数')"
+                  :text="t('达到上限后返回 410，停用优先返回 404；留空表示不限次数。')"
+                  :label="t('查看最大访问次数说明')"
+                />
+              </label>
               <el-input
                 v-model="form.maxAccessCount"
                 class="mono"
                 inputmode="numeric"
                 clearable
                 maxlength="7"
-                :placeholder="t('留空表示不限，范围 1-1000000')"
+                :placeholder="t('留空不限，1-1000000')"
               />
-              <p class="st-hint">{{ t("达到上限后订阅链接将返回 410；留空表示不限次数。") }}</p>
             </div>
           </div>
         </section>

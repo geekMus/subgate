@@ -376,7 +376,7 @@ async function copyNode(node: AggNodeItem) {
 
       <!-- Filter controls -->
       <div class="st-nodes-filters">
-        <div class="min-w-[200px] flex-1">
+        <div class="w-full sm:w-auto sm:min-w-[200px] sm:flex-1">
           <el-input
             v-model="search"
             clearable
@@ -519,13 +519,13 @@ async function copyNode(node: AggNodeItem) {
                 :class="{ 'opacity-65': row.isInfoNode || !row.clashSupported }"
               >
                 <div class="min-w-0 flex-1">
-                  <div class="flex items-start justify-between gap-2">
-                    <p class="break-words text-[13px] font-medium leading-snug text-ink">{{ row.name }}</p>
+                  <div class="flex items-center justify-between gap-2">
+                    <p class="min-w-0 flex-1 truncate text-[13px] font-medium leading-snug text-ink" :title="row.name">{{ row.name }}</p>
                     <span class="mono shrink-0 text-[11px] text-ink-3">#{{ row.index }}</span>
                   </div>
-                  <p class="mono mt-1 break-all text-[11.5px] text-ink-3">{{ endpointText(row) }}</p>
-                  <div class="mt-1.5 flex flex-wrap items-center gap-1.5">
-                    <span class="text-[11px] text-ink-2">{{ row.region }}</span>
+                  <p class="mono mt-0.5 truncate text-[11.5px] text-ink-3" :title="endpointText(row)">{{ endpointText(row) }}</p>
+                  <div class="st-nodes-mobile-meta">
+                    <span class="text-[11px] text-ink-2 whitespace-nowrap">{{ row.region }}</span>
                     <el-tag
                       class="st-pill st-pill--compact mono uppercase"
                       :class="protocolPillClass(row.protocol)"
@@ -537,12 +537,12 @@ async function copyNode(node: AggNodeItem) {
                     <el-tag v-if="row.tls" class="st-pill st-pill--compact st-pill--ok">TLS</el-tag>
                     <el-tag v-if="row.isInfoNode" class="st-pill st-pill--compact st-pill--warn">{{ t("信息") }}</el-tag>
                     <el-tag v-if="!row.clashSupported" class="st-pill st-pill--compact st-pill--danger">{{ t("未支持") }}</el-tag>
-                    <span v-if="mode === 'profile' && row.sourceName" class="text-[11px] text-ink-3">· {{ row.sourceName }}</span>
+                    <span v-if="mode === 'profile' && row.sourceName" class="text-[11px] text-ink-3 truncate max-w-[140px]" :title="row.sourceName">· {{ row.sourceName }}</span>
                   </div>
                 </div>
                 <el-button
                   text
-                  class="st-el-icon-btn shrink-0"
+                  class="st-el-icon-btn st-nodes-mobile-copy shrink-0"
                   :title="isCopied(`agg-node:${row.index}`) ? t('已复制') : t('复制节点信息')"
                   :aria-label="isCopied(`agg-node:${row.index}`) ? t('已复制') : t('复制节点信息')"
                   @click="copyNode(row)"
@@ -712,12 +712,46 @@ async function copyNode(node: AggNodeItem) {
     height: clamp(240px, 58vh, 360px);
   }
 }
+.st-nodes-mobile-meta {
+  margin-top: 6px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.st-nodes-mobile-copy.el-button {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  margin-top: -2px;
+}
 @media (max-width: 639px) {
+  .st-nodes-regions {
+    flex-wrap: nowrap;
+    max-height: none;
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    padding-bottom: 2px;
+  }
+  .st-nodes-regions::-webkit-scrollbar {
+    display: none;
+  }
+  .st-nodes-chip {
+    flex: none;
+    white-space: nowrap;
+  }
   .st-nodes-table-card {
     flex: none;
     border: 0;
     border-radius: 0;
     background: transparent;
+  }
+  .st-nodes-mobile-row {
+    align-items: flex-start;
+    padding: 10px 0;
+    border-bottom: 1px solid var(--st-line);
   }
 }
 </style>

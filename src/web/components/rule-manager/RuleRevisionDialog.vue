@@ -20,6 +20,7 @@ import ConfirmDialog from "../ui/ConfirmDialog.vue";
 import EmptyState from "../ui/EmptyState.vue";
 import UiButton from "../ui/UiButton.vue";
 import UiDialog from "../ui/UiDialog.vue";
+import UiHelpTip from "../ui/UiHelpTip.vue";
 
 const props = withDefaults(
   defineProps<{
@@ -78,8 +79,8 @@ const selectedDetail = computed<RuleRevisionDetail | null>(() =>
 
 const dialogDescription = computed(() =>
   props.ruleName
-    ? t("规则「{name}」的发布与恢复快照（最多保留 20 条）", { name: props.ruleName })
-    : t("规则的发布与恢复快照（最多保留 20 条）"),
+    ? t("规则「{name}」的历史快照", { name: props.ruleName })
+    : t("规则的历史快照"),
 );
 
 function sourceLabel(source: string): string {
@@ -372,6 +373,12 @@ watch(
     </template>
 
     <template #header-actions>
+      <UiHelpTip
+        :title="t('版本保留说明')"
+        :text="t('仅在发布或恢复前写入快照，每个规则最多保留 20 条记录。')"
+        :label="t('查看版本保留说明')"
+        placement="bottom"
+      />
       <UiButton
         type="button"
         variant="quiet"

@@ -33,6 +33,7 @@ import MobileCard from "./ui/MobileCard.vue";
 import TableColumnFilter from "./ui/TableColumnFilter.vue";
 import UiButton from "./ui/UiButton.vue";
 import UiDialog from "./ui/UiDialog.vue";
+import UiHelpTip from "./ui/UiHelpTip.vue";
 import UiPageLoading from "./ui/UiPageLoading.vue";
 import UiPagination from "./ui/UiPagination.vue";
 import UiSelect from "./ui/UiSelect.vue";
@@ -918,16 +919,22 @@ onBeforeUnmount(() => {
           </div>
           <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
-              <label class="st-label">{{ t("最大访问次数（留空不限）") }}</label>
+              <label class="st-label inline-flex items-center gap-1">
+                <span>{{ t("最大访问次数") }}</span>
+                <UiHelpTip
+                  :title="t('最大访问次数')"
+                  :text="t('达到上限后返回 410，停用或过期优先返回 404；留空表示不限次数。')"
+                  :label="t('查看最大访问次数说明')"
+                />
+              </label>
               <el-input
                 v-model="createForm.maxAccessCount"
                 class="mono"
                 inputmode="numeric"
                 clearable
                 maxlength="7"
-                :placeholder="t('留空表示不限，范围 1-1000000')"
+                :placeholder="t('留空不限，1-1000000')"
               />
-              <p class="st-hint">{{ t("达到上限后短链将返回 410；留空表示不限次数。") }}</p>
             </div>
             <div>
               <label class="st-label">{{ t("备注（可选）") }}</label>
@@ -1082,16 +1089,22 @@ onBeforeUnmount(() => {
               </div>
             </div>
             <div>
-              <label class="st-label">{{ t("最大访问次数（留空不限）") }}</label>
+              <label class="st-label inline-flex items-center gap-1">
+                <span>{{ t("最大访问次数") }}</span>
+                <UiHelpTip
+                  :title="t('最大访问次数')"
+                  :text="t('达到上限后返回 410，停用或过期优先返回 404；留空表示不限次数。')"
+                  :label="t('查看最大访问次数说明')"
+                />
+              </label>
               <el-input
                 v-model="editForm.maxAccessCount"
                 class="mono"
                 inputmode="numeric"
                 clearable
                 maxlength="7"
-                :placeholder="t('留空表示不限，范围 1-1000000')"
+                :placeholder="t('留空不限，1-1000000')"
               />
-              <p class="st-hint">{{ t("达到上限后短链将返回 410；留空表示不限次数。") }}</p>
             </div>
             <div class="flex items-start justify-between gap-4 rounded-card border border-line bg-soft p-3.5">
               <div>

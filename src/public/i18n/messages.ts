@@ -312,4 +312,8 @@ export const publicEnglishMessages: Record<string, string> = {
   "待导入订阅链接": "Subscription URL to import",
   "选择客户端": "Choose client",
   "我知道了": "Got it",
+  "仅保存在此浏览器，不包含订阅源链接。": "Stored only in this browser. Source subscription URLs are excluded.",
+  "最多保存 {max} 个预设": "Up to {max} presets",
+  "暂无本地预设": "No local presets yet",
+  "仅保存在此浏览器，不会上传服务器，也不包含订阅源链接。": "Stored only in this browser, never uploaded, and source subscription URLs are excluded.",
 };

@@ -3849,23 +3849,18 @@ html.dark .pub-safety-item {
   gap: 8px;
 }
 
+.pub-preset-menu__title-wrap,
+.pub-preset-dialog__title-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
 .pub-preset-menu__title {
   font-size: 13.5px;
   font-weight: 700;
   color: var(--pub-ink);
-}
-
-.pub-preset-menu__scope {
-  font-size: 11px;
-  color: var(--pub-muted);
-  white-space: nowrap;
-}
-
-.pub-preset-menu__note {
-  margin: 0;
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--pub-muted);
 }
 
 .pub-preset-menu__list {
@@ -3947,14 +3942,17 @@ html.dark .pub-safety-item {
 
 .pub-preset-menu__empty {
   margin: 0;
-  padding: 12px;
+  padding: 10px 12px;
   border: 1px dashed var(--pub-line);
   border-radius: 10px;
   background: var(--pub-panel-bg);
   color: var(--pub-muted);
   font-size: 12px;
-  line-height: 1.5;
+  line-height: 1.4;
   text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .pub-preset-menu__foot {
@@ -3962,8 +3960,59 @@ html.dark .pub-safety-item {
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
-  padding-top: 4px;
+  padding-top: 8px;
   border-top: 1px solid color-mix(in srgb, var(--pub-line) 75%, transparent);
+}
+
+.pub-preset-menu__foot .el-button + .el-button,
+.pub-preset-manage-item__actions .el-button + .el-button {
+  margin-left: 0;
+}
+
+.pub-preset-foot-btn.el-button {
+  height: 30px;
+  padding: 0 12px;
+  font-size: 12.5px;
+  border-radius: 8px;
+}
+
+.pub-preset-foot-btn--quiet.el-button {
+  border-color: var(--pub-line);
+  background: var(--pub-panel-bg);
+  color: var(--pub-ink-2);
+}
+
+.pub-preset-foot-btn--quiet.el-button:hover {
+  border-color: color-mix(in srgb, var(--pub-accent) 46%, var(--pub-line));
+  background: var(--pub-accent-fog);
+  color: var(--pub-accent-ink);
+}
+
+.pub-preset-save-btn.el-button {
+  flex: none;
+  height: 36px;
+  padding: 0 14px;
+  font-size: 13px;
+  border-radius: 9px;
+}
+
+.pub-preset-item-btn.el-button {
+  height: 32px;
+  padding: 0 11px;
+  font-size: 12.5px;
+  border-radius: 8px;
+}
+
+.pub-preset-item-btn--icon.el-button {
+  width: 32px;
+  padding: 0;
+}
+
+.pub-preset-close-btn.el-button {
+  height: 32px;
+  padding: 0 14px;
+  font-size: 12.5px;
+  border-radius: 8px;
 }
 
 .pub-preset-save-row {
