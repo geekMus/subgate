@@ -1472,9 +1472,6 @@ async fn read_status_with_helper(state: &AppState) -> SelfUpdateStatus {
     else {
         return status;
     };
-    if is_terminal_phase(&status.phase) {
-        return status;
-    }
     let docker_url = resolve_docker_api_url(state);
     let http = crate::converters::direct_http();
     if let Ok(docker) = DockerClient::connect(&docker_url, &http).await
