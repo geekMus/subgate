@@ -64,6 +64,10 @@ pub struct SelfUpdateCapability {
     pub data_mounted: bool,
     pub data_writable: bool,
     pub hostname_note: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub docker_endpoint: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub docker_fallback_note: String,
     pub manual_commands: SelfUpdateManualCommands,
 }
 
@@ -165,6 +169,8 @@ impl SelfUpdateStatus {
 pub struct ProbeInput {
     pub docker_connected: bool,
     pub docker_error: String,
+    pub docker_endpoint: String,
+    pub docker_fallback_from: Option<String>,
     pub in_container: bool,
     pub container_id: String,
     pub container_name: String,
@@ -277,8 +283,10 @@ pub fn evaluate_capability(input: &ProbeInput) -> SelfUpdateCapability {
         "k8s"
     } else if compose_project.is_some() {
         "compose"
-    } else if input.in_container && !input.container_id.is_empty() {
+    } else if input.in_container && !input.container_id.trim().is_empty() {
         "standalone"
+    } else if input.in_container {
+        "container"
     } else {
         "host"
     }
@@ -302,10 +310,15 @@ pub fn evaluate_capability(input: &ProbeInput) -> SelfUpdateCapability {
             loc("未检测到可用的 Docker 连接，请挂载 Docker socket 或使用下方命令手动更新")
         };
         (false, msg)
-    } else if !input.in_container || input.container_id.trim().is_empty() {
+    } else if !input.in_container {
         (
             false,
-            loc("无法识别当前 Subgate 容器（非容器运行或无权读取自身信息），请手动更新"),
+            loc("当前未在容器环境中运行，请手动更新"),
+        )
+    } else if input.container_id.trim().is_empty() {
+        (
+            false,
+            loc("检测到运行在容器内，但无法识别当前 Subgate 容器 ID（请检查 Docker 连接权限或容器名称），请手动更新"),
         )
     } else if has_swarm {
         (
@@ -351,6 +364,26 @@ pub fn evaluate_capability(input: &ProbeInput) -> SelfUpdateCapability {
         )
     };
 
+    let safe_endpoint = if input.docker_endpoint.trim().is_empty() {
+        String::new()
+    } else {
+        crate::net_proxy::redact_proxy_credentials(input.docker_endpoint.trim())
+    };
+    let docker_fallback_note = if input.docker_connected
+        && let Some(configured) = input
+            .docker_fallback_from
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    {
+        let safe_configured = crate::net_proxy::redact_proxy_credentials(configured);
+        loc(&format!(
+            "配置的 Docker 端点（{safe_configured}）不可达，已自动回退至本地 socket（{safe_endpoint}）"
+        ))
+    } else {
+        String::new()
+    };
+
     SelfUpdateCapability {
         available,
         reason,
@@ -368,6 +401,8 @@ pub fn evaluate_capability(input: &ProbeInput) -> SelfUpdateCapability {
         data_mounted: input.data_mounted,
         data_writable: input.data_writable,
         hostname_note,
+        docker_endpoint: safe_endpoint,
+        docker_fallback_note,
         manual_commands,
     }
 }
@@ -398,21 +433,173 @@ fn detect_in_container_env() -> bool {
     false
 }
 
+/// Extracts a 64-character container ID from `/proc/self/mountinfo`.
+/// Works reliably even under cgroup v2 with `CgroupnsMode=private` (where `/proc/self/cgroup` is only `0::/`),
+/// because Docker bind-mounts container metadata paths such as `/docker/containers/<64-hex>/hostname`.
+pub fn parse_container_id_from_mountinfo(content: &str) -> Option<String> {
+    let is_hex64 = |s: &str| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit());
+    for line in content.lines() {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        let mount_point = fields.get(4).copied().unwrap_or_default();
+        let is_container_meta_mount =
+            matches!(mount_point, "/etc/hostname" | "/etc/hosts" | "/etc/resolv.conf");
+        for field in &fields {
+            if !field.contains('/') {
+                continue;
+            }
+            let segments: Vec<&str> = field.split('/').collect();
+            for pair in segments.windows(2) {
+                if matches!(pair[0], "containers" | "sandboxes" | "docker") && is_hex64(pair[1]) {
+                    return Some(pair[1].to_string());
+                }
+            }
+            if is_container_meta_mount {
+                for seg in segments {
+                    if is_hex64(seg) {
+                        return Some(seg.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 fn detect_self_container_candidates() -> Vec<String> {
     let mut candidates = Vec::new();
-    if let Ok(hostname) = std::env::var("HOSTNAME") {
-        let trimmed = hostname.trim();
-        if !trimmed.is_empty() {
+    let mut push_unique = |val: String| {
+        let trimmed = val.trim();
+        if !trimmed.is_empty() && !candidates.iter().any(|c| c == trimmed) {
             candidates.push(trimmed.to_string());
         }
+    };
+    if let Ok(mountinfo) = fs::read_to_string("/proc/self/mountinfo")
+        && let Some(id) = parse_container_id_from_mountinfo(&mountinfo)
+    {
+        push_unique(id);
     }
     if let Ok(cgroup) = fs::read_to_string("/proc/self/cgroup")
         && let Some(id) = parse_container_id_from_cgroup(&cgroup)
-        && !candidates.iter().any(|c| c == &id)
     {
-        candidates.push(id);
+        push_unique(id);
+    }
+    if let Ok(hostname) = std::env::var("HOSTNAME") {
+        push_unique(hostname);
     }
     candidates
+}
+
+/// Resolves a unique full container ID from `GET /containers/json` using candidate ID prefixes (12+ hex chars)
+/// or exact container names. Returns `None` if 0 or multiple containers match.
+pub fn find_self_container_id_from_list(
+    containers: &[Value],
+    candidates: &[String],
+) -> Option<String> {
+    // 1. Exact ID or unique 12+ hex prefix match
+    for candidate in candidates {
+        let needle = candidate.trim().to_ascii_lowercase();
+        if needle.len() >= 12 && needle.bytes().all(|b| b.is_ascii_hexdigit()) {
+            let matches: Vec<&str> = containers
+                .iter()
+                .filter_map(|c| c.get("Id").and_then(Value::as_str))
+                .filter(|id| id.to_ascii_lowercase().starts_with(&needle))
+                .collect();
+            if matches.len() == 1 {
+                return Some(matches[0].to_string());
+            }
+        }
+    }
+    // 2. Unique container name match
+    for candidate in candidates {
+        let needle = candidate.trim().trim_start_matches('/');
+        if needle.is_empty() {
+            continue;
+        }
+        let matches: Vec<&str> = containers
+            .iter()
+            .filter(|c| {
+                c.get("Names")
+                    .and_then(Value::as_array)
+                    .is_some_and(|names| {
+                        names.iter().any(|n| {
+                            n.as_str()
+                                .map(|s| s.trim_start_matches('/'))
+                                .is_some_and(|name| name == needle)
+                        })
+                    })
+            })
+            .filter_map(|c| c.get("Id").and_then(Value::as_str))
+            .collect();
+        if matches.len() == 1 {
+            return Some(matches[0].to_string());
+        }
+    }
+    None
+}
+
+/// Filters running containers from `GET /containers/json` that appear to be Subgate instances
+/// (preferring those mounting `data_dir`) for secondary `Config.Hostname` matching.
+pub fn filter_subgate_candidate_ids(containers: &[Value], data_dir: &Path) -> Vec<String> {
+    let target_dest = normalize_mount_path(&data_dir.to_string_lossy());
+    let mut with_mount = Vec::new();
+    let mut all_subgate = Vec::new();
+    for c in containers {
+        let Some(id) = c.get("Id").and_then(Value::as_str) else {
+            continue;
+        };
+        let image = c
+            .get("Image")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if !image.contains("subgate") {
+            continue;
+        }
+        all_subgate.push(id.to_string());
+        let has_data_mount = c
+            .get("Mounts")
+            .and_then(Value::as_array)
+            .is_some_and(|mounts| {
+                mounts.iter().any(|m| {
+                    m.get("Destination")
+                        .and_then(Value::as_str)
+                        .map(normalize_mount_path)
+                        .is_some_and(|d| d == target_dest)
+                })
+            });
+        if has_data_mount {
+            with_mount.push(id.to_string());
+        }
+    }
+    if !with_mount.is_empty() {
+        with_mount
+    } else {
+        all_subgate
+    }
+}
+
+/// Matches a unique inspected container whose `Config.Hostname` equals the current container's `HOSTNAME`.
+/// Handles deployments (e.g. DPanel) where `Config.Hostname` differs from the container's ID prefix
+/// and cgroup v2 private namespace hides the ID from `/proc/self/cgroup`.
+pub fn match_self_inspect_by_hostname(inspected: &[Value], hostname: &str) -> Option<Value> {
+    let target = hostname.trim();
+    if target.is_empty() {
+        return None;
+    }
+    let matches: Vec<&Value> = inspected
+        .iter()
+        .filter(|info| {
+            info.pointer("/Config/Hostname")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .is_some_and(|h| h == target)
+        })
+        .collect();
+    if matches.len() == 1 {
+        Some(matches[0].clone())
+    } else {
+        None
+    }
 }
 
 fn resolve_data_dir(state: &AppState) -> PathBuf {
@@ -487,20 +674,123 @@ fn check_data_mounted(inspect: &Value, data_dir: &Path) -> bool {
     find_mount_by_destination(inspect, &data_dir.to_string_lossy()).is_some()
 }
 
-fn resolve_docker_api_url(state: &AppState) -> String {
-    if let Some(raw) = state.db.get_app_setting("converterSettings")
-        && let Ok(val) = serde_json::from_str::<Value>(&raw)
-        && let Some(url) = val.get("dockerApiUrl").and_then(Value::as_str)
-    {
-        let trimmed = url.trim();
-        if !trimmed.is_empty() {
-            return crate::docker::resolve_docker_endpoint(trimmed);
+/// Builds ordered Docker API endpoint candidates:
+/// 1. Explicitly configured endpoint (DB `converterSettings.dockerApiUrl` or `DOCKER_API_URL`)
+/// 2. `DOCKER_HOST` fallback (only when it specifies a local `unix://` socket)
+/// 3. Auto-detected local Docker unix socket (`/var/run/docker.sock` or `/run/docker.sock`)
+pub fn build_docker_endpoint_candidates(
+    configured: Option<&str>,
+    docker_host_env: Option<&str>,
+    detected_local: Option<&str>,
+) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut push_unique = |raw: &str| {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let normalized = crate::docker::normalize_docker_endpoint(trimmed)
+            .unwrap_or_else(|_| trimmed.to_string());
+        if !normalized.is_empty() && !out.iter().any(|existing| existing == &normalized) {
+            out.push(normalized);
+        }
+    };
+
+    if let Some(primary) = configured {
+        push_unique(primary);
+    }
+    if let Some(host_env) = docker_host_env {
+        let trimmed = host_env.trim();
+        if trimmed.starts_with("unix://") {
+            push_unique(trimmed);
         }
     }
-    if !state.config.docker_api_url.trim().is_empty() {
-        return crate::docker::resolve_docker_endpoint(&state.config.docker_api_url);
+    if let Some(local) = detected_local {
+        push_unique(local);
     }
-    crate::docker::detected_local_docker_endpoint().unwrap_or_default()
+    out
+}
+
+fn resolve_docker_endpoint_candidates(state: &AppState) -> Vec<String> {
+    let configured = state
+        .db
+        .get_app_setting("converterSettings")
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|val| {
+            val.get("dockerApiUrl")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        })
+        .or_else(|| {
+            let trimmed = state.config.docker_api_url.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        });
+    let docker_host_env = std::env::var("DOCKER_HOST").ok();
+    let detected_local = crate::docker::detected_local_docker_endpoint();
+    build_docker_endpoint_candidates(
+        configured.as_deref(),
+        docker_host_env.as_deref(),
+        detected_local.as_deref(),
+    )
+}
+
+pub(crate) struct ConnectedDocker {
+    pub client: DockerClient,
+    pub endpoint: String,
+    pub fallback_from: Option<String>,
+}
+
+async fn connect_docker_endpoints(
+    candidates: &[String],
+    http: &reqwest::Client,
+) -> Result<ConnectedDocker, String> {
+    if candidates.is_empty() {
+        return DockerClient::connect("", http).await.map(|client| ConnectedDocker {
+            client,
+            endpoint: String::new(),
+            fallback_from: None,
+        });
+    }
+    let mut first_err = String::new();
+    let mut first_redacted = String::new();
+    let mut last_err = String::new();
+    for (idx, candidate) in candidates.iter().enumerate() {
+        match DockerClient::connect(candidate, http).await {
+            Ok(client) => {
+                return Ok(ConnectedDocker {
+                    client,
+                    endpoint: candidate.clone(),
+                    fallback_from: if idx > 0 { Some(first_redacted) } else { None },
+                });
+            }
+            Err(err) => {
+                if idx == 0 {
+                    first_err = err.clone();
+                    first_redacted = crate::net_proxy::redact_proxy_credentials(candidate);
+                }
+                last_err = err;
+            }
+        }
+    }
+    if candidates.len() > 1 {
+        Err(format!("{first_err}；回退本地 socket 仍失败：{last_err}"))
+    } else {
+        Err(first_err)
+    }
+}
+
+async fn connect_docker_with_fallback(
+    state: &AppState,
+    http: &reqwest::Client,
+) -> Result<ConnectedDocker, String> {
+    let candidates = resolve_docker_endpoint_candidates(state);
+    connect_docker_endpoints(&candidates, http).await
 }
 
 /// Atomic state-file write via temp file + sync_all + rename.
@@ -1456,7 +1746,7 @@ async fn run_self_update_helper_inner(
         return 1;
     }
 
-    let docker_url = docker_url_file
+    let configured_docker_url = docker_url_file
         .and_then(|p| fs::read_to_string(p).ok())
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
@@ -1464,17 +1754,17 @@ async fn run_self_update_helper_inner(
             std::env::var("DOCKER_API_URL")
                 .ok()
                 .filter(|v| !v.trim().is_empty())
-        })
-        .or_else(|| {
-            std::env::var("DOCKER_HOST")
-                .ok()
-                .filter(|v| !v.trim().is_empty())
-        })
-        .or_else(crate::docker::detected_local_docker_endpoint)
-        .unwrap_or_default();
+        });
+    let docker_host_env = std::env::var("DOCKER_HOST").ok();
+    let detected_local = crate::docker::detected_local_docker_endpoint();
+    let docker_candidates = build_docker_endpoint_candidates(
+        configured_docker_url.as_deref(),
+        docker_host_env.as_deref(),
+        detected_local.as_deref(),
+    );
     let http = crate::converters::direct_http();
-    let docker = match DockerClient::connect(&docker_url, &http).await {
-        Ok(client) => client,
+    let docker = match connect_docker_endpoints(&docker_candidates, &http).await {
+        Ok(connected) => connected.client,
         Err(err) => {
             let code = record_helper_retryable_failure(
                 &mut status,
@@ -1668,12 +1958,29 @@ async fn run_self_update_helper_inner(
     0
 }
 
-async fn inspect_self_container(
-    docker: &DockerClient,
-) -> Option<Value> {
-    for candidate in detect_self_container_candidates() {
-        if let Ok(info) = docker.inspect_container(&candidate).await {
+async fn inspect_self_container(docker: &DockerClient, data_dir: &Path) -> Option<Value> {
+    let candidates = detect_self_container_candidates();
+    for candidate in &candidates {
+        if let Ok(info) = docker.inspect_container(candidate).await {
             return Some(info);
+        }
+    }
+    let list = docker.list_containers(false, None).await.ok()?;
+    if let Some(full_id) = find_self_container_id_from_list(&list, &candidates)
+        && let Ok(info) = docker.inspect_container(&full_id).await
+    {
+        return Some(info);
+    }
+    let hostname = std::env::var("HOSTNAME").unwrap_or_default();
+    if !hostname.trim().is_empty() {
+        let mut inspected = Vec::new();
+        for id in filter_subgate_candidate_ids(&list, data_dir) {
+            if let Ok(info) = docker.inspect_container(&id).await {
+                inspected.push(info);
+            }
+        }
+        if let Some(found) = match_self_inspect_by_hostname(&inspected, &hostname) {
+            return Some(found);
         }
     }
     None
@@ -1688,10 +1995,9 @@ async fn probe_capability_with_inspect(
     let data_dir = resolve_data_dir(state);
     let data_writable = check_dir_writable(&data_dir);
 
-    let docker_url = resolve_docker_api_url(state);
     let http = crate::converters::direct_http();
-    let docker = match DockerClient::connect(&docker_url, &http).await {
-        Ok(client) => client,
+    let connected = match connect_docker_with_fallback(state, &http).await {
+        Ok(conn) => conn,
         Err(err) => {
             return (
                 evaluate_capability(&ProbeInput {
@@ -1707,11 +2013,18 @@ async fn probe_capability_with_inspect(
             );
         }
     };
+    let ConnectedDocker {
+        client: docker,
+        endpoint: docker_url,
+        fallback_from: docker_fallback_from,
+    } = connected;
 
-    let Some(inspect) = inspect_self_container(&docker).await else {
+    let Some(inspect) = inspect_self_container(&docker, &data_dir).await else {
         return (
             evaluate_capability(&ProbeInput {
                 docker_connected: true,
+                docker_endpoint: docker_url,
+                docker_fallback_from,
                 in_container,
                 current_version,
                 target_version,
@@ -1778,6 +2091,8 @@ async fn probe_capability_with_inspect(
     let cap = evaluate_capability(&ProbeInput {
         docker_connected: true,
         docker_error: String::new(),
+        docker_endpoint: docker_url.clone(),
+        docker_fallback_from,
         in_container: true,
         container_id,
         container_name,
@@ -1828,11 +2143,11 @@ pub async fn reconcile_self_update_state(state: &AppState) {
         return;
     }
 
-    let docker_url = resolve_docker_api_url(state);
     let http = crate::converters::direct_http();
-    let Ok(docker) = DockerClient::connect(&docker_url, &http).await else {
+    let Ok(connected) = connect_docker_with_fallback(state, &http).await else {
         return;
     };
+    let docker = connected.client;
 
     let helper_ref = status
         .helper_container_id
@@ -1885,10 +2200,9 @@ async fn read_status_with_helper(state: &AppState) -> SelfUpdateStatus {
     else {
         return status;
     };
-    let docker_url = resolve_docker_api_url(state);
     let http = crate::converters::direct_http();
-    if let Ok(docker) = DockerClient::connect(&docker_url, &http).await
-        && let Ok(helper_opt) = docker.inspect_container_optional(&helper_ref).await
+    if let Ok(connected) = connect_docker_with_fallback(state, &http).await
+        && let Ok(helper_opt) = connected.client.inspect_container_optional(&helper_ref).await
     {
         let (helper_active, running, exit_code) = match helper_opt {
             Some(ref info) => (
@@ -2252,6 +2566,8 @@ mod tests {
         ProbeInput {
             docker_connected: true,
             docker_error: String::new(),
+            docker_endpoint: "unix:///var/run/docker.sock".into(),
+            docker_fallback_from: None,
             in_container: true,
             container_id: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
             container_name: "subgate".into(),
@@ -3023,5 +3339,175 @@ mod tests {
             Some("fd00:20::40")
         );
         assert_eq!(extras[1].1["Aliases"], json!(["subgate-mgmt"]));
+    }
+
+    #[test]
+    fn docker_endpoint_candidates_fallback_to_unix_socket_only() {
+        // Configured unreachable TCP endpoint falls back to DOCKER_HOST unix socket then detected local socket.
+        let candidates = build_docker_endpoint_candidates(
+            Some("http://subgate-docker-proxy:2375"),
+            Some("unix:///var/run/docker.sock"),
+            Some("unix:///var/run/docker.sock"),
+        );
+        assert_eq!(
+            candidates,
+            vec![
+                "http://subgate-docker-proxy:2375".to_string(),
+                "unix:///var/run/docker.sock".to_string(),
+            ]
+        );
+
+        // Non-unix DOCKER_HOST is never added as an automatic fallback; only local detected socket is appended.
+        let tcp_host_ignored = build_docker_endpoint_candidates(
+            Some("http://subgate-docker-proxy:2375"),
+            Some("tcp://10.0.0.2:2375"),
+            Some("unix:///run/docker.sock"),
+        );
+        assert_eq!(
+            tcp_host_ignored,
+            vec![
+                "http://subgate-docker-proxy:2375".to_string(),
+                "unix:///run/docker.sock".to_string(),
+            ]
+        );
+
+        // Empty configured endpoint directly uses unix DOCKER_HOST and detected socket without duplicates.
+        let local_only = build_docker_endpoint_candidates(
+            None,
+            Some("unix:///custom/docker.sock"),
+            Some("unix:///var/run/docker.sock"),
+        );
+        assert_eq!(
+            local_only,
+            vec![
+                "unix:///custom/docker.sock".to_string(),
+                "unix:///var/run/docker.sock".to_string(),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn connect_docker_endpoints_falls_back_and_redacts_credentials() {
+        let app = axum::Router::new().route(
+            "/version",
+            axum::routing::get(|| async { axum::Json(json!({ "ApiVersion": "1.44" })) }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let candidates = vec![
+            "http://admin:supersecret@127.0.0.1:1".to_string(),
+            format!("http://{addr}"),
+        ];
+        let http = crate::converters::direct_http();
+        let connected = connect_docker_endpoints(&candidates, &http).await.unwrap();
+        assert_eq!(connected.endpoint, format!("http://{addr}"));
+        let fallback_from = connected.fallback_from.expect("should record fallback source");
+        assert!(!fallback_from.contains("supersecret"), "credentials must be redacted: {fallback_from}");
+        assert!(fallback_from.contains("127.0.0.1:1"));
+
+        let mut input = valid_standalone_input();
+        input.docker_endpoint = "unix:///var/run/docker.sock".into();
+        input.docker_fallback_from = Some(fallback_from);
+        let cap = evaluate_capability(&input);
+        assert!(cap.available);
+        assert_eq!(cap.docker_endpoint, "unix:///var/run/docker.sock");
+        assert!(cap.docker_fallback_note.contains("unix:///var/run/docker.sock"));
+        assert!(!cap.docker_fallback_note.contains("supersecret"));
+
+        server.abort();
+    }
+
+    #[test]
+    fn parse_container_id_from_mountinfo_handles_cgroupv2_private_namespace() {
+        // Under cgroup v2 + CgroupnsMode=private, /proc/self/cgroup only contains "0::/".
+        assert_eq!(parse_container_id_from_cgroup("0::/
+"), None);
+
+        let cid = "5026e7235d56e9831a0adcf083b687fc58a68339be32827d44de2d5c8175f36d";
+        let mountinfo = format!(
+            "742 718 0:45 / / rw,relatime - overlay overlay rw
+             755 742 253:0 /docker/containers/{cid}/resolv.conf /etc/resolv.conf rw,relatime - ext4 /dev/vda1 rw
+             756 742 253:0 /docker/containers/{cid}/hostname /etc/hostname rw,relatime - ext4 /dev/vda1 rw
+"
+        );
+        assert_eq!(
+            parse_container_id_from_mountinfo(&mountinfo).as_deref(),
+            Some(cid)
+        );
+    }
+
+    #[test]
+    fn find_self_container_id_from_list_matches_short_id_prefix_and_hostname_fallback() {
+        let full_id = "5026e7235d56e9831a0adcf083b687fc58a68339be32827d44de2d5c8175f36d";
+        let containers = vec![
+            json!({
+                "Id": full_id,
+                "Names": ["/subgate"],
+                "Image": "ghcr.io/geekmus/subgate:latest",
+                "Mounts": [{ "Destination": "/data" }]
+            }),
+            json!({
+                "Id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "Names": ["/nginx"],
+                "Image": "nginx:latest",
+                "Mounts": []
+            }),
+        ];
+
+        // 12-char short ID prefix matches uniquely
+        assert_eq!(
+            find_self_container_id_from_list(&containers, &["5026e7235d56".to_string()]).as_deref(),
+            Some(full_id)
+        );
+
+        // DPanel scenario: HOSTNAME (0f6cffea1544) differs from container ID prefix (5026e7235d56)
+        assert_eq!(
+            find_self_container_id_from_list(&containers, &["0f6cffea1544".to_string()]),
+            None
+        );
+        let subgate_ids = filter_subgate_candidate_ids(&containers, Path::new("/data"));
+        assert_eq!(subgate_ids, vec![full_id.to_string()]);
+
+        let inspected = vec![json!({
+            "Id": full_id,
+            "Name": "/subgate",
+            "Config": {
+                "Hostname": "0f6cffea1544",
+                "Image": "ghcr.io/geekmus/subgate:latest"
+            }
+        })];
+        let matched = match_self_inspect_by_hostname(&inspected, "0f6cffea1544")
+            .expect("should match uniquely by Config.Hostname");
+        assert_eq!(matched.get("Id").and_then(Value::as_str), Some(full_id));
+
+        // Ambiguous duplicate hostname must return None rather than guessing
+        let duplicated = vec![inspected[0].clone(), inspected[0].clone()];
+        assert!(match_self_inspect_by_hostname(&duplicated, "0f6cffea1544").is_none());
+    }
+
+    #[test]
+    fn evaluate_capability_distinguishes_in_container_unknown_id_from_host() {
+        let mut unknown_container = valid_standalone_input();
+        unknown_container.in_container = true;
+        unknown_container.container_id.clear();
+        let cap = evaluate_capability(&unknown_container);
+        assert!(!cap.available);
+        assert!(cap.in_container);
+        assert_eq!(cap.mode, "container");
+        assert!(cap.reason.contains("容器内"));
+        assert!(!cap.reason.contains("非容器"));
+
+        let mut host = valid_standalone_input();
+        host.in_container = false;
+        host.container_id.clear();
+        let host_cap = evaluate_capability(&host);
+        assert!(!host_cap.available);
+        assert!(!host_cap.in_container);
+        assert_eq!(host_cap.mode, "host");
+        assert!(host_cap.reason.contains("未在容器环境"));
     }
 }

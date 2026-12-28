@@ -4538,5 +4538,21 @@
   {
     "zh": "写入更新助手凭据临时文件失败：{err}",
     "en": "Failed to write temporary credential file for self-update helper: {err}"
+  },
+  {
+    "zh": "配置的 Docker 端点（{safe_configured}）不可达，已自动回退至本地 socket（{safe_endpoint}）",
+    "en": "Configured Docker endpoint ({safe_configured}) is unreachable; fell back to local socket ({safe_endpoint})"
+  },
+  {
+    "zh": "{first_err}；回退本地 socket 仍失败：{last_err}",
+    "en": "{first_err}; local socket fallback also failed: {last_err}"
+  },
+  {
+    "zh": "当前未在容器环境中运行，请手动更新",
+    "en": "Not running inside a container environment. Please update manually."
+  },
+  {
+    "zh": "检测到运行在容器内，但无法识别当前 Subgate 容器 ID（请检查 Docker 连接权限或容器名称），请手动更新",
+    "en": "Running inside a container, but failed to identify the current Subgate container ID (check Docker permissions or container name). Please update manually."
   }
 ]
