@@ -115,6 +115,11 @@ pub fn current_locale() -> Locale {
     CURRENT_LOCALE.try_with(|locale| *locale).unwrap_or(Locale::Zh)
 }
 
+#[cfg(test)]
+pub fn with_locale_sync<T>(locale: Locale, f: impl FnOnce() -> T) -> T {
+    CURRENT_LOCALE.sync_scope(locale, f)
+}
+
 fn match_pattern<'a>(pattern: &PatternEntry, text: &'a str) -> Option<Vec<&'a str>> {
     let mut captures = Vec::with_capacity(pattern.placeholder_count);
     let mut rest = text;

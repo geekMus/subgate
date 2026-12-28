@@ -462,6 +462,24 @@ impl DockerClient {
         self.get_json(&format!("/networks/{id}")).await
     }
 
+    pub(crate) async fn connect_network(
+        &self,
+        network: &str,
+        container_id: &str,
+        endpoint_config: &Value,
+    ) -> Result<(), String> {
+        let body = serde_json::json!({
+            "Container": container_id,
+            "EndpointConfig": endpoint_config,
+        });
+        let encoded_net =
+            percent_encoding::utf8_percent_encode(network, percent_encoding::NON_ALPHANUMERIC)
+                .to_string();
+        self.post_json(&format!("/networks/{encoded_net}/connect"), &body, 30)
+            .await
+            .map(|_| ())
+    }
+
     #[allow(dead_code)]
     pub(crate) async fn inspect_container_optional(
         &self,

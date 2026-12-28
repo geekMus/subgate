@@ -21,6 +21,8 @@ pub const SELF_UPDATE_STATE_FILENAME: &str = "self-update.json";
 pub const SELF_UPDATE_HELPER_COMMAND: &str = "self-update-helper";
 pub const HELPER_ROLE_LABEL: &str = "subgate.role";
 pub const HELPER_ROLE_VALUE: &str = "self-update-helper";
+pub const HELPER_MAX_RETRY_COUNT: u32 = 3;
+pub const HELPER_MAX_ATTEMPTS: u32 = HELPER_MAX_RETRY_COUNT + 1;
 
 static START_LOCK: OnceLock<AsyncMutex<()>> = OnceLock::new();
 
@@ -430,17 +432,30 @@ fn resolve_data_dir(state: &AppState) -> PathBuf {
     PathBuf::from("/data")
 }
 
+fn next_temp_seq() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static TEMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
+    TEMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed)
+}
+
 fn check_dir_writable(dir: &Path) -> bool {
     if !dir.is_dir() {
         return false;
     }
-    let probe = dir.join(format!(".subgate-write-probe-{}", crate::db::now_ms()));
+    let seq = next_temp_seq();
+    let probe = dir.join(format!(
+        ".subgate-write-probe-{}-{}-{seq}",
+        std::process::id(),
+        crate::db::now_ms()
+    ));
     match fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&probe)
     {
-        Ok(_) => {
+        Ok(file) => {
+            // Explicitly close handle before removing so Windows does not leak probe files on sharing violation.
+            drop(file);
             let _ = fs::remove_file(&probe);
             true
         }
@@ -494,17 +509,21 @@ pub fn write_state_atomic(path: &Path, status: &SelfUpdateStatus) -> Result<(), 
         fs::create_dir_all(parent).map_err(|err| format!("创建状态文件目录失败：{err}"))?;
     }
     let tmp_name = format!(
-        ".{}.tmp.{}.{}",
+        ".{}.tmp.{}.{}.{}",
         path.file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("self-update.json"),
         std::process::id(),
-        now_u64()
+        crate::db::now_ms(),
+        next_temp_seq()
     );
     let tmp_path = path.with_file_name(tmp_name);
     let serialized = serde_json::to_vec_pretty(status)
         .map_err(|err| format!("序列化更新状态失败：{err}"))?;
-    let mut file = fs::File::create(&tmp_path)
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp_path)
         .map_err(|err| format!("创建临时状态文件失败：{err}"))?;
     file.write_all(&serialized)
         .map_err(|err| format!("写入临时状态文件失败：{err}"))?;
@@ -518,10 +537,25 @@ pub fn write_state_atomic(path: &Path, status: &SelfUpdateStatus) -> Result<(), 
 }
 
 pub fn read_state_file(path: &Path) -> SelfUpdateStatus {
-    let Ok(raw) = fs::read_to_string(path) else {
-        return SelfUpdateStatus::idle();
+    let raw = match fs::read_to_string(path) {
+        Ok(content) => content,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return SelfUpdateStatus::idle(),
+        Err(err) => {
+            let mut st = SelfUpdateStatus::idle();
+            st.phase = "failed".to_string();
+            st.error = Some(format!("读取更新状态文件失败：{err}"));
+            return st;
+        }
     };
-    serde_json::from_str::<SelfUpdateStatus>(&raw).unwrap_or_else(|_| SelfUpdateStatus::idle())
+    match serde_json::from_str::<SelfUpdateStatus>(&raw) {
+        Ok(st) => st,
+        Err(_) => {
+            let mut st = SelfUpdateStatus::idle();
+            st.phase = "failed".to_string();
+            st.error = Some("更新状态文件损坏或无法解析，请检查容器状态与数据目录".to_string());
+            st
+        }
+    }
 }
 
 pub fn read_self_update_status(state: &AppState) -> SelfUpdateStatus {
@@ -579,12 +613,57 @@ fn mount_entry_to_host_config_mount(m: &Value) -> Option<Value> {
     }
 }
 
+/// Returns true if `docker_url` embeds URL userinfo credentials (`user:pass@`).
+pub fn docker_url_has_credentials(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.starts_with("unix:") || trimmed.starts_with("npipe:") {
+        return false;
+    }
+    let candidate = if let Some(rest) = trimmed.strip_prefix("tcp://") {
+        format!("http://{rest}")
+    } else if !trimmed.contains("://") {
+        format!("http://{trimmed}")
+    } else {
+        trimmed.to_string()
+    };
+    url::Url::parse(&candidate)
+        .map(|u| !u.username().is_empty() || u.password().is_some())
+        .unwrap_or(false)
+}
+
+fn write_helper_docker_url_file(path: &Path, docker_url: &str) -> Result<(), String> {
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts
+        .open(path)
+        .map_err(|err| format!("创建更新助手凭据临时文件失败：{err}"))?;
+    file.write_all(docker_url.as_bytes())
+        .map_err(|err| format!("写入更新助手凭据临时文件失败：{err}"))?;
+    let _ = file.sync_all();
+    drop(file);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
 /// Builds the Docker container creation payload for the one-shot helper container.
 /// Pure function for unit testing without a live Docker daemon.
+/// When `docker_url` contains embedded `user:pass@` credentials, pass `docker_url_file`
+/// so credentials are never persisted in plaintext inside `Config.Env` (visible via `docker inspect`).
+#[allow(clippy::too_many_arguments)]
 pub fn build_helper_container_spec(
     old_inspect: &Value,
     target_image_id: &str,
     docker_url: &str,
+    docker_url_file: Option<&Path>,
     data_dir: &Path,
     db_path: &str,
     state_path: &Path,
@@ -600,10 +679,11 @@ pub fn build_helper_container_spec(
         .ok_or_else(|| "无法从当前容器挂载信息中定位数据目录，已拒绝启动更新助手".to_string())?;
 
     let mut mounts = vec![data_mount];
-    let mut env = vec![
-        format!("DATA_DIR={data_dir_str}"),
-        format!("DOCKER_API_URL={docker_url}"),
-    ];
+    let pass_url_via_file = docker_url_file.is_some() || docker_url_has_credentials(docker_url);
+    let mut env = vec![format!("DATA_DIR={data_dir_str}")];
+    if !pass_url_via_file {
+        env.push(format!("DOCKER_API_URL={docker_url}"));
+    }
 
     let is_unix_socket = docker_url.starts_with("unix://");
     if is_unix_socket {
@@ -628,7 +708,7 @@ pub fn build_helper_container_spec(
         }
     }
 
-    let cmd = vec![
+    let mut cmd = vec![
         SELF_UPDATE_HELPER_COMMAND.to_string(),
         "--state".to_string(),
         state_path.to_string_lossy().into_owned(),
@@ -637,12 +717,16 @@ pub fn build_helper_container_spec(
         "--db-path".to_string(),
         db_path.to_string(),
     ];
+    if let Some(url_file) = docker_url_file {
+        cmd.push("--docker-url-file".to_string());
+        cmd.push(url_file.to_string_lossy().into_owned());
+    }
 
     let mut host_config = Map::new();
     host_config.insert("AutoRemove".into(), Value::Bool(false));
     host_config.insert(
         "RestartPolicy".into(),
-        json!({ "Name": "on-failure", "MaximumRetryCount": 3 }),
+        json!({ "Name": "on-failure", "MaximumRetryCount": HELPER_MAX_RETRY_COUNT }),
     );
     host_config.insert("Mounts".into(), Value::Array(mounts));
 
@@ -659,27 +743,21 @@ pub fn build_helper_container_spec(
         }),
     );
 
-    // In Docker proxy/TCP/HTTP mode, join the same networks as the current container instead of mounting docker.sock.
-    if !is_unix_socket
-        && let Some(networks) = old_inspect
-            .pointer("/NetworkSettings/Networks")
-            .and_then(Value::as_object)
-    {
-        let mut endpoints = Map::new();
-        for net_name in networks.keys() {
+    // In Docker proxy/TCP/HTTP mode, join the primary network at create time (Docker Engine < 25
+    // rejects >1 endpoint in NetworkingConfig) and attach any remaining networks via /networks/{name}/connect.
+    if !is_unix_socket {
+        let (primary_net, _) = extract_helper_networks(old_inspect);
+        if let Some(net_name) = primary_net {
             if matches!(net_name.as_str(), "host" | "none") {
-                if networks.len() == 1 {
-                    host_config.insert("NetworkMode".into(), Value::String(net_name.clone()));
-                }
-                continue;
+                host_config.insert("NetworkMode".into(), Value::String(net_name));
+            } else {
+                let mut endpoints = Map::new();
+                endpoints.insert(net_name, json!({}));
+                payload.insert(
+                    "NetworkingConfig".into(),
+                    json!({ "EndpointsConfig": endpoints }),
+                );
             }
-            endpoints.insert(net_name.clone(), json!({}));
-        }
-        if !endpoints.is_empty() {
-            payload.insert(
-                "NetworkingConfig".into(),
-                json!({ "EndpointsConfig": endpoints }),
-            );
         }
     }
 
@@ -687,9 +765,147 @@ pub fn build_helper_container_spec(
     Ok(Value::Object(payload))
 }
 
+fn pick_primary_network_name(old_inspect: &Value, available: &[String]) -> Option<String> {
+    if available.is_empty() {
+        return None;
+    }
+    let network_mode = old_inspect
+        .pointer("/HostConfig/NetworkMode")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let mode_target = if network_mode == "default" {
+        "bridge"
+    } else {
+        network_mode
+    };
+    if let Some(matched) = available.iter().find(|n| n.as_str() == mode_target) {
+        return Some(matched.clone());
+    }
+    let mut sorted = available.to_vec();
+    sorted.sort();
+    sorted.into_iter().next()
+}
+
+/// Extracts `(primary_network, extra_networks)` for the helper container in TCP/HTTP proxy mode.
+pub fn extract_helper_networks(old_inspect: &Value) -> (Option<String>, Vec<String>) {
+    let Some(networks) = old_inspect
+        .pointer("/NetworkSettings/Networks")
+        .and_then(Value::as_object)
+    else {
+        return (None, Vec::new());
+    };
+    let mut user_nets: Vec<String> = Vec::new();
+    let mut special_net: Option<String> = None;
+    for net_name in networks.keys() {
+        if matches!(net_name.as_str(), "host" | "none") {
+            if networks.len() == 1 {
+                special_net = Some(net_name.clone());
+            }
+            continue;
+        }
+        user_nets.push(net_name.clone());
+    }
+    if let Some(special) = special_net {
+        return (Some(special), Vec::new());
+    }
+    let primary = pick_primary_network_name(old_inspect, &user_nets);
+    let mut extras: Vec<String> = user_nets
+        .into_iter()
+        .filter(|n| primary.as_deref() != Some(n.as_str()))
+        .collect();
+    extras.sort();
+    (primary, extras)
+}
+
+/// Named Docker network endpoint `(network_name, endpoint_config)`.
+pub type NetworkEndpoint = (String, Value);
+
+/// Split container networks into `(primary_endpoint, extra_endpoints)` for Docker Engine < 25 compatibility.
+pub type NetworkEndpointPlan = (Option<NetworkEndpoint>, Vec<NetworkEndpoint>);
+
+/// Extracts `(primary_endpoint, extra_endpoints)` for recreating the target container.
+/// Docker Engine < 25 (API < 1.44) allows at most 1 network in `POST /containers/create`
+/// `NetworkingConfig.EndpointsConfig`; additional networks must be attached via
+/// `POST /networks/{name}/connect` after creation.
+pub fn extract_recreate_networks(old_inspect: &Value) -> NetworkEndpointPlan {
+    let network_mode = old_inspect
+        .pointer("/HostConfig/NetworkMode")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if matches!(network_mode, "host" | "none")
+        || network_mode.starts_with("container:")
+        || network_mode.starts_with("service:")
+    {
+        return (None, Vec::new());
+    }
+    let Some(networks) = old_inspect
+        .pointer("/NetworkSettings/Networks")
+        .and_then(Value::as_object)
+    else {
+        return (None, Vec::new());
+    };
+    let old_id = old_inspect
+        .get("Id")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let old_short_id = if old_id.len() >= 12 {
+        &old_id[..12]
+    } else {
+        old_id
+    };
+
+    let mut all_entries: Vec<NetworkEndpoint> = Vec::new();
+    for (net_name, net_val) in networks {
+        if matches!(net_name.as_str(), "host" | "none") {
+            continue;
+        }
+        let mut ep = Map::new();
+        if let Some(aliases) = net_val.get("Aliases").and_then(Value::as_array) {
+            let filtered: Vec<Value> = aliases
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|a| !a.is_empty() && *a != old_short_id && *a != old_id)
+                .map(|a| Value::String(a.to_string()))
+                .collect();
+            if !filtered.is_empty() {
+                ep.insert("Aliases".into(), Value::Array(filtered));
+            }
+        }
+        if let Some(ipam) = net_val.get("IPAMConfig").and_then(Value::as_object) {
+            let mut ipam_out = Map::new();
+            for k in ["IPv4Address", "IPv6Address", "LinkLocalIPs"] {
+                if let Some(v) = ipam.get(k)
+                    && !v.is_null()
+                    && v.as_str().is_none_or(|s| !s.is_empty())
+                {
+                    ipam_out.insert(k.into(), v.clone());
+                }
+            }
+            if !ipam_out.is_empty() {
+                ep.insert("IPAMConfig".into(), Value::Object(ipam_out));
+            }
+        }
+        all_entries.push((net_name.clone(), Value::Object(ep)));
+    }
+    all_entries.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let names: Vec<String> = all_entries.iter().map(|(n, _)| n.clone()).collect();
+    let primary_name = pick_primary_network_name(old_inspect, &names);
+    let mut primary = None;
+    let mut extras = Vec::new();
+    for (name, ep) in all_entries {
+        if primary.is_none() && primary_name.as_deref() == Some(name.as_str()) {
+            primary = Some((name, ep));
+        } else {
+            extras.push((name, ep));
+        }
+    }
+    (primary, extras)
+}
+
 /// Reconstructs the Docker container create payload from the old container's inspect output,
 /// preserving Env, Labels, Ports, RestartPolicy, Caps/Devices, Mounts (including anonymous volumes),
-/// and Network aliases/static IPs while dropping default container-ID hostnames.
+/// and the primary Network endpoint (aliases/static IPs) while dropping default container-ID hostnames.
 pub fn build_recreated_container_spec(old_inspect: &Value, target_image: &str) -> Value {
     let old_id = old_inspect
         .get("Id")
@@ -740,10 +956,29 @@ pub fn build_recreated_container_spec(old_inspect: &Value, target_image: &str) -
     let mut host_config = old_host_config.cloned().unwrap_or_default();
     host_config.insert("AutoRemove".into(), Value::Bool(false));
 
+    // Keep HostConfig.Tmpfs options intact and avoid duplicating the same tmpfs target in HostConfig.Mounts.
+    let existing_tmpfs_targets: std::collections::HashSet<String> = host_config
+        .get("Tmpfs")
+        .and_then(Value::as_object)
+        .map(|map| map.keys().map(|k| normalize_mount_path(k)).collect())
+        .unwrap_or_default();
+
     // Reconstruct Mounts from inspect.Mounts so anonymous volumes, named volumes, binds, and tmpfs are preserved.
     if let Some(raw_mounts) = old_inspect.get("Mounts").and_then(Value::as_array) {
         let converted: Vec<Value> = raw_mounts
             .iter()
+            .filter(|m| {
+                let is_tmpfs = m.get("Type").and_then(Value::as_str) == Some("tmpfs");
+                if !is_tmpfs {
+                    return true;
+                }
+                let dest = m
+                    .get("Destination")
+                    .and_then(Value::as_str)
+                    .map(normalize_mount_path)
+                    .unwrap_or_default();
+                !existing_tmpfs_targets.contains(&dest)
+            })
             .filter_map(mount_entry_to_host_config_mount)
             .collect();
         if !converted.is_empty() {
@@ -753,85 +988,52 @@ pub fn build_recreated_container_spec(old_inspect: &Value, target_image: &str) -
     }
     body.insert("HostConfig".into(), Value::Object(host_config));
 
-    // Reconstruct NetworkingConfig (aliases excluding old short ID + static IPv4/IPv6 IPAMConfig).
-    let old_short_id = if old_id.len() >= 12 {
-        &old_id[..12]
-    } else {
-        old_id
-    };
-    if let Some(networks) = old_inspect
-        .pointer("/NetworkSettings/Networks")
-        .and_then(Value::as_object)
-    {
+    // Attach only the primary network at container creation time for Docker Engine < 25 compatibility.
+    // Remaining networks are attached via POST /networks/{name}/connect after create_container succeeds.
+    if let (Some((primary_net, primary_ep)), _) = extract_recreate_networks(old_inspect) {
         let mut endpoints = Map::new();
-        for (net_name, net_val) in networks {
-            if matches!(net_name.as_str(), "host" | "none") {
-                continue;
-            }
-            let mut ep = Map::new();
-            if let Some(aliases) = net_val.get("Aliases").and_then(Value::as_array) {
-                let filtered: Vec<Value> = aliases
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .filter(|a| !a.is_empty() && *a != old_short_id && *a != old_id)
-                    .map(|a| Value::String(a.to_string()))
-                    .collect();
-                if !filtered.is_empty() {
-                    ep.insert("Aliases".into(), Value::Array(filtered));
-                }
-            }
-            if let Some(ipam) = net_val.get("IPAMConfig").and_then(Value::as_object) {
-                let mut ipam_out = Map::new();
-                for k in ["IPv4Address", "IPv6Address", "LinkLocalIPs"] {
-                    if let Some(v) = ipam.get(k)
-                        && !v.is_null()
-                        && v.as_str().is_none_or(|s| !s.is_empty())
-                    {
-                        ipam_out.insert(k.into(), v.clone());
-                    }
-                }
-                if !ipam_out.is_empty() {
-                    ep.insert("IPAMConfig".into(), Value::Object(ipam_out));
-                }
-            }
-            endpoints.insert(net_name.clone(), Value::Object(ep));
-        }
-        if !endpoints.is_empty() {
-            body.insert(
-                "NetworkingConfig".into(),
-                json!({ "EndpointsConfig": endpoints }),
-            );
-        }
+        endpoints.insert(primary_net, primary_ep);
+        body.insert(
+            "NetworkingConfig".into(),
+            json!({ "EndpointsConfig": endpoints }),
+        );
     }
 
     Value::Object(body)
 }
 
-pub fn health_check_host(bind_host: &str) -> String {
+/// Maps a bind address to ordered loopback probe host(s).
+/// For IPv6 wildcard `::`, probe `[::1]` first (works under both `bindv6only=0` and `bindv6only=1`)
+/// with `127.0.0.1` as fallback.
+pub fn health_check_hosts(bind_host: &str) -> Vec<String> {
     let trimmed = bind_host.trim().trim_matches(['[', ']']);
-    if trimmed.is_empty() || trimmed == "0.0.0.0" || trimmed == "::" {
-        "127.0.0.1".to_string()
+    if trimmed == "::" {
+        vec!["[::1]".to_string(), "127.0.0.1".to_string()]
+    } else if trimmed.is_empty() || trimmed == "0.0.0.0" {
+        vec!["127.0.0.1".to_string()]
     } else if trimmed.contains(':') {
-        format!("[{trimmed}]")
+        vec![format!("[{trimmed}]")]
     } else {
-        trimmed.to_string()
+        vec![trimmed.to_string()]
     }
 }
 
-pub fn build_dual_port_health_urls(env: &[String]) -> Vec<String> {
+/// Returns two candidate URL groups (public port and admin port) for dual-port `/healthz` checks.
+/// A port is considered healthy as soon as any candidate URL in its group succeeds.
+pub fn build_dual_port_health_targets(env: &[String]) -> Vec<Vec<String>> {
     let mut map: HashMap<&str, &str> = HashMap::new();
     for item in env {
         if let Some((k, v)) = item.split_once('=') {
             map.insert(k.trim(), v.trim());
         }
     }
-    let pub_host = health_check_host(map.get("HOST").copied().unwrap_or("0.0.0.0"));
+    let pub_hosts = health_check_hosts(map.get("HOST").copied().unwrap_or("0.0.0.0"));
     let pub_port = map
         .get("PORT")
         .copied()
         .filter(|v| !v.is_empty())
         .unwrap_or("27100");
-    let admin_host = health_check_host(map.get("ADMIN_HOST").copied().unwrap_or("0.0.0.0"));
+    let admin_hosts = health_check_hosts(map.get("ADMIN_HOST").copied().unwrap_or("0.0.0.0"));
     let admin_port = map
         .get("ADMIN_PORT")
         .copied()
@@ -839,8 +1041,14 @@ pub fn build_dual_port_health_urls(env: &[String]) -> Vec<String> {
         .unwrap_or("27101");
 
     vec![
-        format!("http://{pub_host}:{pub_port}/healthz"),
-        format!("http://{admin_host}:{admin_port}/healthz"),
+        pub_hosts
+            .into_iter()
+            .map(|h| format!("http://{h}:{pub_port}/healthz"))
+            .collect(),
+        admin_hosts
+            .into_iter()
+            .map(|h| format!("http://{h}:{admin_port}/healthz"))
+            .collect(),
     ]
 }
 
@@ -857,9 +1065,13 @@ fn env_vec_from_inspect(inspect: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Restores SQLite database from backup: removes `-wal`/`-shm`, never touches `db.key`,
-/// and keeps the backup file intact by copying to a temp file and renaming over `db_path`.
-pub fn restore_db_backup(backup_db_path: &Path, db_path: &Path) -> Result<(), String> {
+/// Restores SQLite database from backup: removes `-wal`/`-shm`/`-journal`, never touches `db.key`,
+/// and keeps the backup file intact by copying to a writable temp file, syncing, closing, and renaming over `db_path`.
+/// Returns an optional non-fatal sync warning so rollback is never aborted solely due to filesystem sync restrictions.
+pub fn restore_db_backup(
+    backup_db_path: &Path,
+    db_path: &Path,
+) -> Result<Option<String>, String> {
     if !backup_db_path.is_file() {
         return Err(format!(
             "数据库备份文件不存在，无法恢复：{}",
@@ -867,7 +1079,7 @@ pub fn restore_db_backup(backup_db_path: &Path, db_path: &Path) -> Result<(), St
         ));
     }
     let db_str = db_path.to_string_lossy();
-    for suffix in ["-wal", "-shm"] {
+    for suffix in ["-wal", "-shm", "-journal"] {
         let sidecar = PathBuf::from(format!("{db_str}{suffix}"));
         if sidecar.exists() {
             fs::remove_file(&sidecar)
@@ -875,25 +1087,76 @@ pub fn restore_db_backup(backup_db_path: &Path, db_path: &Path) -> Result<(), St
         }
     }
     let tmp_restore = db_path.with_file_name(format!(
-        ".{}.restore.{}",
+        ".{}.restore.{}.{}.{}",
         db_path
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("subgate.db"),
-        now_u64()
+        std::process::id(),
+        crate::db::now_ms(),
+        next_temp_seq()
     ));
-    fs::copy(backup_db_path, &tmp_restore)
+    let mut src = fs::File::open(backup_db_path)
         .map_err(|err| format!("复制数据库备份失败：{err}"))?;
+    let mut dst = {
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        opts.open(&tmp_restore)
+            .map_err(|err| format!("复制数据库备份失败：{err}"))?
+    };
+    if let Err(err) = std::io::copy(&mut src, &mut dst) {
+        drop(dst);
+        let _ = fs::remove_file(&tmp_restore);
+        return Err(format!("复制数据库备份失败：{err}"));
+    }
+    // Sync via writable handle (required by FlushFileBuffers on Windows); treat sync errors as non-fatal warning.
+    let sync_warning = dst.sync_all().err().map(|err| err.to_string());
+    // Close handles explicitly before rename so Windows MoveFileExW never hits sharing violations.
+    drop(dst);
+    drop(src);
     fs::rename(&tmp_restore, db_path).map_err(|err| {
         let _ = fs::remove_file(&tmp_restore);
         format!("恢复数据库文件失败：{err}")
-    })
+    })?;
+    Ok(sync_warning)
+}
+
+
+async fn probe_health_url_via_exec(
+    docker: &DockerClient,
+    container_id: &str,
+    url: &str,
+) -> Result<(), String> {
+    let cmd = vec![
+        "wget".to_string(),
+        "-qO-".to_string(),
+        "-T".to_string(),
+        "3".to_string(),
+        url.to_string(),
+    ];
+    let exec_id = docker.exec_create(container_id, &cmd).await?;
+    docker.exec_start(&exec_id, 8).await?;
+    let exec_info = docker.exec_inspect(&exec_id).await?;
+    let code = exec_info
+        .get("ExitCode")
+        .and_then(Value::as_i64)
+        .unwrap_or(-1);
+    if code == 0 {
+        Ok(())
+    } else {
+        Err(format!("健康检查 {url} 返回退出码 {code}"))
+    }
 }
 
 async fn check_container_dual_health(
     docker: &DockerClient,
     container_id: &str,
-    urls: &[String],
+    target_groups: &[Vec<String>],
     max_attempts: usize,
     delay: Duration,
 ) -> Result<(), String> {
@@ -922,44 +1185,22 @@ async fn check_container_dual_health(
         }
 
         let mut all_ok = true;
-        for url in urls {
-            let cmd = vec![
-                "wget".to_string(),
-                "-qO-".to_string(),
-                "-T".to_string(),
-                "3".to_string(),
-                url.clone(),
-            ];
-            let exec_id = match docker.exec_create(container_id, &cmd).await {
-                Ok(id) => id,
-                Err(err) => {
-                    last_err = err;
-                    all_ok = false;
-                    break;
-                }
-            };
-            if let Err(err) = docker.exec_start(&exec_id, 8).await {
-                last_err = err;
-                all_ok = false;
-                break;
-            }
-            match docker.exec_inspect(&exec_id).await {
-                Ok(exec_info) => {
-                    let code = exec_info
-                        .get("ExitCode")
-                        .and_then(Value::as_i64)
-                        .unwrap_or(-1);
-                    if code != 0 {
-                        last_err = format!("健康检查 {url} 返回退出码 {code}");
-                        all_ok = false;
+        for candidates in target_groups {
+            let mut port_ok = false;
+            for url in candidates {
+                match probe_health_url_via_exec(docker, container_id, url).await {
+                    Ok(()) => {
+                        port_ok = true;
                         break;
                     }
+                    Err(err) => {
+                        last_err = err;
+                    }
                 }
-                Err(err) => {
-                    last_err = err;
-                    all_ok = false;
-                    break;
-                }
+            }
+            if !port_ok {
+                all_ok = false;
+                break;
             }
         }
         if all_ok {
@@ -1007,39 +1248,83 @@ async fn perform_rollback(
     db_path: &Path,
     status: &mut SelfUpdateStatus,
     original_error: &str,
-    health_urls: &[String],
+    health_urls: &[Vec<String>],
 ) {
     status.error = Some(original_error.to_string());
     status.push_step("rolling_back", format!("更新失败，开始回滚：{original_error}"));
     let _ = write_state_atomic(state_path, status);
 
-    // 1. Stop new container (best-effort)
+    let old_id = status.old_container_id.clone().unwrap_or_default();
+    let old_name = status.old_container_name.clone().unwrap_or_default();
+
+    // 1. Stop & remove new container (best-effort), including orphan container occupying old_name
+    let mut had_new_container = false;
     if let Some(new_id) = status.new_container_id.clone() {
+        had_new_container = true;
         let _ = docker.stop_container(&new_id).await;
-        // 2. Remove new container (best-effort)
         let _ = docker.remove_container(&new_id).await;
+    } else if !old_name.is_empty()
+        && let Ok(Some(found)) = docker.inspect_container_optional(&old_name).await
+        && let Some(found_id) = found.get("Id").and_then(Value::as_str)
+        && found_id != old_id
+    {
+        had_new_container = true;
+        let _ = docker.stop_container(found_id).await;
+        let _ = docker.remove_container(found_id).await;
     }
 
-    // 3. Restore DB backup (remove -wal/-shm, never touch db.key, keep backup file)
-    let restore_db_ok = match status.backup_db_path.as_deref() {
-        Some(backup) => match restore_db_backup(Path::new(backup), db_path) {
-            Ok(()) => {
-                status.push_step("rolling_back", "已从备份恢复数据库（保留备份文件与 db.key）");
-                let _ = write_state_atomic(state_path, status);
-                true
-            }
-            Err(err) => {
-                status.push_step("rolling_back", err);
-                let _ = write_state_atomic(state_path, status);
-                false
-            }
-        },
-        None => true,
+    // 3. Restore DB backup ONLY when old container is confirmed stopped AND a new container existed.
+    // Never delete -wal/-shm or overwrite subgate.db while the old container still holds SQLite open.
+    let old_still_running = if !old_id.is_empty() {
+        docker
+            .inspect_container_optional(&old_id)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|info| info.pointer("/State/Running").and_then(Value::as_bool))
+            .unwrap_or(false)
+    } else {
+        false
+    };
+
+    let restore_db_ok = if old_still_running {
+        status.push_step(
+            "rolling_back",
+            "旧容器仍在运行，已跳过数据库备份覆盖以避免损坏运行中数据库",
+        );
+        let _ = write_state_atomic(state_path, status);
+        true
+    } else if !had_new_container {
+        status.push_step("rolling_back", "新容器尚未创建或启动，无需覆盖数据库");
+        let _ = write_state_atomic(state_path, status);
+        true
+    } else {
+        match status.backup_db_path.as_deref() {
+            Some(backup) => match restore_db_backup(Path::new(backup), db_path) {
+                Ok(None) => {
+                    status.push_step("rolling_back", "已从备份恢复数据库（保留备份文件与 db.key）");
+                    let _ = write_state_atomic(state_path, status);
+                    true
+                }
+                Ok(Some(warn)) => {
+                    status.push_step(
+                        "rolling_back",
+                        format!("已从备份恢复数据库（同步落盘提示：{warn}，保留备份文件与 db.key）"),
+                    );
+                    let _ = write_state_atomic(state_path, status);
+                    true
+                }
+                Err(err) => {
+                    status.push_step("rolling_back", err);
+                    let _ = write_state_atomic(state_path, status);
+                    false
+                }
+            },
+            None => true,
+        }
     };
 
     // 4. Rename backup container back to original name
-    let old_id = status.old_container_id.clone().unwrap_or_default();
-    let old_name = status.old_container_name.clone().unwrap_or_default();
     let rename_back_ok = if !old_id.is_empty() && !old_name.is_empty() {
         match docker.inspect_container_optional(&old_id).await {
             Ok(Some(info)) => {
@@ -1089,10 +1374,34 @@ async fn perform_rollback(
     }
 }
 
+/// Records a helper failure while preserving Docker `on-failure` retries:
+/// keeps a non-terminal phase (`inspecting`) and returns exit code `1` while attempts remain,
+/// and transitions to terminal `failed` with exit code `0` once retries are exhausted or non-retryable.
+pub fn record_helper_retryable_failure(
+    status: &mut SelfUpdateStatus,
+    attempts: u32,
+    err: &str,
+    step_msg: String,
+    retryable: bool,
+) -> i32 {
+    status.error = Some(err.to_string());
+    if retryable && attempts < HELPER_MAX_ATTEMPTS {
+        status.push_step(
+            "inspecting",
+            format!("{step_msg}（第 {attempts}/{HELPER_MAX_ATTEMPTS} 次，等待自动重试）"),
+        );
+        1
+    } else {
+        status.push_step("failed", step_msg);
+        0
+    }
+}
+
 /// Entrypoint for `subgate self-update-helper --state ... --data-dir ... --db-path ...`.
 pub async fn run_self_update_helper(args: &[String]) -> i32 {
     let mut state_path = PathBuf::from("/data").join(SELF_UPDATE_STATE_FILENAME);
     let mut db_path = PathBuf::from("/data/subgate.db");
+    let mut docker_url_file: Option<PathBuf> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -1104,6 +1413,10 @@ pub async fn run_self_update_helper(args: &[String]) -> i32 {
                 db_path = PathBuf::from(&args[i + 1]);
                 i += 2;
             }
+            "--docker-url-file" if i + 1 < args.len() => {
+                docker_url_file = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
             "--data-dir" if i + 1 < args.len() => {
                 i += 2;
             }
@@ -1112,8 +1425,25 @@ pub async fn run_self_update_helper(args: &[String]) -> i32 {
             }
         }
     }
+    let exit_code =
+        run_self_update_helper_inner(&state_path, &db_path, docker_url_file.as_deref()).await;
+    // Remove short-lived credential file once helper reaches a terminal exit (code 0);
+    // retain it across retryable exits (code 1) so Docker on-failure retries can still connect.
+    if exit_code == 0
+        && let Some(ref url_file) = docker_url_file
+    {
+        let _ = fs::remove_file(url_file);
+    }
+    exit_code
+}
 
-    let mut status = read_state_file(&state_path);
+async fn run_self_update_helper_inner(
+    state_path: &Path,
+    db_path: &Path,
+    docker_url_file: Option<&Path>,
+) -> i32 {
+
+    let mut status = read_state_file(state_path);
     if is_terminal_phase(&status.phase) {
         return 0;
     }
@@ -1121,14 +1451,20 @@ pub async fn run_self_update_helper(args: &[String]) -> i32 {
     let attempts = status.attempts.unwrap_or(0).saturating_add(1);
     status.attempts = Some(attempts);
     status.push_step("inspecting", format!("更新助手第 {attempts} 次启动，正在检查容器状态"));
-    if let Err(err) = write_state_atomic(&state_path, &status) {
+    if let Err(err) = write_state_atomic(state_path, &status) {
         eprintln!("[subgate-helper] {err}");
         return 1;
     }
 
-    let docker_url = std::env::var("DOCKER_API_URL")
-        .ok()
-        .filter(|v| !v.trim().is_empty())
+    let docker_url = docker_url_file
+        .and_then(|p| fs::read_to_string(p).ok())
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .or_else(|| {
+            std::env::var("DOCKER_API_URL")
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+        })
         .or_else(|| {
             std::env::var("DOCKER_HOST")
                 .ok()
@@ -1140,10 +1476,15 @@ pub async fn run_self_update_helper(args: &[String]) -> i32 {
     let docker = match DockerClient::connect(&docker_url, &http).await {
         Ok(client) => client,
         Err(err) => {
-            status.error = Some(err.clone());
-            status.push_step("failed", format!("更新助手连接 Docker 失败：{err}"));
-            let _ = write_state_atomic(&state_path, &status);
-            return 1;
+            let code = record_helper_retryable_failure(
+                &mut status,
+                attempts,
+                &err,
+                format!("更新助手连接 Docker 失败：{err}"),
+                true,
+            );
+            let _ = write_state_atomic(state_path, &status);
+            return code;
         }
     };
 
@@ -1156,7 +1497,15 @@ pub async fn run_self_update_helper(args: &[String]) -> i32 {
     {
         status.error = Some("更新状态文件缺少必要字段，无法继续".to_string());
         status.push_step("failed", "更新状态文件缺少必要字段，已中止");
-        let _ = write_state_atomic(&state_path, &status);
+        let _ = write_state_atomic(state_path, &status);
+        return 0;
+    }
+
+    // Re-validate official image channel whitelist inside helper to guard against state-file tampering.
+    if let Err(err) = validate_official_image(&target_image) {
+        status.error = Some(err.to_string());
+        status.push_step("failed", format!("目标镜像未通过官方白名单校验，已中止：{err}"));
+        let _ = write_state_atomic(state_path, &status);
         return 0;
     }
 
@@ -1164,15 +1513,21 @@ pub async fn run_self_update_helper(args: &[String]) -> i32 {
     let old_inspect = match docker.inspect_container(&old_id).await {
         Ok(v) => v,
         Err(err) => {
-            status.error = Some(err.clone());
-            status.push_step("failed", format!("读取旧容器配置失败：{err}"));
-            let _ = write_state_atomic(&state_path, &status);
-            return if is_forbidden_error(&err) { 0 } else { 1 };
+            let code = record_helper_retryable_failure(
+                &mut status,
+                attempts,
+                &err,
+                format!("读取旧容器配置失败：{err}"),
+                !is_forbidden_error(&err),
+            );
+            let _ = write_state_atomic(state_path, &status);
+            return code;
         }
     };
 
-    let health_urls = build_dual_port_health_urls(&env_vec_from_inspect(&old_inspect));
+    let health_urls = build_dual_port_health_targets(&env_vec_from_inspect(&old_inspect));
     let new_spec = build_recreated_container_spec(&old_inspect, &target_image);
+    let (_, extra_networks) = extract_recreate_networks(&old_inspect);
 
     // 2. Stopping old container (idempotent: inspect first)
     let old_running = old_inspect
@@ -1181,15 +1536,15 @@ pub async fn run_self_update_helper(args: &[String]) -> i32 {
         .unwrap_or(false);
     if old_running {
         status.push_step("stopping", format!("正在停止旧容器 {old_name}"));
-        let _ = write_state_atomic(&state_path, &status);
+        let _ = write_state_atomic(state_path, &status);
         if let Err(err) = docker.stop_container(&old_id).await {
             if is_forbidden_error(&err) {
                 status.error = Some(format!("Docker 代理拒绝停止容器：{err}"));
                 status.push_step("failed", "Docker 代理权限不足（HTTP 403），未改动旧容器");
-                let _ = write_state_atomic(&state_path, &status);
+                let _ = write_state_atomic(state_path, &status);
                 return 0;
             }
-            perform_rollback(&docker, &state_path, &db_path, &mut status, &err, &health_urls).await;
+            perform_rollback(&docker, state_path, db_path, &mut status, &err, &health_urls).await;
             return 0;
         }
     }
@@ -1206,9 +1561,9 @@ pub async fn run_self_update_helper(args: &[String]) -> i32 {
         .to_string();
     if current_old_name != backup_name {
         status.push_step("renaming", format!("正在将旧容器重命名为 {backup_name}"));
-        let _ = write_state_atomic(&state_path, &status);
+        let _ = write_state_atomic(state_path, &status);
         if let Err(err) = docker.rename_container(&old_id, &backup_name).await {
-            perform_rollback(&docker, &state_path, &db_path, &mut status, &err, &health_urls).await;
+            perform_rollback(&docker, state_path, db_path, &mut status, &err, &health_urls).await;
             return 0;
         }
     }
@@ -1229,24 +1584,52 @@ pub async fn run_self_update_helper(args: &[String]) -> i32 {
     {
         let id = found_id.to_string();
         status.new_container_id = Some(id.clone());
-        let _ = write_state_atomic(&state_path, &status);
+        let _ = write_state_atomic(state_path, &status);
         id
     } else {
         status.push_step("creating", format!("正在使用 {target_image} 创建新容器 {old_name}"));
-        let _ = write_state_atomic(&state_path, &status);
+        let _ = write_state_atomic(state_path, &status);
         match docker.create_container(Some(&old_name), &new_spec).await {
             Ok(id) => {
                 status.new_container_id = Some(id.clone());
-                let _ = write_state_atomic(&state_path, &status);
+                let _ = write_state_atomic(state_path, &status);
                 id
             }
             Err(err) => {
-                perform_rollback(&docker, &state_path, &db_path, &mut status, &err, &health_urls)
+                perform_rollback(&docker, state_path, db_path, &mut status, &err, &health_urls)
                     .await;
                 return 0;
             }
         }
     };
+
+    // 4.5 Attach additional networks for multi-network containers (idempotent on helper retry)
+    if !extra_networks.is_empty() {
+        let attached_nets: std::collections::HashSet<String> = docker
+            .inspect_container_optional(&new_id)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|v| {
+                v.pointer("/NetworkSettings/Networks")
+                    .and_then(Value::as_object)
+                    .map(|m| m.keys().cloned().collect())
+            })
+            .unwrap_or_default();
+        for (net_name, ep_cfg) in &extra_networks {
+            if attached_nets.contains(net_name) {
+                continue;
+            }
+            status.push_step("creating", format!("正在为新容器挂载附加网络 {net_name}"));
+            let _ = write_state_atomic(state_path, &status);
+            if let Err(err) = docker.connect_network(net_name, &new_id, ep_cfg).await {
+                let msg = format!("挂载附加网络 {net_name} 失败：{err}");
+                perform_rollback(&docker, state_path, db_path, &mut status, &msg, &health_urls)
+                    .await;
+                return 0;
+            }
+        }
+    }
 
     // 5. Starting new container (idempotent: inspect first)
     let new_running = docker
@@ -1258,28 +1641,28 @@ pub async fn run_self_update_helper(args: &[String]) -> i32 {
         .unwrap_or(false);
     if !new_running {
         status.push_step("starting", "正在启动新容器");
-        let _ = write_state_atomic(&state_path, &status);
+        let _ = write_state_atomic(state_path, &status);
         if let Err(err) = docker.start_container(&new_id).await {
-            perform_rollback(&docker, &state_path, &db_path, &mut status, &err, &health_urls).await;
+            perform_rollback(&docker, state_path, db_path, &mut status, &err, &health_urls).await;
             return 0;
         }
     }
 
     // 6. Dual-port health check via exec wget
     status.push_step("health_checking", "正在验证新容器公网与管理端口健康状态");
-    let _ = write_state_atomic(&state_path, &status);
+    let _ = write_state_atomic(state_path, &status);
     if let Err(err) =
         check_container_dual_health(&docker, &new_id, &health_urls, 15, Duration::from_secs(3))
             .await
     {
-        perform_rollback(&docker, &state_path, &db_path, &mut status, &err, &health_urls).await;
+        perform_rollback(&docker, state_path, db_path, &mut status, &err, &health_urls).await;
         return 0;
     }
 
     // 7. Committed
     status.error = None;
     status.push_step("committed", format!("新容器已就绪并完成更新（{target_image}）"));
-    let _ = write_state_atomic(&state_path, &status);
+    let _ = write_state_atomic(state_path, &status);
     // Best-effort cleanup of renamed old container after commit
     let _ = docker.remove_container(&old_id).await;
     0
@@ -1418,7 +1801,26 @@ pub async fn probe_self_update_capability(
     probe_capability_with_inspect(state, target_version).await.0
 }
 
+/// Returns true when the helper container is still active (running, restarting under on-failure,
+/// or freshly created and awaiting start).
+pub fn helper_container_is_active(info: &Value) -> bool {
+    let running = info
+        .pointer("/State/Running")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let restarting = info
+        .pointer("/State/Restarting")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let state_status = info
+        .pointer("/State/Status")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    running || restarting || state_status == "created"
+}
+
 pub async fn reconcile_self_update_state(state: &AppState) {
+    let _guard = start_lock().lock().await;
     let data_dir = resolve_data_dir(state);
     let state_path = data_dir.join(SELF_UPDATE_STATE_FILENAME);
     let mut status = read_state_file(&state_path);
@@ -1436,21 +1838,30 @@ pub async fn reconcile_self_update_state(state: &AppState) {
         .helper_container_id
         .as_deref()
         .or(status.helper_container_name.as_deref());
-    let helper_running = match helper_ref {
+    let (helper_active, exit_code) = match helper_ref {
         Some(id) => match docker.inspect_container_optional(id).await {
-            Ok(Some(info)) => info
-                .pointer("/State/Running")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
-            Ok(None) => false,
+            Ok(Some(info)) => (
+                helper_container_is_active(&info),
+                info.pointer("/State/ExitCode").and_then(Value::as_i64),
+            ),
+            Ok(None) => (false, None),
             Err(_) => return,
         },
-        None => false,
+        None => (false, None),
     };
 
-    if !helper_running {
+    if !helper_active {
+        // Re-read state in case helper wrote terminal state right before exiting
+        let fresh = read_state_file(&state_path);
+        if is_terminal_phase(&fresh.phase) {
+            return;
+        }
+        status = fresh;
         status.phase = "failed".into();
         status.helper_running = Some(false);
+        if exit_code.is_some() {
+            status.helper_exit_code = exit_code;
+        }
         status.error = Some("更新助手容器已退出或不存在，更新未完成，请检查容器与备份文件".to_string());
         status.push_step("failed", "启动巡检发现残留未完成更新且助手已退出，已标记为失败");
         let _ = write_state_atomic(&state_path, &status);
@@ -1464,6 +1875,8 @@ pub fn spawn_reconcile_task(state: AppState) -> tokio::task::JoinHandle<()> {
 }
 
 async fn read_status_with_helper(state: &AppState) -> SelfUpdateStatus {
+    let data_dir = resolve_data_dir(state);
+    let state_path = data_dir.join(SELF_UPDATE_STATE_FILENAME);
     let mut status = read_self_update_status(state);
     let Some(helper_ref) = status
         .helper_container_id
@@ -1477,14 +1890,43 @@ async fn read_status_with_helper(state: &AppState) -> SelfUpdateStatus {
     if let Ok(docker) = DockerClient::connect(&docker_url, &http).await
         && let Ok(helper_opt) = docker.inspect_container_optional(&helper_ref).await
     {
-        match helper_opt {
-            Some(info) => {
-                status.helper_running = info.pointer("/State/Running").and_then(Value::as_bool);
-                status.helper_exit_code = info.pointer("/State/ExitCode").and_then(Value::as_i64);
+        let (helper_active, running, exit_code) = match helper_opt {
+            Some(ref info) => (
+                helper_container_is_active(info),
+                info.pointer("/State/Running").and_then(Value::as_bool),
+                info.pointer("/State/ExitCode").and_then(Value::as_i64),
+            ),
+            None => (false, Some(false), None),
+        };
+        status.helper_running = running;
+        if exit_code.is_some() {
+            status.helper_exit_code = exit_code;
+        }
+
+        // If status is still non-terminal while helper has definitively exited/disappeared,
+        // converge it to failed so polling stops and /start is not permanently locked with 409.
+        if !is_terminal_phase(&status.phase)
+            && !helper_active
+            && let Ok(_guard) = start_lock().try_lock()
+        {
+            let mut fresh = read_state_file(&state_path);
+            fresh.helper_running = Some(false);
+            if exit_code.is_some() {
+                fresh.helper_exit_code = exit_code;
             }
-            None => {
-                status.helper_running = Some(false);
+            if is_terminal_phase(&fresh.phase) {
+                return fresh;
             }
+            let detail = match exit_code {
+                Some(code) => format!(
+                    "更新助手容器已异常退出（退出码 {code}），更新未完成，请检查容器与备份文件"
+                ),
+                None => "更新助手容器已退出或不存在，更新未完成，请检查容器与备份文件".to_string(),
+            };
+            fresh.error = Some(detail.clone());
+            fresh.push_step("failed", detail);
+            let _ = write_state_atomic(&state_path, &fresh);
+            return fresh;
         }
     }
     status
@@ -1524,11 +1966,23 @@ pub async fn capability_handler(
     res
 }
 
+/// Localizes user-visible `error` and `steps[].message` fields according to the active request locale
+/// without mutating the canonical Chinese state persisted on disk.
+pub fn localize_self_update_status(status: &mut SelfUpdateStatus) {
+    if let Some(err) = status.error.as_deref() {
+        status.error = Some(loc(err));
+    }
+    for step in &mut status.steps {
+        step.message = loc(&step.message);
+    }
+}
+
 pub async fn status_handler(State(state): State<AppState>, headers: HeaderMap) -> Response {
     if let Some(r) = crate::admin::require_auth(&headers, &state) {
         return r;
     }
-    let status = read_status_with_helper(&state).await;
+    let mut status = read_status_with_helper(&state).await;
+    localize_self_update_status(&mut status);
     let mut res = (StatusCode::OK, Json(status)).into_response();
     res.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -1643,17 +2097,33 @@ pub async fn start_handler(State(state): State<AppState>, headers: HeaderMap) ->
     } else {
         state.config.db_path.clone()
     };
+    let docker_url_file = if docker_url_has_credentials(&docker_url) {
+        let path = data_dir.join(format!(".self-update-docker-url-{started_at}"));
+        if let Err(err) = write_helper_docker_url_file(&path, &docker_url) {
+            return json_error(StatusCode::INTERNAL_SERVER_ERROR, err);
+        }
+        Some(path)
+    } else {
+        None
+    };
+
     let helper_spec = match build_helper_container_spec(
         &old_inspect,
         &target_image_id,
         &docker_url,
+        docker_url_file.as_deref(),
         &data_dir,
         &db_path,
         &state_path,
         started_at,
     ) {
         Ok(spec) => spec,
-        Err(err) => return json_error(StatusCode::BAD_REQUEST, err),
+        Err(err) => {
+            if let Some(ref p) = docker_url_file {
+                let _ = fs::remove_file(p);
+            }
+            return json_error(StatusCode::BAD_REQUEST, err);
+        }
     };
 
     let helper_name = format!("subgate-self-update-helper-{started_at}");
@@ -1686,6 +2156,9 @@ pub async fn start_handler(State(state): State<AppState>, headers: HeaderMap) ->
         format!("已完成镜像拉取与数据库备份，准备启动更新助手（{}）", cap.target_image),
     );
     if let Err(err) = write_state_atomic(&state_path, &status) {
+        if let Some(ref p) = docker_url_file {
+            let _ = fs::remove_file(p);
+        }
         return json_error(StatusCode::INTERNAL_SERVER_ERROR, err);
     }
 
@@ -1693,6 +2166,9 @@ pub async fn start_handler(State(state): State<AppState>, headers: HeaderMap) ->
     let helper_id = match docker.create_container(Some(&helper_name), &helper_spec).await {
         Ok(id) => id,
         Err(err) => {
+            if let Some(ref p) = docker_url_file {
+                let _ = fs::remove_file(p);
+            }
             status.phase = "failed".into();
             status.error = Some(err.clone());
             status.push_step("failed", format!("创建更新助手容器失败：{err}"));
@@ -1710,7 +2186,34 @@ pub async fn start_handler(State(state): State<AppState>, headers: HeaderMap) ->
     status.helper_running = Some(true);
     let _ = write_state_atomic(&state_path, &status);
 
+    if !docker_url.starts_with("unix://") {
+        let (_, extra_helper_nets) = extract_helper_networks(&old_inspect);
+        for net_name in extra_helper_nets {
+            if let Err(err) = docker.connect_network(&net_name, &helper_id, &json!({})).await {
+                if let Some(ref p) = docker_url_file {
+                    let _ = fs::remove_file(p);
+                }
+                let _ = docker.remove_container(&helper_id).await;
+                status.phase = "failed".into();
+                status.helper_running = Some(false);
+                let msg = format!("为更新助手挂载附加网络 {net_name} 失败：{err}");
+                status.error = Some(msg.clone());
+                status.push_step("failed", msg.clone());
+                let _ = write_state_atomic(&state_path, &status);
+                let code = if is_forbidden_error(&err) {
+                    StatusCode::FORBIDDEN
+                } else {
+                    StatusCode::BAD_GATEWAY
+                };
+                return json_error(code, msg);
+            }
+        }
+    }
+
     if let Err(err) = docker.start_container(&helper_id).await {
+        if let Some(ref p) = docker_url_file {
+            let _ = fs::remove_file(p);
+        }
         let _ = docker.remove_container(&helper_id).await;
         status.phase = "failed".into();
         status.helper_running = Some(false);
@@ -1734,6 +2237,7 @@ pub async fn start_handler(State(state): State<AppState>, headers: HeaderMap) ->
         &format!("helper={helper_name}, backup={}", backup_db_path.display()),
     );
 
+    localize_self_update_status(&mut status);
     let mut res = (StatusCode::ACCEPTED, Json(status)).into_response();
     res.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -1993,6 +2497,7 @@ mod tests {
             &old,
             "sha256:targetimgid",
             "unix:///var/run/docker.sock",
+            None,
             Path::new("/data"),
             "/data/subgate.db",
             state_path,
@@ -2024,6 +2529,7 @@ mod tests {
             &old,
             "sha256:targetimgid",
             "http://docker-proxy:2375",
+            None,
             Path::new("/data"),
             "/data/subgate.db",
             state_path,
@@ -2051,12 +2557,17 @@ mod tests {
             "ADMIN_PORT=28001".to_string(),
         ];
         assert_eq!(
-            build_dual_port_health_urls(&env),
+            build_dual_port_health_targets(&env),
             vec![
-                "http://127.0.0.1:28000/healthz".to_string(),
-                "http://127.0.0.1:28001/healthz".to_string(),
+                vec!["http://127.0.0.1:28000/healthz".to_string()],
+                vec![
+                    "http://[::1]:28001/healthz".to_string(),
+                    "http://127.0.0.1:28001/healthz".to_string(),
+                ],
             ]
         );
+        assert_eq!(health_check_hosts("::1"), vec!["[::1]".to_string()]);
+        assert_eq!(health_check_hosts("127.0.0.1"), vec!["127.0.0.1".to_string()]);
     }
 
     #[test]
@@ -2070,19 +2581,25 @@ mod tests {
         let db_path = dir.join("subgate.db");
         let wal_path = dir.join("subgate.db-wal");
         let shm_path = dir.join("subgate.db-shm");
+        let journal_path = dir.join("subgate.db-journal");
         let key_path = dir.join("db.key");
         let backup_path = dir.join("self-update-backup-1.db");
 
         fs::write(&db_path, b"corrupted").unwrap();
         fs::write(&wal_path, b"wal").unwrap();
         fs::write(&shm_path, b"shm").unwrap();
+        fs::write(&journal_path, b"journal").unwrap();
         fs::write(&key_path, b"secret-key").unwrap();
         fs::write(&backup_path, b"good-backup").unwrap();
 
-        restore_db_backup(&backup_path, &db_path).unwrap();
+        assert_eq!(
+            restore_db_backup(&backup_path, &db_path).unwrap(),
+            None
+        );
         assert_eq!(fs::read(&db_path).unwrap(), b"good-backup");
         assert!(!wal_path.exists());
         assert!(!shm_path.exists());
+        assert!(!journal_path.exists());
         assert_eq!(fs::read(&key_path).unwrap(), b"secret-key");
         assert!(backup_path.exists());
 
@@ -2096,6 +2613,235 @@ mod tests {
         ));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn helper_retryable_failure_keeps_non_terminal_until_attempts_exhausted() {
+        let mut st = SelfUpdateStatus::idle();
+        st.phase = "inspecting".into();
+
+        for attempt in 1..HELPER_MAX_ATTEMPTS {
+            let code = record_helper_retryable_failure(
+                &mut st,
+                attempt,
+                "transient error",
+                "更新助手连接 Docker 失败：transient error".into(),
+                true,
+            );
+            assert_eq!(code, 1);
+            assert!(!is_terminal_phase(&st.phase));
+        }
+
+        let final_code = record_helper_retryable_failure(
+            &mut st,
+            HELPER_MAX_ATTEMPTS,
+            "transient error",
+            "更新助手连接 Docker 失败：transient error".into(),
+            true,
+        );
+        assert_eq!(final_code, 0);
+        assert_eq!(st.phase, "failed");
+
+        let mut st_403 = SelfUpdateStatus::idle();
+        st_403.phase = "inspecting".into();
+        let forbidden_code = record_helper_retryable_failure(
+            &mut st_403,
+            1,
+            "HTTP 403",
+            "读取旧容器配置失败：HTTP 403".into(),
+            false,
+        );
+        assert_eq!(forbidden_code, 0);
+        assert_eq!(st_403.phase, "failed");
+    }
+
+    #[test]
+    fn helper_container_is_active_handles_restarting_created_and_exited_states() {
+        assert!(helper_container_is_active(&json!({
+            "State": { "Running": true, "Restarting": false, "Status": "running" }
+        })));
+        assert!(helper_container_is_active(&json!({
+            "State": { "Running": false, "Restarting": true, "Status": "restarting" }
+        })));
+        assert!(helper_container_is_active(&json!({
+            "State": { "Running": false, "Restarting": false, "Status": "created" }
+        })));
+        assert!(!helper_container_is_active(&json!({
+            "State": { "Running": false, "Restarting": false, "Status": "exited", "ExitCode": 2 }
+        })));
+        assert!(!helper_container_is_active(&json!({
+            "State": { "Running": false, "Restarting": false, "Status": "dead", "ExitCode": 137 }
+        })));
+    }
+
+    #[test]
+    fn recreate_container_spec_avoids_duplicate_tmpfs_and_container_network_conflict() {
+        let mut old = sample_old_inspect();
+        old["HostConfig"]["Tmpfs"] = json!({ "/tmp": "rw,size=64m" });
+        old["Mounts"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({ "Type": "tmpfs", "Destination": "/tmp", "RW": true }));
+        old["HostConfig"]["NetworkMode"] = json!("container:other-net-ns");
+
+        let spec = build_recreated_container_spec(&old, "ghcr.io/geekmus/subgate:2026.12.28");
+        assert_eq!(
+            spec.pointer("/HostConfig/Tmpfs//tmp")
+                .or_else(|| spec.pointer("/HostConfig/Tmpfs").and_then(|v| v.get("/tmp")))
+                .and_then(Value::as_str),
+            Some("rw,size=64m")
+        );
+        let mounts = spec
+            .pointer("/HostConfig/Mounts")
+            .and_then(Value::as_array)
+            .unwrap();
+        assert!(!mounts.iter().any(|m| {
+            m.get("Type").and_then(Value::as_str) == Some("tmpfs")
+                && m.get("Target").and_then(Value::as_str) == Some("/tmp")
+        }));
+        assert!(spec.get("NetworkingConfig").is_none());
+    }
+
+    #[test]
+    fn read_state_file_reports_failed_when_corrupted() {
+        let dir = std::env::temp_dir().join(format!(
+            "subgate-corrupt-state-{}-{}",
+            std::process::id(),
+            now_u64()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(SELF_UPDATE_STATE_FILENAME);
+        assert_eq!(read_state_file(&path).phase, "idle");
+
+        fs::write(&path, b"{truncated json").unwrap();
+        let loaded = read_state_file(&path);
+        assert_eq!(loaded.phase, "failed");
+        assert!(loaded.error.as_deref().is_some_and(|e| !e.is_empty()));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn check_dir_writable_cleans_up_probe_files_without_leaking() {
+        let dir = std::env::temp_dir().join(format!(
+            "subgate-write-probe-test-{}-{}",
+            std::process::id(),
+            now_u64()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        assert!(check_dir_writable(&dir));
+        assert!(check_dir_writable(&dir));
+        let remaining: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .collect();
+        assert!(
+            remaining.is_empty(),
+            "probe files should be removed after closing handle"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn multi_network_containers_split_primary_and_extra_networks() {
+        let mut old = sample_old_inspect();
+        old["HostConfig"]["NetworkMode"] = json!("net_b");
+        old["NetworkSettings"]["Networks"] = json!({
+            "net_a": {
+                "Aliases": ["0123456789ab", "alias-a"],
+                "IPAMConfig": { "IPv4Address": "172.28.1.10" }
+            },
+            "net_b": {
+                "Aliases": ["0123456789ab", "alias-b"],
+                "IPAMConfig": { "IPv4Address": "172.28.2.20" }
+            }
+        });
+
+        let spec = build_recreated_container_spec(&old, "ghcr.io/geekmus/subgate:2026.12.28");
+        let ep_map = spec
+            .pointer("/NetworkingConfig/EndpointsConfig")
+            .and_then(Value::as_object)
+            .unwrap();
+        assert_eq!(ep_map.len(), 1);
+        assert!(ep_map.contains_key("net_b"));
+        assert_eq!(
+            ep_map["net_b"]
+                .pointer("/IPAMConfig/IPv4Address")
+                .and_then(Value::as_str),
+            Some("172.28.2.20")
+        );
+
+        let (primary, extras) = extract_recreate_networks(&old);
+        assert_eq!(primary.as_ref().map(|(n, _)| n.as_str()), Some("net_b"));
+        assert_eq!(extras.len(), 1);
+        assert_eq!(extras[0].0, "net_a");
+        assert_eq!(
+            extras[0]
+                .1
+                .pointer("/IPAMConfig/IPv4Address")
+                .and_then(Value::as_str),
+            Some("172.28.1.10")
+        );
+
+        let helper_spec = build_helper_container_spec(
+            &old,
+            "sha256:targetimgid",
+            "http://docker-proxy:2375",
+            None,
+            Path::new("/data"),
+            "/data/subgate.db",
+            Path::new("/data/self-update.json"),
+            1_700_000_000,
+        )
+        .unwrap();
+        let helper_eps = helper_spec
+            .pointer("/NetworkingConfig/EndpointsConfig")
+            .and_then(Value::as_object)
+            .unwrap();
+        assert_eq!(helper_eps.len(), 1);
+        assert!(helper_eps.contains_key("net_b"));
+        let (helper_primary, helper_extras) = extract_helper_networks(&old);
+        assert_eq!(helper_primary.as_deref(), Some("net_b"));
+        assert_eq!(helper_extras, vec!["net_a".to_string()]);
+    }
+
+    #[test]
+    fn helper_spec_never_exposes_docker_url_credentials_in_env() {
+        assert!(!docker_url_has_credentials("unix:///var/run/docker.sock"));
+        assert!(!docker_url_has_credentials("http://docker-proxy:2375"));
+        assert!(docker_url_has_credentials("http://admin:s3cr3t@docker-proxy:2375"));
+        assert!(docker_url_has_credentials("tcp://admin:s3cr3t@10.0.0.5:2375"));
+
+        let old = sample_old_inspect();
+        let url_file = Path::new("/data/.self-update-docker-url-1700000000");
+        let spec = build_helper_container_spec(
+            &old,
+            "sha256:targetimgid",
+            "http://admin:s3cr3t@docker-proxy:2375",
+            Some(url_file),
+            Path::new("/data"),
+            "/data/subgate.db",
+            Path::new("/data/self-update.json"),
+            1_700_000_000,
+        )
+        .unwrap();
+        let env_list: Vec<&str> = spec
+            .get("Env")
+            .and_then(Value::as_array)
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(!env_list.iter().any(|e| e.contains("s3cr3t") || e.starts_with("DOCKER_API_URL=")));
+        let cmd_list: Vec<&str> = spec
+            .get("Cmd")
+            .and_then(Value::as_array)
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(cmd_list.contains(&"--docker-url-file"));
+        assert!(cmd_list.contains(&"/data/.self-update-docker-url-1700000000"));
     }
 
     #[tokio::test]
@@ -2152,5 +2898,130 @@ mod tests {
             .expect("request start");
         assert_eq!(r3.status(), StatusCode::UNAUTHORIZED);
         server.abort();
+    }
+
+    #[test]
+    fn localize_self_update_status_translates_steps_and_error_in_english() {
+        let mut status = SelfUpdateStatus::idle();
+        status.push_step("inspecting", "已完成镜像拉取与数据库备份，准备启动更新助手（ghcr.io/geekmus/subgate:2026.12.28）");
+        status.push_step("rolling_back", "已从备份恢复数据库（保留备份文件与 db.key）");
+        status.push_step("failed", "启动更新助手容器失败：timeout");
+        status.error = Some("更新状态文件损坏或无法解析，请检查容器状态与数据目录".to_string());
+
+        let mut zh_copy = status.clone();
+        crate::i18n::with_locale_sync(crate::i18n::Locale::Zh, || {
+            localize_self_update_status(&mut zh_copy);
+        });
+        assert_eq!(zh_copy.steps[0].message, "已完成镜像拉取与数据库备份，准备启动更新助手（ghcr.io/geekmus/subgate:2026.12.28）");
+        assert_eq!(
+            zh_copy.error.as_deref(),
+            Some("更新状态文件损坏或无法解析，请检查容器状态与数据目录")
+        );
+
+        let mut en_copy = status.clone();
+        crate::i18n::with_locale_sync(crate::i18n::Locale::En, || {
+            localize_self_update_status(&mut en_copy);
+        });
+        assert_ne!(en_copy.steps[0].message, status.steps[0].message);
+        assert_ne!(en_copy.steps[1].message, status.steps[1].message);
+        assert_ne!(en_copy.steps[2].message, status.steps[2].message);
+        assert!(en_copy.steps[2].message.contains("timeout"));
+        assert_ne!(en_copy.error, status.error);
+        // No leftover Chinese characters in localized English fields.
+        let has_han = |s: &str| s.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c));
+        assert!(!has_han(en_copy.error.as_deref().unwrap()));
+        for step in &en_copy.steps {
+            assert!(!has_han(&step.message), "untranslated step: {}", step.message);
+        }
+    }
+
+    #[test]
+    fn write_state_atomic_rapid_calls_never_collide_or_leak_temp_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "subgate-state-atomic-seq-{}-{}",
+            std::process::id(),
+            crate::db::now_ms()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let state_path = dir.join("self-update.json");
+
+        for i in 0..8 {
+            let mut st = SelfUpdateStatus::idle();
+            st.phase = "inspecting".into();
+            st.push_step("inspecting", format!("step-{i}"));
+            write_state_atomic(&state_path, &st).unwrap();
+        }
+
+        let loaded = read_state_file(&state_path);
+        assert_eq!(loaded.phase, "inspecting");
+        assert_eq!(loaded.steps.last().map(|s| s.message.as_str()), Some("step-7"));
+
+        let leftover_temps: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
+            .collect();
+        assert!(leftover_temps.is_empty(), "leftover temp files: {leftover_temps:?}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn extract_recreate_networks_preserves_primary_connect_list_aliases_and_static_ipam() {
+        let mut old = sample_old_inspect();
+        old["HostConfig"]["NetworkMode"] = json!("backend");
+        old["NetworkSettings"]["Networks"] = json!({
+            "mgmt": {
+                "Aliases": ["0123456789ab", "subgate-mgmt"],
+                "IPAMConfig": {
+                    "IPv4Address": "10.20.30.40",
+                    "IPv6Address": "fd00:20::40"
+                }
+            },
+            "backend": {
+                "Aliases": [
+                    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                    "0123456789ab",
+                    "subgate-backend"
+                ],
+                "IPAMConfig": {
+                    "IPv4Address": "172.30.0.10"
+                }
+            },
+            "frontend": {
+                "Aliases": ["subgate-edge"],
+                "IPAMConfig": {
+                    "IPv4Address": "172.31.0.20"
+                }
+            }
+        });
+
+        let (primary, extras): NetworkEndpointPlan = extract_recreate_networks(&old);
+
+        let (primary_name, primary_ep) = primary.expect("primary network should be returned");
+        assert_eq!(primary_name, "backend");
+        assert_eq!(
+            primary_ep.pointer("/IPAMConfig/IPv4Address").and_then(Value::as_str),
+            Some("172.30.0.10")
+        );
+        assert_eq!(primary_ep["Aliases"], json!(["subgate-backend"]));
+
+        let extra_names: Vec<&str> = extras.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(extra_names, vec!["frontend", "mgmt"]);
+
+        assert_eq!(
+            extras[0].1.pointer("/IPAMConfig/IPv4Address").and_then(Value::as_str),
+            Some("172.31.0.20")
+        );
+        assert_eq!(extras[0].1["Aliases"], json!(["subgate-edge"]));
+
+        assert_eq!(
+            extras[1].1.pointer("/IPAMConfig/IPv4Address").and_then(Value::as_str),
+            Some("10.20.30.40")
+        );
+        assert_eq!(
+            extras[1].1.pointer("/IPAMConfig/IPv6Address").and_then(Value::as_str),
+            Some("fd00:20::40")
+        );
+        assert_eq!(extras[1].1["Aliases"], json!(["subgate-mgmt"]));
     }
 }

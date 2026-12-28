@@ -60,6 +60,8 @@ let elapsedTimer: number | null = null;
 let pollFailures = 0;
 let pollingActive = false;
 let lastTerminalNotifiedKey = "";
+let conflictGracePolls = 0;
+let preConflictTerminalKey = "";
 
 const isActivePhase = computed(() => {
   const phase = status.value?.phase;
@@ -211,6 +213,8 @@ function formatStepTime(ts: number): string {
 
 function stopPolling() {
   pollingActive = false;
+  reconnecting.value = false;
+  conflictGracePolls = 0;
   if (pollTimer !== null) {
     window.clearTimeout(pollTimer);
     pollTimer = null;
@@ -254,26 +258,43 @@ function handleTerminalTransition(st: SelfUpdateStatus) {
   }
 }
 
+function terminalStatusKey(st: SelfUpdateStatus | null): string {
+  if (!st || !TERMINAL_PHASES.has(st.phase)) return "";
+  return `${st.phase}:${st.startedAt ?? 0}:${st.updatedAt ?? 0}`;
+}
+
 async function pollOnce() {
   if (!pollingActive || !props.open) return;
   try {
     const st = await api.selfUpdateStatus();
+    if (!pollingActive || !props.open) return;
     pollFailures = 0;
     reconnecting.value = false;
     status.value = st;
     nowTick.value = Date.now();
 
     if (TERMINAL_PHASES.has(st.phase)) {
+      const currentKey = terminalStatusKey(st);
+      if (
+        conflictGracePolls > 0 &&
+        (st.phase === "idle" || (preConflictTerminalKey !== "" && currentKey === preConflictTerminalKey))
+      ) {
+        conflictGracePolls -= 1;
+        startElapsedTicker();
+        scheduleNextPoll(BASE_POLL_MS);
+        return;
+      }
       stopPolling();
       handleTerminalTransition(st);
     } else {
+      conflictGracePolls = 0;
       startElapsedTicker();
       scheduleNextPoll(BASE_POLL_MS);
     }
   } catch (err) {
+    if (!pollingActive || !props.open) return;
     if (err instanceof ApiError && err.status === 401) {
       stopPolling();
-      reconnecting.value = false;
       authExpired.value = true;
       emit("notify", t("登录已过期，请重新登录后查看更新状态"), "err");
       return;
@@ -298,7 +319,6 @@ async function pollOnce() {
     }
 
     stopPolling();
-    reconnecting.value = false;
     startError.value = err instanceof Error ? err.message : String(err);
   }
 }
@@ -322,6 +342,7 @@ async function probe(showLoading = true) {
     capability.value = capRes;
     status.value = statusRes;
     authExpired.value = false;
+    reconnecting.value = false;
     if (statusRes.phase && !TERMINAL_PHASES.has(statusRes.phase)) {
       beginPolling();
     }
@@ -352,10 +373,13 @@ async function handleConfirmUpdate() {
   confirmOpen.value = false;
   if (starting.value || isActivePhase.value) return;
 
+  const prevTerminalKey = terminalStatusKey(status.value);
   starting.value = true;
   startError.value = "";
   authExpired.value = false;
   lastTerminalNotifiedKey = "";
+  conflictGracePolls = 0;
+  preConflictTerminalKey = "";
   try {
     const started = await api.startSelfUpdate();
     status.value = started;
@@ -370,9 +394,13 @@ async function handleConfirmUpdate() {
         return;
       }
       if (err.status === 409) {
+        // Restore prior terminal key and grant a brief grace window while the concurrent /start
+        // request finishes pulling the image and writes the new non-terminal state file.
+        lastTerminalNotifiedKey = prevTerminalKey;
+        preConflictTerminalKey = prevTerminalKey;
+        conflictGracePolls = 12;
         emit("notify", t("已有自更新任务正在进行中，已自动接入进度监控"), "ok");
         beginPolling();
-        void pollOnce();
         return;
       }
       if (err.status === 403) {

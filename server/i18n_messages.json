@@ -4482,5 +4482,61 @@
   {
     "zh": "启动更新助手容器失败：{err}",
     "en": "Failed to start self-update helper container: {err}"
+  },
+  {
+    "zh": "刷新恢复数据库临时文件失败：{err}",
+    "en": "Failed to sync restored temporary database file: {err}"
+  },
+  {
+    "zh": "旧容器仍在运行，已跳过数据库备份覆盖以避免损坏运行中数据库",
+    "en": "Old container is still running; skipped overwriting database backup to avoid corrupting live database"
+  },
+  {
+    "zh": "新容器尚未创建或启动，无需覆盖数据库",
+    "en": "New container was not created or started; no database overwrite needed"
+  },
+  {
+    "zh": "{step_msg}（第 {attempts}/{HELPER_MAX_ATTEMPTS} 次，等待自动重试）",
+    "en": "{step_msg} (attempt {attempts}/{HELPER_MAX_ATTEMPTS}, waiting for automatic retry)"
+  },
+  {
+    "zh": "更新助手容器已异常退出（退出码 {code}），更新未完成，请检查容器与备份文件",
+    "en": "Self-update helper exited unexpectedly (exit code {code}); inspect containers and backup files"
+  },
+  {
+    "zh": "读取更新状态文件失败：{err}",
+    "en": "Failed to read self-update state file: {err}"
+  },
+  {
+    "zh": "更新状态文件损坏或无法解析，请检查容器状态与数据目录",
+    "en": "Self-update state file is corrupted or unreadable; inspect container status and data directory"
+  },
+  {
+    "zh": "目标镜像未通过官方白名单校验，已中止：{err}",
+    "en": "Target image failed official whitelist validation; aborted: {err}"
+  },
+  {
+    "zh": "已从备份恢复数据库（同步落盘提示：{warn}，保留备份文件与 db.key）",
+    "en": "Restored database from backup (sync notice: {warn}; backup file and db.key preserved)"
+  },
+  {
+    "zh": "正在为新容器挂载附加网络 {net_name}",
+    "en": "Attaching additional network {net_name} to new container"
+  },
+  {
+    "zh": "挂载附加网络 {net_name} 失败：{err}",
+    "en": "Failed to attach additional network {net_name}: {err}"
+  },
+  {
+    "zh": "为更新助手挂载附加网络 {net_name} 失败：{err}",
+    "en": "Failed to attach additional network {net_name} to self-update helper: {err}"
+  },
+  {
+    "zh": "创建更新助手凭据临时文件失败：{err}",
+    "en": "Failed to create temporary credential file for self-update helper: {err}"
+  },
+  {
+    "zh": "写入更新助手凭据临时文件失败：{err}",
+    "en": "Failed to write temporary credential file for self-update helper: {err}"
   }
 ]
