@@ -952,9 +952,10 @@ pub async fn set_subscription_url_mask_handler(
     }
     let mut next = state.get_settings().as_ref().clone();
     next.mask_subscription_urls = body.masked;
-    if let Err(e) = state.db.save_settings(&next) {
+    if let Err(e) = state.db.save_settings_preserving_star_gate(&next) {
         return err_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
     }
+    next.star_gate = state.db.load_star_gate_settings(&next.star_gate);
     state.set_settings(next);
     let effective_masked = crate::star_gate::subscription_urls_masked(&state, &headers);
     audit(

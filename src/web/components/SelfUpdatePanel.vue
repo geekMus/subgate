@@ -4,6 +4,7 @@ import type { SelfUpdateCapability, SelfUpdateStatus } from "@shared/types";
 import {
   Check,
   CheckCircle2,
+  ChevronDown,
   Copy,
   Loader2,
   RefreshCw,
@@ -15,6 +16,7 @@ import {
 } from "lucide-vue-next";
 import { computed, onUnmounted, ref, watch } from "vue";
 import { ApiError, api } from "../api";
+import { formatVersionLabel } from "../project";
 import DockerSocketGuide from "./DockerSocketGuide.vue";
 import ConfirmDialog from "./ui/ConfirmDialog.vue";
 import UiButton from "./ui/UiButton.vue";
@@ -26,10 +28,12 @@ const MAX_POLL_MS = 5000;
 const props = withDefaults(
   defineProps<{
     open: boolean;
+    currentVersion?: string | null;
     latestVersion?: string | null;
     updateAvailable?: boolean;
   }>(),
   {
+    currentVersion: null,
     latestVersion: null,
     updateAvailable: false,
   },
@@ -51,6 +55,9 @@ const capability = ref<SelfUpdateCapability | null>(null);
 const status = ref<SelfUpdateStatus | null>(null);
 const copiedKey = ref<"compose" | "dockerRun" | "">("");
 
+const expanded = ref(false);
+const detailsExpanded = ref(false);
+
 const confirmOpen = ref(false);
 const confirmStep = ref<1 | 2>(1);
 
@@ -69,6 +76,10 @@ const isActivePhase = computed(() => {
 });
 
 const isBusy = computed(() => starting.value || isActivePhase.value || reconnecting.value);
+
+// 更新进行中（非终态）自动展开且不可折叠，回到终态后恢复可折叠
+const isLockedExpanded = computed(() => isBusy.value);
+const effectiveExpanded = computed(() => isLockedExpanded.value || expanded.value);
 
 const canStartUpdate = computed(
   () =>
@@ -108,6 +119,9 @@ const statusPill = computed(() => {
   }
   if (capability.value.available) {
     return { label: t("可一键更新"), className: "st-pill--ok", dot: true };
+  }
+  if (!capability.value.inContainer && capability.value.mode === "host") {
+    return { label: t("非容器环境"), className: "", dot: false };
   }
   if (!capability.value.dockerConnected) {
     return { label: t("需手动更新"), className: "st-pill--warn", dot: true };
@@ -152,10 +166,45 @@ function formatPhase(phase?: string): string {
 const elapsedSeconds = computed(() => {
   const started = status.value?.startedAt;
   if (!started) return 0;
-  const end = isActivePhase.value || reconnecting.value
-    ? nowTick.value
-    : (status.value?.updatedAt ?? nowTick.value);
+  const end =
+    isActivePhase.value || reconnecting.value
+      ? nowTick.value
+      : (status.value?.updatedAt ?? nowTick.value);
   return Math.max(0, Math.floor((end - started) / 1000));
+});
+
+const versionTransitionText = computed(() => {
+  const rawCurrent = props.currentVersion || capability.value?.currentVersion || "";
+  const rawTarget = props.latestVersion || capability.value?.targetVersion || "";
+  const current = rawCurrent ? formatVersionLabel(rawCurrent) : "";
+  const target = rawTarget ? formatVersionLabel(rawTarget) : "";
+  if (current && target && current !== target) return `${current} → ${target}`;
+  if (current) return current;
+  if (target) return target;
+  return "";
+});
+
+const summaryReason = computed(() => {
+  if (reconnecting.value) {
+    return t("页面可能短暂断开，正在等待新容器启动…");
+  }
+  if (isActivePhase.value && status.value) {
+    return `${formatPhase(status.value.phase)} · ${t("耗时 {sec}s", { sec: elapsedSeconds.value })}`;
+  }
+  if (loading.value && !capability.value) {
+    return t("正在检测 Docker 与容器环境...");
+  }
+  if (capability.value?.reason) {
+    return capability.value.reason;
+  }
+  return t("暂未检测到容器信息");
+});
+
+const terminalStatusError = computed(() => {
+  const st = status.value;
+  if (!st || !st.error) return "";
+  if (st.phase === "rolled_back" || st.phase === "failed") return st.error;
+  return "";
 });
 
 const showManualCommands = computed(() => {
@@ -164,6 +213,22 @@ const showManualCommands = computed(() => {
   if (startError.value) return true;
   const phase = status.value?.phase;
   return phase === "rolled_back" || phase === "failed";
+});
+
+const hasHistorySteps = computed(
+  () => Boolean(!isActivePhase.value && status.value?.steps && status.value.steps.length > 0),
+);
+
+const hasSecondaryDetails = computed(() => {
+  if (!capability.value) return false;
+  return Boolean(
+    hasHistorySteps.value ||
+      showManualCommands.value ||
+      !capability.value.dockerConnected ||
+      capability.value.dockerEndpoint ||
+      capability.value.dockerFallbackNote ||
+      capability.value.hostnameNote,
+  );
 });
 
 const confirmTitle = computed(() => {
@@ -199,6 +264,15 @@ const confirmButtonLabel = computed(() => {
   }
   return t("开始更新");
 });
+
+function toggleExpanded() {
+  if (isLockedExpanded.value) return;
+  expanded.value = !expanded.value;
+}
+
+function toggleDetailsExpanded() {
+  detailsExpanded.value = !detailsExpanded.value;
+}
 
 function formatStepTime(ts: number): string {
   try {
@@ -376,6 +450,7 @@ async function handleConfirmUpdate() {
 
   const prevTerminalKey = terminalStatusKey(status.value);
   starting.value = true;
+  expanded.value = true;
   startError.value = "";
   authExpired.value = false;
   lastTerminalNotifiedKey = "";
@@ -439,6 +514,8 @@ watch(
     if (!isOpen) {
       stopPolling();
       confirmOpen.value = false;
+      expanded.value = false;
+      detailsExpanded.value = false;
       return;
     }
     const prevOpen = prev?.[0] ?? false;
@@ -457,194 +534,302 @@ onUnmounted(() => {
 
 <template>
   <section class="st-self-update-card" aria-label="Container Self-Update">
-    <header class="st-self-update-head">
-      <div class="st-self-update-title-wrap">
-        <span class="st-self-update-title">{{ t("容器自更新") }}</span>
-        <el-tag
-          class="st-pill shrink-0"
-          :class="[statusPill.className, { 'st-pill--dot': statusPill.dot }]"
-        >
-          {{ statusPill.label }}
-        </el-tag>
+    <!-- 紧凑摘要行：始终可见，点击平滑展开/收起（更新中自动锁定展开） -->
+    <button
+      type="button"
+      class="st-self-update-summary"
+      :class="{ 'is-locked': isLockedExpanded }"
+      :aria-expanded="effectiveExpanded"
+      :aria-disabled="isLockedExpanded ? 'true' : undefined"
+      aria-controls="st-self-update-body"
+      @click="toggleExpanded"
+    >
+      <div class="st-self-update-summary-main">
+        <div class="st-self-update-summary-top">
+          <span class="st-self-update-title">{{ t("容器自更新") }}</span>
+          <el-tag
+            class="st-pill shrink-0"
+            :class="[statusPill.className, { 'st-pill--dot': statusPill.dot }]"
+          >
+            {{ statusPill.label }}
+          </el-tag>
+        </div>
+        <span class="st-self-update-summary-reason" :title="summaryReason">
+          {{ summaryReason }}
+        </span>
       </div>
-      <button
-        type="button"
-        class="st-self-update-refresh"
-        :disabled="loading || isBusy"
-        @click="probe()"
+      <span
+        v-if="!isLockedExpanded"
+        class="st-self-update-chevron-wrap"
+        :aria-label="effectiveExpanded ? t('收起') : t('展开')"
       >
-        <RefreshCw class="h-3.5 w-3.5" :class="{ 'animate-spin': loading }" />
-        <span>{{ t("重新检测") }}</span>
-      </button>
-    </header>
+        <span class="st-self-update-chevron-label">
+          {{ effectiveExpanded ? t("收起") : t("展开") }}
+        </span>
+        <ChevronDown
+          class="st-self-update-chevron h-4 w-4 shrink-0"
+          :class="{ 'is-open': effectiveExpanded }"
+        />
+      </span>
+      <Loader2 v-else class="h-4 w-4 shrink-0 animate-spin st-self-update-lock-icon" />
+    </button>
 
-    <div v-if="authExpired" class="st-self-update-warn" role="status">
+    <!-- 错误/告警提示保留在摘要区外显，不可被折叠隐藏 -->
+    <div v-if="authExpired" class="st-self-update-alert st-self-update-warn" role="status">
       <ShieldAlert class="h-4 w-4 shrink-0" />
       <span>{{ t("登录状态已过期，已停止进度轮询。请重新登录后再查看更新状态。") }}</span>
     </div>
 
-    <div v-else-if="error" class="st-self-update-error" role="alert">
+    <div v-else-if="error" class="st-self-update-alert st-self-update-error" role="alert">
       <ShieldAlert class="h-4 w-4 shrink-0" />
       <span>{{ t("无法检测容器更新能力：{error}", { error }) }}</span>
     </div>
 
-    <div v-else-if="loading && !capability" class="st-self-update-loading">
-      {{ t("正在检测 Docker 与容器环境...") }}
+    <div
+      v-if="startError && !reconnecting"
+      class="st-self-update-alert st-self-update-error"
+      role="alert"
+    >
+      <ShieldAlert class="h-4 w-4 shrink-0" />
+      <span class="break-words">{{ startError }}</span>
     </div>
 
-    <template v-else-if="capability">
-      <p class="st-self-update-reason">{{ capability.reason }}</p>
+    <div
+      v-if="terminalStatusError && !effectiveExpanded"
+      class="st-self-update-alert st-self-update-error"
+      role="alert"
+    >
+      <ShieldAlert class="h-4 w-4 shrink-0" />
+      <span class="break-words">{{ terminalStatusError }}</span>
+    </div>
 
-      <p v-if="capability.dockerFallbackNote" class="st-self-update-note">
-        {{ capability.dockerFallbackNote }}
-      </p>
-
-      <p v-if="capability.hostnameNote" class="st-self-update-note">
-        {{ capability.hostnameNote }}
-      </p>
-
-      <div class="st-self-update-meta">
-        <span class="st-self-update-chip">
-          <span class="st-self-update-chip-k">{{ t("运行模式") }}</span>
-          <span class="st-self-update-chip-v">{{ modeLabel }}</span>
-        </span>
-        <span v-if="capability.targetImage" class="st-self-update-chip">
-          <span class="st-self-update-chip-k">{{ t("目标镜像") }}</span>
-          <span class="st-self-update-chip-v mono">{{ capability.targetImage }}</span>
-        </span>
-      </div>
-
-      <!-- Transient disconnect / reconnecting notice (calm, never red error) -->
-      <div v-if="reconnecting" class="st-self-update-reconnect" role="status">
-        <WifiOff class="h-4 w-4 shrink-0" />
-        <div class="min-w-0">
-          <p class="st-self-update-reconnect-title">
-            {{ t("页面可能短暂断开，正在等待新容器启动…") }}
-          </p>
-          <p class="st-self-update-reconnect-sub">
-            {{ t("已耗时 {sec} 秒，服务恢复后将自动显示最终结果。", { sec: elapsedSeconds }) }}
-          </p>
-        </div>
-      </div>
-
-      <!-- Active or terminal status progress panel -->
-      <div
-        v-if="status && status.phase && status.phase !== 'idle'"
-        class="st-self-update-progress"
-        :class="{
-          'st-self-update-progress--ok': status.phase === 'committed',
-          'st-self-update-progress--warn': status.phase === 'rolled_back',
-          'st-self-update-progress--err': status.phase === 'failed',
-        }"
-      >
-        <div class="st-self-update-progress-head">
-          <span class="st-self-update-progress-phase">
-            <Loader2 v-if="isActivePhase" class="h-3.5 w-3.5 animate-spin shrink-0" />
-            <CheckCircle2 v-else-if="status.phase === 'committed'" class="h-3.5 w-3.5 shrink-0" />
-            <RotateCcw v-else-if="status.phase === 'rolled_back'" class="h-3.5 w-3.5 shrink-0" />
-            <ShieldAlert v-else class="h-3.5 w-3.5 shrink-0" />
-            <span>{{ formatPhase(status.phase) }}</span>
-          </span>
-          <span v-if="status.startedAt" class="st-self-update-elapsed mono">
-            {{ t("耗时 {sec}s", { sec: elapsedSeconds }) }}
-          </span>
-        </div>
-
-        <p v-if="status.error && (status.phase === 'rolled_back' || status.phase === 'failed')" class="st-self-update-progress-err">
-          {{ status.error }}
-        </p>
-
-        <p
-          v-if="status.phase === 'committed' && status.composeMode"
-          class="st-self-update-progress-tip"
-        >
-          {{ t("Compose 模式提示：请记得同步更新宿主机 docker-compose.yml 中的镜像标签。") }}
-        </p>
-
-        <ol v-if="status.steps && status.steps.length" class="st-self-update-steps">
-          <li v-for="(step, idx) in status.steps" :key="`${step.at}-${idx}`" class="st-self-update-step">
-            <span class="st-self-update-step-time mono">{{ formatStepTime(step.at) }}</span>
-            <span class="st-self-update-step-msg">{{ step.message }}</span>
-          </li>
-        </ol>
-      </div>
-
-      <!-- Start failure alert -->
-      <div v-if="startError && !reconnecting" class="st-self-update-error" role="alert">
-        <ShieldAlert class="h-4 w-4 shrink-0" />
-        <span class="break-words">{{ startError }}</span>
-      </div>
-
-      <!-- Action button area -->
-      <div v-if="capability.available" class="st-self-update-action">
-        <UiButton
-          v-if="updateAvailable || isBusy"
-          variant="primary"
-          size="sm"
-          :loading="starting || isActivePhase || reconnecting"
-          :disabled="!canStartUpdate"
-          @click="openConfirm"
-        >
-          <Sparkles v-if="!isBusy" class="h-3.5 w-3.5" />
-          {{
-            reconnecting
-              ? t("等待新容器启动…")
-              : isActivePhase
-                ? t("正在更新容器…")
-                : t("更新容器")
-          }}
-        </UiButton>
-        <span v-else class="st-self-update-action-hint">
-          {{ t("当前容器已满足一键更新条件，检测到新版本后可在此直接更新。") }}
-        </span>
-      </div>
-
-      <div v-if="!capability.dockerConnected" class="st-self-update-guide">
-        <p class="st-self-update-reassure">
-          {{ t("未挂载 Docker socket 不影响核心订阅转换功能。") }}
-        </p>
-        <DockerSocketGuide compact />
-      </div>
-
-      <div v-if="showManualCommands" class="st-self-update-manual">
-        <div class="st-self-update-manual-head">
-          <Terminal class="h-3.5 w-3.5 shrink-0" />
-          <span>{{ t("手动更新命令") }}</span>
-        </div>
-
-        <div class="st-self-update-cmd">
-          <div class="st-self-update-cmd-bar">
-            <span class="st-self-update-cmd-label">Docker Compose</span>
-            <button
-              type="button"
-              class="st-self-update-copy"
-              @click="copyCommand('compose', capability.manualCommands.compose)"
-            >
-              <Check v-if="copiedKey === 'compose'" class="h-3 w-3" />
-              <Copy v-else class="h-3 w-3" />
-              <span>{{ copiedKey === "compose" ? t("已复制") : t("复制") }}</span>
-            </button>
+    <!-- 平滑折叠展开区（复用全局 .st-reveal：0.34s ease-out 高度+透明度过渡） -->
+    <div
+      id="st-self-update-body"
+      class="st-reveal"
+      :class="{ 'is-open': effectiveExpanded }"
+      :inert="!effectiveExpanded"
+    >
+      <div class="st-reveal__inner">
+        <div class="st-reveal__content st-self-update-body">
+          <div v-if="loading && !capability" class="st-self-update-loading">
+            {{ t("正在检测 Docker 与容器环境...") }}
           </div>
-          <pre class="st-self-update-code mono">{{ capability.manualCommands.compose }}</pre>
-        </div>
 
-        <div class="st-self-update-cmd">
-          <div class="st-self-update-cmd-bar">
-            <span class="st-self-update-cmd-label">Docker CLI</span>
-            <button
-              type="button"
-              class="st-self-update-copy"
-              @click="copyCommand('dockerRun', capability.manualCommands.dockerRun)"
+          <template v-else-if="capability">
+            <!-- 第一层：核心状态（断线重连 / 进行中进度与实时时间线）、版本与镜像、主操作 -->
+            <div v-if="reconnecting" class="st-self-update-reconnect" role="status">
+              <WifiOff class="h-4 w-4 shrink-0" />
+              <div class="min-w-0">
+                <p class="st-self-update-reconnect-title">
+                  {{ t("页面可能短暂断开，正在等待新容器启动…") }}
+                </p>
+                <p class="st-self-update-reconnect-sub">
+                  {{ t("已耗时 {sec} 秒，服务恢复后将自动显示最终结果。", { sec: elapsedSeconds }) }}
+                </p>
+              </div>
+            </div>
+
+            <div
+              v-if="status && status.phase && status.phase !== 'idle'"
+              class="st-self-update-progress"
+              :class="{
+                'st-self-update-progress--ok': status.phase === 'committed',
+                'st-self-update-progress--warn': status.phase === 'rolled_back',
+                'st-self-update-progress--err': status.phase === 'failed',
+              }"
             >
-              <Check v-if="copiedKey === 'dockerRun'" class="h-3 w-3" />
-              <Copy v-else class="h-3 w-3" />
-              <span>{{ copiedKey === "dockerRun" ? t("已复制") : t("复制") }}</span>
-            </button>
-          </div>
-          <pre class="st-self-update-code mono">{{ capability.manualCommands.dockerRun }}</pre>
+              <div class="st-self-update-progress-head">
+                <span class="st-self-update-progress-phase">
+                  <Loader2 v-if="isActivePhase" class="h-3.5 w-3.5 animate-spin shrink-0" />
+                  <CheckCircle2 v-else-if="status.phase === 'committed'" class="h-3.5 w-3.5 shrink-0" />
+                  <RotateCcw v-else-if="status.phase === 'rolled_back'" class="h-3.5 w-3.5 shrink-0" />
+                  <ShieldAlert v-else class="h-3.5 w-3.5 shrink-0" />
+                  <span>{{ formatPhase(status.phase) }}</span>
+                </span>
+                <span v-if="status.startedAt" class="st-self-update-elapsed mono">
+                  {{ t("耗时 {sec}s", { sec: elapsedSeconds }) }}
+                </span>
+              </div>
+
+              <p v-if="terminalStatusError" class="st-self-update-progress-err">
+                {{ terminalStatusError }}
+              </p>
+
+              <p
+                v-if="status.phase === 'committed' && status.composeMode"
+                class="st-self-update-progress-tip"
+              >
+                {{ t("Compose 模式提示：请记得同步更新宿主机 docker-compose.yml 中的镜像标签。") }}
+              </p>
+
+              <!-- 进行中直接展示实时时间线，便于观察进展 -->
+              <ol v-if="isActivePhase && status.steps && status.steps.length" class="st-self-update-steps">
+                <li
+                  v-for="(step, idx) in status.steps"
+                  :key="`${step.at}-${idx}`"
+                  class="st-self-update-step"
+                >
+                  <span class="st-self-update-step-time mono">{{ formatStepTime(step.at) }}</span>
+                  <span class="st-self-update-step-msg">{{ step.message }}</span>
+                </li>
+              </ol>
+            </div>
+
+            <div class="st-self-update-meta">
+              <span v-if="versionTransitionText" class="st-self-update-chip">
+                <span class="st-self-update-chip-k">{{ t("版本变更") }}</span>
+                <span class="st-self-update-chip-v mono">{{ versionTransitionText }}</span>
+              </span>
+              <span v-if="capability.targetImage" class="st-self-update-chip">
+                <span class="st-self-update-chip-k">{{ t("目标镜像") }}</span>
+                <span class="st-self-update-chip-v mono">{{ capability.targetImage }}</span>
+              </span>
+              <span class="st-self-update-chip">
+                <span class="st-self-update-chip-k">{{ t("运行模式") }}</span>
+                <span class="st-self-update-chip-v">{{ modeLabel }}</span>
+              </span>
+            </div>
+
+            <div class="st-self-update-action-row">
+              <div class="st-self-update-action-primary">
+                <UiButton
+                  v-if="capability.available && (updateAvailable || isBusy)"
+                  variant="primary"
+                  size="sm"
+                  :loading="starting || isActivePhase || reconnecting"
+                  :disabled="!canStartUpdate"
+                  @click="openConfirm"
+                >
+                  <Sparkles v-if="!isBusy" class="h-3.5 w-3.5" />
+                  {{
+                    reconnecting
+                      ? t("等待新容器启动…")
+                      : isActivePhase
+                        ? t("正在更新容器…")
+                        : t("更新容器")
+                  }}
+                </UiButton>
+                <span v-else-if="capability.available" class="st-self-update-action-hint">
+                  {{ t("当前容器已满足一键更新条件，检测到新版本后可在此直接更新。") }}
+                </span>
+              </div>
+
+              <button
+                type="button"
+                class="st-self-update-refresh"
+                :disabled="loading || isBusy"
+                @click="probe()"
+              >
+                <RefreshCw class="h-3.5 w-3.5" :class="{ 'animate-spin': loading }" />
+                <span>{{ t("重新检测") }}</span>
+              </button>
+            </div>
+
+            <!-- 第二层：次级信息（时间线、手动命令、Docker 端点与回退提示），可二次折叠 -->
+            <div v-if="hasSecondaryDetails" class="st-self-update-secondary">
+              <button
+                type="button"
+                class="st-self-update-more-toggle"
+                :aria-expanded="detailsExpanded"
+                aria-controls="st-self-update-details"
+                @click="toggleDetailsExpanded"
+              >
+                <span>{{ detailsExpanded ? t("收起详情") : t("更多详情") }}</span>
+                <ChevronDown
+                  class="st-self-update-chevron h-3.5 w-3.5 shrink-0"
+                  :class="{ 'is-open': detailsExpanded }"
+                />
+              </button>
+
+              <div
+                id="st-self-update-details"
+                class="st-reveal"
+                :class="{ 'is-open': detailsExpanded }"
+                :inert="!detailsExpanded"
+              >
+                <div class="st-reveal__inner">
+                  <div class="st-reveal__content st-self-update-secondary-body">
+                    <div v-if="capability.dockerEndpoint" class="st-self-update-endpoint">
+                      <span class="st-self-update-endpoint-k">{{ t("Docker 端点") }}</span>
+                      <span class="st-self-update-endpoint-v mono">{{ capability.dockerEndpoint }}</span>
+                    </div>
+
+                    <p v-if="capability.dockerFallbackNote" class="st-self-update-note">
+                      {{ capability.dockerFallbackNote }}
+                    </p>
+
+                    <p v-if="capability.hostnameNote" class="st-self-update-note">
+                      {{ capability.hostnameNote }}
+                    </p>
+
+                    <div v-if="hasHistorySteps && status?.steps" class="st-self-update-history">
+                      <div class="st-self-update-subhead">{{ t("执行阶段") }}</div>
+                      <ol class="st-self-update-steps st-self-update-steps--compact">
+                        <li
+                          v-for="(step, idx) in status.steps"
+                          :key="`${step.at}-${idx}`"
+                          class="st-self-update-step"
+                        >
+                          <span class="st-self-update-step-time mono">{{ formatStepTime(step.at) }}</span>
+                          <span class="st-self-update-step-msg">{{ step.message }}</span>
+                        </li>
+                      </ol>
+                    </div>
+
+                    <div v-if="!capability.dockerConnected" class="st-self-update-guide">
+                      <p class="st-self-update-reassure">
+                        {{ t("未挂载 Docker socket 不影响核心订阅转换功能。") }}
+                      </p>
+                      <DockerSocketGuide compact />
+                    </div>
+
+                    <div v-if="showManualCommands" class="st-self-update-manual">
+                      <div class="st-self-update-manual-head">
+                        <Terminal class="h-3.5 w-3.5 shrink-0" />
+                        <span>{{ t("手动更新命令") }}</span>
+                      </div>
+
+                      <div class="st-self-update-cmd">
+                        <div class="st-self-update-cmd-bar">
+                          <span class="st-self-update-cmd-label">Docker Compose</span>
+                          <button
+                            type="button"
+                            class="st-self-update-copy"
+                            @click="copyCommand('compose', capability.manualCommands.compose)"
+                          >
+                            <Check v-if="copiedKey === 'compose'" class="h-3 w-3" />
+                            <Copy v-else class="h-3 w-3" />
+                            <span>{{ copiedKey === "compose" ? t("已复制") : t("复制") }}</span>
+                          </button>
+                        </div>
+                        <pre class="st-self-update-code mono">{{ capability.manualCommands.compose }}</pre>
+                      </div>
+
+                      <div class="st-self-update-cmd">
+                        <div class="st-self-update-cmd-bar">
+                          <span class="st-self-update-cmd-label">Docker CLI</span>
+                          <button
+                            type="button"
+                            class="st-self-update-copy"
+                            @click="copyCommand('dockerRun', capability.manualCommands.dockerRun)"
+                          >
+                            <Check v-if="copiedKey === 'dockerRun'" class="h-3 w-3" />
+                            <Copy v-else class="h-3 w-3" />
+                            <span>{{ copiedKey === "dockerRun" ? t("已复制") : t("复制") }}</span>
+                          </button>
+                        </div>
+                        <pre class="st-self-update-code mono">{{ capability.manualCommands.dockerRun }}</pre>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </template>
         </div>
       </div>
-    </template>
+    </div>
   </section>
 
   <ConfirmDialog
@@ -661,28 +846,49 @@ onUnmounted(() => {
 
 <style scoped>
 .st-self-update-card {
-  margin-top: 16px;
-  padding: 14px;
+  margin-top: 14px;
   border-radius: 12px;
   border: 1px solid var(--st-line);
   background: color-mix(in srgb, var(--st-surface-2) 60%, var(--st-surface));
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
+  overflow: hidden;
 }
 
-.st-self-update-head {
+.st-self-update-summary {
+  width: 100%;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  flex-wrap: wrap;
+  padding: 10px 12px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 140ms ease;
 }
 
-.st-self-update-title-wrap {
+.st-self-update-summary:hover:not(.is-locked) {
+  background: color-mix(in srgb, var(--st-surface-2) 78%, var(--st-surface));
+}
+
+.st-self-update-summary.is-locked {
+  cursor: default;
+}
+
+.st-self-update-summary-main {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+
+.st-self-update-summary-top {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
   min-width: 0;
 }
 
@@ -690,31 +896,53 @@ onUnmounted(() => {
   font-size: 13px;
   font-weight: 600;
   color: var(--st-ink);
+  flex-shrink: 0;
 }
 
-.st-self-update-refresh {
+.st-self-update-summary-reason {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--st-ink-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.st-self-update-chevron-wrap {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 4px 10px;
-  min-height: 28px;
-  border-radius: 7px;
-  border: 1px solid var(--st-line);
-  background: var(--st-surface);
-  color: var(--st-ink-2);
+  gap: 4px;
+  color: var(--st-ink-3);
   font-size: 12px;
-  cursor: pointer;
-  transition: border-color 140ms ease, color 140ms ease;
+  flex-shrink: 0;
 }
 
-.st-self-update-refresh:hover:not(:disabled) {
-  border-color: var(--st-line-2);
-  color: var(--st-ink);
+.st-self-update-chevron-label {
+  line-height: 1;
 }
 
-.st-self-update-refresh:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
+.st-self-update-chevron {
+  transition: transform 0.34s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.st-self-update-chevron.is-open {
+  transform: rotate(180deg);
+}
+
+.st-self-update-lock-icon {
+  color: var(--st-accent);
+}
+
+.st-self-update-alert {
+  margin: 0 12px 10px;
+}
+
+.st-self-update-body {
+  padding: 10px 12px 12px;
+  border-top: 1px solid var(--st-line);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
 
 .st-self-update-loading {
@@ -726,12 +954,12 @@ onUnmounted(() => {
   display: flex;
   align-items: flex-start;
   gap: 8px;
-  padding: 9px 11px;
+  padding: 8px 10px;
   border-radius: 9px;
   border: 1px solid color-mix(in srgb, var(--st-warn) 32%, transparent);
   background: color-mix(in srgb, var(--st-warn) 10%, var(--st-surface));
   color: var(--st-ink-2);
-  font-size: 12.5px;
+  font-size: 12px;
   line-height: 1.5;
 }
 
@@ -739,12 +967,12 @@ onUnmounted(() => {
   display: flex;
   align-items: flex-start;
   gap: 8px;
-  padding: 9px 11px;
+  padding: 8px 10px;
   border-radius: 9px;
   border: 1px solid color-mix(in srgb, var(--st-err) 30%, transparent);
   background: color-mix(in srgb, var(--st-err) 7%, var(--st-surface));
   color: var(--st-err);
-  font-size: 12.5px;
+  font-size: 12px;
   line-height: 1.5;
 }
 
@@ -752,7 +980,7 @@ onUnmounted(() => {
   display: flex;
   align-items: flex-start;
   gap: 9px;
-  padding: 10px 12px;
+  padding: 9px 11px;
   border-radius: 9px;
   border: 1px solid color-mix(in srgb, var(--st-accent) 28%, transparent);
   background: color-mix(in srgb, var(--st-accent) 8%, var(--st-surface));
@@ -776,7 +1004,7 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 10px 12px;
+  padding: 9px 11px;
   border-radius: 9px;
   border: 1px solid var(--st-line);
   background: var(--st-surface);
@@ -833,54 +1061,6 @@ onUnmounted(() => {
   color: var(--st-ink-2);
 }
 
-.st-self-update-steps {
-  margin: 0;
-  padding: 6px 0 0;
-  list-style: none;
-  border-top: 1px dashed var(--st-line);
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  max-height: 148px;
-  overflow-y: auto;
-}
-
-.st-self-update-step {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  font-size: 11.5px;
-  line-height: 1.45;
-}
-
-.st-self-update-step-time {
-  color: var(--st-ink-3);
-  flex-shrink: 0;
-}
-
-.st-self-update-step-msg {
-  color: var(--st-ink-2);
-  word-break: break-word;
-}
-
-.st-self-update-reason {
-  margin: 0;
-  font-size: 12.5px;
-  line-height: 1.55;
-  color: var(--st-ink-2);
-}
-
-.st-self-update-note {
-  margin: 0;
-  padding: 7px 10px;
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--st-warn) 10%, var(--st-surface));
-  border: 1px solid color-mix(in srgb, var(--st-warn) 26%, transparent);
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--st-ink-2);
-}
-
 .st-self-update-meta {
   display: flex;
   flex-wrap: wrap;
@@ -911,12 +1091,20 @@ onUnmounted(() => {
   white-space: nowrap;
 }
 
-.st-self-update-action {
+.st-self-update-action-row {
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 6px;
-  padding-top: 2px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.st-self-update-action-primary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
 }
 
 .st-self-update-action-hint {
@@ -925,38 +1113,177 @@ onUnmounted(() => {
   color: var(--st-ink-3);
 }
 
-.st-self-update-guide {
+.st-self-update-refresh {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  min-height: 30px;
+  border-radius: 7px;
+  border: 1px solid var(--st-line);
+  background: var(--st-surface);
+  color: var(--st-ink-2);
+  font-size: 12px;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: border-color 140ms ease, color 140ms ease;
+}
+
+.st-self-update-refresh:hover:not(:disabled) {
+  border-color: var(--st-line-2);
+  color: var(--st-ink);
+}
+
+.st-self-update-refresh:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.st-self-update-secondary {
+  border-top: 1px dashed var(--st-line);
+  padding-top: 6px;
+}
+
+.st-self-update-more-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 2px;
+  min-height: 28px;
+  border: 0;
+  background: transparent;
+  color: var(--st-ink-3);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color 140ms ease;
+}
+
+.st-self-update-more-toggle:hover {
+  color: var(--st-ink);
+}
+
+.st-self-update-secondary-body {
+  padding-top: 8px;
   display: flex;
   flex-direction: column;
   gap: 8px;
+  font-size: 11.5px;
+}
+
+.st-self-update-endpoint {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 5px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--st-line);
+  background: var(--st-surface);
+  font-size: 11.5px;
+}
+
+.st-self-update-endpoint-k {
+  color: var(--st-ink-3);
+  flex-shrink: 0;
+}
+
+.st-self-update-endpoint-v {
+  color: var(--st-ink-2);
+  word-break: break-all;
+}
+
+.st-self-update-note {
+  margin: 0;
+  padding: 6px 9px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--st-warn) 10%, var(--st-surface));
+  border: 1px solid color-mix(in srgb, var(--st-warn) 26%, transparent);
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--st-ink-2);
+}
+
+.st-self-update-history {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.st-self-update-subhead {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--st-ink-2);
+}
+
+.st-self-update-steps {
+  margin: 0;
+  padding: 6px 0 0;
+  list-style: none;
+  border-top: 1px dashed var(--st-line);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 136px;
+  overflow-y: auto;
+}
+
+.st-self-update-steps--compact {
+  border-top: 0;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--st-line);
+  background: var(--st-surface);
+}
+
+.st-self-update-step {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.st-self-update-step-time {
+  color: var(--st-ink-3);
+  flex-shrink: 0;
+}
+
+.st-self-update-step-msg {
+  color: var(--st-ink-2);
+  word-break: break-word;
+}
+
+.st-self-update-guide {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
 .st-self-update-reassure {
   margin: 0;
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--st-ink-3);
 }
 
 .st-self-update-manual {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding-top: 4px;
-  border-top: 1px dashed var(--st-line);
+  gap: 6px;
 }
 
 .st-self-update-manual-head {
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 600;
   color: var(--st-ink-2);
 }
 
 .st-self-update-cmd {
   border: 1px solid var(--st-line);
-  border-radius: 9px;
+  border-radius: 8px;
   background: var(--st-surface);
   overflow: hidden;
 }
@@ -966,13 +1293,13 @@ onUnmounted(() => {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 5px 10px;
+  padding: 4px 9px;
   border-bottom: 1px solid var(--st-line);
   background: color-mix(in srgb, var(--st-surface-2) 70%, var(--st-surface));
 }
 
 .st-self-update-cmd-label {
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 600;
   color: var(--st-ink-3);
 }
@@ -987,7 +1314,7 @@ onUnmounted(() => {
   border: 1px solid var(--st-line);
   background: var(--st-surface);
   color: var(--st-ink-2);
-  font-size: 11.5px;
+  font-size: 11px;
   cursor: pointer;
 }
 
@@ -998,21 +1325,44 @@ onUnmounted(() => {
 
 .st-self-update-code {
   margin: 0;
-  padding: 8px 10px;
-  font-size: 11.5px;
-  line-height: 1.5;
+  padding: 7px 9px;
+  font-size: 11px;
+  line-height: 1.45;
   color: var(--st-ink);
   white-space: pre-wrap;
   word-break: break-all;
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .st-self-update-chevron,
+  .st-self-update-summary,
+  .st-self-update-refresh,
+  .st-self-update-more-toggle {
+    transition: none;
+  }
+}
+
 @media (max-width: 639px) {
-  .st-self-update-card {
-    padding: 12px;
+  .st-self-update-summary {
+    padding: 10px 11px;
+    min-height: 44px;
+  }
+  .st-self-update-summary-reason {
+    white-space: normal;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+  }
+  .st-self-update-chevron-label {
+    display: none;
+  }
+  .st-self-update-body {
+    padding: 10px 11px 11px;
   }
   .st-self-update-refresh,
+  .st-self-update-more-toggle,
   .st-self-update-copy {
-    min-height: 30px;
+    min-height: 36px;
   }
   .st-self-update-step {
     flex-direction: column;

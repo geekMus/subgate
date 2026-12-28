@@ -3395,7 +3395,43 @@ impl GuardDatabase {
         }
     }
 
+    pub fn load_star_gate_settings(
+        &self,
+        fallback: &crate::star_gate::StarGateSettings,
+    ) -> crate::star_gate::StarGateSettings {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let raw = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'starGate'",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        raw.and_then(|s| serde_json::from_str::<crate::star_gate::StarGateSettings>(&s).ok())
+            .unwrap_or_else(|| fallback.clone())
+    }
+
     pub fn save_settings(&self, settings: &RuntimeSettings) -> rusqlite::Result<()> {
+        self.save_settings_inner(settings, true)
+    }
+
+    /// Persists `RuntimeSettings` without overwriting `starGate` (or `starGate.sessionId`),
+    /// so non-settings partial mutation paths (rule center, subscription mask toggle) can never
+    /// clobber persisted Star Gate configuration from a stale or default memory snapshot.
+    pub fn save_settings_preserving_star_gate(
+        &self,
+        settings: &RuntimeSettings,
+    ) -> rusqlite::Result<()> {
+        self.save_settings_inner(settings, false)
+    }
+
+    fn save_settings_inner(
+        &self,
+        settings: &RuntimeSettings,
+        include_star_gate: bool,
+    ) -> rusqlite::Result<()> {
         let mut conn = self.conn.lock().expect("db mutex poisoned");
         let now = now_ms();
         let tx = conn.transaction()?;
@@ -3406,6 +3442,11 @@ impl GuardDatabase {
             [],
         )?;
         for (k, v) in pairs {
+            if !include_star_gate
+                && (k == "starGate" || k == crate::star_gate::CURRENT_SESSION_KEY)
+            {
+                continue;
+            }
             tx.execute(
                 "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)
                  ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",

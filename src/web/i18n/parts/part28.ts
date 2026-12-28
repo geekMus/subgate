@@ -627,4 +627,11 @@ export const part28: Record<string, string> = {
   "正在更新容器…": "Updating container…",
   "更新容器": "Update Container",
   "当前容器已满足一键更新条件，检测到新版本后可在此直接更新。": "This container is ready for one-click updates once a newer version is available.",
+  "版本变更": "Version",
+  "展开": "Expand",
+  "更多详情": "More details",
+  "收起详情": "Hide details",
+  "Docker 端点": "Docker endpoint",
+  "执行阶段": "Execution timeline",
+  "暂未检测到容器信息": "Container info not yet detected",
 };
