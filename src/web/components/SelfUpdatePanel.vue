@@ -494,6 +494,10 @@ onUnmounted(() => {
     <template v-else-if="capability">
       <p class="st-self-update-reason">{{ capability.reason }}</p>
 
+      <p v-if="capability.dockerFallbackNote" class="st-self-update-note">
+        {{ capability.dockerFallbackNote }}
+      </p>
+
       <p v-if="capability.hostnameNote" class="st-self-update-note">
         {{ capability.hostnameNote }}
       </p>

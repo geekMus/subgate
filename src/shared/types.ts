@@ -1017,6 +1017,8 @@ export interface SelfUpdateCapability {
   dataMounted: boolean;
   dataWritable: boolean;
   hostnameNote: string;
+  dockerEndpoint?: string;
+  dockerFallbackNote?: string;
   manualCommands: SelfUpdateManualCommands;
 }
 
