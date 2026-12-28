@@ -432,14 +432,17 @@ fn resolve_data_dir(state: &AppState) -> PathBuf {
     PathBuf::from("/data")
 }
 
-fn check_dir_writable(dir: &Path) -> bool {
+fn next_temp_seq() -> u64 {
     use std::sync::atomic::{AtomicU64, Ordering};
-    static PROBE_SEQ: AtomicU64 = AtomicU64::new(0);
+    static TEMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
+    TEMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed)
+}
 
+fn check_dir_writable(dir: &Path) -> bool {
     if !dir.is_dir() {
         return false;
     }
-    let seq = PROBE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let seq = next_temp_seq();
     let probe = dir.join(format!(
         ".subgate-write-probe-{}-{}-{seq}",
         std::process::id(),
@@ -506,17 +509,21 @@ pub fn write_state_atomic(path: &Path, status: &SelfUpdateStatus) -> Result<(), 
         fs::create_dir_all(parent).map_err(|err| format!("创建状态文件目录失败：{err}"))?;
     }
     let tmp_name = format!(
-        ".{}.tmp.{}.{}",
+        ".{}.tmp.{}.{}.{}",
         path.file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("self-update.json"),
         std::process::id(),
-        now_u64()
+        crate::db::now_ms(),
+        next_temp_seq()
     );
     let tmp_path = path.with_file_name(tmp_name);
     let serialized = serde_json::to_vec_pretty(status)
         .map_err(|err| format!("序列化更新状态失败：{err}"))?;
-    let mut file = fs::File::create(&tmp_path)
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp_path)
         .map_err(|err| format!("创建临时状态文件失败：{err}"))?;
     file.write_all(&serialized)
         .map_err(|err| format!("写入临时状态文件失败：{err}"))?;
@@ -625,7 +632,15 @@ pub fn docker_url_has_credentials(raw: &str) -> bool {
 }
 
 fn write_helper_docker_url_file(path: &Path, docker_url: &str) -> Result<(), String> {
-    let mut file = fs::File::create(path)
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts
+        .open(path)
         .map_err(|err| format!("创建更新助手凭据临时文件失败：{err}"))?;
     file.write_all(docker_url.as_bytes())
         .map_err(|err| format!("写入更新助手凭据临时文件失败：{err}"))?;
@@ -1068,18 +1083,20 @@ pub fn restore_db_backup(
         }
     }
     let tmp_restore = db_path.with_file_name(format!(
-        ".{}.restore.{}",
+        ".{}.restore.{}.{}.{}",
         db_path
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("subgate.db"),
-        now_u64()
+        std::process::id(),
+        crate::db::now_ms(),
+        next_temp_seq()
     ));
     let mut src = fs::File::open(backup_db_path)
         .map_err(|err| format!("复制数据库备份失败：{err}"))?;
     let mut dst = {
         let mut opts = fs::OpenOptions::new();
-        opts.write(true).create(true).truncate(true);
+        opts.write(true).create_new(true);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
@@ -2912,5 +2929,35 @@ mod tests {
         for step in &en_copy.steps {
             assert!(!has_han(&step.message), "untranslated step: {}", step.message);
         }
+    }
+
+    #[test]
+    fn write_state_atomic_rapid_calls_never_collide_or_leak_temp_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "subgate-state-atomic-seq-{}-{}",
+            std::process::id(),
+            crate::db::now_ms()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let state_path = dir.join("self-update.json");
+
+        for i in 0..8 {
+            let mut st = SelfUpdateStatus::idle();
+            st.phase = "inspecting".into();
+            st.push_step("inspecting", format!("step-{i}"));
+            write_state_atomic(&state_path, &st).unwrap();
+        }
+
+        let loaded = read_state_file(&state_path);
+        assert_eq!(loaded.phase, "inspecting");
+        assert_eq!(loaded.steps.last().map(|s| s.message.as_str()), Some("step-7"));
+
+        let leftover_temps: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
+            .collect();
+        assert!(leftover_temps.is_empty(), "leftover temp files: {leftover_temps:?}");
+        let _ = fs::remove_dir_all(&dir);
     }
 }
