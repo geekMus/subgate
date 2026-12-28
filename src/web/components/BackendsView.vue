@@ -509,6 +509,7 @@ const modal = reactive({
   binding: false,
   name: "",
   url: "",
+  internalUrl: "",
   token: "",
   clearToken: false,
   hasToken: false,
@@ -660,6 +661,7 @@ function openCreate() {
     binding: false,
     name: "",
     url: "http://127.0.0.1:25500",
+    internalUrl: "",
     token: "",
     clearToken: false,
     hasToken: false,
@@ -683,6 +685,7 @@ function openEdit(backend: BackendView) {
     id: backend.id,
     name: backend.name,
     url: backend.url,
+    internalUrl: backend.internalUrl ?? "",
     token: "",
     clearToken: false,
     hasToken: backend.hasToken,
@@ -733,6 +736,7 @@ async function submitModal() {
     };
     if (!modal.isManaged) {
       payload.url = modal.url.trim();
+      payload.internalUrl = modal.internalUrl.trim();
       if (modal.mode === "create") {
         if (modal.token.trim()) payload.token = modal.token.trim();
       } else if (modal.clearToken) {
@@ -1570,6 +1574,23 @@ async function confirmDelete() {
             >
               {{ t("前往托管转换器页管理实例") }}
             </UiButton>
+          </div>
+          <div class="sm:col-span-2">
+            <label class="st-label">{{ t("内网地址（可选，优先直连）") }}</label>
+            <el-input
+              v-model="modal.internalUrl"
+              :aria-label="t('内网地址（可选，优先直连）')"
+              :disabled="modal.isManaged"
+              placeholder="http://subconverter:25500"
+              class="mono"
+            />
+            <p class="st-hint">
+              {{
+                modal.isManaged
+                  ? t("托管容器会自动推导内网地址并优先直连，内网不可达时自动回退主地址。")
+                  : t("填内网 IP 或容器名时优先走内网直连，不可达时自动回退上方主地址。")
+              }}
+            </p>
           </div>
           <div class="sm:col-span-2">
             <label class="st-label">{{ t("访问 Token") }}</label>

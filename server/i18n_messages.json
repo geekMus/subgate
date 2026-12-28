@@ -4638,5 +4638,41 @@
   {
     "zh": "数据库备份路径不能与目标数据库文件相同",
     "en": "Database backup path cannot be the same as the target database file"
+  },
+  {
+    "zh": "内网地址校验失败：{}",
+    "en": "Invalid internal URL: {}"
+  },
+  {
+    "zh": "内网订阅地址校验失败：{}",
+    "en": "Invalid internal subscription URL: {}"
+  },
+  {
+    "zh": "请至少填写订阅链接或内网地址",
+    "en": "Enter at least a subscription URL or an internal URL"
+  },
+  {
+    "zh": "内网地址不可达（{ie}），公网备选地址也失败（{pe}）；请检查内网连通性或配置可达的公网地址",
+    "en": "Internal URL unreachable ({ie}) and public fallback failed ({pe}); check internal connectivity or configure a reachable public URL"
+  },
+  {
+    "zh": "内网地址不可达（{ie}），且未配置公网备选地址，请检查内网连通性或配置公网地址",
+    "en": "Internal URL unreachable ({ie}) and no public fallback URL is configured; check internal connectivity or configure a public URL"
+  },
+  {
+    "zh": "内网地址不可达（{ie}）",
+    "en": "Internal URL unreachable ({ie})"
+  },
+  {
+    "zh": "未配置可用的访问地址",
+    "en": "No reachable endpoint URL configured"
+  },
+  {
+    "zh": "节点脱敏模式尚未配置公开基础地址，且无法自动探测可用的内网回源地址，请填写公开基础地址",
+    "en": "Node mask public base URL is not set and no reachable internal fallback could be detected; configure a public base URL"
+  },
+  {
+    "zh": "当前后端池无可用内网或托管后端，启用节点脱敏必须配置后端可访问的公开基础地址",
+    "en": "No internal or managed backend is available; enabling node mask requires configuring a backend-reachable public base URL"
   }
 ]

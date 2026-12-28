@@ -34,8 +34,8 @@ const TOKEN_ALPHABET: &[u8] = b"23456789abcdefghjkmnpqrstuvwxyz";
 const PASSWORD_KEY: &str = concat!("pass", "word");
 const OBFS_PASSWORD_KEY: &str = concat!("obfs-", "pass", "word");
 
-const SOURCE_COLUMNS: &str = "id, name, url, user_agent, note, enabled, sort_order, last_fetch_at, last_status, last_error, format, node_count, upload, download, total, expire_at, nodes_json, created_at, updated_at, refresh_interval_minutes, pause_refresh";
-const SOURCE_META_COLUMNS: &str = "id, name, url, user_agent, note, enabled, sort_order, last_fetch_at, last_status, last_error, format, node_count, upload, download, total, expire_at, created_at, updated_at, refresh_interval_minutes, pause_refresh";
+const SOURCE_COLUMNS: &str = "id, name, url, user_agent, note, enabled, sort_order, last_fetch_at, last_status, last_error, format, node_count, upload, download, total, expire_at, nodes_json, created_at, updated_at, refresh_interval_minutes, pause_refresh, internal_url";
+const SOURCE_META_COLUMNS: &str = "id, name, url, user_agent, note, enabled, sort_order, last_fetch_at, last_status, last_error, format, node_count, upload, download, total, expire_at, created_at, updated_at, refresh_interval_minutes, pause_refresh, internal_url";
 const PROFILE_COLUMNS: &str = "id, name, description, token, enabled, sort_order, source_ids_json, include_keywords, exclude_keywords, region_groups, prefix_source_name, dedup_nodes, node_sort, rule_config_url, last_access_at, access_count, created_at, updated_at, rename_nodes, keep_node_traits, hide_traffic, hide_expire, block_browser, max_access_count";
 
 const MAX_CONCURRENT_REFRESHES: usize = 8;
@@ -83,6 +83,7 @@ pub struct AggSourceRow {
     pub id: i64,
     pub name: String,
     pub url: String,
+    pub internal_url: String,
     pub user_agent: String,
     pub note: String,
     pub enabled: bool,
@@ -496,6 +497,9 @@ fn map_source_meta_row(row: &Row<'_>) -> rusqlite::Result<AggSourceRow> {
         updated_at: row.get(17)?,
         refresh_interval_minutes: row.get(18)?,
         pause_refresh: row.get::<_, i64>(19)? != 0,
+        internal_url: crate::secure_store::decrypt_current(
+            &row.get::<_, Option<String>>(20)?.unwrap_or_default(),
+        ),
     })
 }
 
@@ -523,6 +527,9 @@ fn map_source_row(row: &Row<'_>) -> rusqlite::Result<AggSourceRow> {
         updated_at: row.get(18)?,
         refresh_interval_minutes: row.get(19)?,
         pause_refresh: row.get::<_, i64>(20)? != 0,
+        internal_url: crate::secure_store::decrypt_current(
+            &row.get::<_, Option<String>>(21)?.unwrap_or_default(),
+        ),
     })
 }
 
@@ -707,6 +714,7 @@ fn insert_source_conn(
     conn: &Connection,
     name: &str,
     url: &str,
+    internal_url: &str,
     user_agent: &str,
     note: &str,
     enabled: bool,
@@ -715,11 +723,22 @@ fn insert_source_conn(
     now: i64,
 ) -> rusqlite::Result<AggSourceRow> {
     let sort_order = next_sort_order(conn, "agg_sources")?;
+    let enc_url = if url.is_empty() {
+        String::new()
+    } else {
+        crate::secure_store::encrypt_current(url)
+    };
+    let enc_internal = if internal_url.is_empty() {
+        String::new()
+    } else {
+        crate::secure_store::encrypt_current(internal_url)
+    };
     conn.execute(
-        "INSERT INTO agg_sources (name, url, user_agent, note, enabled, sort_order, refresh_interval_minutes, created_at, updated_at, pause_refresh) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        "INSERT INTO agg_sources (name, url, internal_url, user_agent, note, enabled, sort_order, refresh_interval_minutes, created_at, updated_at, pause_refresh) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         params![
             name,
-            crate::secure_store::encrypt_current(url),
+            enc_url,
+            enc_internal,
             user_agent,
             note,
             if enabled { 1 } else { 0 },
@@ -740,11 +759,22 @@ fn update_source_conn(
     row: &AggSourceRow,
     now: i64,
 ) -> rusqlite::Result<AggSourceRow> {
+    let enc_url = if row.url.is_empty() {
+        String::new()
+    } else {
+        crate::secure_store::encrypt_current(&row.url)
+    };
+    let enc_internal = if row.internal_url.is_empty() {
+        String::new()
+    } else {
+        crate::secure_store::encrypt_current(&row.internal_url)
+    };
     conn.execute(
-        "UPDATE agg_sources SET name = ?1, url = ?2, user_agent = ?3, note = ?4, enabled = ?5, refresh_interval_minutes = ?6, updated_at = ?7, pause_refresh = ?8 WHERE id = ?9",
+        "UPDATE agg_sources SET name = ?1, url = ?2, internal_url = ?3, user_agent = ?4, note = ?5, enabled = ?6, refresh_interval_minutes = ?7, updated_at = ?8, pause_refresh = ?9 WHERE id = ?10",
         params![
             row.name,
-            crate::secure_store::encrypt_current(&row.url),
+            enc_url,
+            enc_internal,
             row.user_agent,
             row.note,
             if row.enabled { 1 } else { 0 },
@@ -1159,28 +1189,25 @@ fn source_host_label(url: &str) -> String {
         .unwrap_or_default()
 }
 
+#[derive(Debug)]
 struct FetchedSource {
     format: String,
     nodes: Vec<StoredNode>,
     userinfo: Option<SubscriptionUserInfo>,
 }
 
-async fn fetch_source_remote(
-    source: &AggSourceRow,
+async fn fetch_single_source_url(
+    raw_url: &str,
+    user_agent: &str,
     outbound: &OutboundClient,
 ) -> Result<FetchedSource, String> {
     let url = outbound
-        .validate_target(&source.url)
+        .validate_target(raw_url)
         .map_err(|err| err.message().to_string())?;
     outbound
         .check_resolved(&url)
         .await
         .map_err(|err| err.message().to_string())?;
-    let user_agent = if source.user_agent.trim().is_empty() {
-        DEFAULT_SOURCE_UA
-    } else {
-        source.user_agent.trim()
-    };
     let response = outbound
         .get(&url)
         .map_err(|err| err.message().to_string())?
@@ -1255,6 +1282,65 @@ async fn fetch_source_remote(
         nodes,
         userinfo,
     })
+}
+
+async fn fetch_source_remote(
+    source: &AggSourceRow,
+    outbound: &OutboundClient,
+) -> Result<FetchedSource, String> {
+    let user_agent = if source.user_agent.trim().is_empty() {
+        DEFAULT_SOURCE_UA
+    } else {
+        source.user_agent.trim()
+    };
+    if source.internal_url.trim().is_empty() {
+        return fetch_single_source_url(&source.url, user_agent, outbound).await;
+    }
+
+    let cache_key = format!("agg_source:{}", source.id);
+    let prefer_public = if source.id > 0 {
+        crate::net_guard::shared_endpoint_cache().should_prefer_public(&cache_key, now_ms())
+    } else {
+        false
+    };
+    let candidates = crate::net_guard::plan_endpoint_candidates(
+        &source.internal_url,
+        &source.url,
+        prefer_public,
+    );
+    let mut internal_err: Option<String> = None;
+    let mut public_err: Option<String> = None;
+
+    for cand in &candidates {
+        let result = match cand.kind {
+            crate::net_guard::EndpointKind::Internal => {
+                let internal_client = OutboundClient::internal_direct()?;
+                fetch_single_source_url(&cand.url, user_agent, &internal_client).await
+            }
+            crate::net_guard::EndpointKind::Public => {
+                fetch_single_source_url(&cand.url, user_agent, outbound).await
+            }
+        };
+        match result {
+            Ok(fetched) => {
+                if source.id > 0 {
+                    crate::net_guard::shared_endpoint_cache()
+                        .record_success(&cache_key, cand.kind, now_ms());
+                }
+                return Ok(fetched);
+            }
+            Err(err) => match cand.kind {
+                crate::net_guard::EndpointKind::Internal => internal_err = Some(err),
+                crate::net_guard::EndpointKind::Public => public_err = Some(err),
+            },
+        }
+    }
+
+    Err(crate::net_guard::format_endpoint_failure(
+        internal_err.as_deref(),
+        public_err.as_deref(),
+        !source.url.trim().is_empty(),
+    ))
 }
 
 async fn refresh_source_inner(
@@ -3246,11 +3332,17 @@ fn build_clash_yaml(profile: &AggProfileRow, built: &BuiltProfile) -> String {
 }
 
 fn source_view(row: &AggSourceRow) -> Value {
+    let host_src = if !row.url.trim().is_empty() {
+        &row.url
+    } else {
+        &row.internal_url
+    };
     json!({
         "id": row.id,
         "name": row.name,
         "url": row.url,
-        "host": source_host_label(&row.url),
+        "internalUrl": row.internal_url,
+        "host": source_host_label(host_src),
         "userAgent": row.user_agent,
         "note": row.note,
         "enabled": row.enabled,
@@ -3572,6 +3664,7 @@ fn api_error(status: StatusCode, message: &str) -> Response {
 pub struct SourceInput {
     pub name: Option<String>,
     pub url: Option<String>,
+    pub internal_url: Option<String>,
     pub user_agent: Option<String>,
     pub note: Option<String>,
     pub enabled: Option<bool>,
@@ -3688,7 +3781,12 @@ fn built_profile_nodes_json(built: &BuiltProfile, limit: Option<usize>) -> (Vec<
 
 fn mask_source_if_needed(row: &mut AggSourceRow, masked: bool) {
     if masked {
-        row.url = crate::secure_store::mask_url(&row.url);
+        if !row.url.is_empty() {
+            row.url = crate::secure_store::mask_url(&row.url);
+        }
+        if !row.internal_url.is_empty() {
+            row.internal_url = crate::secure_store::mask_url(&row.internal_url);
+        }
     }
 }
 
@@ -3725,20 +3823,39 @@ pub async fn create_source_handler(
     if let Some(res) = crate::admin::require_auth(&headers, &state) {
         return res;
     }
-    let raw_url = match input.url {
-        Some(value) => value,
-        None => return api_error(StatusCode::BAD_REQUEST, "请填写订阅链接"),
+    let raw_url = input.url.unwrap_or_default();
+    let raw_internal = input.internal_url.unwrap_or_default();
+    let internal_url = if raw_internal.trim().is_empty() {
+        String::new()
+    } else {
+        match crate::net_guard::validate_internal_url(&raw_internal) {
+            Ok(value) => value,
+            Err(err) => {
+                return api_error(
+                    StatusCode::BAD_REQUEST,
+                    &format!("内网订阅地址校验失败：{}", err.message()),
+                );
+            }
+        }
     };
-    let url = match validate_source_url(&raw_url, state.outbound.policy()) {
-        Ok(value) => value,
-        Err(message) => return api_error(StatusCode::BAD_REQUEST, &message),
+    let url = if raw_url.trim().is_empty() {
+        if internal_url.is_empty() {
+            return api_error(StatusCode::BAD_REQUEST, "请填写订阅链接");
+        }
+        String::new()
+    } else {
+        match validate_source_url(&raw_url, state.outbound.policy()) {
+            Ok(value) => value,
+            Err(message) => return api_error(StatusCode::BAD_REQUEST, &message),
+        }
     };
+    let default_name_src = if !url.is_empty() { &url } else { &internal_url };
     let name = match input.name.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
         Some(value) => match validate_display_name(value, "订阅源名称") {
             Ok(value) => value,
             Err(message) => return api_error(StatusCode::BAD_REQUEST, &message),
         },
-        None => source_default_name(&url),
+        None => source_default_name(default_name_src),
     };
     let user_agent = match sanitize_user_agent(input.user_agent.as_deref()) {
         Ok(value) => value,
@@ -3758,6 +3875,7 @@ pub async fn create_source_handler(
             conn,
             &name,
             &url,
+            &internal_url,
             &user_agent,
             &note,
             enabled,
@@ -3837,6 +3955,35 @@ pub async fn update_source_handler(
             }
         }
     }
+    if let Some(raw_internal) = input.internal_url.as_deref() {
+        let trimmed = raw_internal.trim();
+        if trimmed.is_empty() {
+            if !current.internal_url.is_empty() && !next.url.trim().is_empty() {
+                url_changed = true;
+                next.internal_url.clear();
+            }
+        } else if !crate::secure_store::is_masked_url(trimmed)
+            && trimmed != crate::secure_store::HIDDEN_URL
+        {
+            match crate::net_guard::validate_internal_url(trimmed) {
+                Ok(value) => {
+                    if value != current.internal_url {
+                        url_changed = true;
+                        next.internal_url = value;
+                    }
+                }
+                Err(err) => {
+                    return api_error(
+                        StatusCode::BAD_REQUEST,
+                        &format!("内网订阅地址校验失败：{}", err.message()),
+                    );
+                }
+            }
+        }
+    }
+    if next.url.trim().is_empty() && next.internal_url.trim().is_empty() {
+        return api_error(StatusCode::BAD_REQUEST, "请至少填写订阅链接或内网地址");
+    }
     let mut ua_changed = false;
     if let Some(raw_ua) = input.user_agent.as_deref() {
         match sanitize_user_agent(Some(raw_ua)) {
@@ -3863,6 +4010,7 @@ pub async fn update_source_handler(
     let updated = match state.db.with_conn(|conn| {
         if url_changed {
             clear_source_cache_conn(conn, id)?;
+            crate::net_guard::shared_endpoint_cache().invalidate(&format!("agg_source:{id}"));
         }
         update_source_conn(conn, &next, now)
     }) {
@@ -5232,6 +5380,7 @@ mod tests {
             id,
             name: name.into(),
             url: "https://example.com/sub".into(),
+            internal_url: String::new(),
             user_agent: String::new(),
             note: String::new(),
             enabled: true,
@@ -5346,7 +5495,7 @@ mod tests {
         let db = GuardDatabase::open(":memory:").unwrap();
         let source = db
             .with_conn(|conn| {
-                insert_source_conn(conn, "机场A", "https://example.com/sub", "", "", true, false, 0, 1)
+                insert_source_conn(conn, "机场A", "https://example.com/sub", "", "", "", true, false, 0, 1)
             })
             .unwrap();
         let nodes = vec![clash_node("香港 01"), clash_node("日本 01")];
@@ -5527,6 +5676,7 @@ Connection: close
                     "https://example.com/a",
                     "",
                     "",
+                    "",
                     true,
                     false,
                     0,
@@ -5684,7 +5834,7 @@ Connection: close
     fn stores_and_resets_profile_tokens_in_memory_db() {
         let db = GuardDatabase::open(":memory:").unwrap();
         let source = db
-            .with_conn(|conn| insert_source_conn(conn, "机场A", "https://example.com/sub", "", "", true, false, 0, 1))
+            .with_conn(|conn| insert_source_conn(conn, "机场A", "https://example.com/sub", "", "", "", true, false, 0, 1))
             .unwrap();
         let profile = db
             .with_conn(|conn| insert_profile_conn(conn, "分组", "", &[source.id], "", "", true, false, false, false, true, false, false, true, "default", "", true, None, 1))
@@ -5861,5 +6011,87 @@ Connection: close
         assert_eq!(profile_filename(&profile.name, "Subgate-2026.12.26-21.30.45", OutputFormat::Uri), "My-Sub");
         assert_eq!(profile_filename("主力节点", "Subgate-2026.12.26-21.30.45", OutputFormat::Clash), "主力节点");
         assert_eq!(profile_filename("  ", "Subgate-2026.12.26-21.30.45", OutputFormat::Clash), "Subgate-2026.12.26-21.30.45");
+    }
+
+    async fn spawn_mock_sub_server(body: &'static str, status: u16) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let hits = std::sync::Arc::new(AtomicUsize::new(0));
+        let hits_clone = hits.clone();
+        let app = axum::Router::new().route(
+            "/sub",
+            axum::routing::get(move || {
+                let hits = hits_clone.clone();
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    (axum::http::StatusCode::from_u16(status).unwrap(), body)
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (format!("http://{addr}/sub"), hits)
+    }
+
+    #[tokio::test]
+    async fn fetch_source_internal_first_hits_internal_without_touching_public() {
+        use std::sync::atomic::Ordering;
+        let yaml = "proxies:\n  - name: Internal-HK\n    type: ss\n    server: 1.1.1.1\n    port: 443\n    cipher: aes-128-gcm\n    password: test\n";
+        let (int_url, int_hits) = spawn_mock_sub_server(yaml, 200).await;
+        let (pub_url, pub_hits) = spawn_mock_sub_server(yaml, 200).await;
+        let mut src = source_with_nodes(0, "Dual", Vec::new());
+        src.url = pub_url;
+        src.internal_url = int_url;
+        let outbound = OutboundClient::new(OutboundPolicy::AllowPrivate, None).unwrap();
+        let fetched = fetch_source_remote(&src, &outbound).await.unwrap();
+        assert_eq!(fetched.nodes.len(), 1);
+        assert_eq!(int_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(pub_hits.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn fetch_source_internal_failure_falls_back_to_public() {
+        use std::sync::atomic::Ordering;
+        let yaml = "proxies:\n  - name: Public-JP\n    type: ss\n    server: 2.2.2.2\n    port: 443\n    cipher: aes-128-gcm\n    password: test\n";
+        let (int_url, int_hits) = spawn_mock_sub_server("bad gateway", 502).await;
+        let (pub_url, pub_hits) = spawn_mock_sub_server(yaml, 200).await;
+        let mut src = source_with_nodes(0, "Fallback", Vec::new());
+        src.url = pub_url;
+        src.internal_url = int_url;
+        let outbound = OutboundClient::new(OutboundPolicy::AllowPrivate, None).unwrap();
+        let fetched = fetch_source_remote(&src, &outbound).await.unwrap();
+        assert_eq!(fetched.nodes[0].name, "Public-JP");
+        assert_eq!(int_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(pub_hits.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn fetch_source_both_fail_reports_actionable_error() {
+        let (int_url, _) = spawn_mock_sub_server("down", 503).await;
+        let (pub_url, _) = spawn_mock_sub_server("down", 502).await;
+        let mut src = source_with_nodes(0, "BothFail", Vec::new());
+        src.url = pub_url;
+        src.internal_url = int_url;
+        let outbound = OutboundClient::new(OutboundPolicy::AllowPrivate, None).unwrap();
+        let err = fetch_source_remote(&src, &outbound).await.unwrap_err();
+        assert!(err.contains("内网地址不可达"), "unexpected err: {err}");
+        assert!(err.contains("公网备选地址也失败"), "unexpected err: {err}");
+        assert!(err.contains("配置可达的公网地址"), "unexpected err: {err}");
+    }
+
+    #[tokio::test]
+    async fn fetch_source_without_internal_url_preserves_legacy_behavior() {
+        use std::sync::atomic::Ordering;
+        let yaml = "proxies:\n  - name: Legacy-US\n    type: ss\n    server: 3.3.3.3\n    port: 443\n    cipher: aes-128-gcm\n    password: test\n";
+        let (pub_url, pub_hits) = spawn_mock_sub_server(yaml, 200).await;
+        let mut src = source_with_nodes(0, "Legacy", Vec::new());
+        src.url = pub_url;
+        src.internal_url.clear();
+        let outbound = OutboundClient::new(OutboundPolicy::AllowPrivate, None).unwrap();
+        let fetched = fetch_source_remote(&src, &outbound).await.unwrap();
+        assert_eq!(fetched.nodes[0].name, "Legacy-US");
+        assert_eq!(pub_hits.load(Ordering::SeqCst), 1);
     }
 }

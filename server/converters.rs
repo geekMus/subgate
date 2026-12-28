@@ -1809,6 +1809,19 @@ fn managed_backend_tags(existing: &str) -> String {
     parts.join(",")
 }
 
+fn derive_managed_internal_url(inst: &ConverterRecord, primary_url: &str) -> String {
+    let cname = inst.container_name.trim();
+    if cname.is_empty() || inst.port == 0 {
+        return String::new();
+    }
+    let candidate = format!("http://{cname}:{}", inst.port);
+    if candidate == primary_url.trim_end_matches('/') {
+        String::new()
+    } else {
+        candidate
+    }
+}
+
 async fn sync_managed_backend(
     state: &AppState,
     inst: &mut ConverterRecord,
@@ -1817,18 +1830,21 @@ async fn sync_managed_backend(
 ) -> Result<i64, String> {
     let name = inst.name.clone();
     let tags = "managed,subconverter".to_string();
+    let derived_internal_url = derive_managed_internal_url(inst, url);
     if let Some(backend_id) = inst.backend_id
         && let Some(mut record) = state.db.get_backend(backend_id).map_err(|e| e.to_string())?
             && record.source == "managed"
         {
             record.name = name;
             record.url = url.to_string();
+            record.internal_url = derived_internal_url;
             record.token = inst.token.clone();
             record.tags = managed_backend_tags(&record.tags);
             record.enabled = enabled;
             record.drain = false;
             record.updated_at = now_ms();
             state.db.update_backend(&record).map_err(|e| e.to_string())?;
+            crate::net_guard::shared_endpoint_cache().invalidate(&format!("backend:{backend_id}"));
             crate::admin::reload_pool_from_db(state)?;
             return Ok(backend_id);
         }
@@ -1844,6 +1860,7 @@ async fn sync_managed_backend(
     {
         let mut record = record;
         record.name = name;
+        record.internal_url = derived_internal_url;
         record.token = inst.token.clone();
         record.tags = managed_backend_tags(&record.tags);
         record.enabled = enabled;
@@ -1852,14 +1869,16 @@ async fn sync_managed_backend(
         state.db.update_backend(&record).map_err(|e| e.to_string())?;
         let id = record.id;
         inst.backend_id = Some(id);
+        crate::net_guard::shared_endpoint_cache().invalidate(&format!("backend:{id}"));
         crate::admin::reload_pool_from_db(state)?;
         return Ok(id);
     }
     let record = state
         .db
-        .insert_backend(
+        .insert_backend_full(
             &name,
             url,
+            &derived_internal_url,
             &inst.token,
             100,
             enabled,
@@ -1867,6 +1886,7 @@ async fn sync_managed_backend(
             None,
             &tags,
             "managed",
+            "subconverter",
         )
         .map_err(|e| format!("创建托管后端失败：{e}"))?;
     inst.backend_id = Some(record.id);

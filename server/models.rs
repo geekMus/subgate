@@ -852,6 +852,7 @@ pub struct BackendRecord {
     pub id: i64,
     pub name: String,
     pub url: String,
+    pub internal_url: String,
     /// Raw stored token (may be encrypted with "enc:v1:" prefix).
     pub token: String,
     pub weight: u32,
@@ -872,6 +873,7 @@ pub struct BackendRecord {
 pub struct BackendUpsert {
     pub name: Option<String>,
     pub url: Option<String>,
+    pub internal_url: Option<String>,
     pub token: Option<String>,
     pub adapter: Option<String>,
     pub weight: Option<u32>,
@@ -888,6 +890,7 @@ pub struct BackendView {
     pub id: i64,
     pub name: String,
     pub url: String,
+    pub internal_url: String,
     pub has_token: bool,
     pub weight: u32,
     pub enabled: bool,

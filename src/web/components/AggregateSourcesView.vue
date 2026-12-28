@@ -79,6 +79,7 @@ const editing = ref<AggSourceView | null>(null);
 const form = reactive({
   name: "",
   url: "",
+  internalUrl: "",
   userAgent: "",
   note: "",
   refreshInterval: "",
@@ -276,7 +277,7 @@ function openNodes(item: AggSourceView) {
 function openCreate() {
   editing.value = null;
   editingUrlMasked.value = false;
-  Object.assign(form, { name: "", url: "", userAgent: "", note: "", refreshInterval: "", enabled: true, pauseRefresh: false });
+  Object.assign(form, { name: "", url: "", internalUrl: "", userAgent: "", note: "", refreshInterval: "", enabled: true, pauseRefresh: false });
   formError.value = "";
   formOpen.value = true;
 }
@@ -311,6 +312,7 @@ function openEdit(item: AggSourceView) {
   Object.assign(form, {
     name: item.name,
     url: masked ? "" : item.url,
+    internalUrl: !item.internalUrl || isMaskedUrl(item.internalUrl) || item.internalUrl === HIDDEN_URL ? "" : item.internalUrl,
     userAgent: item.userAgent,
     note: item.note,
     pauseRefresh: item.pauseRefresh,
@@ -373,9 +375,16 @@ function closeForm() {
 async function submitForm() {
   if (saving.value) return;
   const url = form.url.trim();
+  const internalUrl = form.internalUrl.trim();
   const keepMaskedUrl = Boolean(editing.value && editingUrlMasked.value && !url);
-  if (!url && !keepMaskedUrl) {
-    formError.value = t("请填写订阅链接");
+  const keepMaskedInternal = Boolean(
+    editing.value &&
+      editing.value.internalUrl &&
+      (isMaskedUrl(editing.value.internalUrl) || editing.value.internalUrl === HIDDEN_URL) &&
+      !internalUrl,
+  );
+  if (!url && !internalUrl && !keepMaskedUrl && !keepMaskedInternal) {
+    formError.value = t("请至少填写订阅链接或内网地址");
     return;
   }
   const interval = parseRefreshMinutes(form.refreshInterval);
@@ -384,10 +393,15 @@ async function submitForm() {
     return;
   }
   const prev = editing.value;
-  const shouldTriggerFetch = !prev || (!keepMaskedUrl && url !== prev.url) || form.userAgent.trim() !== prev.userAgent;
+  const shouldTriggerFetch =
+    !prev ||
+    (!keepMaskedUrl && url !== prev.url) ||
+    (!keepMaskedInternal && internalUrl !== (prev.internalUrl ?? "")) ||
+    form.userAgent.trim() !== prev.userAgent;
   const payload: AggSourceInput = {
     name: form.name.trim() || undefined,
     url: keepMaskedUrl ? undefined : url,
+    internalUrl: keepMaskedInternal ? undefined : internalUrl,
     userAgent: form.userAgent.trim(),
     note: form.note.trim(),
     enabled: form.enabled,
@@ -1082,6 +1096,19 @@ onBeforeUnmount(() => {
                 ? t("留空保留原订阅地址；输入新链接保存后会自动抓取。")
                 : t("支持 http/https；保存后不阻塞弹窗，在列表后台抓取。")
             }}
+          </p>
+        </div>
+        <div>
+          <label class="st-label">{{ t("内网地址（可选，优先直连）") }}</label>
+          <el-input
+            v-model="form.internalUrl"
+            class="mono"
+            placeholder="http://192.168.1.10:8080/sub"
+            spellcheck="false"
+            autocomplete="off"
+          />
+          <p class="st-hint">
+            {{ t("若订阅源部署在同内网/容器网络，填此项将优先内网直连，不可达时自动回退公网链接。") }}
           </p>
         </div>
         <div>

@@ -621,6 +621,28 @@ impl NodeMaskService {
         value["requiresReachableDomain"] = json!(true);
         value
     }
+
+    pub fn status_json_for_state(&self, state: &AppState, settings: &RuntimeSettings) -> serde_json::Value {
+        let mut value = self.status_json(settings);
+        let has_internal = pool_has_internal_reachable_backend(&state.pool.backends());
+        let fallback_url = if has_internal {
+            detect_internal_callback_base_url(state.config.port)
+        } else {
+            None
+        };
+        let resolved = resolve_mask_base_url_from_parts(
+            &settings.node_mask_public_base_url,
+            has_internal,
+            fallback_url.as_deref(),
+        )
+        .ok();
+        value["hasInternalBackend"] = json!(has_internal);
+        value["internalFallbackUrl"] = json!(fallback_url);
+        value["effectiveBaseUrl"] = json!(resolved.as_ref().map(|r| r.base_url.as_str()).unwrap_or(""));
+        value["usingInternalFallback"] = json!(resolved.as_ref().is_some_and(|r| r.using_internal_fallback));
+        value["requiresReachableDomain"] = json!(!has_internal);
+        value
+    }
 }
 
 pub fn is_unsupported_path_in_mask_mode(path: &str) -> bool {
@@ -3596,6 +3618,120 @@ async fn fetch_mask_source(
     Ok((bytes, userinfo))
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedMaskBaseUrl {
+    pub base_url: String,
+    pub using_internal_fallback: bool,
+}
+
+fn url_targets_internal_network(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    matches!(
+        crate::net_guard::parse_and_validate_url(trimmed, crate::net_guard::OutboundPolicy::PublicOnly),
+        Err(crate::net_guard::OutboundError::BlockedPrivate)
+    ) && crate::net_guard::parse_and_validate_url(trimmed, crate::net_guard::OutboundPolicy::AllowPrivate).is_ok()
+}
+
+pub fn pool_has_internal_reachable_backend(backends: &[crate::upstream::Backend]) -> bool {
+    backends.iter().any(|b| {
+        b.enabled
+            && !b.drain
+            && (b.source == "managed"
+                || !b.internal_url.trim().is_empty()
+                || url_targets_internal_network(&b.url))
+    })
+}
+
+pub fn detect_internal_callback_base_url(port: u16) -> Option<String> {
+    if let Ok(explicit) = std::env::var("NODE_MASK_INTERNAL_BASE_URL")
+        && !explicit.trim().is_empty()
+        && let Ok(valid) = crate::net_guard::validate_internal_url(&explicit)
+    {
+        return Some(valid);
+    }
+    if port == 0 {
+        return None;
+    }
+    if let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0")
+        && sock.connect("192.0.2.1:80").is_ok()
+        && let Ok(local) = sock.local_addr()
+    {
+        let ip = local.ip();
+        if !ip.is_unspecified() && !ip.is_loopback() {
+            let candidate = match ip {
+                std::net::IpAddr::V4(v4) => format!("http://{v4}:{port}"),
+                std::net::IpAddr::V6(v6) => format!("http://[{v6}]:{port}"),
+            };
+            if let Ok(valid) = crate::net_guard::validate_internal_url(&candidate) {
+                return Some(valid);
+            }
+        }
+    }
+    if let Ok(host) = std::env::var("HOSTNAME")
+        && !host.trim().is_empty()
+    {
+        let candidate = format!("http://{}:{port}", host.trim());
+        if let Ok(valid) = crate::net_guard::validate_internal_url(&candidate) {
+            return Some(valid);
+        }
+    }
+    Some(format!("http://127.0.0.1:{port}"))
+}
+
+pub fn resolve_mask_base_url_from_parts(
+    public_base_url: &str,
+    has_internal_backend: bool,
+    internal_fallback: Option<&str>,
+) -> Result<ResolvedMaskBaseUrl, String> {
+    let pub_trimmed = public_base_url.trim().trim_end_matches('/');
+    if !pub_trimmed.is_empty() {
+        let parsed = Url::parse(pub_trimmed).map_err(|_| "节点脱敏公开基础地址格式无效".to_string())?;
+        if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+            return Err("节点脱敏公开基础地址格式无效".to_string());
+        }
+        return Ok(ResolvedMaskBaseUrl {
+            base_url: pub_trimmed.to_string(),
+            using_internal_fallback: false,
+        });
+    }
+    if has_internal_backend {
+        if let Some(raw_internal) = internal_fallback
+            && !raw_internal.trim().is_empty()
+            && let Ok(valid) = crate::net_guard::validate_internal_url(raw_internal)
+        {
+            return Ok(ResolvedMaskBaseUrl {
+                base_url: valid,
+                using_internal_fallback: true,
+            });
+        }
+        return Err(
+            "节点脱敏模式尚未配置公开基础地址，且无法自动探测可用的内网回源地址，请填写公开基础地址"
+                .to_string(),
+        );
+    }
+    Err("当前后端池无可用内网或托管后端，启用节点脱敏必须配置后端可访问的公开基础地址".to_string())
+}
+
+pub fn resolve_mask_base_url(
+    state: &AppState,
+    settings: &RuntimeSettings,
+) -> Result<ResolvedMaskBaseUrl, String> {
+    let has_internal = pool_has_internal_reachable_backend(&state.pool.backends());
+    let fallback = if has_internal {
+        detect_internal_callback_base_url(state.config.port)
+    } else {
+        None
+    };
+    resolve_mask_base_url_from_parts(
+        &settings.node_mask_public_base_url,
+        has_internal,
+        fallback.as_deref(),
+    )
+}
+
 pub async fn prepare_masked_request(
     state: &AppState,
     query_raw: &str,
@@ -3603,14 +3739,8 @@ pub async fn prepare_masked_request(
     short_code: Option<&str>,
 ) -> Result<MaskedRequest, MaskedRequestError> {
     let settings = state.get_settings();
-    let base_url = settings.node_mask_public_base_url.trim().trim_end_matches('/').to_string();
-    if base_url.is_empty() {
-        return Err(MaskedRequestError::config("节点脱敏模式尚未配置后端可访问的公开基础地址"));
-    }
-    let parsed_base = Url::parse(&base_url).map_err(|_| MaskedRequestError::config("节点脱敏公开基础地址格式无效"))?;
-    if !matches!(parsed_base.scheme(), "http" | "https") || parsed_base.host_str().is_none() {
-        return Err(MaskedRequestError::config("节点脱敏公开基础地址格式无效"));
-    }
+    let resolved = resolve_mask_base_url(state, &settings).map_err(MaskedRequestError::config)?;
+    let base_url = resolved.base_url;
     validate_mask_request_query(query_raw).map_err(MaskedRequestError::bad_request)?;
     let specs = parse_url_sources(query_raw)?;
     let target = url::form_urlencoded::parse(query_raw.as_bytes())
@@ -4617,5 +4747,70 @@ mod tests {
         let out = replace_uuid_tokens(&sample, &uuids, &mut stats);
         assert_eq!(out, sample);
         assert!(find_residual_uuid(&sample, &uuids).is_none());
+    }
+
+    #[test]
+    fn resolve_mask_base_url_prefers_public_and_falls_back_to_internal_when_internal_backend_exists() {
+        // 1. Public base URL always takes highest priority
+        let pub_res = resolve_mask_base_url_from_parts(
+            "https://sub.example.com/",
+            true,
+            Some("http://172.28.0.2:27100"),
+        )
+        .unwrap();
+        assert_eq!(pub_res.base_url, "https://sub.example.com");
+        assert!(!pub_res.using_internal_fallback);
+
+        // 2. Empty public URL with internal/managed backend falls back to internal base URL
+        let int_res = resolve_mask_base_url_from_parts(
+            "",
+            true,
+            Some("http://172.28.0.2:27100"),
+        )
+        .unwrap();
+        assert_eq!(int_res.base_url, "http://172.28.0.2:27100");
+        assert!(int_res.using_internal_fallback);
+
+        // 3. Empty public URL with only public backends still requires public base URL
+        let err = resolve_mask_base_url_from_parts("", false, Some("http://172.28.0.2:27100"))
+            .unwrap_err();
+        assert!(err.contains("必须配置后端可访问的公开基础地址"), "err={err}");
+
+        // 4. Pool helper recognizes internal IP backend like 172.28.0.5:25500
+        let internal_ip_backend = crate::upstream::Backend {
+            id: 1,
+            name: "conv".into(),
+            url: "http://172.28.0.5:25500".into(),
+            internal_url: String::new(),
+            token: String::new(),
+            weight: 100,
+            enabled: true,
+            drain: false,
+            timeout_ms: None,
+            tags: String::new(),
+            source: "manual".into(),
+            adapter_kind: crate::backend_adapter::BackendAdapterKind::Subconverter,
+            created_at: 0,
+            updated_at: 0,
+        };
+        assert!(pool_has_internal_reachable_backend(&[internal_ip_backend]));
+
+        let public_only_backend = crate::upstream::Backend {
+            id: 2,
+            name: "pub".into(),
+            url: "https://conv.example.com".into(),
+            internal_url: String::new(),
+            token: String::new(),
+            weight: 100,
+            enabled: true,
+            drain: false,
+            timeout_ms: None,
+            tags: String::new(),
+            source: "manual".into(),
+            adapter_kind: crate::backend_adapter::BackendAdapterKind::Subconverter,
+            created_at: 0,
+            updated_at: 0,
+        };
+        assert!(!pool_has_internal_reachable_backend(&[public_only_backend]));
     }
 }

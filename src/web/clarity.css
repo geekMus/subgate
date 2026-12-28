@@ -635,6 +635,17 @@
   box-shadow: var(--st-shadow-3);
 }
 
+.st-el-dialog.el-dialog:not(.is-fullscreen) {
+  max-width: calc(100vw - 48px);
+}
+
+@media (max-width: 767px) {
+  .st-el-dialog.el-dialog:not(.is-fullscreen) {
+    width: calc(100vw - 24px) !important;
+    max-width: calc(100vw - 24px) !important;
+  }
+}
+
 .dark .st-el-dialog.el-dialog {
   border-color: var(--st-line-2);
 }

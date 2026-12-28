@@ -731,6 +731,10 @@ export interface NodeMaskStats {
 export interface NodeMaskStatus {
   enabled: boolean;
   publicBaseUrl: string;
+  effectiveBaseUrl?: string;
+  usingInternalFallback?: boolean;
+  internalFallbackUrl?: string | null;
+  hasInternalBackend?: boolean;
   callbackPathPrefix: string;
   requiresReachableDomain: boolean;
   active: NodeMaskTask[];
@@ -800,6 +804,7 @@ export interface AuthState {
 export interface BackendUpsert {
   name?: string;
   url?: string;
+  internalUrl?: string;
   token?: string;
   adapter?: string;
   weight?: number;
@@ -819,6 +824,7 @@ export interface BackendView {
   id: number;
   name: string;
   url: string;
+  internalUrl?: string;
   hasToken: boolean;
   weight: number;
   enabled: boolean;
@@ -1281,6 +1287,7 @@ export interface AggSourceView {
   id: number;
   name: string;
   url: string;
+  internalUrl?: string;
   host: string;
   userAgent: string;
   note: string;
@@ -1312,6 +1319,7 @@ export type AggNodeSort = "default" | "region" | "name";
 export interface AggSourceInput {
   name?: string;
   url?: string;
+  internalUrl?: string;
   userAgent?: string;
   note?: string;
   enabled?: boolean;
