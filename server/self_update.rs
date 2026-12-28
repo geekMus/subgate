@@ -742,10 +742,29 @@ pub fn build_recreated_container_spec(old_inspect: &Value, target_image: &str) -
     let mut host_config = old_host_config.cloned().unwrap_or_default();
     host_config.insert("AutoRemove".into(), Value::Bool(false));
 
+    // Keep HostConfig.Tmpfs options intact and avoid duplicating the same tmpfs target in HostConfig.Mounts.
+    let existing_tmpfs_targets: std::collections::HashSet<String> = host_config
+        .get("Tmpfs")
+        .and_then(Value::as_object)
+        .map(|map| map.keys().map(|k| normalize_mount_path(k)).collect())
+        .unwrap_or_default();
+
     // Reconstruct Mounts from inspect.Mounts so anonymous volumes, named volumes, binds, and tmpfs are preserved.
     if let Some(raw_mounts) = old_inspect.get("Mounts").and_then(Value::as_array) {
         let converted: Vec<Value> = raw_mounts
             .iter()
+            .filter(|m| {
+                let is_tmpfs = m.get("Type").and_then(Value::as_str) == Some("tmpfs");
+                if !is_tmpfs {
+                    return true;
+                }
+                let dest = m
+                    .get("Destination")
+                    .and_then(Value::as_str)
+                    .map(normalize_mount_path)
+                    .unwrap_or_default();
+                !existing_tmpfs_targets.contains(&dest)
+            })
             .filter_map(mount_entry_to_host_config_mount)
             .collect();
         if !converted.is_empty() {
@@ -753,17 +772,27 @@ pub fn build_recreated_container_spec(old_inspect: &Value, target_image: &str) -
             host_config.insert("Mounts".into(), Value::Array(converted));
         }
     }
+    let network_mode = host_config
+        .get("NetworkMode")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
     body.insert("HostConfig".into(), Value::Object(host_config));
 
     // Reconstruct NetworkingConfig (aliases excluding old short ID + static IPv4/IPv6 IPAMConfig).
+    // Skip when NetworkMode forbids user-defined endpoint attachments (host/none/container:/service:).
+    let skip_networking_config = matches!(network_mode.as_str(), "host" | "none")
+        || network_mode.starts_with("container:")
+        || network_mode.starts_with("service:");
     let old_short_id = if old_id.len() >= 12 {
         &old_id[..12]
     } else {
         old_id
     };
-    if let Some(networks) = old_inspect
-        .pointer("/NetworkSettings/Networks")
-        .and_then(Value::as_object)
+    if !skip_networking_config
+        && let Some(networks) = old_inspect
+            .pointer("/NetworkSettings/Networks")
+            .and_then(Value::as_object)
     {
         let mut endpoints = Map::new();
         for (net_name, net_val) in networks {
@@ -2294,6 +2323,34 @@ mod tests {
         assert!(!helper_container_is_active(&json!({
             "State": { "Running": false, "Restarting": false, "Status": "dead", "ExitCode": 137 }
         })));
+    }
+
+    #[test]
+    fn recreate_container_spec_avoids_duplicate_tmpfs_and_container_network_conflict() {
+        let mut old = sample_old_inspect();
+        old["HostConfig"]["Tmpfs"] = json!({ "/tmp": "rw,size=64m" });
+        old["Mounts"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({ "Type": "tmpfs", "Destination": "/tmp", "RW": true }));
+        old["HostConfig"]["NetworkMode"] = json!("container:other-net-ns");
+
+        let spec = build_recreated_container_spec(&old, "ghcr.io/geekmus/subgate:2026.12.28");
+        assert_eq!(
+            spec.pointer("/HostConfig/Tmpfs//tmp")
+                .or_else(|| spec.pointer("/HostConfig/Tmpfs").and_then(|v| v.get("/tmp")))
+                .and_then(Value::as_str),
+            Some("rw,size=64m")
+        );
+        let mounts = spec
+            .pointer("/HostConfig/Mounts")
+            .and_then(Value::as_array)
+            .unwrap();
+        assert!(!mounts.iter().any(|m| {
+            m.get("Type").and_then(Value::as_str) == Some("tmpfs")
+                && m.get("Target").and_then(Value::as_str) == Some("/tmp")
+        }));
+        assert!(spec.get("NetworkingConfig").is_none());
     }
 
     #[tokio::test]
