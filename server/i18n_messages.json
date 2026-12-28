@@ -4514,5 +4514,9 @@
   {
     "zh": "目标镜像未通过官方白名单校验，已中止：{err}",
     "en": "Target image failed official whitelist validation; aborted: {err}"
+  },
+  {
+    "zh": "已从备份恢复数据库（同步落盘提示：{warn}，保留备份文件与 db.key）",
+    "en": "Restored database from backup (sync notice: {warn}; backup file and db.key preserved)"
   }
 ]

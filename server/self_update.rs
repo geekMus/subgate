@@ -903,9 +903,13 @@ fn env_vec_from_inspect(inspect: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Restores SQLite database from backup: removes `-wal`/`-shm`, never touches `db.key`,
-/// and keeps the backup file intact by copying to a temp file and renaming over `db_path`.
-pub fn restore_db_backup(backup_db_path: &Path, db_path: &Path) -> Result<(), String> {
+/// Restores SQLite database from backup: removes `-wal`/`-shm`/`-journal`, never touches `db.key`,
+/// and keeps the backup file intact by copying to a writable temp file, syncing, closing, and renaming over `db_path`.
+/// Returns an optional non-fatal sync warning so rollback is never aborted solely due to filesystem sync restrictions.
+pub fn restore_db_backup(
+    backup_db_path: &Path,
+    db_path: &Path,
+) -> Result<Option<String>, String> {
     if !backup_db_path.is_file() {
         return Err(format!(
             "数据库备份文件不存在，无法恢复：{}",
@@ -928,19 +932,27 @@ pub fn restore_db_backup(backup_db_path: &Path, db_path: &Path) -> Result<(), St
             .unwrap_or("subgate.db"),
         now_u64()
     ));
-    fs::copy(backup_db_path, &tmp_restore)
+    let mut src = fs::File::open(backup_db_path)
         .map_err(|err| format!("复制数据库备份失败：{err}"))?;
-    if let Ok(file) = fs::OpenOptions::new().read(true).open(&tmp_restore) {
-        file.sync_all().map_err(|err| {
-            let _ = fs::remove_file(&tmp_restore);
-            format!("刷新恢复数据库临时文件失败：{err}")
-        })?;
+    let mut dst = fs::File::create(&tmp_restore)
+        .map_err(|err| format!("复制数据库备份失败：{err}"))?;
+    if let Err(err) = std::io::copy(&mut src, &mut dst) {
+        drop(dst);
+        let _ = fs::remove_file(&tmp_restore);
+        return Err(format!("复制数据库备份失败：{err}"));
     }
+    // Sync via writable handle (required by FlushFileBuffers on Windows); treat sync errors as non-fatal warning.
+    let sync_warning = dst.sync_all().err().map(|err| err.to_string());
+    // Close handles explicitly before rename so Windows MoveFileExW never hits sharing violations.
+    drop(dst);
+    drop(src);
     fs::rename(&tmp_restore, db_path).map_err(|err| {
         let _ = fs::remove_file(&tmp_restore);
         format!("恢复数据库文件失败：{err}")
-    })
+    })?;
+    Ok(sync_warning)
 }
+
 
 async fn check_container_dual_health(
     docker: &DockerClient,
@@ -1112,8 +1124,16 @@ async fn perform_rollback(
     } else {
         match status.backup_db_path.as_deref() {
             Some(backup) => match restore_db_backup(Path::new(backup), db_path) {
-                Ok(()) => {
+                Ok(None) => {
                     status.push_step("rolling_back", "已从备份恢复数据库（保留备份文件与 db.key）");
+                    let _ = write_state_atomic(state_path, status);
+                    true
+                }
+                Ok(Some(warn)) => {
+                    status.push_step(
+                        "rolling_back",
+                        format!("已从备份恢复数据库（同步落盘提示：{warn}，保留备份文件与 db.key）"),
+                    );
                     let _ = write_state_atomic(state_path, status);
                     true
                 }
@@ -2269,7 +2289,10 @@ mod tests {
         fs::write(&key_path, b"secret-key").unwrap();
         fs::write(&backup_path, b"good-backup").unwrap();
 
-        restore_db_backup(&backup_path, &db_path).unwrap();
+        assert_eq!(
+            restore_db_backup(&backup_path, &db_path).unwrap(),
+            None
+        );
         assert_eq!(fs::read(&db_path).unwrap(), b"good-backup");
         assert!(!wal_path.exists());
         assert!(!shm_path.exists());
