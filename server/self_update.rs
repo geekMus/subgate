@@ -867,7 +867,7 @@ pub fn restore_db_backup(backup_db_path: &Path, db_path: &Path) -> Result<(), St
         ));
     }
     let db_str = db_path.to_string_lossy();
-    for suffix in ["-wal", "-shm"] {
+    for suffix in ["-wal", "-shm", "-journal"] {
         let sidecar = PathBuf::from(format!("{db_str}{suffix}"));
         if sidecar.exists() {
             fs::remove_file(&sidecar)
@@ -884,6 +884,12 @@ pub fn restore_db_backup(backup_db_path: &Path, db_path: &Path) -> Result<(), St
     ));
     fs::copy(backup_db_path, &tmp_restore)
         .map_err(|err| format!("复制数据库备份失败：{err}"))?;
+    if let Ok(file) = fs::OpenOptions::new().read(true).open(&tmp_restore) {
+        file.sync_all().map_err(|err| {
+            let _ = fs::remove_file(&tmp_restore);
+            format!("刷新恢复数据库临时文件失败：{err}")
+        })?;
+    }
     fs::rename(&tmp_restore, db_path).map_err(|err| {
         let _ = fs::remove_file(&tmp_restore);
         format!("恢复数据库文件失败：{err}")
@@ -1013,33 +1019,69 @@ async fn perform_rollback(
     status.push_step("rolling_back", format!("更新失败，开始回滚：{original_error}"));
     let _ = write_state_atomic(state_path, status);
 
-    // 1. Stop new container (best-effort)
+    let old_id = status.old_container_id.clone().unwrap_or_default();
+    let old_name = status.old_container_name.clone().unwrap_or_default();
+
+    // 1. Stop & remove new container (best-effort), including orphan container occupying old_name
+    let mut had_new_container = false;
     if let Some(new_id) = status.new_container_id.clone() {
+        had_new_container = true;
         let _ = docker.stop_container(&new_id).await;
-        // 2. Remove new container (best-effort)
         let _ = docker.remove_container(&new_id).await;
+    } else if !old_name.is_empty()
+        && let Ok(Some(found)) = docker.inspect_container_optional(&old_name).await
+        && let Some(found_id) = found.get("Id").and_then(Value::as_str)
+        && found_id != old_id
+    {
+        had_new_container = true;
+        let _ = docker.stop_container(found_id).await;
+        let _ = docker.remove_container(found_id).await;
     }
 
-    // 3. Restore DB backup (remove -wal/-shm, never touch db.key, keep backup file)
-    let restore_db_ok = match status.backup_db_path.as_deref() {
-        Some(backup) => match restore_db_backup(Path::new(backup), db_path) {
-            Ok(()) => {
-                status.push_step("rolling_back", "已从备份恢复数据库（保留备份文件与 db.key）");
-                let _ = write_state_atomic(state_path, status);
-                true
-            }
-            Err(err) => {
-                status.push_step("rolling_back", err);
-                let _ = write_state_atomic(state_path, status);
-                false
-            }
-        },
-        None => true,
+    // 3. Restore DB backup ONLY when old container is confirmed stopped AND a new container existed.
+    // Never delete -wal/-shm or overwrite subgate.db while the old container still holds SQLite open.
+    let old_still_running = if !old_id.is_empty() {
+        docker
+            .inspect_container_optional(&old_id)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|info| info.pointer("/State/Running").and_then(Value::as_bool))
+            .unwrap_or(false)
+    } else {
+        false
+    };
+
+    let restore_db_ok = if old_still_running {
+        status.push_step(
+            "rolling_back",
+            "旧容器仍在运行，已跳过数据库备份覆盖以避免损坏运行中数据库",
+        );
+        let _ = write_state_atomic(state_path, status);
+        true
+    } else if !had_new_container {
+        status.push_step("rolling_back", "新容器尚未创建或启动，无需覆盖数据库");
+        let _ = write_state_atomic(state_path, status);
+        true
+    } else {
+        match status.backup_db_path.as_deref() {
+            Some(backup) => match restore_db_backup(Path::new(backup), db_path) {
+                Ok(()) => {
+                    status.push_step("rolling_back", "已从备份恢复数据库（保留备份文件与 db.key）");
+                    let _ = write_state_atomic(state_path, status);
+                    true
+                }
+                Err(err) => {
+                    status.push_step("rolling_back", err);
+                    let _ = write_state_atomic(state_path, status);
+                    false
+                }
+            },
+            None => true,
+        }
     };
 
     // 4. Rename backup container back to original name
-    let old_id = status.old_container_id.clone().unwrap_or_default();
-    let old_name = status.old_container_name.clone().unwrap_or_default();
     let rename_back_ok = if !old_id.is_empty() && !old_name.is_empty() {
         match docker.inspect_container_optional(&old_id).await {
             Ok(Some(info)) => {
@@ -2070,12 +2112,14 @@ mod tests {
         let db_path = dir.join("subgate.db");
         let wal_path = dir.join("subgate.db-wal");
         let shm_path = dir.join("subgate.db-shm");
+        let journal_path = dir.join("subgate.db-journal");
         let key_path = dir.join("db.key");
         let backup_path = dir.join("self-update-backup-1.db");
 
         fs::write(&db_path, b"corrupted").unwrap();
         fs::write(&wal_path, b"wal").unwrap();
         fs::write(&shm_path, b"shm").unwrap();
+        fs::write(&journal_path, b"journal").unwrap();
         fs::write(&key_path, b"secret-key").unwrap();
         fs::write(&backup_path, b"good-backup").unwrap();
 
@@ -2083,6 +2127,7 @@ mod tests {
         assert_eq!(fs::read(&db_path).unwrap(), b"good-backup");
         assert!(!wal_path.exists());
         assert!(!shm_path.exists());
+        assert!(!journal_path.exists());
         assert_eq!(fs::read(&key_path).unwrap(), b"secret-key");
         assert!(backup_path.exists());
 

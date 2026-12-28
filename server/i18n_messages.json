@@ -4482,5 +4482,17 @@
   {
     "zh": "启动更新助手容器失败：{err}",
     "en": "Failed to start self-update helper container: {err}"
+  },
+  {
+    "zh": "刷新恢复数据库临时文件失败：{err}",
+    "en": "Failed to sync restored temporary database file: {err}"
+  },
+  {
+    "zh": "旧容器仍在运行，已跳过数据库备份覆盖以避免损坏运行中数据库",
+    "en": "Old container is still running; skipped overwriting database backup to avoid corrupting live database"
+  },
+  {
+    "zh": "新容器尚未创建或启动，无需覆盖数据库",
+    "en": "New container was not created or started; no database overwrite needed"
   }
 ]
