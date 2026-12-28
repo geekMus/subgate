@@ -2640,6 +2640,55 @@ pub fn helper_container_is_active(info: &Value) -> bool {
     running || restarting || state_status == "created"
 }
 
+/// Selects container IDs eligible for automatic post-update cleanup:
+/// must carry `Labels["subgate.role"] == "self-update-helper"` AND be in an inactive state
+/// (`exited`, `created`, or `dead`). Running or restarting helpers and unrelated containers are never selected.
+pub fn select_stale_helper_container_ids(containers: &[Value]) -> Vec<String> {
+    let mut ids = Vec::new();
+    for item in containers {
+        let role = item
+            .pointer(&format!("/Labels/{HELPER_ROLE_LABEL}"))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if role != HELPER_ROLE_VALUE {
+            continue;
+        }
+        let state = item
+            .get("State")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        if !matches!(state.as_str(), "exited" | "created" | "dead") {
+            continue;
+        }
+        if let Some(id) = item.get("Id").and_then(Value::as_str)
+            && !id.trim().is_empty()
+        {
+            ids.push(id.to_string());
+        }
+    }
+    ids
+}
+
+async fn cleanup_stale_helper_containers(docker: &DockerClient) {
+    let filters = json!({
+        "label": [format!("{HELPER_ROLE_LABEL}={HELPER_ROLE_VALUE}")]
+    });
+    let list = match docker.list_containers(true, Some(&filters)).await {
+        Ok(items) => items,
+        Err(err) => {
+            eprintln!("[self-update] failed to list stale helper containers: {err}");
+            return;
+        }
+    };
+    for id in select_stale_helper_container_ids(&list) {
+        if let Err(err) = docker.remove_container(&id).await {
+            eprintln!("[self-update] failed to remove stale helper container {id}: {err}");
+        }
+    }
+}
+
 pub async fn reconcile_self_update_state(state: &AppState) {
     let _guard = start_lock().lock().await;
     let data_dir = resolve_data_dir(state);
@@ -2648,12 +2697,16 @@ pub async fn reconcile_self_update_state(state: &AppState) {
     if status.phase == "corrupted" {
         return;
     }
+
+    let http = crate::converters::direct_http();
     if is_terminal_phase(&status.phase) {
         cleanup_helper_docker_url_file(&data_dir, status.started_at);
+        if let Ok(connected) = connect_docker_with_fallback(state, &http).await {
+            cleanup_stale_helper_containers(&connected.client).await;
+        }
         return;
     }
 
-    let http = crate::converters::direct_http();
     let Ok(connected) = connect_docker_with_fallback(state, &http).await else {
         return;
     };
@@ -2691,6 +2744,7 @@ pub async fn reconcile_self_update_state(state: &AppState) {
         status.error = Some("更新助手容器已退出或不存在，更新未完成，请检查容器与备份文件".to_string());
         status.push_step("failed", "启动巡检发现残留未完成更新且助手已退出，已标记为失败");
         let _ = write_state_atomic(&state_path, &status);
+        cleanup_stale_helper_containers(&docker).await;
     }
 }
 
@@ -4420,5 +4474,54 @@ mod tests {
         ]);
         let custom_targets = build_dual_port_health_targets_for_inspect(&inspect);
         assert!(custom_targets[0].contains(&"http://127.0.0.1:28100/healthz".to_string()));
+    }
+
+    #[test]
+    fn select_stale_helper_container_ids_filters_by_role_label_and_inactive_state() {
+        let containers = vec![
+            json!({
+                "Id": "helper-exited",
+                "State": "exited",
+                "Labels": { "subgate.role": "self-update-helper" }
+            }),
+            json!({
+                "Id": "helper-created",
+                "State": "created",
+                "Labels": { "subgate.role": "self-update-helper" }
+            }),
+            json!({
+                "Id": "helper-dead",
+                "State": "dead",
+                "Labels": { "subgate.role": "self-update-helper" }
+            }),
+            json!({
+                "Id": "helper-running",
+                "State": "running",
+                "Labels": { "subgate.role": "self-update-helper" }
+            }),
+            json!({
+                "Id": "helper-restarting",
+                "State": "restarting",
+                "Labels": { "subgate.role": "self-update-helper" }
+            }),
+            json!({
+                "Id": "other-project-exited",
+                "State": "exited",
+                "Labels": { "subgate.role": "converter" }
+            }),
+            json!({
+                "Id": "unlabeled-exited",
+                "State": "exited",
+                "Labels": {}
+            }),
+        ];
+        assert_eq!(
+            select_stale_helper_container_ids(&containers),
+            vec![
+                "helper-exited".to_string(),
+                "helper-created".to_string(),
+                "helper-dead".to_string(),
+            ]
+        );
     }
 }

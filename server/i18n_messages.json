@@ -4272,6 +4272,38 @@
     "en": "Database path (DB_PATH) is outside DATA_DIR, so the helper cannot safely back up or roll back. Move the database into DATA_DIR or update manually."
   },
   {
+    "zh": "数据库文件不存在，无法生成停机快照：{}",
+    "en": "Database file does not exist; unable to create post-stop snapshot: {}"
+  },
+  {
+    "zh": "打开已停止容器数据库失败：{err}",
+    "en": "Failed to open stopped container database: {err}"
+  },
+  {
+    "zh": "停机数据库快照 VACUUM INTO 失败：{err}",
+    "en": "Post-stop database snapshot VACUUM INTO failed: {err}"
+  },
+  {
+    "zh": "保存停机数据库快照失败：{err}",
+    "en": "Failed to save post-stop database snapshot: {err}"
+  },
+  {
+    "zh": "HTTP 健康检查 {url} 失败：{err}",
+    "en": "HTTP health check {url} failed: {err}"
+  },
+  {
+    "zh": "HTTP 健康检查 {url} 返回状态码 {}",
+    "en": "HTTP health check {url} returned status {}"
+  },
+  {
+    "zh": "已从备份快照恢复数据库（快照之后的写入未保留；同步落盘提示：{warn}，保留备份文件与 db.key）",
+    "en": "Restored database from backup snapshot (writes after snapshot were not retained; sync notice: {warn}; backup and db.key preserved)"
+  },
+  {
+    "zh": "停机后刷新数据库快照失败，将保留启动前备份作为回滚基准：{err}",
+    "en": "Failed to refresh post-stop database snapshot; keeping pre-start backup for rollback: {err}"
+  },
+  {
     "zh": "数据目录未作为独立卷或宿主机目录挂载，重建容器会导致数据丢失，已禁止一键更新",
     "en": "Data directory is not mounted as a volume or bind mount. Self-update is disabled to prevent data loss."
   },
