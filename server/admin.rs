@@ -2073,6 +2073,16 @@ fn validate_backend_url(raw: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
+fn validate_backend_internal_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    let normalized = validate_backend_url(trimmed)?;
+    crate::net_guard::validate_internal_url(&normalized)
+        .map_err(|err| format!("内网地址校验失败：{}", err.message()))
+}
+
 pub(crate) fn reload_pool_from_db(state: &AppState) -> Result<(), String> {
     let records = state.db.list_backends().map_err(|e| e.to_string())?;
     let store = state.db.secure_store();
@@ -2125,6 +2135,13 @@ pub async fn create_backend_handler(
         Ok(u) => u,
         Err(e) => return err_response(StatusCode::BAD_REQUEST, &e),
     };
+    let internal_url = match body.internal_url.as_deref() {
+        Some(raw) => match validate_backend_internal_url(raw) {
+            Ok(u) => u,
+            Err(e) => return err_response(StatusCode::BAD_REQUEST, &e),
+        },
+        None => String::new(),
+    };
     let token_plain = body.token.unwrap_or_default().trim().to_string();
     let encrypted = state.encrypt_secret(&token_plain);
     let weight = body.weight.unwrap_or(1).clamp(1, 100);
@@ -2135,9 +2152,10 @@ pub async fn create_backend_handler(
         .and_then(|v| if v == 0 { None } else { Some(v.clamp(100, 120_000)) });
     let tags = body.tags.unwrap_or_default().trim().chars().take(200).collect::<String>();
 
-    let record = match state.db.insert_backend_with_adapter(
+    let record = match state.db.insert_backend_full(
         &name,
         &url,
+        &internal_url,
         &encrypted,
         weight,
         enabled,
@@ -2207,6 +2225,12 @@ pub async fn update_backend_handler(
             Err(e) => return err_response(StatusCode::BAD_REQUEST, &e),
         }
     }
+    if let Some(raw_internal) = body.internal_url {
+        match validate_backend_internal_url(&raw_internal) {
+            Ok(u) => record.internal_url = u,
+            Err(e) => return err_response(StatusCode::BAD_REQUEST, &e),
+        }
+    }
     if let Some(raw_adapter) = body.adapter.as_deref() {
         match parse_backend_adapter(Some(raw_adapter)) {
             Ok(adapter) => record.adapter = adapter.as_str().to_string(),
@@ -2247,6 +2271,7 @@ pub async fn update_backend_handler(
         }
         return err_response(StatusCode::INTERNAL_SERVER_ERROR, &msg);
     }
+    crate::net_guard::shared_endpoint_cache().invalidate(&format!("backend:{id}"));
     if let Err(e) = reload_pool_from_db(&state) {
         return err_response(StatusCode::INTERNAL_SERVER_ERROR, &e);
     }

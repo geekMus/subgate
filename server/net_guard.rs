@@ -1,6 +1,7 @@
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::redirect::Policy;
@@ -498,6 +499,142 @@ impl OutboundClient {
         let target = self.current_proxied().unwrap_or_else(|| self.http.clone());
         Ok(target.post(url.clone()))
     }
+
+    /// Shared direct HTTP client for explicitly configured admin internal endpoints.
+    /// Uses `OutboundPolicy::AllowPrivate` (direct, no external proxy) while keeping
+    /// cloud-metadata, link-local, scheme, DNS-rebinding, and redirect guards active.
+    pub fn internal_direct() -> Result<Self, String> {
+        static CLIENT: OnceLock<Result<OutboundClient, String>> = OnceLock::new();
+        CLIENT
+            .get_or_init(|| Self::new(OutboundPolicy::AllowPrivate, None))
+            .clone()
+    }
+}
+
+/// Short TTL for remembering that an internal endpoint recently failed and public fallback succeeded,
+/// avoiding repeated connection-timeout latency on every request while still re-trying internal periodically.
+pub const ENDPOINT_PREF_TTL_MS: i64 = 60_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndpointKind {
+    Internal,
+    Public,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EndpointCandidate {
+    pub kind: EndpointKind,
+    pub url: String,
+}
+
+/// Validates an admin-configured internal URL using `OutboundPolicy::AllowPrivate`.
+/// Permits RFC1918 / loopback / Docker DNS / `.local` / `.internal` endpoints while
+/// still blocking cloud metadata IPs/hostnames, link-local ranges, and non-HTTP(S) schemes.
+pub fn validate_internal_url(raw: &str) -> Result<String, OutboundError> {
+    let trimmed = raw.trim();
+    let parsed = parse_and_validate_url(trimmed, OutboundPolicy::AllowPrivate)?;
+    Ok(parsed.to_string().trim_end_matches('/').to_string())
+}
+
+/// Plans candidate endpoints for a resource with optional `internal_url` and `public_url`.
+/// - When `internal_url` is empty: returns `[Public(public_url)]` (preserves legacy behavior).
+/// - When `internal_url` is non-empty and `public_url` is empty: returns `[Internal(internal_url)]`.
+/// - When both are non-empty: defaults to `[Internal, Public]`, or `[Public, Internal]` while
+///   `prefer_public_fallback` is active within the short TTL window.
+pub fn plan_endpoint_candidates(
+    internal_url: &str,
+    public_url: &str,
+    prefer_public_fallback: bool,
+) -> Vec<EndpointCandidate> {
+    let internal = internal_url.trim();
+    let public = public_url.trim();
+    match (internal.is_empty(), public.is_empty()) {
+        (true, true) => Vec::new(),
+        (true, false) => vec![EndpointCandidate {
+            kind: EndpointKind::Public,
+            url: public.to_string(),
+        }],
+        (false, true) => vec![EndpointCandidate {
+            kind: EndpointKind::Internal,
+            url: internal.to_string(),
+        }],
+        (false, false) => {
+            if internal == public {
+                return vec![EndpointCandidate {
+                    kind: EndpointKind::Internal,
+                    url: internal.to_string(),
+                }];
+            }
+            let int_cand = EndpointCandidate {
+                kind: EndpointKind::Internal,
+                url: internal.to_string(),
+            };
+            let pub_cand = EndpointCandidate {
+                kind: EndpointKind::Public,
+                url: public.to_string(),
+            };
+            if prefer_public_fallback {
+                vec![pub_cand, int_cand]
+            } else {
+                vec![int_cand, pub_cand]
+            }
+        }
+    }
+}
+
+pub fn format_endpoint_failure(
+    internal_err: Option<&str>,
+    public_err: Option<&str>,
+    has_public: bool,
+) -> String {
+    match (internal_err, public_err) {
+        (Some(ie), Some(pe)) => format!(
+            "内网地址不可达（{ie}），公网备选地址也失败（{pe}）；请检查内网连通性或配置可达的公网地址"
+        ),
+        (Some(ie), None) if !has_public => format!(
+            "内网地址不可达（{ie}），且未配置公网备选地址，请检查内网连通性或配置公网地址"
+        ),
+        (Some(ie), None) => format!("内网地址不可达（{ie}）"),
+        (None, Some(pe)) => pe.to_string(),
+        (None, None) => "未配置可用的访问地址".to_string(),
+    }
+}
+
+#[derive(Default)]
+pub struct EndpointPreferenceCache {
+    entries: Mutex<HashMap<String, (EndpointKind, i64)>>,
+}
+
+impl EndpointPreferenceCache {
+    pub fn should_prefer_public(&self, key: &str, now_ms: i64) -> bool {
+        let Ok(guard) = self.entries.lock() else {
+            return false;
+        };
+        matches!(
+            guard.get(key),
+            Some((EndpointKind::Public, ts)) if now_ms.saturating_sub(*ts) < ENDPOINT_PREF_TTL_MS
+        )
+    }
+
+    pub fn record_success(&self, key: &str, kind: EndpointKind, now_ms: i64) {
+        if let Ok(mut guard) = self.entries.lock() {
+            if guard.len() > 1024 && !guard.contains_key(key) {
+                guard.retain(|_, (_, ts)| now_ms.saturating_sub(*ts) < ENDPOINT_PREF_TTL_MS);
+            }
+            guard.insert(key.to_string(), (kind, now_ms));
+        }
+    }
+
+    pub fn invalidate(&self, key: &str) {
+        if let Ok(mut guard) = self.entries.lock() {
+            guard.remove(key);
+        }
+    }
+}
+
+pub fn shared_endpoint_cache() -> &'static EndpointPreferenceCache {
+    static CACHE: OnceLock<EndpointPreferenceCache> = OnceLock::new();
+    CACHE.get_or_init(EndpointPreferenceCache::default)
 }
 
 #[cfg(test)]
@@ -710,4 +847,84 @@ mod tests {
         assert!(matches!(err, ReadLimitedError::TooLarge));
     }
 
+
+    #[test]
+    fn validate_internal_url_allows_private_and_docker_dns_but_blocks_metadata() {
+        assert!(validate_internal_url("http://192.168.1.10:25500").is_ok());
+        assert!(validate_internal_url("http://10.0.0.5:25500/sub").is_ok());
+        assert!(validate_internal_url("http://subconverter:25500").is_ok());
+        assert!(validate_internal_url("http://subgate-conv-1.local:25500").is_ok());
+        assert!(validate_internal_url("http://127.0.0.1:25500").is_ok());
+
+        assert_eq!(
+            validate_internal_url("http://169.254.169.254/latest/meta-data"),
+            Err(OutboundError::BlockedMetadata)
+        );
+        assert_eq!(
+            validate_internal_url("http://100.100.100.200/latest/meta-data"),
+            Err(OutboundError::BlockedMetadata)
+        );
+        assert_eq!(
+            validate_internal_url("http://metadata.google.internal/computeMetadata/v1/"),
+            Err(OutboundError::BlockedMetadata)
+        );
+        assert_eq!(
+            validate_internal_url("ftp://192.168.1.10/sub"),
+            Err(OutboundError::UnsupportedScheme)
+        );
+        assert_eq!(
+            validate_internal_url("http://169.254.1.1/sub"),
+            Err(OutboundError::BlockedPrivate)
+        );
+    }
+
+    #[test]
+    fn endpoint_planner_and_ttl_cache_follow_internal_first_with_public_fallback() {
+        // Empty internal_url preserves legacy public-only behavior
+        let legacy = plan_endpoint_candidates("", "https://pub.example.com/sub", false);
+        assert_eq!(
+            legacy,
+            vec![EndpointCandidate {
+                kind: EndpointKind::Public,
+                url: "https://pub.example.com/sub".into(),
+            }]
+        );
+
+        // Dual config defaults to Internal -> Public
+        let dual_default = plan_endpoint_candidates(
+            "http://subconverter:25500",
+            "https://pub.example.com",
+            false,
+        );
+        assert_eq!(dual_default[0].kind, EndpointKind::Internal);
+        assert_eq!(dual_default[1].kind, EndpointKind::Public);
+
+        // Short-TTL cache remembers public fallback, then expires back to internal-first
+        let cache = EndpointPreferenceCache::default();
+        assert!(!cache.should_prefer_public("backend:1", 10_000));
+        cache.record_success("backend:1", EndpointKind::Public, 10_000);
+        assert!(cache.should_prefer_public("backend:1", 40_000));
+        let cached_order = plan_endpoint_candidates(
+            "http://subconverter:25500",
+            "https://pub.example.com",
+            cache.should_prefer_public("backend:1", 40_000),
+        );
+        assert_eq!(cached_order[0].kind, EndpointKind::Public);
+        assert_eq!(cached_order[1].kind, EndpointKind::Internal);
+        // After TTL expires, internal is tried first again
+        assert!(!cache.should_prefer_public("backend:1", 10_000 + ENDPOINT_PREF_TTL_MS));
+
+        // Actionable error formatting
+        let both_err = format_endpoint_failure(Some("connection refused"), Some("HTTP 502"), true);
+        assert!(both_err.contains("内网地址不可达"));
+        assert!(both_err.contains("公网备选地址也失败"));
+        assert!(both_err.contains("配置可达的公网地址"));
+
+        let internal_only_err = format_endpoint_failure(Some("timeout"), None, false);
+        assert!(internal_only_err.contains("未配置公网备选地址"));
+        assert!(internal_only_err.contains("配置公网地址"));
+
+        let legacy_err = format_endpoint_failure(None, Some("HTTP 500"), true);
+        assert_eq!(legacy_err, "HTTP 500");
+    }
 }

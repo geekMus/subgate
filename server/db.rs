@@ -359,6 +359,10 @@ fn map_backend_row(row: &Row<'_>) -> rusqlite::Result<BackendRecord> {
         id: row.get("id")?,
         name: row.get("name")?,
         url: row.get("url")?,
+        internal_url: row
+            .get::<_, Option<String>>("internal_url")
+            .unwrap_or(None)
+            .unwrap_or_default(),
         token: row.get("token")?,
         weight: row.get::<_, i64>("weight")?.max(1) as u32,
         enabled: row.get::<_, i64>("enabled")? == 1,
@@ -1542,6 +1546,7 @@ impl GuardDatabase {
               id INTEGER PRIMARY KEY AUTOINCREMENT,
               name TEXT NOT NULL,
               url TEXT NOT NULL UNIQUE,
+              internal_url TEXT NOT NULL DEFAULT '',
               token TEXT NOT NULL DEFAULT '',
               weight INTEGER NOT NULL DEFAULT 1,
               enabled INTEGER NOT NULL DEFAULT 1,
@@ -1649,6 +1654,7 @@ impl GuardDatabase {
               id INTEGER PRIMARY KEY AUTOINCREMENT,
               name TEXT NOT NULL,
               url TEXT NOT NULL,
+              internal_url TEXT NOT NULL DEFAULT '',
               user_agent TEXT NOT NULL DEFAULT '',
               note TEXT NOT NULL DEFAULT '',
               enabled INTEGER NOT NULL DEFAULT 1,
@@ -1734,6 +1740,18 @@ impl GuardDatabase {
         )?;
 
         // Online migrations for databases created by older versions.
+        ensure_column(
+            &conn,
+            "backends",
+            "internal_url",
+            "TEXT NOT NULL DEFAULT ''",
+        )?;
+        ensure_column(
+            &conn,
+            "agg_sources",
+            "internal_url",
+            "TEXT NOT NULL DEFAULT ''",
+        )?;
         ensure_column(
             &conn,
             "request_logs",
@@ -3609,6 +3627,7 @@ impl GuardDatabase {
         conn.query_row("SELECT COUNT(*) FROM backends", [], |r| r.get(0))
     }
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub fn insert_backend(
         &self,
@@ -3636,11 +3655,42 @@ impl GuardDatabase {
         )
     }
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub fn insert_backend_with_adapter(
         &self,
         name: &str,
         url: &str,
+        token: &str,
+        weight: u32,
+        enabled: bool,
+        drain: bool,
+        timeout_ms: Option<u64>,
+        tags: &str,
+        source: &str,
+        adapter: &str,
+    ) -> rusqlite::Result<BackendRecord> {
+        self.insert_backend_full(
+            name,
+            url,
+            "",
+            token,
+            weight,
+            enabled,
+            drain,
+            timeout_ms,
+            tags,
+            source,
+            adapter,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_backend_full(
+        &self,
+        name: &str,
+        url: &str,
+        internal_url: &str,
         token: &str,
         weight: u32,
         enabled: bool,
@@ -3658,12 +3708,14 @@ impl GuardDatabase {
         } else {
             adapter.trim()
         };
+        let internal_url = internal_url.trim();
         conn.execute(
-            "INSERT INTO backends (name, url, token, weight, enabled, drain, timeout_ms, tags, source, adapter, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)",
+            "INSERT INTO backends (name, url, internal_url, token, weight, enabled, drain, timeout_ms, tags, source, adapter, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12)",
             params![
                 name,
                 url,
+                internal_url,
                 token,
                 weight.max(1) as i64,
                 enabled as i64,
@@ -3680,6 +3732,7 @@ impl GuardDatabase {
             id,
             name: name.trim().to_string(),
             url: url.trim().to_string(),
+            internal_url: internal_url.to_string(),
             token: token.trim().to_string(),
             weight: weight.max(1),
             enabled,
@@ -3701,12 +3754,13 @@ impl GuardDatabase {
             record.adapter.trim()
         };
         conn.execute(
-            "UPDATE backends SET name = ?1, url = ?2, token = ?3, weight = ?4, enabled = ?5,
-                drain = ?6, timeout_ms = ?7, tags = ?8, source = ?9, adapter = ?10,
-                updated_at = ?11 WHERE id = ?12",
+            "UPDATE backends SET name = ?1, url = ?2, internal_url = ?3, token = ?4, weight = ?5, enabled = ?6,
+                drain = ?7, timeout_ms = ?8, tags = ?9, source = ?10, adapter = ?11,
+                updated_at = ?12 WHERE id = ?13",
             params![
                 record.name,
                 record.url,
+                record.internal_url.trim(),
                 record.token,
                 record.weight.max(1) as i64,
                 record.enabled as i64,

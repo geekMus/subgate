@@ -34,8 +34,8 @@ const TOKEN_ALPHABET: &[u8] = b"23456789abcdefghjkmnpqrstuvwxyz";
 const PASSWORD_KEY: &str = concat!("pass", "word");
 const OBFS_PASSWORD_KEY: &str = concat!("obfs-", "pass", "word");
 
-const SOURCE_COLUMNS: &str = "id, name, url, user_agent, note, enabled, sort_order, last_fetch_at, last_status, last_error, format, node_count, upload, download, total, expire_at, nodes_json, created_at, updated_at, refresh_interval_minutes, pause_refresh";
-const SOURCE_META_COLUMNS: &str = "id, name, url, user_agent, note, enabled, sort_order, last_fetch_at, last_status, last_error, format, node_count, upload, download, total, expire_at, created_at, updated_at, refresh_interval_minutes, pause_refresh";
+const SOURCE_COLUMNS: &str = "id, name, url, user_agent, note, enabled, sort_order, last_fetch_at, last_status, last_error, format, node_count, upload, download, total, expire_at, nodes_json, created_at, updated_at, refresh_interval_minutes, pause_refresh, internal_url";
+const SOURCE_META_COLUMNS: &str = "id, name, url, user_agent, note, enabled, sort_order, last_fetch_at, last_status, last_error, format, node_count, upload, download, total, expire_at, created_at, updated_at, refresh_interval_minutes, pause_refresh, internal_url";
 const PROFILE_COLUMNS: &str = "id, name, description, token, enabled, sort_order, source_ids_json, include_keywords, exclude_keywords, region_groups, prefix_source_name, dedup_nodes, node_sort, rule_config_url, last_access_at, access_count, created_at, updated_at, rename_nodes, keep_node_traits, hide_traffic, hide_expire, block_browser, max_access_count";
 
 const MAX_CONCURRENT_REFRESHES: usize = 8;
@@ -83,6 +83,7 @@ pub struct AggSourceRow {
     pub id: i64,
     pub name: String,
     pub url: String,
+    pub internal_url: String,
     pub user_agent: String,
     pub note: String,
     pub enabled: bool,
@@ -496,6 +497,9 @@ fn map_source_meta_row(row: &Row<'_>) -> rusqlite::Result<AggSourceRow> {
         updated_at: row.get(17)?,
         refresh_interval_minutes: row.get(18)?,
         pause_refresh: row.get::<_, i64>(19)? != 0,
+        internal_url: crate::secure_store::decrypt_current(
+            &row.get::<_, Option<String>>(20)?.unwrap_or_default(),
+        ),
     })
 }
 
@@ -523,6 +527,9 @@ fn map_source_row(row: &Row<'_>) -> rusqlite::Result<AggSourceRow> {
         updated_at: row.get(18)?,
         refresh_interval_minutes: row.get(19)?,
         pause_refresh: row.get::<_, i64>(20)? != 0,
+        internal_url: crate::secure_store::decrypt_current(
+            &row.get::<_, Option<String>>(21)?.unwrap_or_default(),
+        ),
     })
 }
 
@@ -3572,6 +3579,7 @@ fn api_error(status: StatusCode, message: &str) -> Response {
 pub struct SourceInput {
     pub name: Option<String>,
     pub url: Option<String>,
+    pub internal_url: Option<String>,
     pub user_agent: Option<String>,
     pub note: Option<String>,
     pub enabled: Option<bool>,
@@ -3688,7 +3696,12 @@ fn built_profile_nodes_json(built: &BuiltProfile, limit: Option<usize>) -> (Vec<
 
 fn mask_source_if_needed(row: &mut AggSourceRow, masked: bool) {
     if masked {
-        row.url = crate::secure_store::mask_url(&row.url);
+        if !row.url.is_empty() {
+            row.url = crate::secure_store::mask_url(&row.url);
+        }
+        if !row.internal_url.is_empty() {
+            row.internal_url = crate::secure_store::mask_url(&row.internal_url);
+        }
     }
 }
 
@@ -5232,6 +5245,7 @@ mod tests {
             id,
             name: name.into(),
             url: "https://example.com/sub".into(),
+            internal_url: String::new(),
             user_agent: String::new(),
             note: String::new(),
             enabled: true,
