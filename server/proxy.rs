@@ -935,10 +935,10 @@ async fn dispatch_upstream(
                     !backend.url.trim().is_empty(),
                 ),
             ));
-        } else if send_result.is_err() {
-            if let Some(msg) = public_err.or(internal_err) {
-                send_result = Err((last_outcome, msg));
-            }
+        } else if send_result.is_err()
+            && let Some(msg) = public_err.or(internal_err)
+        {
+            send_result = Err((last_outcome, msg));
         }
         match send_result {
             Ok((status_code, resp_headers, body_bytes)) => {
