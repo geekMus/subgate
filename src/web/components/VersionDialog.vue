@@ -221,6 +221,8 @@ watch(
       :latest-version="info?.latest ?? null"
       :update-available="Boolean(info?.updateAvailable)"
       @notify="(msg, tone) => emit('notify', msg, tone)"
+      @updated="emit('refresh')"
+      @refresh="emit('refresh')"
     />
 
     <div class="st-version-links">

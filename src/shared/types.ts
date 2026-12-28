@@ -1020,19 +1020,33 @@ export interface SelfUpdateCapability {
   manualCommands: SelfUpdateManualCommands;
 }
 
+export interface SelfUpdateStep {
+  at: number;
+  phase: string;
+  message: string;
+}
+
 export interface SelfUpdateStatus {
   phase: string;
   startedAt?: number;
   updatedAt?: number;
   targetImage?: string;
+  targetImageId?: string;
   targetDigest?: string;
   oldContainerId?: string;
   oldContainerName?: string;
   backupContainerName?: string;
   backupDbPath?: string;
   newContainerId?: string;
+  helperContainerId?: string;
+  helperContainerName?: string;
+  helperRunning?: boolean;
+  helperExitCode?: number;
+  composeMode?: boolean;
+  composeProject?: string;
   attempts?: number;
   error?: string;
+  steps?: SelfUpdateStep[];
 }
 
 export interface ConverterCatalogResponse {

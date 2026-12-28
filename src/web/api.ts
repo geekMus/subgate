@@ -476,6 +476,8 @@ export const api = {
     return request<SelfUpdateCapability>(`/api/admin/version/self-update/capability${query}`);
   },
   selfUpdateStatus: () => request<SelfUpdateStatus>("/api/admin/version/self-update/status"),
+  startSelfUpdate: () =>
+    request<SelfUpdateStatus>("/api/admin/version/self-update/start", { method: "POST" }),
   converterCatalog: () => request<ConverterCatalogResponse>("/api/admin/converters/catalog"),
   converters: () => request<ConverterListResponse>("/api/admin/converters"),
   converterSettings: () => request<ConverterSettingsView>("/api/admin/converters/settings"),
