@@ -1495,7 +1495,26 @@ pub async fn probe_self_update_capability(
     probe_capability_with_inspect(state, target_version).await.0
 }
 
+/// Returns true when the helper container is still active (running, restarting under on-failure,
+/// or freshly created and awaiting start).
+pub fn helper_container_is_active(info: &Value) -> bool {
+    let running = info
+        .pointer("/State/Running")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let restarting = info
+        .pointer("/State/Restarting")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let state_status = info
+        .pointer("/State/Status")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    running || restarting || state_status == "created"
+}
+
 pub async fn reconcile_self_update_state(state: &AppState) {
+    let _guard = start_lock().lock().await;
     let data_dir = resolve_data_dir(state);
     let state_path = data_dir.join(SELF_UPDATE_STATE_FILENAME);
     let mut status = read_state_file(&state_path);
@@ -1513,21 +1532,30 @@ pub async fn reconcile_self_update_state(state: &AppState) {
         .helper_container_id
         .as_deref()
         .or(status.helper_container_name.as_deref());
-    let helper_running = match helper_ref {
+    let (helper_active, exit_code) = match helper_ref {
         Some(id) => match docker.inspect_container_optional(id).await {
-            Ok(Some(info)) => info
-                .pointer("/State/Running")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
-            Ok(None) => false,
+            Ok(Some(info)) => (
+                helper_container_is_active(&info),
+                info.pointer("/State/ExitCode").and_then(Value::as_i64),
+            ),
+            Ok(None) => (false, None),
             Err(_) => return,
         },
-        None => false,
+        None => (false, None),
     };
 
-    if !helper_running {
+    if !helper_active {
+        // Re-read state in case helper wrote terminal state right before exiting
+        let fresh = read_state_file(&state_path);
+        if is_terminal_phase(&fresh.phase) {
+            return;
+        }
+        status = fresh;
         status.phase = "failed".into();
         status.helper_running = Some(false);
+        if exit_code.is_some() {
+            status.helper_exit_code = exit_code;
+        }
         status.error = Some("更新助手容器已退出或不存在，更新未完成，请检查容器与备份文件".to_string());
         status.push_step("failed", "启动巡检发现残留未完成更新且助手已退出，已标记为失败");
         let _ = write_state_atomic(&state_path, &status);
@@ -1541,6 +1569,8 @@ pub fn spawn_reconcile_task(state: AppState) -> tokio::task::JoinHandle<()> {
 }
 
 async fn read_status_with_helper(state: &AppState) -> SelfUpdateStatus {
+    let data_dir = resolve_data_dir(state);
+    let state_path = data_dir.join(SELF_UPDATE_STATE_FILENAME);
     let mut status = read_self_update_status(state);
     let Some(helper_ref) = status
         .helper_container_id
@@ -1554,14 +1584,43 @@ async fn read_status_with_helper(state: &AppState) -> SelfUpdateStatus {
     if let Ok(docker) = DockerClient::connect(&docker_url, &http).await
         && let Ok(helper_opt) = docker.inspect_container_optional(&helper_ref).await
     {
-        match helper_opt {
-            Some(info) => {
-                status.helper_running = info.pointer("/State/Running").and_then(Value::as_bool);
-                status.helper_exit_code = info.pointer("/State/ExitCode").and_then(Value::as_i64);
+        let (helper_active, running, exit_code) = match helper_opt {
+            Some(ref info) => (
+                helper_container_is_active(info),
+                info.pointer("/State/Running").and_then(Value::as_bool),
+                info.pointer("/State/ExitCode").and_then(Value::as_i64),
+            ),
+            None => (false, Some(false), None),
+        };
+        status.helper_running = running;
+        if exit_code.is_some() {
+            status.helper_exit_code = exit_code;
+        }
+
+        // If status is still non-terminal while helper has definitively exited/disappeared,
+        // converge it to failed so polling stops and /start is not permanently locked with 409.
+        if !is_terminal_phase(&status.phase)
+            && !helper_active
+            && let Ok(_guard) = start_lock().try_lock()
+        {
+            let mut fresh = read_state_file(&state_path);
+            fresh.helper_running = Some(false);
+            if exit_code.is_some() {
+                fresh.helper_exit_code = exit_code;
             }
-            None => {
-                status.helper_running = Some(false);
+            if is_terminal_phase(&fresh.phase) {
+                return fresh;
             }
+            let detail = match exit_code {
+                Some(code) => format!(
+                    "更新助手容器已异常退出（退出码 {code}），更新未完成，请检查容器与备份文件"
+                ),
+                None => "更新助手容器已退出或不存在，更新未完成，请检查容器与备份文件".to_string(),
+            };
+            fresh.error = Some(detail.clone());
+            fresh.push_step("failed", detail);
+            let _ = write_state_atomic(&state_path, &fresh);
+            return fresh;
         }
     }
     status
@@ -2216,6 +2275,25 @@ mod tests {
         );
         assert_eq!(forbidden_code, 0);
         assert_eq!(st_403.phase, "failed");
+    }
+
+    #[test]
+    fn helper_container_is_active_handles_restarting_created_and_exited_states() {
+        assert!(helper_container_is_active(&json!({
+            "State": { "Running": true, "Restarting": false, "Status": "running" }
+        })));
+        assert!(helper_container_is_active(&json!({
+            "State": { "Running": false, "Restarting": true, "Status": "restarting" }
+        })));
+        assert!(helper_container_is_active(&json!({
+            "State": { "Running": false, "Restarting": false, "Status": "created" }
+        })));
+        assert!(!helper_container_is_active(&json!({
+            "State": { "Running": false, "Restarting": false, "Status": "exited", "ExitCode": 2 }
+        })));
+        assert!(!helper_container_is_active(&json!({
+            "State": { "Running": false, "Restarting": false, "Status": "dead", "ExitCode": 137 }
+        })));
     }
 
     #[tokio::test]

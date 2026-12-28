@@ -4498,5 +4498,9 @@
   {
     "zh": "{step_msg}（第 {attempts}/{HELPER_MAX_ATTEMPTS} 次，等待自动重试）",
     "en": "{step_msg} (attempt {attempts}/{HELPER_MAX_ATTEMPTS}, waiting for automatic retry)"
+  },
+  {
+    "zh": "更新助手容器已异常退出（退出码 {code}），更新未完成，请检查容器与备份文件",
+    "en": "Self-update helper exited unexpectedly (exit code {code}); inspect containers and backup files"
   }
 ]
