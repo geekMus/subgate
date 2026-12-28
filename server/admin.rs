@@ -1117,7 +1117,7 @@ pub async fn log_storage(State(state): State<AppState>, headers: HeaderMap) -> R
     }
 }
 
-fn build_storage_overview(state: &AppState) -> rusqlite::Result<StorageOverview> {
+pub(crate) fn build_storage_overview(state: &AppState) -> rusqlite::Result<StorageOverview> {
     let settings = state.get_settings();
     let log_storage = state.db.get_log_storage(
         settings.log_retention_days,
@@ -1594,7 +1594,7 @@ pub async fn delete_short_link_handler(
 
 const PROXY_CHECK_TIMEOUT_SECS: u64 = 6;
 /// 出口 IP 探测来源：只查公网 IP，不访问业务站点；trace 响应还会携带 Cloudflare 视角的 IP。
-const PROXY_ECHO_SOURCES: [(&str, &str); 2] = [
+pub(crate) const PROXY_ECHO_SOURCES: [(&str, &str); 2] = [
     ("cloudflare", "https://www.cloudflare.com/cdn-cgi/trace"),
     ("ipify", "https://api.ipify.org/"),
 ];
@@ -1735,7 +1735,7 @@ pub async fn proxy_check(
     .into_response()
 }
 
-fn parse_echo_ip(source: &str, body: &str) -> Option<String> {
+pub(crate) fn parse_echo_ip(source: &str, body: &str) -> Option<String> {
     let candidate = if source == "cloudflare" {
         body.lines()
             .find_map(|line| line.trim().strip_prefix("ip="))

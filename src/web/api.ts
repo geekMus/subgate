@@ -65,6 +65,7 @@ import type {
   ProxyCheckRequest,
   ProxyCheckResult,
   RuntimeSettings,
+  SelfCheckResponse,
   StorageCleanupResult,
   TotpSetup,
   TotpStatus,
@@ -191,6 +192,10 @@ export const api = {
     request<StorageCleanupResult>("/api/admin/storage/cleanup", {
       method: "POST",
       body: JSON.stringify({ targets }),
+    }),
+  selfCheck: () =>
+    request<SelfCheckResponse>("/api/admin/self-check", {
+      method: "POST",
     }),
 
   blacklist: (type?: string) =>

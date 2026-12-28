@@ -1478,3 +1478,19 @@ export interface PublicPreviewResponse {
   ruleCount: number | null;
   warnings: PublicPreviewWarning[];
 }
+
+export type SelfCheckLevel = "ok" | "warn" | "fail" | "skip";
+
+export interface SelfCheckItem {
+  id: string;
+  level: SelfCheckLevel;
+  title: string;
+  detail: string;
+  hint: string;
+}
+
+export interface SelfCheckResponse {
+  overall: "ok" | "warn" | "fail";
+  elapsedMs: number;
+  items: SelfCheckItem[];
+}

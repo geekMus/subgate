@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { t } from "@shared/i18n";
-import type { AuditLogRecord } from "@shared/types";
+import type { AuditLogRecord, SelfCheckLevel, SelfCheckResponse } from "@shared/types";
 import type { UploadFile } from "element-plus";
-import { Check, CircleAlert, Copy, Download, ExternalLink, FileJson, Github, RefreshCw, ShieldAlert, ShieldCheck, Star, Unlink, Upload } from "lucide-vue-next";
+import { Activity, AlertTriangle, Check, CheckCircle2, CircleAlert, Copy, Download, ExternalLink, FileJson, Github, MinusCircle, RefreshCw, ShieldAlert, ShieldCheck, Star, Unlink, Upload, XCircle } from "lucide-vue-next";
 import { computed, nextTick, onMounted, reactive, ref, watch } from "vue";
 import { api } from "../api";
 import { copyToClipboard } from "../clipboard";
@@ -43,6 +43,63 @@ const {
   applyMaskState,
   requestOpenStarVerify,
 } = useStarStatus();
+
+const selfCheckLoading = ref(false);
+const selfCheckReport = ref<SelfCheckResponse | null>(null);
+const selfCheckError = ref("");
+const selfCheckRanAt = ref<number | null>(null);
+
+const selfCheckSummary = computed(() => {
+  const items = selfCheckReport.value?.items ?? [];
+  let ok = 0;
+  let warn = 0;
+  let fail = 0;
+  let skip = 0;
+  for (const item of items) {
+    if (item.level === "ok") ok += 1;
+    else if (item.level === "warn") warn += 1;
+    else if (item.level === "fail") fail += 1;
+    else skip += 1;
+  }
+  return { ok, warn, fail, skip };
+});
+
+function selfCheckLevelTone(level: SelfCheckLevel | "ok" | "warn" | "fail"): string {
+  if (level === "ok") return "st-pill--ok";
+  if (level === "warn") return "st-pill--warn";
+  if (level === "fail") return "st-pill--danger";
+  return "";
+}
+
+function selfCheckOverallLabel(overall: "ok" | "warn" | "fail"): string {
+  if (overall === "ok") return t("全部正常");
+  if (overall === "warn") return t("存在警告");
+  return t("存在异常");
+}
+
+function selfCheckItemLabel(level: SelfCheckLevel): string {
+  if (level === "ok") return t("通过");
+  if (level === "warn") return t("警告");
+  if (level === "fail") return t("异常");
+  return t("已跳过");
+}
+
+async function runSelfCheck() {
+  if (selfCheckLoading.value) return;
+  selfCheckLoading.value = true;
+  selfCheckError.value = "";
+  try {
+    const report = await api.selfCheck();
+    selfCheckReport.value = report;
+    selfCheckRanAt.value = Date.now();
+  } catch (err) {
+    const message = err instanceof Error ? err.message : t("自检执行失败");
+    selfCheckError.value = message;
+    emit("notify", message, "err");
+  } finally {
+    selfCheckLoading.value = false;
+  }
+}
 
 const updatingMask = ref(false);
 const refreshingStar = ref(false);
@@ -728,6 +785,88 @@ onMounted(() => {
     <UiPageLoading v-if="!ready" :label="t('正在加载系统信息...')" />
     <template v-else>
     <div class="st-settings-grid">
+      <section id="system-self-check" class="st-card st-settings-section lg:col-span-2">
+        <header class="st-settings-section-head st-self-check-head">
+          <div class="st-settings-head-main">
+            <span class="st-head-icon st-head-icon--teal"><Activity class="h-3.5 w-3.5" /></span>
+            <h3>{{ t("系统自检") }}</h3>
+            <span
+              v-if="selfCheckReport"
+              class="st-pill"
+              :class="selfCheckLevelTone(selfCheckReport.overall)"
+            >
+              {{ selfCheckOverallLabel(selfCheckReport.overall) }}
+            </span>
+          </div>
+          <div class="st-self-check-actions">
+            <span v-if="selfCheckReport" class="st-self-check-meta mono">
+              {{ t("耗时 {ms} ms", { ms: selfCheckReport.elapsedMs }) }}
+              <template v-if="selfCheckRanAt"> · {{ formatTime(selfCheckRanAt) }}</template>
+            </span>
+            <UiButton
+              variant="primary"
+              size="sm"
+              :loading="selfCheckLoading"
+              :disabled="selfCheckLoading"
+              @click="runSelfCheck"
+            >
+              <RefreshCw v-if="!selfCheckLoading" class="h-3.5 w-3.5" />
+              {{ selfCheckLoading ? t("正在自检...") : selfCheckReport ? t("重新自检") : t("运行自检") }}
+            </UiButton>
+          </div>
+        </header>
+        <div class="st-settings-section-body st-self-check-body">
+          <p v-if="!selfCheckReport && !selfCheckError" class="st-self-check-intro">
+            {{ t("一键只读巡检数据库、存储容量、后端池、托管转换器、出站代理、聚合订阅、短链、规则与公网端点，不修改配置或输出密钥。") }}
+          </p>
+          <p v-if="selfCheckError" class="st-self-check-error">
+            <AlertTriangle class="h-3.5 w-3.5 shrink-0" />
+            <span>{{ selfCheckError }}</span>
+          </p>
+          <template v-if="selfCheckReport">
+            <div class="st-self-check-summary">
+              <span class="st-self-check-stat st-self-check-stat--ok">
+                {{ t("通过 {count}", { count: selfCheckSummary.ok }) }}
+              </span>
+              <span class="st-self-check-stat st-self-check-stat--warn">
+                {{ t("警告 {count}", { count: selfCheckSummary.warn }) }}
+              </span>
+              <span class="st-self-check-stat st-self-check-stat--fail">
+                {{ t("异常 {count}", { count: selfCheckSummary.fail }) }}
+              </span>
+              <span class="st-self-check-stat st-self-check-stat--skip">
+                {{ t("跳过 {count}", { count: selfCheckSummary.skip }) }}
+              </span>
+            </div>
+            <ul class="st-self-check-list">
+              <li
+                v-for="item in selfCheckReport.items"
+                :key="item.id"
+                class="st-self-check-item"
+                :class="`st-self-check-item--${item.level}`"
+              >
+                <span class="st-self-check-icon" :class="`st-self-check-icon--${item.level}`" aria-hidden="true">
+                  <CheckCircle2 v-if="item.level === 'ok'" class="h-4 w-4" />
+                  <AlertTriangle v-else-if="item.level === 'warn'" class="h-4 w-4" />
+                  <XCircle v-else-if="item.level === 'fail'" class="h-4 w-4" />
+                  <MinusCircle v-else class="h-4 w-4" />
+                </span>
+                <div class="st-self-check-content">
+                  <div class="st-self-check-title-row">
+                    <span class="st-self-check-title">{{ item.title }}</span>
+                    <span class="st-pill" :class="selfCheckLevelTone(item.level)">
+                      {{ selfCheckItemLabel(item.level) }}
+                    </span>
+                  </div>
+                  <p class="st-self-check-detail">{{ item.detail }}</p>
+                  <p v-if="item.hint" class="st-self-check-hint">{{ item.hint }}</p>
+                </div>
+              </li>
+            </ul>
+          </template>
+        </div>
+      </section>
+
       <section id="system-star" class="st-card st-settings-section lg:col-span-2">
         <header class="st-settings-section-head">
           <div class="st-settings-head-main">
@@ -1378,6 +1517,182 @@ onMounted(() => {
     flex: 1 1 auto;
     min-height: 36px;
     justify-content: center;
+  }
+}
+
+.st-self-check-head {
+  flex-wrap: wrap;
+  gap: 10px 12px;
+}
+
+.st-self-check-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.st-self-check-meta {
+  font-size: 11.5px;
+  color: var(--st-ink-3);
+}
+
+.st-self-check-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.st-self-check-intro {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--st-ink-3);
+}
+
+.st-self-check-error {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--st-danger) 32%, transparent);
+  background: color-mix(in srgb, var(--st-danger) 8%, transparent);
+  font-size: 12.5px;
+  color: var(--st-danger);
+}
+
+.st-self-check-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.st-self-check-stat {
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--st-line);
+  background: var(--st-bg-soft);
+  color: var(--st-ink-2);
+}
+
+.st-self-check-stat--ok {
+  color: var(--st-ok);
+  border-color: color-mix(in srgb, var(--st-ok) 28%, transparent);
+}
+
+.st-self-check-stat--warn {
+  color: var(--st-warn);
+  border-color: color-mix(in srgb, var(--st-warn) 28%, transparent);
+}
+
+.st-self-check-stat--fail {
+  color: var(--st-danger);
+  border-color: color-mix(in srgb, var(--st-danger) 28%, transparent);
+}
+
+.st-self-check-stat--skip {
+  color: var(--st-ink-3);
+}
+
+.st-self-check-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.st-self-check-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 11px 13px;
+  border-radius: 11px;
+  border: 1px solid var(--st-line);
+  background: var(--st-bg-soft);
+  min-width: 0;
+}
+
+.st-self-check-item--warn {
+  border-color: color-mix(in srgb, var(--st-warn) 34%, var(--st-line));
+}
+
+.st-self-check-item--fail {
+  border-color: color-mix(in srgb, var(--st-danger) 36%, var(--st-line));
+}
+
+.st-self-check-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  margin-top: 2px;
+}
+
+.st-self-check-icon--ok {
+  color: var(--st-ok);
+}
+
+.st-self-check-icon--warn {
+  color: var(--st-warn);
+}
+
+.st-self-check-icon--fail {
+  color: var(--st-danger);
+}
+
+.st-self-check-icon--skip {
+  color: var(--st-ink-3);
+}
+
+.st-self-check-content {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.st-self-check-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.st-self-check-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--st-ink);
+}
+
+.st-self-check-detail {
+  margin: 4px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--st-ink-2);
+  word-break: break-word;
+}
+
+.st-self-check-hint {
+  margin: 4px 0 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--st-ink-3);
+  word-break: break-word;
+}
+
+@media (max-width: 767px) {
+  .st-self-check-list {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .st-self-check-actions {
+    width: 100%;
+    justify-content: space-between;
   }
 }
 </style>

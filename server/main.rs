@@ -30,6 +30,7 @@ mod region_policy;
 mod regions;
 mod rule_center;
 mod secure_store;
+mod self_check;
 mod short_links;
 mod star_gate;
 mod upstream;

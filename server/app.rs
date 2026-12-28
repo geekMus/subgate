@@ -2702,6 +2702,7 @@ pub fn build_admin_router(state: AppState) -> Router {
         .route("/api/admin/logs/storage", get(admin::log_storage))
         .route("/api/admin/storage", get(admin::storage_overview))
         .route("/api/admin/storage/cleanup", post(admin::cleanup_storage))
+        .route("/api/admin/self-check", post(crate::self_check::self_check_handler))
         .route("/api/admin/logs/{id}", get(admin::get_log_detail))
         .route(
             "/api/admin/blacklist",
