@@ -993,7 +993,7 @@ export interface VersionCheckResponse {
   publishedAt?: string | null;
 }
 
-export type SelfUpdateMode = "standalone" | "compose" | "swarm" | "k8s" | "host";
+export type SelfUpdateMode = "standalone" | "compose" | "swarm" | "k8s" | "container" | "host";
 
 export interface SelfUpdateManualCommands {
   compose: string;

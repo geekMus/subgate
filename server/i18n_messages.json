@@ -4546,5 +4546,13 @@
   {
     "zh": "{first_err}；回退本地 socket 仍失败：{last_err}",
     "en": "{first_err}; local socket fallback also failed: {last_err}"
+  },
+  {
+    "zh": "当前未在容器环境中运行，请手动更新",
+    "en": "Not running inside a container environment. Please update manually."
+  },
+  {
+    "zh": "检测到运行在容器内，但无法识别当前 Subgate 容器 ID（请检查 Docker 连接权限或容器名称），请手动更新",
+    "en": "Running inside a container, but failed to identify the current Subgate container ID (check Docker permissions or container name). Please update manually."
   }
 ]

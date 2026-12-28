@@ -125,6 +125,7 @@ const modeLabel = computed(() => {
   }
   if (mode === "swarm") return "Docker Swarm";
   if (mode === "k8s") return "Kubernetes";
+  if (mode === "container" || capability.value?.inContainer) return t("容器环境（未识别 ID）");
   return t("非容器环境");
 });
 

@@ -574,6 +574,7 @@ export const part28: Record<string, string> = {
   "需手动更新": "Manual Update",
   "暂不可用": "Unavailable",
   "独立容器": "Standalone Container",
+  "容器环境（未识别 ID）": "Container (ID unknown)",
   "非容器环境": "Non-container",
   "无法检测容器更新能力：{error}": "Failed to check self-update capability: {error}",
   "正在检测 Docker 与容器环境...": "Checking Docker and container environment...",
