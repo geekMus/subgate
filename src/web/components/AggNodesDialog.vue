@@ -256,8 +256,8 @@ const nodeColumns = computed<DataTableColumn<AggNodeItem>[]>(() => [
   {
     key: "protocol",
     label: t("协议"),
-    width: 88,
-    maxWidth: 96,
+    width: 104,
+    maxWidth: 120,
     grow: 0,
     tdClass: "whitespace-nowrap",
   },
@@ -480,7 +480,11 @@ async function copyNode(node: AggNodeItem) {
               </div>
             </template>
             <template #cell-protocol="{ row }">
-              <el-tag class="st-pill st-pill--compact mono uppercase" :class="protocolPillClass(row.protocol)">
+              <el-tag
+                class="st-pill st-pill--compact mono uppercase"
+                :class="protocolPillClass(row.protocol)"
+                :title="row.protocol.toUpperCase()"
+              >
                 {{ row.protocol }}
               </el-tag>
             </template>
@@ -522,7 +526,11 @@ async function copyNode(node: AggNodeItem) {
                   <p class="mono mt-1 break-all text-[11.5px] text-ink-3">{{ endpointText(row) }}</p>
                   <div class="mt-1.5 flex flex-wrap items-center gap-1.5">
                     <span class="text-[11px] text-ink-2">{{ row.region }}</span>
-                    <el-tag class="st-pill st-pill--compact mono uppercase" :class="protocolPillClass(row.protocol)">
+                    <el-tag
+                      class="st-pill st-pill--compact mono uppercase"
+                      :class="protocolPillClass(row.protocol)"
+                      :title="row.protocol.toUpperCase()"
+                    >
                       {{ row.protocol }}
                     </el-tag>
                     <el-tag v-if="row.network" class="st-pill st-pill--compact mono uppercase">{{ row.network }}</el-tag>
