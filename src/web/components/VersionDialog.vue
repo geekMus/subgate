@@ -115,7 +115,7 @@ watch(
     :open="open"
     :title="t('版本信息')"
     :description="t('查看当前版本、检查更新与仓库地址')"
-    size="sm"
+    size="lg"
     @update:open="emit('update:open', $event)"
   >
     <div class="st-version-hero">

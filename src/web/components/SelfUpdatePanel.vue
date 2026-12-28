@@ -21,7 +21,7 @@ import DockerSocketGuide from "./DockerSocketGuide.vue";
 import ConfirmDialog from "./ui/ConfirmDialog.vue";
 import UiButton from "./ui/UiButton.vue";
 
-const TERMINAL_PHASES = new Set(["idle", "committed", "rolled_back", "failed"]);
+const TERMINAL_PHASES = new Set(["idle", "committed", "rolled_back", "failed", "corrupted"]);
 const BASE_POLL_MS = 1500;
 const MAX_POLL_MS = 5000;
 
@@ -57,6 +57,7 @@ const copiedKey = ref<"compose" | "dockerRun" | "">("");
 
 const expanded = ref(false);
 const detailsExpanded = ref(false);
+const stepsLogExpanded = ref(false);
 
 const confirmOpen = ref(false);
 const confirmStep = ref<1 | 2>(1);
@@ -108,6 +109,9 @@ const statusPill = computed(() => {
   if (status.value?.phase === "failed") {
     return { label: t("更新失败"), className: "st-pill--err", dot: true };
   }
+  if (status.value?.phase === "corrupted") {
+    return { label: t("状态文件损坏"), className: "st-pill--err", dot: true };
+  }
   if (loading.value && !capability.value) {
     return { label: t("检测中"), className: "", dot: false };
   }
@@ -156,7 +160,107 @@ const phaseLabelMap = computed<Record<string, string>>(() => ({
   rolling_back: t("正在回滚"),
   rolled_back: t("已自动回滚"),
   failed: t("更新失败"),
+  corrupted: t("状态文件损坏"),
 }));
+
+type StageState = "done" | "active" | "pending" | "error" | "warn";
+interface UpdateStageItem {
+  key: string;
+  label: string;
+  state: StageState;
+}
+
+const STAGE_DEFS = computed(() => [
+  { key: "prepare", label: t("准备") },
+  { key: "pull", label: t("拉取镜像") },
+  { key: "backup", label: t("备份数据库") },
+  { key: "stop", label: t("停止旧容器") },
+  { key: "create", label: t("创建新容器") },
+  { key: "start", label: t("启动") },
+  { key: "health", label: t("健康检查") },
+  { key: "done", label: t("完成") },
+]);
+
+function inferStageIndexFromSteps(st: SelfUpdateStatus): number {
+  let idx = 0;
+  if (st.backupDbPath) idx = Math.max(idx, 2);
+  for (const step of st.steps ?? []) {
+    const p = step.phase || "";
+    const msg = (step.message || "").toLowerCase();
+    if (p === "committed") idx = Math.max(idx, 7);
+    else if (p === "health_checking") idx = Math.max(idx, 6);
+    else if (p === "starting") idx = Math.max(idx, 5);
+    else if (p === "creating") idx = Math.max(idx, 4);
+    else if (p === "stopping" || p === "renaming") idx = Math.max(idx, 3);
+    else if (/\u5907\u4efd|backup|vacuum/i.test(msg)) {
+      idx = Math.max(idx, 2);
+    } else if (/\u62c9\u53d6|\u955c\u50cf|pull|image/i.test(msg)) {
+      idx = Math.max(idx, 1);
+    }
+  }
+  return idx;
+}
+
+const currentStageIndex = computed(() => {
+  const st = status.value;
+  if (!st || !st.phase || st.phase === "idle") return 0;
+  switch (st.phase) {
+    case "committed":
+      return 7;
+    case "health_checking":
+      return 6;
+    case "starting":
+      return 5;
+    case "creating":
+      return 4;
+    case "stopping":
+    case "renaming":
+      return 3;
+    case "preparing":
+    case "inspecting":
+      return Math.min(2, inferStageIndexFromSteps(st));
+    default:
+      return inferStageIndexFromSteps(st);
+  }
+});
+
+const stageItems = computed<UpdateStageItem[]>(() => {
+  const st = status.value;
+  const phase = st?.phase ?? "idle";
+  const cur = currentStageIndex.value;
+  return STAGE_DEFS.value.map((def, idx) => {
+    if (phase === "committed") {
+      return { ...def, state: "done" };
+    }
+    if (phase === "rolling_back" || phase === "rolled_back") {
+      if (idx < cur) return { ...def, state: "done" };
+      if (idx === cur) return { ...def, state: "warn" };
+      return { ...def, state: "pending" };
+    }
+    if (phase === "failed" || phase === "corrupted") {
+      if (idx < cur) return { ...def, state: "done" };
+      if (idx === cur) return { ...def, state: "error" };
+      return { ...def, state: "pending" };
+    }
+    if (idx < cur) return { ...def, state: "done" };
+    if (idx === cur) return { ...def, state: "active" };
+    return { ...def, state: "pending" };
+  });
+});
+
+const stageProgressPercent = computed(() => {
+  const total = STAGE_DEFS.value.length;
+  if (!status.value || !status.value.phase || status.value.phase === "idle") return 0;
+  if (status.value.phase === "committed") return 100;
+  return Math.round(((currentStageIndex.value + 1) / total) * 100);
+});
+
+const stageCounterLabel = computed(() => {
+  const total = STAGE_DEFS.value.length;
+  const cur = Math.min(total, currentStageIndex.value + 1);
+  const name = STAGE_DEFS.value[currentStageIndex.value]?.label ?? formatPhase(status.value?.phase);
+  return t("阶段 {current}/{total} · {stage}", { current: cur, total, stage: name });
+});
 
 function formatPhase(phase?: string): string {
   if (!phase) return "—";
@@ -203,7 +307,7 @@ const summaryReason = computed(() => {
 const terminalStatusError = computed(() => {
   const st = status.value;
   if (!st || !st.error) return "";
-  if (st.phase === "rolled_back" || st.phase === "failed") return st.error;
+  if (st.phase === "rolled_back" || st.phase === "failed" || st.phase === "corrupted") return st.error;
   return "";
 });
 
@@ -212,7 +316,7 @@ const showManualCommands = computed(() => {
   if (!capability.value.available) return true;
   if (startError.value) return true;
   const phase = status.value?.phase;
-  return phase === "rolled_back" || phase === "failed";
+  return phase === "rolled_back" || phase === "failed" || phase === "corrupted";
 });
 
 const hasHistorySteps = computed(
@@ -322,9 +426,15 @@ function handleTerminalTransition(st: SelfUpdateStatus) {
   lastTerminalNotifiedKey = key;
 
   if (st.phase === "committed") {
-    emit("notify", t("容器自更新已完成，正在刷新版本信息"), "ok");
+    const rawTarget = props.latestVersion || capability.value?.targetVersion || "";
+    const targetVer = rawTarget ? formatVersionLabel(rawTarget) : "";
+    const toastMsg = targetVer
+      ? t("已更新到 {version}，正在刷新版本信息", { version: targetVer })
+      : t("容器自更新已完成，正在刷新版本信息");
+    emit("notify", toastMsg, "ok");
+    expanded.value = false;
+    stepsLogExpanded.value = false;
     emit("updated");
-    emit("refresh");
     void probe(false);
   } else if (st.phase === "rolled_back") {
     emit("notify", t("容器更新失败，已自动回滚到旧版本"), "err");
@@ -516,6 +626,7 @@ watch(
       confirmOpen.value = false;
       expanded.value = false;
       detailsExpanded.value = false;
+      stepsLogExpanded.value = false;
       return;
     }
     const prevOpen = prev?.[0] ?? false;
@@ -635,8 +746,8 @@ onUnmounted(() => {
               class="st-self-update-progress"
               :class="{
                 'st-self-update-progress--ok': status.phase === 'committed',
-                'st-self-update-progress--warn': status.phase === 'rolled_back',
-                'st-self-update-progress--err': status.phase === 'failed',
+                'st-self-update-progress--warn': status.phase === 'rolled_back' || status.phase === 'rolling_back',
+                'st-self-update-progress--err': status.phase === 'failed' || status.phase === 'corrupted',
               }"
             >
               <div class="st-self-update-progress-head">
@@ -645,12 +756,32 @@ onUnmounted(() => {
                   <CheckCircle2 v-else-if="status.phase === 'committed'" class="h-3.5 w-3.5 shrink-0" />
                   <RotateCcw v-else-if="status.phase === 'rolled_back'" class="h-3.5 w-3.5 shrink-0" />
                   <ShieldAlert v-else class="h-3.5 w-3.5 shrink-0" />
-                  <span>{{ formatPhase(status.phase) }}</span>
+                  <span>{{ stageCounterLabel }}</span>
                 </span>
                 <span v-if="status.startedAt" class="st-self-update-elapsed mono">
                   {{ t("耗时 {sec}s", { sec: elapsedSeconds }) }}
                 </span>
               </div>
+
+              <div class="st-self-update-bar" role="progressbar" :aria-valuenow="stageProgressPercent" aria-valuemin="0" aria-valuemax="100">
+                <div class="st-self-update-bar-fill" :style="{ width: `${stageProgressPercent}%` }" />
+              </div>
+
+              <ol class="st-self-update-stages">
+                <li
+                  v-for="(stage, idx) in stageItems"
+                  :key="stage.key"
+                  class="st-self-update-stage"
+                  :class="`is-${stage.state}`"
+                >
+                  <span class="st-self-update-stage-dot">
+                    <Check v-if="stage.state === 'done'" class="h-2.5 w-2.5" />
+                    <Loader2 v-else-if="stage.state === 'active'" class="h-2.5 w-2.5 animate-spin" />
+                    <span v-else>{{ idx + 1 }}</span>
+                  </span>
+                  <span class="st-self-update-stage-label">{{ stage.label }}</span>
+                </li>
+              </ol>
 
               <p v-if="terminalStatusError" class="st-self-update-progress-err">
                 {{ terminalStatusError }}
@@ -663,17 +794,32 @@ onUnmounted(() => {
                 {{ t("Compose 模式提示：请记得同步更新宿主机 docker-compose.yml 中的镜像标签。") }}
               </p>
 
-              <!-- 进行中直接展示实时时间线，便于观察进展 -->
-              <ol v-if="isActivePhase && status.steps && status.steps.length" class="st-self-update-steps">
-                <li
-                  v-for="(step, idx) in status.steps"
-                  :key="`${step.at}-${idx}`"
-                  class="st-self-update-step"
+              <!-- 原始步骤日志默认收起，按需展开 -->
+              <div v-if="status.steps && status.steps.length" class="st-self-update-raw-wrap">
+                <button
+                  type="button"
+                  class="st-self-update-raw-toggle"
+                  :aria-expanded="stepsLogExpanded"
+                  @click="stepsLogExpanded = !stepsLogExpanded"
                 >
-                  <span class="st-self-update-step-time mono">{{ formatStepTime(step.at) }}</span>
-                  <span class="st-self-update-step-msg">{{ step.message }}</span>
-                </li>
-              </ol>
+                  <span>{{ stepsLogExpanded ? t("收起原始日志") : t("查看原始日志") }}</span>
+                  <span class="mono">({{ status.steps.length }})</span>
+                  <ChevronDown
+                    class="st-self-update-chevron h-3.5 w-3.5 shrink-0"
+                    :class="{ 'is-open': stepsLogExpanded }"
+                  />
+                </button>
+                <ol v-if="stepsLogExpanded" class="st-self-update-steps">
+                  <li
+                    v-for="(step, idx) in status.steps"
+                    :key="`${step.at}-${idx}`"
+                    class="st-self-update-step"
+                  >
+                    <span class="st-self-update-step-time mono">{{ formatStepTime(step.at) }}</span>
+                    <span class="st-self-update-step-msg">{{ step.message }}</span>
+                  </li>
+                </ol>
+              </div>
             </div>
 
             <div class="st-self-update-meta">
@@ -1046,6 +1192,151 @@ onUnmounted(() => {
   color: var(--st-ink-3);
 }
 
+.st-self-update-bar {
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--st-line) 75%, transparent);
+  overflow: hidden;
+}
+
+.st-self-update-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--st-accent);
+  transition: width 260ms ease;
+}
+
+.st-self-update-progress--ok .st-self-update-bar-fill {
+  background: var(--st-ok);
+}
+
+.st-self-update-progress--warn .st-self-update-bar-fill {
+  background: var(--st-warn);
+}
+
+.st-self-update-progress--err .st-self-update-bar-fill {
+  background: var(--st-err);
+}
+
+.st-self-update-stages {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.st-self-update-stage {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 5px 7px;
+  border-radius: 7px;
+  border: 1px solid var(--st-line);
+  background: color-mix(in srgb, var(--st-surface-2) 45%, var(--st-surface));
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--st-ink-3);
+}
+
+.st-self-update-stage.is-pending {
+  opacity: 0.58;
+}
+
+.st-self-update-stage.is-done {
+  border-color: color-mix(in srgb, var(--st-ok) 32%, var(--st-line));
+  background: color-mix(in srgb, var(--st-ok) 8%, var(--st-surface));
+  color: var(--st-ink-2);
+}
+
+.st-self-update-stage.is-active {
+  border-color: color-mix(in srgb, var(--st-accent) 45%, var(--st-line));
+  background: color-mix(in srgb, var(--st-accent) 10%, var(--st-surface));
+  color: var(--st-ink);
+  font-weight: 600;
+}
+
+.st-self-update-stage.is-warn {
+  border-color: color-mix(in srgb, var(--st-warn) 42%, var(--st-line));
+  background: color-mix(in srgb, var(--st-warn) 10%, var(--st-surface));
+  color: var(--st-warn);
+  font-weight: 600;
+}
+
+.st-self-update-stage.is-error {
+  border-color: color-mix(in srgb, var(--st-err) 42%, var(--st-line));
+  background: color-mix(in srgb, var(--st-err) 9%, var(--st-surface));
+  color: var(--st-err);
+  font-weight: 600;
+}
+
+.st-self-update-stage-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  font-size: 10px;
+  font-weight: 600;
+  background: color-mix(in srgb, var(--st-line) 70%, transparent);
+  color: var(--st-ink-3);
+}
+
+.st-self-update-stage.is-done .st-self-update-stage-dot {
+  background: var(--st-ok);
+  color: #fff;
+}
+
+.st-self-update-stage.is-active .st-self-update-stage-dot {
+  background: var(--st-accent);
+  color: #fff;
+}
+
+.st-self-update-stage.is-warn .st-self-update-stage-dot {
+  background: var(--st-warn);
+  color: #fff;
+}
+
+.st-self-update-stage.is-error .st-self-update-stage-dot {
+  background: var(--st-err);
+  color: #fff;
+}
+
+.st-self-update-stage-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.st-self-update-raw-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.st-self-update-raw-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  align-self: flex-start;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--st-ink-3);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.st-self-update-raw-toggle:hover {
+  color: var(--st-ink);
+}
+
 .st-self-update-progress-err {
   margin: 0;
   font-size: 12px;
@@ -1363,6 +1654,9 @@ onUnmounted(() => {
   .st-self-update-more-toggle,
   .st-self-update-copy {
     min-height: 36px;
+  }
+  .st-self-update-stages {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .st-self-update-step {
     flex-direction: column;
