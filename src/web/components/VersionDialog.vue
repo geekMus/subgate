@@ -218,6 +218,7 @@ watch(
 
     <SelfUpdatePanel
       :open="open"
+      :current-version="info?.current ?? null"
       :latest-version="info?.latest ?? null"
       :update-available="Boolean(info?.updateAvailable)"
       @notify="(msg, tone) => emit('notify', msg, tone)"

@@ -3342,11 +3342,12 @@ fn err_response(status: StatusCode, msg: &str) -> Response {
         .into_response()
 }
 
-fn persist_rule_settings(state: &AppState, next: RuntimeSettings) -> Result<(), String> {
+fn persist_rule_settings(state: &AppState, mut next: RuntimeSettings) -> Result<(), String> {
     state
         .db
-        .save_settings(&next)
+        .save_settings_preserving_star_gate(&next)
         .map_err(|error| error.to_string())?;
+    next.star_gate = state.db.load_star_gate_settings(&next.star_gate);
     state.set_settings(next);
     Ok(())
 }
@@ -5427,6 +5428,91 @@ custom_proxy_group=Proxy`select`.*
         assert!(
             rendered.contains("custom_proxy_group=Auto`url-test`.*`http://www.gstatic.com/generate_204`300,5,0"),
             "{rendered}"
+        );
+    }
+
+    #[test]
+    fn restore_preset_preserves_db_star_gate_and_session_when_memory_snapshot_empty() {
+        let mut cfg = crate::config::ServerConfig::from_env();
+        cfg.db_path = ":memory:".into();
+        cfg.default_settings = RuntimeSettings::default();
+        let state = AppState::new(cfg).expect("init in-memory state");
+
+        // 1. Seed DB with real starGate config and an active verified star session.
+        let mut seeded = state.get_settings().as_ref().clone();
+        seeded.star_gate = crate::star_gate::StarGateSettings {
+            client_id: "Iv1.realclient123".into(),
+            repo: "geekMus/subgate".into(),
+        };
+        state.db.save_settings(&seeded).expect("save seeded starGate");
+        let now = crate::db::now_ms();
+        let session_id = state.star.insert_session(
+            crate::star_gate::StarSessionView {
+                login: "geekMus".into(),
+                avatar_url: "https://avatars.githubusercontent.com/u/1".into(),
+                starred: true,
+                owner_exempt: true,
+                verified_at: now,
+                expires_at: now + crate::star_gate::SESSION_TTL_MS,
+            },
+            "gho_test_token".into(),
+        );
+        assert_eq!(
+            state
+                .db
+                .get_app_setting(crate::star_gate::CURRENT_SESSION_KEY)
+                .as_deref(),
+            Some(session_id.as_str())
+        );
+
+        // 2. Simulate stale/empty starGate in memory snapshot, then run restore_preset + persist.
+        let mut stale = state.get_settings().as_ref().clone();
+        stale.star_gate = crate::star_gate::StarGateSettings::default();
+        state.set_settings(stale);
+
+        let mut next = state.get_settings().as_ref().clone();
+        restore_preset_rule(&mut next).expect("restore preset rule");
+        persist_rule_settings(&state, next).expect("persist rule settings");
+
+        // 3. Assert DB starGate, starGate.sessionId, star_sessions, and memory snapshot are preserved.
+        let reloaded = state.db.load_settings(&RuntimeSettings::default());
+        assert_eq!(reloaded.star_gate.client_id, "Iv1.realclient123");
+        assert_eq!(reloaded.star_gate.repo, "geekMus/subgate");
+        assert_eq!(
+            state
+                .db
+                .get_app_setting(crate::star_gate::CURRENT_SESSION_KEY)
+                .as_deref(),
+            Some(session_id.as_str())
+        );
+        assert!(state
+            .db
+            .star_session(&session_id)
+            .expect("query star_session")
+            .is_some());
+        let mem = state.get_settings();
+        assert_eq!(mem.star_gate.client_id, "Iv1.realclient123");
+        assert_eq!(mem.star_gate.repo, "geekMus/subgate");
+
+        // 4. Verify normal save_settings path still updates starGate while keeping sessionId intact.
+        let mut explicit = reloaded;
+        explicit.star_gate = crate::star_gate::StarGateSettings {
+            client_id: "Iv1.updated999".into(),
+            repo: "geekMus/subgate-next".into(),
+        };
+        state
+            .db
+            .save_settings(&explicit)
+            .expect("explicit save_settings");
+        let after_explicit = state.db.load_settings(&RuntimeSettings::default());
+        assert_eq!(after_explicit.star_gate.client_id, "Iv1.updated999");
+        assert_eq!(after_explicit.star_gate.repo, "geekMus/subgate-next");
+        assert_eq!(
+            state
+                .db
+                .get_app_setting(crate::star_gate::CURRENT_SESSION_KEY)
+                .as_deref(),
+            Some(session_id.as_str())
         );
     }
 }
