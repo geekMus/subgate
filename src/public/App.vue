@@ -2,8 +2,11 @@
 import { acceptLanguage, locale, localeTag, t } from "@shared/i18n";
 import {
   ArrowLeftRight,
+  Bookmark,
+  BookOpen,
   Check,
   ChevronDown,
+  Clock,
   CircleAlert,
   CircleCheck,
   ClipboardPaste,
@@ -13,6 +16,7 @@ import {
   Link2,
   Monitor,
   Moon,
+  Plus,
   QrCode,
   RefreshCw,
   RotateCcw,
@@ -24,6 +28,7 @@ import {
   SlidersHorizontal,
   Smartphone,
   Sun,
+  Trash2,
   TriangleAlert,
   X,
 } from "lucide-vue-next";
@@ -59,16 +64,28 @@ import LocaleToggle from "../web/components/ui/LocaleToggle.vue";
 import TabPanelTransition from "../web/components/ui/TabPanelTransition.vue";
 import { getRequestedThemePreference, setThemePreference, themePreference } from "../web/theme";
 import PubHelp from "./PubHelp.vue";
+import PubImportGuide from "./PubImportGuide.vue";
 import PubTextarea from "./PubTextarea.vue";
 import {
   buildSubPath,
   createDefaultForm,
   parseSubPath,
   TARGET_OPTIONS,
+  targetOptionByKey,
   targetOptionGroups,
   validateConverterForm,
   type ConverterForm,
 } from "./converter";
+import {
+  MAX_LOCAL_PRESETS,
+  applyPresetOptionsToForm,
+  loadPublicLocalStore,
+  recordRecentShortLink,
+  savePublicLocalStore,
+  upsertLocalPreset,
+  type PublicLocalPreset,
+  type PublicRecentRecord,
+} from "./presets";
 
 const RuleInspectSection = defineAsyncComponent({
   loader: () => import("./RuleInspectSection.vue"),
@@ -193,6 +210,14 @@ let previewAbortController: AbortController | null = null;
 const { isCopied, markCopied, clearCopyFeedback } = useCopyFeedback();
 const parseOpen = ref(false);
 const safetyNoticeOpen = ref(false);
+const localPresets = ref<PublicLocalPreset[]>([]);
+const recentRecords = ref<PublicRecentRecord[]>([]);
+const presetMenuOpen = ref(false);
+const presetDialogOpen = ref(false);
+const presetNameInput = ref("");
+const presetNameError = ref("");
+const importGuideOpen = ref(false);
+const importGuideClient = ref("");
 const parseInput = ref("");
 const parseError = ref("");
 const lastInspectReport = ref<RuleInspection | null>(null);
@@ -528,12 +553,33 @@ function handleQuickImportClick(event: MouseEvent, item: QuickImportItem) {
   clearImportFallback();
   cancelImportWatch = watchClientImportFallback(() => {
     cancelImportWatch = null;
-    notify(
-      t("未能唤起 {client}，请确认已安装客户端，或复制链接手动导入", {
-        client: item.label,
-      }),
-      "warn",
-    );
+    const msgInstance = ElMessage({
+      type: "warning",
+      duration: 6500,
+      grouping: false,
+      showClose: true,
+      customClass: "st-el-message",
+      message: h("span", { class: "pub-toast-with-action" }, [
+        h(
+          "span",
+          t("未能唤起 {client}，请确认已安装客户端，或复制链接手动导入", {
+            client: item.label,
+          }),
+        ),
+        h(
+          "button",
+          {
+            type: "button",
+            class: "pub-toast-guide-btn",
+            onClick: () => {
+              msgInstance.close();
+              openImportGuide(item.key);
+            },
+          },
+          t("查看手动步骤"),
+        ),
+      ]),
+    });
   });
 }
 
@@ -913,6 +959,16 @@ async function createShortLink(fallbackToLong: boolean) {
     shortExpiresAt.value = typeof data.expiresAt === "number" ? data.expiresAt : null;
     shortTtlDays.value =
       typeof data.ttlDays === "number" ? data.ttlDays : config.shortLink.defaultTtlDays;
+    const matchedNodeCount =
+      previewResult.value?.ok && previewPath.value === path
+        ? previewResult.value.nodeCount
+        : null;
+    recentRecords.value = recordRecentShortLink(recentRecords.value, {
+      targetKey: form.targetKey,
+      shortUrl: shortUrl.value,
+      nodeCount: matchedNodeCount,
+    });
+    persistLocalStore();
     notify(reused ? t("已复用现有短链") : t("短链已生成"));
     scrollResultIntoView();
   } catch (error) {
@@ -947,6 +1003,84 @@ async function generateRecommended() {
   } else {
     await generateLong();
   }
+}
+
+function persistLocalStore() {
+  savePublicLocalStore({
+    version: 1,
+    presets: localPresets.value,
+    recent: recentRecords.value,
+  });
+}
+
+function targetLabelForKey(targetKey: string): string {
+  return targetOptionByKey(targetKey).label;
+}
+
+function openPresetDialog() {
+  presetMenuOpen.value = false;
+  presetNameInput.value = "";
+  presetNameError.value = "";
+  presetDialogOpen.value = true;
+}
+
+function saveCurrentPreset() {
+  const name = presetNameInput.value.trim();
+  if (!name) {
+    presetNameError.value = t("请输入预设名称");
+    return;
+  }
+  const { next, replaced, limitReached } = upsertLocalPreset(localPresets.value, name, form);
+  if (limitReached) {
+    presetNameError.value = t("最多保存 {max} 个预设，请先删除旧预设或使用同名覆盖", {
+      max: MAX_LOCAL_PRESETS,
+    });
+    return;
+  }
+  localPresets.value = next;
+  persistLocalStore();
+  presetNameInput.value = "";
+  presetNameError.value = "";
+  notify(
+    replaced
+      ? t("已更新预设「{name}」", { name })
+      : t("已保存预设「{name}」", { name }),
+  );
+}
+
+function applyLocalPreset(preset: PublicLocalPreset) {
+  applyPresetOptionsToForm(form, preset.options);
+  presetMenuOpen.value = false;
+  presetDialogOpen.value = false;
+  notify(t("已应用预设「{name}」", { name: preset.name }));
+}
+
+function deleteLocalPreset(preset: PublicLocalPreset) {
+  localPresets.value = localPresets.value.filter((item) => item.id !== preset.id);
+  persistLocalStore();
+  notify(t("已删除预设「{name}」", { name: preset.name }));
+}
+
+function clearAllPresets() {
+  localPresets.value = [];
+  persistLocalStore();
+  notify(t("已清空本地预设"));
+}
+
+function deleteRecentRecord(id: string) {
+  recentRecords.value = recentRecords.value.filter((item) => item.id !== id);
+  persistLocalStore();
+}
+
+function clearRecentRecords() {
+  recentRecords.value = [];
+  persistLocalStore();
+  notify(t("已清空最近生成记录"));
+}
+
+function openImportGuide(clientHint?: string) {
+  importGuideClient.value = clientHint || form.targetKey;
+  importGuideOpen.value = true;
 }
 
 function openParse() {
@@ -1060,6 +1194,9 @@ function applyBrand() {
 watch([locale, activeFeature], () => applyBrand());
 
 onMounted(async () => {
+  const localStore = loadPublicLocalStore();
+  localPresets.value = localStore.presets;
+  recentRecords.value = localStore.recent;
   void loadServiceVersion();
   try {
     const res = await fetch("/api/public/config", {
@@ -1226,6 +1363,85 @@ onMounted(async () => {
                   </p>
                 </div>
                 <div class="pub-sheet-actions">
+                  <el-popover
+                    v-model:visible="presetMenuOpen"
+                    trigger="click"
+                    placement="bottom-end"
+                    :width="310"
+                    :hide-after="0"
+                    role="dialog"
+                    :offset="POPUP_OFFSET"
+                    popper-class="pub-preset-popper"
+                  >
+                    <template #reference>
+                      <el-button
+                        native-type="button"
+                        class="pub-util-btn"
+                        :icon="Bookmark"
+                        :aria-expanded="presetMenuOpen"
+                      >
+                        <span>{{ t("预设") }}</span>
+                        <span v-if="localPresets.length > 0" class="pub-util-badge">
+                          {{ localPresets.length }}
+                        </span>
+                      </el-button>
+                    </template>
+                    <div class="pub-preset-menu">
+                      <div class="pub-preset-menu__head">
+                        <strong class="pub-preset-menu__title">{{ t("本地预设") }}</strong>
+                        <span class="pub-preset-menu__scope">{{ t("仅保存在此浏览器") }}</span>
+                      </div>
+                      <p class="pub-preset-menu__note">
+                        {{ t("仅保存生成类型、规则与过滤等参数，不包含订阅源链接。") }}
+                      </p>
+                      <ul v-if="localPresets.length > 0" class="pub-preset-menu__list">
+                        <li
+                          v-for="preset in localPresets"
+                          :key="preset.id"
+                          class="pub-preset-menu__item"
+                        >
+                          <button
+                            type="button"
+                            class="pub-preset-menu__apply"
+                            @click="applyLocalPreset(preset)"
+                          >
+                            <span class="pub-preset-menu__name">{{ preset.name }}</span>
+                            <span class="pub-preset-menu__meta">{{ targetLabelForKey(preset.options.targetKey) }}</span>
+                          </button>
+                          <button
+                            type="button"
+                            class="pub-preset-menu__del"
+                            :title="t('删除预设')"
+                            :aria-label="t('删除预设')"
+                            @click.stop="deleteLocalPreset(preset)"
+                          >
+                            <Trash2 aria-hidden="true" />
+                          </button>
+                        </li>
+                      </ul>
+                      <p v-else class="pub-preset-menu__empty">
+                        {{ t("暂无本地预设，可保存当前常用参数以便下次一键套用。") }}
+                      </p>
+                      <div class="pub-preset-menu__foot">
+                        <el-button
+                          native-type="button"
+                          size="small"
+                          type="primary"
+                          :icon="Plus"
+                          @click="openPresetDialog"
+                        >
+                          {{ t("保存当前") }}
+                        </el-button>
+                        <el-button
+                          native-type="button"
+                          size="small"
+                          @click="openPresetDialog"
+                        >
+                          {{ t("管理预设") }}
+                        </el-button>
+                      </div>
+                    </div>
+                  </el-popover>
                   <el-button
                     native-type="button"
                     class="pub-util-btn"
@@ -2117,9 +2333,20 @@ onMounted(async () => {
                             <Smartphone class="pub-quick-import__icon" aria-hidden="true" />
                             <span>{{ t("一键导入客户端") }}</span>
                           </span>
-                          <span class="pub-quick-import__source" :class="{ 'is-short': Boolean(shortUrl) }">
-                            {{ shortUrl ? t("基于短链") : t("基于完整链接") }}
-                          </span>
+                          <div class="pub-quick-import__head-right">
+                            <span class="pub-quick-import__source" :class="{ 'is-short': Boolean(shortUrl) }">
+                              {{ shortUrl ? t("基于短链") : t("基于完整链接") }}
+                            </span>
+                            <button
+                              type="button"
+                              class="pub-inline-action pub-guide-trigger"
+                              aria-haspopup="dialog"
+                              @click="openImportGuide()"
+                            >
+                              <BookOpen aria-hidden="true" />
+                              <span>{{ t("手动导入") }}</span>
+                            </button>
+                          </div>
                         </div>
                         <div class="pub-quick-import__grid">
                           <a
@@ -2195,6 +2422,82 @@ onMounted(async () => {
                 </el-card>
               </section>
             </Transition>
+
+            <section
+              v-if="recentRecords.length > 0"
+              class="pub-result-wrap pub-recent-wrap"
+              :aria-label="t('最近生成')"
+            >
+              <el-card shadow="never" class="pub-card pub-result-card pub-recent-card">
+                <div class="pub-result-head pub-recent-head">
+                  <div class="pub-result-title-wrap pub-recent-title-wrap">
+                    <h2>
+                      <Clock class="pub-recent-head__icon" aria-hidden="true" />
+                      <span>{{ t("最近生成") }}</span>
+                    </h2>
+                    <span class="pub-recent-scope">{{ t("仅保存在此浏览器 · 仅含短链") }}</span>
+                  </div>
+                  <el-button
+                    native-type="button"
+                    size="small"
+                    class="pub-preview-action-btn"
+                    :icon="Trash2"
+                    @click="clearRecentRecords"
+                  >
+                    {{ t("清空") }}
+                  </el-button>
+                </div>
+
+                <ul class="pub-recent-list">
+                  <li
+                    v-for="item in recentRecords"
+                    :key="item.id"
+                    class="pub-recent-item"
+                  >
+                    <div class="pub-recent-item__main">
+                      <div class="pub-recent-item__meta">
+                        <span class="pub-recent-item__target">{{ targetLabelForKey(item.targetKey) }}</span>
+                        <span v-if="item.nodeCount !== null" class="pub-recent-item__nodes">
+                          {{ t("{count} 节点", { count: item.nodeCount }) }}
+                        </span>
+                        <span class="pub-recent-item__time">{{ formatDateTime(item.createdAt) }}</span>
+                      </div>
+                      <output class="pub-recent-item__url" spellcheck="false">{{ item.shortUrl }}</output>
+                    </div>
+                    <div class="pub-recent-item__actions">
+                      <el-button
+                        native-type="button"
+                        size="small"
+                        class="pub-copy-btn pub-recent-btn"
+                        :class="{ 'is-copied': isCopied(`recent-${item.id}`) }"
+                        :icon="isCopied(`recent-${item.id}`) ? Check : Copy"
+                        @click="copyText(item.shortUrl, t('订阅短链'), `recent-${item.id}`)"
+                      >
+                        {{ isCopied(`recent-${item.id}`) ? t("已复制") : t("复制") }}
+                      </el-button>
+                      <a
+                        :href="item.shortUrl"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class="pub-recent-open-link"
+                      >
+                        <ExternalLink aria-hidden="true" />
+                        <span>{{ t("打开") }}</span>
+                      </a>
+                      <button
+                        type="button"
+                        class="pub-recent-del-btn"
+                        :title="t('删除记录')"
+                        :aria-label="t('删除记录')"
+                        @click="deleteRecentRecord(item.id)"
+                      >
+                        <Trash2 aria-hidden="true" />
+                      </button>
+                    </div>
+                  </li>
+                </ul>
+              </el-card>
+            </section>
           </main>
 
           <section
@@ -2333,6 +2636,94 @@ onMounted(async () => {
         </el-button>
       </template>
     </el-dialog>
+
+    <el-dialog
+      v-model="presetDialogOpen"
+      class="pub-dialog pub-preset-dialog"
+      width="520px"
+      align-center
+      :title="t('管理本地预设')"
+    >
+      <p class="pub-dialog-desc">
+        {{ t("仅保存在此浏览器，不会上传服务器，也不包含订阅源链接。最多保存 {max} 个预设。", { max: MAX_LOCAL_PRESETS }) }}
+      </p>
+
+      <div class="pub-preset-save-row">
+        <label class="pub-field-label" for="preset-name-input">{{ t("保存当前表单参数") }}</label>
+        <div class="pub-preset-save-control">
+          <input
+            id="preset-name-input"
+            v-model="presetNameInput"
+            type="text"
+            maxlength="48"
+            class="pub-native-input"
+            :placeholder="t('输入预设名称，如：日常 Clash 分流')"
+            autocomplete="off"
+            @input="presetNameError = ''"
+            @keydown.enter.prevent="saveCurrentPreset"
+          />
+          <el-button
+            type="primary"
+            native-type="button"
+            :icon="Plus"
+            :disabled="!presetNameInput.trim()"
+            @click="saveCurrentPreset"
+          >
+            {{ t("保存") }}
+          </el-button>
+        </div>
+        <el-text v-if="presetNameError" type="danger" size="small" class="pub-error" role="alert">
+          {{ presetNameError }}
+        </el-text>
+      </div>
+
+      <div class="pub-preset-manage-head">
+        <span>{{ t("已保存预设（{count}/{max}）", { count: localPresets.length, max: MAX_LOCAL_PRESETS }) }}</span>
+        <button
+          v-if="localPresets.length > 0"
+          type="button"
+          class="pub-inline-action"
+          @click="clearAllPresets"
+        >
+          {{ t("清空全部") }}
+        </button>
+      </div>
+
+      <ul v-if="localPresets.length > 0" class="pub-preset-manage-list">
+        <li v-for="preset in localPresets" :key="preset.id" class="pub-preset-manage-item">
+          <div class="pub-preset-manage-item__info">
+            <strong>{{ preset.name }}</strong>
+            <span>{{ targetLabelForKey(preset.options.targetKey) }} · {{ formatDateTime(preset.updatedAt) }}</span>
+          </div>
+          <div class="pub-preset-manage-item__actions">
+            <el-button native-type="button" size="small" @click="applyLocalPreset(preset)">
+              {{ t("应用") }}
+            </el-button>
+            <el-button
+              native-type="button"
+              size="small"
+              :icon="Trash2"
+              :aria-label="t('删除预设')"
+              @click="deleteLocalPreset(preset)"
+            />
+          </div>
+        </li>
+      </ul>
+      <p v-else class="pub-preset-menu__empty">
+        {{ t("暂无已保存预设。") }}
+      </p>
+
+      <template #footer>
+        <el-button @click="presetDialogOpen = false">{{ t("关闭") }}</el-button>
+      </template>
+    </el-dialog>
+
+    <PubImportGuide
+      v-model:open="importGuideOpen"
+      :url="activeImportUrl"
+      :initial-client="importGuideClient"
+      @notify="notify"
+    />
 
     <RuleInspectReportDialog
       v-if="remoteInspectMounted"
