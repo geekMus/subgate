@@ -4268,6 +4268,10 @@
     "en": "Self-update state file is corrupted or unreadable. Startup blocked to prevent concurrent updates; verify no helper container is running and remove self-update.json from the data directory before retrying."
   },
   {
+    "zh": "数据库文件路径（DB_PATH）位于数据目录（DATA_DIR）之外，更新助手无法安全备份与回滚，请将数据库置于数据目录内或手动更新",
+    "en": "Database path (DB_PATH) is outside DATA_DIR, so the helper cannot safely back up or roll back. Move the database into DATA_DIR or update manually."
+  },
+  {
     "zh": "数据目录未作为独立卷或宿主机目录挂载，重建容器会导致数据丢失，已禁止一键更新",
     "en": "Data directory is not mounted as a volume or bind mount. Self-update is disabled to prevent data loss."
   },

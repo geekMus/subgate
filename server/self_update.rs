@@ -185,6 +185,7 @@ pub struct ProbeInput {
     pub compose_service_replicas: usize,
     pub data_mounted: bool,
     pub data_writable: bool,
+    pub db_outside_data_dir: bool,
 }
 
 fn loc(text: &str) -> String {
@@ -259,6 +260,38 @@ pub fn validate_supported_network_mode(network_mode: &str) -> Result<(), &'stati
         );
     }
     Ok(())
+}
+
+fn normalize_lexical_path(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+/// Checks that `db_path` resides directly inside `data_dir` so the helper container (which mounts
+/// `data_dir`) can snapshot and restore `db_path` alongside `self-update-backup-*.db`.
+pub fn is_db_path_within_data_dir(db_path: &str, data_dir: &Path) -> bool {
+    let trimmed = db_path.trim();
+    if trimmed.is_empty() || trimmed == ":memory:" {
+        return true;
+    }
+    let db_p = Path::new(trimmed);
+    let Some(db_parent) = db_p.parent().filter(|p| !p.as_os_str().is_empty()) else {
+        return false;
+    };
+    let norm_data = fs::canonicalize(data_dir).unwrap_or_else(|_| normalize_lexical_path(data_dir));
+    let norm_parent =
+        fs::canonicalize(db_parent).unwrap_or_else(|_| normalize_lexical_path(db_parent));
+    norm_parent == norm_data
 }
 
 pub fn resolve_target_image(current_image: &str, target_version: Option<&str>) -> String {
@@ -368,6 +401,11 @@ pub fn evaluate_capability(input: &ProbeInput) -> SelfUpdateCapability {
         (
             false,
             loc("数据目录不可写，无法保存更新状态与数据库备份，请检查目录权限"),
+        )
+    } else if input.db_outside_data_dir {
+        (
+            false,
+            loc("数据库文件路径（DB_PATH）位于数据目录（DATA_DIR）之外，更新助手无法安全备份与回滚，请将数据库置于数据目录内或手动更新"),
         )
     } else if compose_project.is_some() {
         (
@@ -2494,6 +2532,7 @@ async fn probe_capability_with_inspect(
     }
 
     let data_mounted = check_data_mounted(&inspect, &data_dir);
+    let db_outside_data_dir = !is_db_path_within_data_dir(&state.config.db_path, &data_dir);
 
     let cap = evaluate_capability(&ProbeInput {
         docker_connected: true,
@@ -2513,6 +2552,7 @@ async fn probe_capability_with_inspect(
         compose_service_replicas,
         data_mounted,
         data_writable,
+        db_outside_data_dir,
     });
     (cap, Some((docker, docker_url, inspect)))
 }
@@ -3001,6 +3041,7 @@ mod tests {
             compose_service_replicas: 0,
             data_mounted: true,
             data_writable: true,
+            db_outside_data_dir: false,
         }
     }
 
@@ -4279,5 +4320,20 @@ mod tests {
             decide_rollback_outcome(false, true, true, true),
             RollbackOutcome::Failed(reason) if reason.contains("数据库备份恢复失败")
         ));
+    }
+
+    #[test]
+    fn db_path_outside_data_dir_is_rejected_at_capability_probe() {
+        let data_dir = Path::new("/data");
+        assert!(is_db_path_within_data_dir("/data/subgate.db", data_dir));
+        assert!(is_db_path_within_data_dir(":memory:", data_dir));
+        assert!(!is_db_path_within_data_dir("/var/lib/subgate/subgate.db", data_dir));
+        assert!(!is_db_path_within_data_dir("/data/../tmp/subgate.db", data_dir));
+
+        let mut input = valid_standalone_input();
+        input.db_outside_data_dir = true;
+        let cap = evaluate_capability(&input);
+        assert!(!cap.available);
+        assert!(cap.reason.contains("DB_PATH"));
     }
 }
