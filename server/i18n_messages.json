@@ -4252,6 +4252,14 @@
     "en": "Update state is missing the verified immutable target image ID; container recreation aborted."
   },
   {
+    "zh": "已刷新旧容器停机后的数据库一致性快照",
+    "en": "Refreshed consistent database snapshot after stopping old container"
+  },
+  {
+    "zh": "已从备份快照恢复数据库（快照之后的写入未保留，保留备份文件与 db.key）",
+    "en": "Restored database from backup snapshot (writes after snapshot were not retained; backup and db.key preserved)"
+  },
+  {
     "zh": "数据目录未作为独立卷或宿主机目录挂载，重建容器会导致数据丢失，已禁止一键更新",
     "en": "Data directory is not mounted as a volume or bind mount. Self-update is disabled to prevent data loss."
   },

@@ -1423,6 +1423,45 @@ fn env_vec_from_inspect(inspect: &Value) -> Vec<String> {
 /// Validates that `backup_db_path` is a regular, non-symlink `self-update-backup-*.db` file
 /// located directly inside `db_path`'s parent directory, preventing state-file path traversal
 /// or accidental overwrite from unrelated files such as `db.key`.
+/// Creates a consistent SQLite snapshot via `VACUUM INTO` after the old container has stopped,
+/// capturing any writes committed between the initial pre-update backup and container stop.
+pub fn snapshot_stopped_db(db_path: &Path, dest_backup_path: &Path) -> Result<(), String> {
+    if !db_path.is_file() {
+        return Err(format!("数据库文件不存在，无法生成停机快照：{}", db_path.display()));
+    }
+    let tmp_path = dest_backup_path.with_file_name(format!(
+        ".{}.tmp.{}.{}.{}",
+        dest_backup_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("self-update-backup.db"),
+        std::process::id(),
+        crate::db::now_ms(),
+        next_temp_seq()
+    ));
+    let _ = fs::remove_file(&tmp_path);
+    let conn = rusqlite::Connection::open(db_path)
+        .map_err(|err| format!("打开已停止容器数据库失败：{err}"))?;
+    let _ = conn.busy_timeout(Duration::from_secs(5));
+    let tmp_str = tmp_path.to_string_lossy().into_owned();
+    if let Err(err) = conn.execute("VACUUM INTO ?1", rusqlite::params![tmp_str]) {
+        drop(conn);
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("停机数据库快照 VACUUM INTO 失败：{err}"));
+    }
+    drop(conn);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600));
+    }
+    fs::rename(&tmp_path, dest_backup_path).map_err(|err| {
+        let _ = fs::remove_file(&tmp_path);
+        format!("保存停机数据库快照失败：{err}")
+    })?;
+    Ok(())
+}
+
 pub fn validate_backup_db_path(backup_db_path: &Path, db_path: &Path) -> Result<PathBuf, String> {
     let meta = fs::symlink_metadata(backup_db_path).map_err(|_| {
         format!(
@@ -1841,14 +1880,14 @@ async fn perform_rollback(
         match status.backup_db_path.as_deref() {
             Some(backup) => match restore_db_backup(Path::new(backup), db_path) {
                 Ok(None) => {
-                    status.push_step("rolling_back", "已从备份恢复数据库（保留备份文件与 db.key）");
+                    status.push_step("rolling_back", "已从备份快照恢复数据库（快照之后的写入未保留，保留备份文件与 db.key）");
                     let _ = write_state_atomic(state_path, status);
                     true
                 }
                 Ok(Some(warn)) => {
                     status.push_step(
                         "rolling_back",
-                        format!("已从备份恢复数据库（同步落盘提示：{warn}，保留备份文件与 db.key）"),
+                        format!("已从备份快照恢复数据库（快照之后的写入未保留；同步落盘提示：{warn}，保留备份文件与 db.key）"),
                     );
                     let _ = write_state_atomic(state_path, status);
                     true
@@ -2116,6 +2155,34 @@ async fn run_self_update_helper_inner(
             }
             perform_rollback(&docker, &http, state_path, db_path, &mut status, &err, &health_urls).await;
             return 0;
+        }
+    }
+
+    // 2.5 Refresh consistent DB snapshot after old container has stopped (idempotent on retry)
+    let already_post_stop_snapshot = status
+        .backup_db_path
+        .as_deref()
+        .is_some_and(|p| p.ends_with("-stopped.db"));
+    if status.new_container_id.is_none() && !already_post_stop_snapshot && db_path.is_file() {
+        let ts = status.started_at.unwrap_or_else(now_u64);
+        let post_stop_backup = db_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."))
+            .join(format!("self-update-backup-{ts}-stopped.db"));
+        match snapshot_stopped_db(db_path, &post_stop_backup) {
+            Ok(()) => {
+                status.backup_db_path = Some(post_stop_backup.to_string_lossy().into_owned());
+                status.push_step("stopping", "已刷新旧容器停机后的数据库一致性快照");
+                let _ = write_state_atomic(state_path, &status);
+            }
+            Err(err) => {
+                status.push_step(
+                    "stopping",
+                    format!("停机后刷新数据库快照失败，将保留启动前备份作为回滚基准：{err}"),
+                );
+                let _ = write_state_atomic(state_path, &status);
+            }
         }
     }
 
@@ -4077,5 +4144,43 @@ mod tests {
         let old = sample_old_inspect();
         let spec = build_recreated_container_spec(&old, &resolved).unwrap();
         assert_eq!(spec.get("Image").and_then(Value::as_str), Some(image_id));
+    }
+
+    #[test]
+    fn snapshot_stopped_db_captures_writes_committed_after_initial_backup() {
+        let dir = std::env::temp_dir().join(format!(
+            "subgate-post-stop-snap-{}-{}",
+            std::process::id(),
+            now_u64()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("subgate.db");
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "PRAGMA journal_mode=WAL; CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT); INSERT INTO kv VALUES ('a', 'initial');",
+        )
+        .unwrap();
+        // Simulate write committed after initial backup, right before container stop
+        conn.execute("INSERT INTO kv VALUES ('b', 'after_initial_backup')", [])
+            .unwrap();
+        drop(conn);
+
+        let stopped_backup = dir.join("self-update-backup-1700000000-stopped.db");
+        snapshot_stopped_db(&db_path, &stopped_backup).unwrap();
+
+        // Simulate corrupted/mutated DB during failed new container run, then restore from stopped snapshot
+        let conn2 = rusqlite::Connection::open(&db_path).unwrap();
+        conn2.execute("DELETE FROM kv", []).unwrap();
+        drop(conn2);
+
+        restore_db_backup(&stopped_backup, &db_path).unwrap();
+
+        let verify = rusqlite::Connection::open(&db_path).unwrap();
+        let val: String = verify
+            .query_row("SELECT v FROM kv WHERE k = 'b'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(val, "after_initial_backup");
+        drop(verify);
+        let _ = fs::remove_dir_all(&dir);
     }
 }
