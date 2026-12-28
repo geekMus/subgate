@@ -44,6 +44,7 @@ pub const MAX_INSPECTION_ENTRIES: usize = 400;
 pub const MAX_EVIDENCE_ITEMS: usize = 12;
 pub const MAX_REGION_SPLITS: usize = 40;
 pub const MAX_RULE_REVISIONS_PER_RULE: usize = 20;
+pub const MAX_RULE_REVISION_BYTES: usize = 512 * 1024;
 
 fn default_true() -> bool {
     true
@@ -3353,6 +3354,9 @@ fn persist_rule_settings(state: &AppState, next: RuntimeSettings) -> Result<(), 
 fn save_rule_revision(state: &AppState, rule: &DynamicRule, source: &str) -> Result<i64, String> {
     let snapshot_json = serde_json::to_string(rule)
         .map_err(|error| format!("序列化规则快照失败: {error}"))?;
+    if snapshot_json.len() > MAX_RULE_REVISION_BYTES {
+        return Err("规则快照过大，无法保存历史版本".to_string());
+    }
     let rev_id = state
         .db
         .insert_rule_revision(&rule.id, &snapshot_json, source, crate::db::now_ms())
