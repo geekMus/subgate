@@ -43,6 +43,7 @@ pub const MAX_SOURCE_BYTES: usize = 2_000_000;
 pub const MAX_INSPECTION_ENTRIES: usize = 400;
 pub const MAX_EVIDENCE_ITEMS: usize = 12;
 pub const MAX_REGION_SPLITS: usize = 40;
+pub const MAX_RULE_REVISIONS_PER_RULE: usize = 20;
 
 fn default_true() -> bool {
     true
@@ -3323,7 +3324,7 @@ pub fn inspect_external_content(content: &str, name: Option<&str>) -> Result<Rul
 // Admin API handlers
 // ---------------------------------------------------------------------------
 
-use axum::extract::{Path as AxumPath, State};
+use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -3347,6 +3348,20 @@ fn persist_rule_settings(state: &AppState, next: RuntimeSettings) -> Result<(), 
         .map_err(|error| error.to_string())?;
     state.set_settings(next);
     Ok(())
+}
+
+fn save_rule_revision(state: &AppState, rule: &DynamicRule, source: &str) -> Result<i64, String> {
+    let snapshot_json = serde_json::to_string(rule)
+        .map_err(|error| format!("序列化规则快照失败: {error}"))?;
+    let rev_id = state
+        .db
+        .insert_rule_revision(&rule.id, &snapshot_json, source, crate::db::now_ms())
+        .map_err(|error| format!("保存规则快照失败: {error}"))?;
+    state
+        .db
+        .prune_rule_revisions(&rule.id, MAX_RULE_REVISIONS_PER_RULE)
+        .map_err(|error| format!("清理历史规则快照失败: {error}"))?;
+    Ok(rev_id)
 }
 
 fn rule_public_groups(settings: &RuntimeSettings, id: &str) -> Vec<String> {
@@ -4086,7 +4101,7 @@ pub async fn publish_rule_handler(
         status: "published".into(),
         published_at: existing.published_at.or(Some(now_ms_u64())),
         updated_at: now_ms_u64(),
-        ..existing
+        ..existing.clone()
     };
     if body.add_to_public_config {
         let desired = body.group.as_deref().map(str::trim).unwrap_or("");
@@ -4126,6 +4141,9 @@ pub async fn publish_rule_handler(
     if let Err(message) = finalize_remote_configs(&mut settings) {
         return err_response(StatusCode::BAD_REQUEST, &message);
     }
+    if let Err(error) = save_rule_revision(&state, &existing, "publish") {
+        return err_response(StatusCode::INTERNAL_SERVER_ERROR, &error);
+    }
     if let Err(error) = persist_rule_settings(&state, settings.clone()) {
         return err_response(StatusCode::INTERNAL_SERVER_ERROR, &error);
     }
@@ -4142,6 +4160,155 @@ pub async fn publish_rule_handler(
         ),
     );
     Json(rule_detail(&settings, &updated)).into_response()
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ListRuleRevisionsQuery {
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuleRevisionListResponse {
+    pub items: Vec<crate::db::RuleRevisionMeta>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuleRevisionDetailResponse {
+    pub id: i64,
+    pub rule_id: String,
+    pub source: String,
+    pub created_at: i64,
+    pub snapshot: DynamicRule,
+}
+
+pub async fn list_rule_revisions_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Query(query): Query<ListRuleRevisionsQuery>,
+) -> Response {
+    if let Some(response) = crate::admin::require_auth(&headers, &state) {
+        return response;
+    }
+    let settings = state.get_settings();
+    if !settings.dynamic_rules.iter().any(|rule| rule.id == id) {
+        return err_response(StatusCode::NOT_FOUND, "规则不存在");
+    }
+    let limit = query
+        .limit
+        .unwrap_or(MAX_RULE_REVISIONS_PER_RULE)
+        .clamp(1, 100);
+    let items = match state.db.list_rule_revisions(&id, limit) {
+        Ok(items) => items,
+        Err(error) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()),
+    };
+    Json(RuleRevisionListResponse { items }).into_response()
+}
+
+pub async fn get_rule_revision_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath((id, rev_id)): AxumPath<(String, i64)>,
+) -> Response {
+    if let Some(response) = crate::admin::require_auth(&headers, &state) {
+        return response;
+    }
+    let settings = state.get_settings();
+    if !settings.dynamic_rules.iter().any(|rule| rule.id == id) {
+        return err_response(StatusCode::NOT_FOUND, "规则不存在");
+    }
+    let record = match state.db.get_rule_revision(rev_id) {
+        Ok(Some(record)) if record.rule_id == id => record,
+        Ok(_) => return err_response(StatusCode::NOT_FOUND, "规则快照不存在"),
+        Err(error) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()),
+    };
+    let snapshot: DynamicRule = match serde_json::from_str(&record.snapshot_json) {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            return err_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("解析规则快照失败: {error}"),
+            );
+        }
+    };
+    Json(RuleRevisionDetailResponse {
+        id: record.id,
+        rule_id: record.rule_id,
+        source: record.source,
+        created_at: record.created_at,
+        snapshot,
+    })
+    .into_response()
+}
+
+pub async fn restore_rule_revision_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath((id, rev_id)): AxumPath<(String, i64)>,
+) -> Response {
+    if let Some(response) = crate::admin::require_auth(&headers, &state) {
+        return response;
+    }
+    let mut settings = state.get_settings().as_ref().clone();
+    let Some(index) = settings.dynamic_rules.iter().position(|rule| rule.id == id) else {
+        return err_response(StatusCode::NOT_FOUND, "规则不存在");
+    };
+    let existing = settings.dynamic_rules[index].clone();
+    let record = match state.db.get_rule_revision(rev_id) {
+        Ok(Some(record)) if record.rule_id == id => record,
+        Ok(_) => return err_response(StatusCode::NOT_FOUND, "规则快照不存在"),
+        Err(error) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()),
+    };
+    let snapshot: DynamicRule = match serde_json::from_str(&record.snapshot_json) {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            return err_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("解析规则快照失败: {error}"),
+            );
+        }
+    };
+    let restored = DynamicRule {
+        id: existing.id.clone(),
+        name: snapshot.name,
+        description: snapshot.description,
+        status: "draft".into(),
+        source: snapshot.source,
+        spec: snapshot.spec,
+        profile: snapshot.profile,
+        created_at: existing.created_at,
+        updated_at: now_ms_u64(),
+        published_at: None,
+    };
+    let restored = match normalize_dynamic_rule(restored, false) {
+        Ok(rule) => rule,
+        Err(message) => return err_response(StatusCode::BAD_REQUEST, &message),
+    };
+    settings.dynamic_rules[index] = restored.clone();
+    settings
+        .remote_configs
+        .retain(|item| item.dynamic_rule_id.as_deref() != Some(restored.id.as_str()));
+    if let Err(message) = finalize_remote_configs(&mut settings) {
+        return err_response(StatusCode::BAD_REQUEST, &message);
+    }
+    if let Err(error) = save_rule_revision(&state, &existing, "restore") {
+        return err_response(StatusCode::INTERNAL_SERVER_ERROR, &error);
+    }
+    if let Err(error) = persist_rule_settings(&state, settings.clone()) {
+        return err_response(StatusCode::INTERNAL_SERVER_ERROR, &error);
+    }
+    crate::admin::audit(
+        &state,
+        Some(&headers),
+        "",
+        "rule.restore",
+        &restored.id,
+        &format!("fromRev={rev_id}"),
+    );
+    Json(rule_detail(&settings, &restored)).into_response()
 }
 
 #[derive(Debug, Deserialize, Default)]

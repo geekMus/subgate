@@ -2836,6 +2836,18 @@ pub fn build_admin_router(state: AppState) -> Router {
             post(crate::rule_center::publish_rule_handler),
         )
         .route(
+            "/api/admin/rules/{id}/revisions",
+            get(crate::rule_center::list_rule_revisions_handler),
+        )
+        .route(
+            "/api/admin/rules/{id}/revisions/{rev_id}",
+            get(crate::rule_center::get_rule_revision_handler),
+        )
+        .route(
+            "/api/admin/rules/{id}/revisions/{rev_id}/restore",
+            post(crate::rule_center::restore_rule_revision_handler),
+        )
+        .route(
             "/api/admin/rules/{id}/public-config",
             post(crate::rule_center::add_rule_public_handler)
                 .delete(crate::rule_center::remove_rule_public_handler),
@@ -11246,6 +11258,215 @@ custom_proxy_group=Proxy`select`.*
             .await
             .unwrap();
         assert_eq!(conflict_res.status(), StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn rule_revisions_publish_list_get_restore_and_isolation() {
+        let (_state, _public_base, admin_base, client) = test_admin_state().await;
+        let auth = |req: reqwest::RequestBuilder| req.bearer_auth("test-admin-secret");
+        let spec = crate::rule_center::parse_ini_content(
+            "[custom]
+ruleset=Proxy,[]FINAL
+custom_proxy_group=Proxy`select`.*
+",
+        )
+        .unwrap();
+
+        let created_a: serde_json::Value = auth(
+            client
+                .post(format!("{admin_base}/api/admin/rules"))
+                .json(&serde_json::json!({
+                    "name": "规则A-草稿",
+                    "description": "v0",
+                    "source": { "kind": "custom", "label": "", "group": "", "url": "" },
+                    "spec": spec,
+                    "profile": crate::region_policy::RulePostprocessProfile::default()
+                })),
+        )
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+        let rule_a = created_a["id"].as_str().unwrap().to_string();
+
+        let created_b: serde_json::Value = auth(
+            client
+                .post(format!("{admin_base}/api/admin/rules"))
+                .json(&serde_json::json!({
+                    "name": "规则B-草稿",
+                    "description": "other",
+                    "source": { "kind": "custom", "label": "", "group": "", "url": "" },
+                    "spec": spec,
+                    "profile": crate::region_policy::RulePostprocessProfile::default()
+                })),
+        )
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+        let rule_b = created_b["id"].as_str().unwrap().to_string();
+
+        // First publish (draft -> published) + add to public config
+        let pub1 = auth(
+            client
+                .post(format!("{admin_base}/api/admin/rules/{rule_a}/publish"))
+                .json(&serde_json::json!({
+                    "name": "规则A-v1",
+                    "description": "v1",
+                    "group": "测试分组",
+                    "addToPublicConfig": true
+                })),
+        )
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(pub1.status(), StatusCode::OK);
+
+        // Second publish (v1 -> v2)
+        let pub2 = auth(
+            client
+                .post(format!("{admin_base}/api/admin/rules/{rule_a}/publish"))
+                .json(&serde_json::json!({
+                    "name": "规则A-v2",
+                    "description": "v2",
+                    "addToPublicConfig": false
+                })),
+        )
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(pub2.status(), StatusCode::OK);
+
+        // Publish rule B once to create a revision belonging to another rule
+        let pub_b = auth(
+            client
+                .post(format!("{admin_base}/api/admin/rules/{rule_b}/publish"))
+                .json(&serde_json::json!({
+                    "name": "规则B-v1",
+                    "addToPublicConfig": false
+                })),
+        )
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(pub_b.status(), StatusCode::OK);
+
+        // List revisions for rule A: 2 items in reverse order
+        let list_a: serde_json::Value = auth(client.get(format!(
+            "{admin_base}/api/admin/rules/{rule_a}/revisions?limit=20"
+        )))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+        let items_a = list_a["items"].as_array().unwrap();
+        assert_eq!(items_a.len(), 2);
+        let rev_latest = items_a[0]["id"].as_i64().unwrap();
+        let rev_first = items_a[1]["id"].as_i64().unwrap();
+        assert!(rev_latest > rev_first);
+        assert_eq!(items_a[0]["source"], "publish");
+        assert_eq!(items_a[1]["source"], "publish");
+        assert_eq!(items_a[0]["ruleId"], rule_a);
+
+        // First snapshot recorded the pre-publish draft
+        let detail_first: serde_json::Value = auth(client.get(format!(
+            "{admin_base}/api/admin/rules/{rule_a}/revisions/{rev_first}"
+        )))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+        assert_eq!(detail_first["snapshot"]["status"], "draft");
+        assert_eq!(detail_first["snapshot"]["name"], "规则A-草稿");
+
+        // Second snapshot recorded v1 before v2 publish
+        let detail_latest: serde_json::Value = auth(client.get(format!(
+            "{admin_base}/api/admin/rules/{rule_a}/revisions/{rev_latest}"
+        )))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+        assert_eq!(detail_latest["snapshot"]["status"], "published");
+        assert_eq!(detail_latest["snapshot"]["name"], "规则A-v1");
+
+        // Cross-rule revision access & restore must return 404
+        let list_b: serde_json::Value = auth(client.get(format!(
+            "{admin_base}/api/admin/rules/{rule_b}/revisions?limit=20"
+        )))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+        let rev_b = list_b["items"][0]["id"].as_i64().unwrap();
+
+        let cross_get = auth(client.get(format!(
+            "{admin_base}/api/admin/rules/{rule_a}/revisions/{rev_b}"
+        )))
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(cross_get.status(), StatusCode::NOT_FOUND);
+
+        let cross_restore = auth(client.post(format!(
+            "{admin_base}/api/admin/rules/{rule_a}/revisions/{rev_b}/restore"
+        )))
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(cross_restore.status(), StatusCode::NOT_FOUND);
+
+        // Restore rule A to rev_latest (v1): becomes draft, publishedAt=null, and appends a restore snapshot
+        let restore_res = auth(client.post(format!(
+            "{admin_base}/api/admin/rules/{rule_a}/revisions/{rev_latest}/restore"
+        )))
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(restore_res.status(), StatusCode::OK);
+        let restored: serde_json::Value = restore_res.json().await.unwrap();
+        assert_eq!(restored["id"], rule_a);
+        assert_eq!(restored["name"], "规则A-v1");
+        assert_eq!(restored["status"], "draft");
+        assert!(restored["publishedAt"].is_null());
+        assert_eq!(restored["publicGroups"], serde_json::json!([]));
+
+        let list_after: serde_json::Value = auth(client.get(format!(
+            "{admin_base}/api/admin/rules/{rule_a}/revisions?limit=20"
+        )))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+        let items_after = list_after["items"].as_array().unwrap();
+        assert_eq!(items_after.len(), 3);
+        assert_eq!(items_after[0]["source"], "restore");
+        let restore_rev_id = items_after[0]["id"].as_i64().unwrap();
+        let restore_snap: serde_json::Value = auth(client.get(format!(
+            "{admin_base}/api/admin/rules/{rule_a}/revisions/{restore_rev_id}"
+        )))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+        assert_eq!(restore_snap["snapshot"]["name"], "规则A-v2");
+        assert_eq!(restore_snap["snapshot"]["status"], "published");
     }
 
 }

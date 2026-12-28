@@ -124,6 +124,26 @@
     "en": "Rule not found"
   },
   {
+    "zh": "规则快照不存在",
+    "en": "Rule revision not found"
+  },
+  {
+    "zh": "序列化规则快照失败: {error}",
+    "en": "Failed to serialize rule snapshot: {error}"
+  },
+  {
+    "zh": "保存规则快照失败: {error}",
+    "en": "Failed to save rule snapshot: {error}"
+  },
+  {
+    "zh": "清理历史规则快照失败: {error}",
+    "en": "Failed to prune rule revisions: {error}"
+  },
+  {
+    "zh": "解析规则快照失败: {error}",
+    "en": "Failed to parse rule snapshot: {error}"
+  },
+  {
     "zh": "没有需要更新的字段",
     "en": "No fields need updating"
   },

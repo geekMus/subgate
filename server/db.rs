@@ -6,6 +6,7 @@ use std::sync::Mutex;
 
 use chrono::{Local, TimeZone};
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Row, ToSql};
+use serde::Serialize;
 
 use crate::models::{
     AuditLogRecord, BackendRecord, BlacklistEntry, BlacklistInput,
@@ -45,6 +46,26 @@ pub struct DatabaseUsage {
     pub shm_bytes: i64,
     pub disk_bytes: i64,
     pub in_memory: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuleRevisionMeta {
+    pub id: i64,
+    pub rule_id: String,
+    pub source: String,
+    pub created_at: i64,
+    pub size: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuleRevisionRecord {
+    pub id: i64,
+    pub rule_id: String,
+    pub source: String,
+    pub created_at: i64,
+    pub snapshot_json: String,
 }
 
 const STORAGE_TABLES: [&str; 8] = [
@@ -1643,6 +1664,17 @@ impl GuardDatabase {
               ON agg_access_logs (profile_id, ts DESC, id DESC);
             CREATE INDEX IF NOT EXISTS idx_agg_access_logs_ts
               ON agg_access_logs (ts DESC);
+
+            CREATE TABLE IF NOT EXISTS rule_revisions (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              rule_id TEXT NOT NULL,
+              snapshot_json TEXT NOT NULL,
+              source TEXT NOT NULL DEFAULT 'publish',
+              created_at INTEGER NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_rule_revisions_rule_created
+              ON rule_revisions (rule_id, created_at DESC, id DESC);
 
             DROP TABLE IF EXISTS rule_profiles;
             ",
@@ -4044,6 +4076,93 @@ impl GuardDatabase {
         let affected = conn.execute("DELETE FROM converter_instances WHERE id = ?1", [id])?;
         Ok(affected > 0)
     }
+
+    pub fn insert_rule_revision(
+        &self,
+        rule_id: &str,
+        snapshot_json: &str,
+        source: &str,
+        now: i64,
+    ) -> rusqlite::Result<i64> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        conn.execute(
+            "INSERT INTO rule_revisions (rule_id, snapshot_json, source, created_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![rule_id, snapshot_json, source, now],
+        )?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    pub fn list_rule_revisions(
+        &self,
+        rule_id: &str,
+        limit: usize,
+    ) -> rusqlite::Result<Vec<RuleRevisionMeta>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let mut stmt = conn.prepare(
+            "SELECT id, rule_id, source, created_at, LENGTH(CAST(snapshot_json AS BLOB))
+             FROM rule_revisions
+             WHERE rule_id = ?1
+             ORDER BY created_at DESC, id DESC
+             LIMIT ?2",
+        )?;
+        let limit_i64 = limit.min(i64::MAX as usize) as i64;
+        let rows = stmt.query_map(params![rule_id, limit_i64], |row| {
+            Ok(RuleRevisionMeta {
+                id: row.get(0)?,
+                rule_id: row.get(1)?,
+                source: row.get(2)?,
+                created_at: row.get(3)?,
+                size: row.get(4)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    pub fn get_rule_revision(&self, id: i64) -> rusqlite::Result<Option<RuleRevisionRecord>> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        conn.query_row(
+            "SELECT id, rule_id, source, created_at, snapshot_json
+             FROM rule_revisions
+             WHERE id = ?1",
+            params![id],
+            |row| {
+                Ok(RuleRevisionRecord {
+                    id: row.get(0)?,
+                    rule_id: row.get(1)?,
+                    source: row.get(2)?,
+                    created_at: row.get(3)?,
+                    snapshot_json: row.get(4)?,
+                })
+            },
+        )
+        .optional()
+    }
+
+    pub fn prune_rule_revisions(&self, rule_id: &str, keep: usize) -> rusqlite::Result<usize> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        if keep == 0 {
+            return conn.execute(
+                "DELETE FROM rule_revisions WHERE rule_id = ?1",
+                params![rule_id],
+            );
+        }
+        let keep_i64 = keep.min(i64::MAX as usize) as i64;
+        conn.execute(
+            "DELETE FROM rule_revisions
+             WHERE rule_id = ?1
+               AND id NOT IN (
+                 SELECT id FROM rule_revisions
+                 WHERE rule_id = ?1
+                 ORDER BY created_at DESC, id DESC
+                 LIMIT ?2
+               )",
+            params![rule_id, keep_i64],
+        )
+    }
 }
 
 #[cfg(test)]
@@ -5323,6 +5442,50 @@ mod tests {
             .collect::<Result<_, _>>()
             .unwrap();
         assert_eq!(remaining, vec!["3.3.3.3".to_string()]);
+    }
+
+    #[test]
+    fn rule_revisions_insert_list_get_and_prune() {
+        let db = GuardDatabase::open(":memory:").unwrap();
+        let mut ids = Vec::new();
+        for i in 0..25_i64 {
+            let payload = format!(r#"{{"id":"rule-a","v":{i}}}"#);
+            let id = db
+                .insert_rule_revision("rule-a", &payload, "publish", 1_000 + i)
+                .unwrap();
+            ids.push(id);
+        }
+        let other_id = db
+            .insert_rule_revision("rule-b", r#"{"id":"rule-b"}"#, "publish", 2_000)
+            .unwrap();
+
+        let all_before = db.list_rule_revisions("rule-a", 100).unwrap();
+        assert_eq!(all_before.len(), 25);
+        assert_eq!(all_before[0].id, *ids.last().unwrap());
+        assert_eq!(all_before[0].created_at, 1_024);
+        assert_eq!(
+            all_before[0].size,
+            r#"{"id":"rule-a","v":24}"#.len() as i64
+        );
+
+        let removed = db.prune_rule_revisions("rule-a", 20).unwrap();
+        assert_eq!(removed, 5);
+
+        let after_prune = db.list_rule_revisions("rule-a", 100).unwrap();
+        assert_eq!(after_prune.len(), 20);
+        assert_eq!(after_prune[0].id, ids[24]);
+        assert_eq!(after_prune[19].id, ids[5]);
+
+        // Oldest 5 were pruned while the latest and other rule remain intact.
+        assert!(db.get_rule_revision(ids[0]).unwrap().is_none());
+        let latest = db.get_rule_revision(ids[24]).unwrap().unwrap();
+        assert_eq!(latest.rule_id, "rule-a");
+        assert_eq!(latest.source, "publish");
+        assert_eq!(latest.snapshot_json, r#"{"id":"rule-a","v":24}"#);
+
+        let other_list = db.list_rule_revisions("rule-b", 20).unwrap();
+        assert_eq!(other_list.len(), 1);
+        assert_eq!(other_list[0].id, other_id);
     }
 
 }
