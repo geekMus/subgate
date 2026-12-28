@@ -1482,6 +1482,33 @@ export interface AggSourceFacetItem {
   count: number;
 }
 
+export interface AggSourceRefreshLogItem {
+  id: number;
+  sourceId: number;
+  ts: number;
+  attempt: number;
+  endpointKind: "internal" | "public" | string;
+  maskedUrl: string;
+  httpStatus: number | null;
+  durationMs: number;
+  responseBytes: number;
+  nodeCount: number;
+  outcome: "ok" | "error" | string;
+  errorKind: string;
+  errorDetail: string;
+}
+
+export interface AggSourceLogsResponse {
+  sourceId: number;
+  sourceName: string;
+  items: AggSourceRefreshLogItem[];
+  total: number;
+  failedTotal: number;
+  limit: number;
+  offset: number;
+  hasMore: boolean;
+}
+
 export interface AggSourceNodesResponse {
   sourceId: number;
   sourceName: string;

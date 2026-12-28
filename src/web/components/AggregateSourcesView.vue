@@ -6,6 +6,7 @@ import {
   ChevronRight,
   Clock,
   Copy,
+  FileText,
   Lock,
   Pencil,
   Plus,
@@ -23,6 +24,7 @@ import { useCopyFeedback } from "../composables/useCopyFeedback";
 import { isMaskedUrl, STAR_STATUS_EVENT, URL_MASK_EVENT, useStarStatus } from "../composables/useStarStatus";
 import { formatBytes, formatFullTime, formatTime } from "../format";
 import AggNodesDialog from "./AggNodesDialog.vue";
+import AggSourceLogsDialog from "./AggSourceLogsDialog.vue";
 import ConfirmDialog from "./ui/ConfirmDialog.vue";
 import EmptyState from "./ui/EmptyState.vue";
 import UiButton from "./ui/UiButton.vue";
@@ -272,6 +274,16 @@ function openNodes(item: AggSourceView) {
   nodesDialog.sourceId = item.id;
   nodesDialog.title = t("节点列表 · {name}", { name: item.name });
   nodesDialog.open = true;
+}
+
+const logsDialog = reactive<{ open: boolean; source: AggSourceView | null }>({
+  open: false,
+  source: null,
+});
+
+function openLogs(item: AggSourceView) {
+  logsDialog.source = item;
+  logsDialog.open = true;
 }
 
 function openCreate() {
@@ -1010,16 +1022,27 @@ onBeforeUnmount(() => {
 
           <!-- Separated subtle footer -->
           <footer class="st-agg-card__foot">
-            <UiButton
-              variant="quiet"
-              size="sm"
-              :disabled="refreshingIds.has(item.id) || item.pauseRefresh"
-              :title="item.pauseRefresh ? t('该订阅源已暂停更新') : undefined"
-              @click="refreshOne(item)"
-            >
-              <RefreshCw class="h-3.5 w-3.5" :class="{ 'animate-spin': refreshingIds.has(item.id) }" />
-              {{ t("刷新") }}
-            </UiButton>
+            <div class="flex items-center gap-1.5">
+              <UiButton
+                variant="quiet"
+                size="sm"
+                :disabled="refreshingIds.has(item.id) || item.pauseRefresh"
+                :title="item.pauseRefresh ? t('该订阅源已暂停更新') : undefined"
+                @click="refreshOne(item)"
+              >
+                <RefreshCw class="h-3.5 w-3.5" :class="{ 'animate-spin': refreshingIds.has(item.id) }" />
+                {{ t("刷新") }}
+              </UiButton>
+              <UiButton
+                variant="quiet"
+                size="sm"
+                :title="t('查看抓取日志')"
+                @click="openLogs(item)"
+              >
+                <FileText class="h-3.5 w-3.5" />
+                {{ t("日志") }}
+              </UiButton>
+            </div>
             <div class="flex items-center gap-1">
               <el-button
                 text
@@ -1044,6 +1067,12 @@ onBeforeUnmount(() => {
         </article>
       </div>
     </template>
+
+    <AggSourceLogsDialog
+      v-model:open="logsDialog.open"
+      :source="logsDialog.source"
+      @notify="(msg, tone) => emit('notify', msg, tone)"
+    />
 
     <AggNodesDialog
       :open="nodesDialog.open"

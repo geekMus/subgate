@@ -1724,6 +1724,27 @@ impl GuardDatabase {
             CREATE INDEX IF NOT EXISTS idx_agg_access_logs_ts
               ON agg_access_logs (ts DESC);
 
+            CREATE TABLE IF NOT EXISTS agg_refresh_logs (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              source_id INTEGER NOT NULL,
+              ts INTEGER NOT NULL,
+              attempt INTEGER NOT NULL DEFAULT 1,
+              endpoint_kind TEXT NOT NULL DEFAULT 'public',
+              masked_url TEXT NOT NULL DEFAULT '',
+              http_status INTEGER,
+              duration_ms INTEGER NOT NULL DEFAULT 0,
+              response_bytes INTEGER NOT NULL DEFAULT 0,
+              node_count INTEGER NOT NULL DEFAULT 0,
+              outcome TEXT NOT NULL DEFAULT 'ok',
+              error_kind TEXT NOT NULL DEFAULT '',
+              error_detail TEXT NOT NULL DEFAULT ''
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_agg_refresh_logs_source_ts
+              ON agg_refresh_logs (source_id, ts DESC, id DESC);
+            CREATE INDEX IF NOT EXISTS idx_agg_refresh_logs_ts
+              ON agg_refresh_logs (ts DESC);
+
             CREATE TABLE IF NOT EXISTS rule_revisions (
               id INTEGER PRIMARY KEY AUTOINCREMENT,
               rule_id TEXT NOT NULL,

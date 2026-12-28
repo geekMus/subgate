@@ -4674,5 +4674,13 @@
   {
     "zh": "当前后端池无可用内网或托管后端，启用节点脱敏必须配置后端可访问的公开基础地址",
     "en": "No internal or managed backend is available; enabling node mask requires configuring a backend-reachable public base URL"
+  },
+  {
+    "zh": "读取订阅响应失败（已禁用压缩仍解码失败）：{}",
+    "en": "Failed to read subscription response (decode failed even with compression disabled): {}"
+  },
+  {
+    "zh": "订阅抓取总超时",
+    "en": "Subscription fetch exceeded total timeout"
   }
 ]
