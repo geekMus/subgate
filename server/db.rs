@@ -713,6 +713,24 @@ impl GuardDatabase {
         self.instance_id
     }
 
+    /// 使用 SQLite `VACUUM INTO` 生成一致性在线备份文件。
+    pub fn backup_to(&self, dest: &Path) -> rusqlite::Result<()> {
+        if let Some(parent) = dest.parent().filter(|p| !p.as_os_str().is_empty())
+            && let Err(err) = fs::create_dir_all(parent)
+        {
+            return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(err)));
+        }
+        if dest.exists()
+            && let Err(err) = fs::remove_file(dest)
+        {
+            return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(err)));
+        }
+        let dest_str = dest.to_string_lossy().into_owned();
+        let conn = self.conn.lock().unwrap();
+        conn.execute("VACUUM INTO ?1", params![dest_str])?;
+        Ok(())
+    }
+
     /// 写入或更新 Star 验证会话（令牌加密存储）。
     #[allow(clippy::too_many_arguments)]
     pub fn upsert_star_session(
@@ -5694,4 +5712,45 @@ mod tests {
         assert_eq!(other_list[0].id, other_id);
     }
 
+    #[test]
+    fn backup_to_creates_consistent_copy_for_memory_and_file_db() {
+        let base_dir = std::env::temp_dir().join(format!(
+            "subgate-db-backup-test-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        fs::create_dir_all(&base_dir).unwrap();
+
+        // 1. In-memory DB backup
+        let mem_db = GuardDatabase::open(":memory:").unwrap();
+        mem_db.set_app_setting("backupTestKey", "from-memory").unwrap();
+        mem_db
+            .insert_audit("admin", "127.0.0.1", "self_update.test", "mem", "ok")
+            .unwrap();
+        let mem_backup = base_dir.join("mem-backup.db");
+        mem_db.backup_to(&mem_backup).unwrap();
+        let reopened_mem = GuardDatabase::open(mem_backup.to_str().unwrap()).unwrap();
+        assert_eq!(
+            reopened_mem.get_app_setting("backupTestKey").as_deref(),
+            Some("from-memory")
+        );
+        assert_eq!(reopened_mem.list_audit(1, 10).unwrap().items.len(), 1);
+
+        // 2. File-backed DB backup (including overwriting an existing target file)
+        let file_path = base_dir.join("source.db");
+        let file_db = GuardDatabase::open(file_path.to_str().unwrap()).unwrap();
+        file_db.set_app_setting("backupTestKey", "from-file-v1").unwrap();
+        let file_backup = base_dir.join("file-backup.db");
+        file_db.backup_to(&file_backup).unwrap();
+        file_db.set_app_setting("backupTestKey", "from-file-v2").unwrap();
+        file_db.backup_to(&file_backup).unwrap();
+
+        let reopened_file = GuardDatabase::open(file_backup.to_str().unwrap()).unwrap();
+        assert_eq!(
+            reopened_file.get_app_setting("backupTestKey").as_deref(),
+            Some("from-file-v2")
+        );
+
+        let _ = fs::remove_dir_all(&base_dir);
+    }
 }

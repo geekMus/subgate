@@ -237,6 +237,13 @@ async fn fetch_ghcr_tags(client: &reqwest::Client) -> Result<Vec<String>, String
         .unwrap_or_default())
 }
 
+#[allow(dead_code)]
+pub(crate) async fn fetch_latest_official_tag(state: &AppState) -> Result<String, String> {
+    let http = state.http.current();
+    let tags = fetch_ghcr_tags(&http).await?;
+    latest_release_tag(&tags).ok_or_else(|| "镜像仓库中未找到日期版本标签".to_string())
+}
+
 pub async fn fetch_version_check(state: &AppState) -> Value {
     let current = env!("SUBGATE_VERSION").to_string();
     let http = state.http.current();

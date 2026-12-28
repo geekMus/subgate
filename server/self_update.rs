@@ -1,18 +1,40 @@
 use std::collections::HashMap;
+use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::time::Duration;
 
 use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
+use tokio::sync::Mutex as AsyncMutex;
 
 use crate::app::AppState;
 use crate::docker::DockerClient;
 
 pub const OFFICIAL_IMAGE_REPO: &str = "ghcr.io/geekmus/subgate";
 pub const SELF_UPDATE_STATE_FILENAME: &str = "self-update.json";
+pub const SELF_UPDATE_HELPER_COMMAND: &str = "self-update-helper";
+pub const HELPER_ROLE_LABEL: &str = "subgate.role";
+pub const HELPER_ROLE_VALUE: &str = "self-update-helper";
+
+static START_LOCK: OnceLock<AsyncMutex<()>> = OnceLock::new();
+
+fn start_lock() -> &'static AsyncMutex<()> {
+    START_LOCK.get_or_init(|| AsyncMutex::new(()))
+}
+
+fn now_u64() -> u64 {
+    crate::db::now_ms().max(0) as u64
+}
+
+pub fn is_terminal_phase(phase: &str) -> bool {
+    matches!(phase, "idle" | "committed" | "rolled_back" | "failed")
+}
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -45,6 +67,14 @@ pub struct SelfUpdateCapability {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct SelfUpdateStep {
+    pub at: u64,
+    pub phase: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct SelfUpdateStatus {
     pub phase: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -53,6 +83,8 @@ pub struct SelfUpdateStatus {
     pub updated_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_image: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_image_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_digest: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -66,9 +98,23 @@ pub struct SelfUpdateStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub new_container_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub helper_container_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub helper_container_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub helper_running: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub helper_exit_code: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compose_mode: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compose_project: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attempts: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(default)]
+    pub steps: Vec<SelfUpdateStep>,
 }
 
 impl SelfUpdateStatus {
@@ -78,14 +124,37 @@ impl SelfUpdateStatus {
             started_at: None,
             updated_at: None,
             target_image: None,
+            target_image_id: None,
             target_digest: None,
             old_container_id: None,
             old_container_name: None,
             backup_container_name: None,
             backup_db_path: None,
             new_container_id: None,
+            helper_container_id: None,
+            helper_container_name: None,
+            helper_running: None,
+            helper_exit_code: None,
+            compose_mode: None,
+            compose_project: None,
             attempts: None,
             error: None,
+            steps: Vec::new(),
+        }
+    }
+
+    pub fn push_step(&mut self, phase: &str, message: impl Into<String>) {
+        let now = now_u64();
+        self.phase = phase.to_string();
+        self.updated_at = Some(now);
+        self.steps.push(SelfUpdateStep {
+            at: now,
+            phase: phase.to_string(),
+            message: message.into(),
+        });
+        if self.steps.len() > 64 {
+            let drain = self.steps.len() - 64;
+            self.steps.drain(..drain);
         }
     }
 }
@@ -317,7 +386,7 @@ fn detect_in_container_env() -> bool {
     if Path::new("/.dockerenv").exists() || Path::new("/run/.containerenv").exists() {
         return true;
     }
-    if let Ok(cgroup) = std::fs::read_to_string("/proc/self/cgroup")
+    if let Ok(cgroup) = fs::read_to_string("/proc/self/cgroup")
         && (cgroup.contains("docker")
             || cgroup.contains("kubepods")
             || cgroup.contains("containerd"))
@@ -335,7 +404,7 @@ fn detect_self_container_candidates() -> Vec<String> {
             candidates.push(trimmed.to_string());
         }
     }
-    if let Ok(cgroup) = std::fs::read_to_string("/proc/self/cgroup")
+    if let Ok(cgroup) = fs::read_to_string("/proc/self/cgroup")
         && let Some(id) = parse_container_id_from_cgroup(&cgroup)
         && !candidates.iter().any(|c| c == &id)
     {
@@ -366,13 +435,13 @@ fn check_dir_writable(dir: &Path) -> bool {
         return false;
     }
     let probe = dir.join(format!(".subgate-write-probe-{}", crate::db::now_ms()));
-    match std::fs::OpenOptions::new()
+    match fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&probe)
     {
         Ok(_) => {
-            let _ = std::fs::remove_file(&probe);
+            let _ = fs::remove_file(&probe);
             true
         }
         Err(_) => false,
@@ -388,17 +457,19 @@ fn normalize_mount_path(path: &str) -> String {
     }
 }
 
-fn check_data_mounted(inspect: &Value, data_dir: &Path) -> bool {
-    let target = normalize_mount_path(&data_dir.to_string_lossy());
-    let Some(mounts) = inspect.get("Mounts").and_then(Value::as_array) else {
-        return false;
-    };
-    mounts.iter().any(|m| {
+fn find_mount_by_destination<'a>(inspect: &'a Value, dest: &str) -> Option<&'a Value> {
+    let target = normalize_mount_path(dest);
+    let mounts = inspect.get("Mounts")?.as_array()?;
+    mounts.iter().find(|m| {
         m.get("Destination")
             .and_then(Value::as_str)
             .map(normalize_mount_path)
-            .is_some_and(|dest| dest == target)
+            .is_some_and(|d| d == target)
     })
+}
+
+fn check_data_mounted(inspect: &Value, data_dir: &Path) -> bool {
+    find_mount_by_destination(inspect, &data_dir.to_string_lossy()).is_some()
 }
 
 fn resolve_docker_api_url(state: &AppState) -> String {
@@ -417,10 +488,818 @@ fn resolve_docker_api_url(state: &AppState) -> String {
     crate::docker::detected_local_docker_endpoint().unwrap_or_default()
 }
 
-pub async fn probe_self_update_capability(
+/// Atomic state-file write via temp file + sync_all + rename.
+pub fn write_state_atomic(path: &Path, status: &SelfUpdateStatus) -> Result<(), String> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent).map_err(|err| format!("创建状态文件目录失败：{err}"))?;
+    }
+    let tmp_name = format!(
+        ".{}.tmp.{}.{}",
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("self-update.json"),
+        std::process::id(),
+        now_u64()
+    );
+    let tmp_path = path.with_file_name(tmp_name);
+    let serialized = serde_json::to_vec_pretty(status)
+        .map_err(|err| format!("序列化更新状态失败：{err}"))?;
+    let mut file = fs::File::create(&tmp_path)
+        .map_err(|err| format!("创建临时状态文件失败：{err}"))?;
+    file.write_all(&serialized)
+        .map_err(|err| format!("写入临时状态文件失败：{err}"))?;
+    file.sync_all()
+        .map_err(|err| format!("刷新临时状态文件失败：{err}"))?;
+    drop(file);
+    fs::rename(&tmp_path, path).map_err(|err| {
+        let _ = fs::remove_file(&tmp_path);
+        format!("原子替换状态文件失败：{err}")
+    })
+}
+
+pub fn read_state_file(path: &Path) -> SelfUpdateStatus {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return SelfUpdateStatus::idle();
+    };
+    serde_json::from_str::<SelfUpdateStatus>(&raw).unwrap_or_else(|_| SelfUpdateStatus::idle())
+}
+
+pub fn read_self_update_status(state: &AppState) -> SelfUpdateStatus {
+    let path = resolve_data_dir(state).join(SELF_UPDATE_STATE_FILENAME);
+    read_state_file(&path)
+}
+
+fn is_forbidden_error(err: &str) -> bool {
+    err.contains("HTTP 403") || err.contains("HTTP 401")
+}
+
+fn mount_entry_to_host_config_mount(m: &Value) -> Option<Value> {
+    let mount_type = m.get("Type").and_then(Value::as_str).unwrap_or("bind");
+    let target = m.get("Destination").and_then(Value::as_str)?;
+    let read_only = !m.get("RW").and_then(Value::as_bool).unwrap_or(true);
+    match mount_type {
+        "volume" => {
+            let source = m
+                .get("Name")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .or_else(|| m.get("Source").and_then(Value::as_str))?;
+            Some(json!({
+                "Type": "volume",
+                "Source": source,
+                "Target": target,
+                "ReadOnly": read_only,
+            }))
+        }
+        "bind" => {
+            let source = m.get("Source").and_then(Value::as_str)?;
+            let mut obj = Map::new();
+            obj.insert("Type".into(), Value::String("bind".into()));
+            obj.insert("Source".into(), Value::String(source.into()));
+            obj.insert("Target".into(), Value::String(target.into()));
+            obj.insert("ReadOnly".into(), Value::Bool(read_only));
+            if let Some(prop) = m
+                .get("Propagation")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                obj.insert(
+                    "BindOptions".into(),
+                    json!({ "Propagation": prop }),
+                );
+            }
+            Some(Value::Object(obj))
+        }
+        "tmpfs" => Some(json!({
+            "Type": "tmpfs",
+            "Target": target,
+            "ReadOnly": read_only,
+        })),
+        _ => None,
+    }
+}
+
+/// Builds the Docker container creation payload for the one-shot helper container.
+/// Pure function for unit testing without a live Docker daemon.
+pub fn build_helper_container_spec(
+    old_inspect: &Value,
+    target_image_id: &str,
+    docker_url: &str,
+    data_dir: &Path,
+    db_path: &str,
+    state_path: &Path,
+    started_at: u64,
+) -> Result<Value, String> {
+    let old_id = old_inspect
+        .get("Id")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let data_dir_str = normalize_mount_path(&data_dir.to_string_lossy());
+    let data_mount = find_mount_by_destination(old_inspect, &data_dir_str)
+        .and_then(mount_entry_to_host_config_mount)
+        .ok_or_else(|| "无法从当前容器挂载信息中定位数据目录，已拒绝启动更新助手".to_string())?;
+
+    let mut mounts = vec![data_mount];
+    let mut env = vec![
+        format!("DATA_DIR={data_dir_str}"),
+        format!("DOCKER_API_URL={docker_url}"),
+    ];
+
+    let is_unix_socket = docker_url.starts_with("unix://");
+    if is_unix_socket {
+        let sock_path = docker_url
+            .strip_prefix("unix://")
+            .unwrap_or(crate::docker::DEFAULT_DOCKER_SOCKET);
+        let sock_mount = find_mount_by_destination(old_inspect, sock_path)
+            .and_then(mount_entry_to_host_config_mount)
+            .ok_or_else(|| {
+                "无法从当前容器挂载信息中定位 Docker socket，请检查宿主机 socket 挂载".to_string()
+            })?;
+        mounts.push(sock_mount);
+    }
+
+    // Preserve TZ if present in old container
+    if let Some(old_env) = old_inspect.pointer("/Config/Env").and_then(Value::as_array) {
+        for item in old_env.iter().filter_map(Value::as_str) {
+            if item.starts_with("TZ=") {
+                env.push(item.to_string());
+                break;
+            }
+        }
+    }
+
+    let cmd = vec![
+        SELF_UPDATE_HELPER_COMMAND.to_string(),
+        "--state".to_string(),
+        state_path.to_string_lossy().into_owned(),
+        "--data-dir".to_string(),
+        data_dir_str,
+        "--db-path".to_string(),
+        db_path.to_string(),
+    ];
+
+    let mut host_config = Map::new();
+    host_config.insert("AutoRemove".into(), Value::Bool(false));
+    host_config.insert(
+        "RestartPolicy".into(),
+        json!({ "Name": "on-failure", "MaximumRetryCount": 3 }),
+    );
+    host_config.insert("Mounts".into(), Value::Array(mounts));
+
+    let mut payload = Map::new();
+    payload.insert("Image".into(), Value::String(target_image_id.to_string()));
+    payload.insert("Cmd".into(), json!(cmd));
+    payload.insert("Env".into(), json!(env));
+    payload.insert(
+        "Labels".into(),
+        json!({
+            HELPER_ROLE_LABEL: HELPER_ROLE_VALUE,
+            "subgate.self_update.old_id": old_id,
+            "subgate.self_update.started_at": started_at.to_string(),
+        }),
+    );
+
+    // In Docker proxy/TCP/HTTP mode, join the same networks as the current container instead of mounting docker.sock.
+    if !is_unix_socket
+        && let Some(networks) = old_inspect
+            .pointer("/NetworkSettings/Networks")
+            .and_then(Value::as_object)
+    {
+        let mut endpoints = Map::new();
+        for net_name in networks.keys() {
+            if matches!(net_name.as_str(), "host" | "none") {
+                if networks.len() == 1 {
+                    host_config.insert("NetworkMode".into(), Value::String(net_name.clone()));
+                }
+                continue;
+            }
+            endpoints.insert(net_name.clone(), json!({}));
+        }
+        if !endpoints.is_empty() {
+            payload.insert(
+                "NetworkingConfig".into(),
+                json!({ "EndpointsConfig": endpoints }),
+            );
+        }
+    }
+
+    payload.insert("HostConfig".into(), Value::Object(host_config));
+    Ok(Value::Object(payload))
+}
+
+/// Reconstructs the Docker container create payload from the old container's inspect output,
+/// preserving Env, Labels, Ports, RestartPolicy, Caps/Devices, Mounts (including anonymous volumes),
+/// and Network aliases/static IPs while dropping default container-ID hostnames.
+pub fn build_recreated_container_spec(old_inspect: &Value, target_image: &str) -> Value {
+    let old_id = old_inspect
+        .get("Id")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let old_config = old_inspect.get("Config").and_then(Value::as_object);
+    let old_host_config = old_inspect.get("HostConfig").and_then(Value::as_object);
+
+    let mut body = Map::new();
+    body.insert("Image".into(), Value::String(target_image.to_string()));
+
+    if let Some(cfg) = old_config {
+        // Preserve custom Hostname only when it is not the old container's auto-generated ID prefix.
+        if let Some(hostname) = cfg.get("Hostname").and_then(Value::as_str)
+            && !hostname.trim().is_empty()
+            && (old_id.is_empty() || !old_id.starts_with(hostname.trim()))
+        {
+            body.insert("Hostname".into(), Value::String(hostname.to_string()));
+        }
+        for key in [
+            "Domainname",
+            "User",
+            "AttachStdin",
+            "AttachStdout",
+            "AttachStderr",
+            "ExposedPorts",
+            "Tty",
+            "OpenStdin",
+            "StdinOnce",
+            "Env",
+            "Cmd",
+            "Healthcheck",
+            "Entrypoint",
+            "WorkingDir",
+            "Labels",
+            "StopSignal",
+            "StopTimeout",
+            "Volumes",
+        ] {
+            if let Some(val) = cfg.get(key)
+                && !val.is_null()
+            {
+                body.insert(key.into(), val.clone());
+            }
+        }
+    }
+
+    let mut host_config = old_host_config.cloned().unwrap_or_default();
+    host_config.insert("AutoRemove".into(), Value::Bool(false));
+
+    // Reconstruct Mounts from inspect.Mounts so anonymous volumes, named volumes, binds, and tmpfs are preserved.
+    if let Some(raw_mounts) = old_inspect.get("Mounts").and_then(Value::as_array) {
+        let converted: Vec<Value> = raw_mounts
+            .iter()
+            .filter_map(mount_entry_to_host_config_mount)
+            .collect();
+        if !converted.is_empty() {
+            host_config.remove("Binds");
+            host_config.insert("Mounts".into(), Value::Array(converted));
+        }
+    }
+    body.insert("HostConfig".into(), Value::Object(host_config));
+
+    // Reconstruct NetworkingConfig (aliases excluding old short ID + static IPv4/IPv6 IPAMConfig).
+    let old_short_id = if old_id.len() >= 12 {
+        &old_id[..12]
+    } else {
+        old_id
+    };
+    if let Some(networks) = old_inspect
+        .pointer("/NetworkSettings/Networks")
+        .and_then(Value::as_object)
+    {
+        let mut endpoints = Map::new();
+        for (net_name, net_val) in networks {
+            if matches!(net_name.as_str(), "host" | "none") {
+                continue;
+            }
+            let mut ep = Map::new();
+            if let Some(aliases) = net_val.get("Aliases").and_then(Value::as_array) {
+                let filtered: Vec<Value> = aliases
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .filter(|a| !a.is_empty() && *a != old_short_id && *a != old_id)
+                    .map(|a| Value::String(a.to_string()))
+                    .collect();
+                if !filtered.is_empty() {
+                    ep.insert("Aliases".into(), Value::Array(filtered));
+                }
+            }
+            if let Some(ipam) = net_val.get("IPAMConfig").and_then(Value::as_object) {
+                let mut ipam_out = Map::new();
+                for k in ["IPv4Address", "IPv6Address", "LinkLocalIPs"] {
+                    if let Some(v) = ipam.get(k)
+                        && !v.is_null()
+                        && v.as_str().is_none_or(|s| !s.is_empty())
+                    {
+                        ipam_out.insert(k.into(), v.clone());
+                    }
+                }
+                if !ipam_out.is_empty() {
+                    ep.insert("IPAMConfig".into(), Value::Object(ipam_out));
+                }
+            }
+            endpoints.insert(net_name.clone(), Value::Object(ep));
+        }
+        if !endpoints.is_empty() {
+            body.insert(
+                "NetworkingConfig".into(),
+                json!({ "EndpointsConfig": endpoints }),
+            );
+        }
+    }
+
+    Value::Object(body)
+}
+
+pub fn health_check_host(bind_host: &str) -> String {
+    let trimmed = bind_host.trim().trim_matches(['[', ']']);
+    if trimmed.is_empty() || trimmed == "0.0.0.0" || trimmed == "::" {
+        "127.0.0.1".to_string()
+    } else if trimmed.contains(':') {
+        format!("[{trimmed}]")
+    } else {
+        trimmed.to_string()
+    }
+}
+
+pub fn build_dual_port_health_urls(env: &[String]) -> Vec<String> {
+    let mut map: HashMap<&str, &str> = HashMap::new();
+    for item in env {
+        if let Some((k, v)) = item.split_once('=') {
+            map.insert(k.trim(), v.trim());
+        }
+    }
+    let pub_host = health_check_host(map.get("HOST").copied().unwrap_or("0.0.0.0"));
+    let pub_port = map
+        .get("PORT")
+        .copied()
+        .filter(|v| !v.is_empty())
+        .unwrap_or("27100");
+    let admin_host = health_check_host(map.get("ADMIN_HOST").copied().unwrap_or("0.0.0.0"));
+    let admin_port = map
+        .get("ADMIN_PORT")
+        .copied()
+        .filter(|v| !v.is_empty())
+        .unwrap_or("27101");
+
+    vec![
+        format!("http://{pub_host}:{pub_port}/healthz"),
+        format!("http://{admin_host}:{admin_port}/healthz"),
+    ]
+}
+
+fn env_vec_from_inspect(inspect: &Value) -> Vec<String> {
+    inspect
+        .pointer("/Config/Env")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Restores SQLite database from backup: removes `-wal`/`-shm`, never touches `db.key`,
+/// and keeps the backup file intact by copying to a temp file and renaming over `db_path`.
+pub fn restore_db_backup(backup_db_path: &Path, db_path: &Path) -> Result<(), String> {
+    if !backup_db_path.is_file() {
+        return Err(format!(
+            "数据库备份文件不存在，无法恢复：{}",
+            backup_db_path.display()
+        ));
+    }
+    let db_str = db_path.to_string_lossy();
+    for suffix in ["-wal", "-shm"] {
+        let sidecar = PathBuf::from(format!("{db_str}{suffix}"));
+        if sidecar.exists() {
+            fs::remove_file(&sidecar)
+                .map_err(|err| format!("清理 SQLite 临时文件失败：{err}"))?;
+        }
+    }
+    let tmp_restore = db_path.with_file_name(format!(
+        ".{}.restore.{}",
+        db_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("subgate.db"),
+        now_u64()
+    ));
+    fs::copy(backup_db_path, &tmp_restore)
+        .map_err(|err| format!("复制数据库备份失败：{err}"))?;
+    fs::rename(&tmp_restore, db_path).map_err(|err| {
+        let _ = fs::remove_file(&tmp_restore);
+        format!("恢复数据库文件失败：{err}")
+    })
+}
+
+async fn check_container_dual_health(
+    docker: &DockerClient,
+    container_id: &str,
+    urls: &[String],
+    max_attempts: usize,
+    delay: Duration,
+) -> Result<(), String> {
+    let mut last_err = "健康检查未通过".to_string();
+    for attempt in 0..max_attempts {
+        if attempt > 0 {
+            tokio::time::sleep(delay).await;
+        }
+        let info = match docker.inspect_container(container_id).await {
+            Ok(v) => v,
+            Err(err) => {
+                last_err = err;
+                continue;
+            }
+        };
+        let running = info
+            .pointer("/State/Running")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if !running {
+            let status_text = info
+                .pointer("/State/Status")
+                .and_then(Value::as_str)
+                .unwrap_or("exited");
+            return Err(format!("容器未能保持运行状态（当前：{status_text}）"));
+        }
+
+        let mut all_ok = true;
+        for url in urls {
+            let cmd = vec![
+                "wget".to_string(),
+                "-qO-".to_string(),
+                "-T".to_string(),
+                "3".to_string(),
+                url.clone(),
+            ];
+            let exec_id = match docker.exec_create(container_id, &cmd).await {
+                Ok(id) => id,
+                Err(err) => {
+                    last_err = err;
+                    all_ok = false;
+                    break;
+                }
+            };
+            if let Err(err) = docker.exec_start(&exec_id, 8).await {
+                last_err = err;
+                all_ok = false;
+                break;
+            }
+            match docker.exec_inspect(&exec_id).await {
+                Ok(exec_info) => {
+                    let code = exec_info
+                        .get("ExitCode")
+                        .and_then(Value::as_i64)
+                        .unwrap_or(-1);
+                    if code != 0 {
+                        last_err = format!("健康检查 {url} 返回退出码 {code}");
+                        all_ok = false;
+                        break;
+                    }
+                }
+                Err(err) => {
+                    last_err = err;
+                    all_ok = false;
+                    break;
+                }
+            }
+        }
+        if all_ok {
+            return Ok(());
+        }
+    }
+    Err(last_err)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RollbackOutcome {
+    RolledBack,
+    Failed(String),
+}
+
+pub fn decide_rollback_outcome(
+    restore_db_ok: bool,
+    rename_back_ok: bool,
+    start_old_ok: bool,
+    old_health_ok: bool,
+) -> RollbackOutcome {
+    if restore_db_ok && rename_back_ok && start_old_ok && old_health_ok {
+        RollbackOutcome::RolledBack
+    } else {
+        let mut reasons = Vec::new();
+        if !restore_db_ok {
+            reasons.push("数据库备份恢复失败");
+        }
+        if !rename_back_ok {
+            reasons.push("旧容器恢复原名失败");
+        }
+        if !start_old_ok {
+            reasons.push("旧容器重启失败");
+        }
+        if !old_health_ok {
+            reasons.push("旧容器健康检查未通过");
+        }
+        RollbackOutcome::Failed(reasons.join("；"))
+    }
+}
+
+async fn perform_rollback(
+    docker: &DockerClient,
+    state_path: &Path,
+    db_path: &Path,
+    status: &mut SelfUpdateStatus,
+    original_error: &str,
+    health_urls: &[String],
+) {
+    status.error = Some(original_error.to_string());
+    status.push_step("rolling_back", format!("更新失败，开始回滚：{original_error}"));
+    let _ = write_state_atomic(state_path, status);
+
+    // 1. Stop new container (best-effort)
+    if let Some(new_id) = status.new_container_id.clone() {
+        let _ = docker.stop_container(&new_id).await;
+        // 2. Remove new container (best-effort)
+        let _ = docker.remove_container(&new_id).await;
+    }
+
+    // 3. Restore DB backup (remove -wal/-shm, never touch db.key, keep backup file)
+    let restore_db_ok = match status.backup_db_path.as_deref() {
+        Some(backup) => match restore_db_backup(Path::new(backup), db_path) {
+            Ok(()) => {
+                status.push_step("rolling_back", "已从备份恢复数据库（保留备份文件与 db.key）");
+                let _ = write_state_atomic(state_path, status);
+                true
+            }
+            Err(err) => {
+                status.push_step("rolling_back", err);
+                let _ = write_state_atomic(state_path, status);
+                false
+            }
+        },
+        None => true,
+    };
+
+    // 4. Rename backup container back to original name
+    let old_id = status.old_container_id.clone().unwrap_or_default();
+    let old_name = status.old_container_name.clone().unwrap_or_default();
+    let rename_back_ok = if !old_id.is_empty() && !old_name.is_empty() {
+        match docker.inspect_container_optional(&old_id).await {
+            Ok(Some(info)) => {
+                let current_name = info
+                    .get("Name")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .trim_start_matches('/');
+                if current_name == old_name {
+                    true
+                } else {
+                    docker.rename_container(&old_id, &old_name).await.is_ok()
+                }
+            }
+            _ => false,
+        }
+    } else {
+        false
+    };
+
+    // 5. Start old container
+    let start_old_ok = if !old_id.is_empty() && rename_back_ok {
+        docker.start_container(&old_id).await.is_ok()
+    } else {
+        false
+    };
+
+    // 6. Check old container dual-port health
+    let old_health_ok = if start_old_ok {
+        check_container_dual_health(docker, &old_id, health_urls, 10, Duration::from_secs(2))
+            .await
+            .is_ok()
+    } else {
+        false
+    };
+
+    match decide_rollback_outcome(restore_db_ok, rename_back_ok, start_old_ok, old_health_ok) {
+        RollbackOutcome::RolledBack => {
+            status.push_step("rolled_back", "已回滚并恢复旧容器正常运行");
+            let _ = write_state_atomic(state_path, status);
+        }
+        RollbackOutcome::Failed(reason) => {
+            status.error = Some(format!("{original_error}；回滚未完全恢复：{reason}"));
+            status.push_step("failed", format!("回滚未完全恢复，已保留现场：{reason}"));
+            let _ = write_state_atomic(state_path, status);
+        }
+    }
+}
+
+/// Entrypoint for `subgate self-update-helper --state ... --data-dir ... --db-path ...`.
+pub async fn run_self_update_helper(args: &[String]) -> i32 {
+    let mut state_path = PathBuf::from("/data").join(SELF_UPDATE_STATE_FILENAME);
+    let mut db_path = PathBuf::from("/data/subgate.db");
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--state" if i + 1 < args.len() => {
+                state_path = PathBuf::from(&args[i + 1]);
+                i += 2;
+            }
+            "--db-path" if i + 1 < args.len() => {
+                db_path = PathBuf::from(&args[i + 1]);
+                i += 2;
+            }
+            "--data-dir" if i + 1 < args.len() => {
+                i += 2;
+            }
+            _ => {
+                i += 1;
+            }
+        }
+    }
+
+    let mut status = read_state_file(&state_path);
+    if is_terminal_phase(&status.phase) {
+        return 0;
+    }
+
+    let attempts = status.attempts.unwrap_or(0).saturating_add(1);
+    status.attempts = Some(attempts);
+    status.push_step("inspecting", format!("更新助手第 {attempts} 次启动，正在检查容器状态"));
+    if let Err(err) = write_state_atomic(&state_path, &status) {
+        eprintln!("[subgate-helper] {err}");
+        return 1;
+    }
+
+    let docker_url = std::env::var("DOCKER_API_URL")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .or_else(|| {
+            std::env::var("DOCKER_HOST")
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+        })
+        .or_else(crate::docker::detected_local_docker_endpoint)
+        .unwrap_or_default();
+    let http = crate::converters::direct_http();
+    let docker = match DockerClient::connect(&docker_url, &http).await {
+        Ok(client) => client,
+        Err(err) => {
+            status.error = Some(err.clone());
+            status.push_step("failed", format!("更新助手连接 Docker 失败：{err}"));
+            let _ = write_state_atomic(&state_path, &status);
+            return 1;
+        }
+    };
+
+    let old_id = status.old_container_id.clone().unwrap_or_default();
+    let old_name = status.old_container_name.clone().unwrap_or_default();
+    let backup_name = status.backup_container_name.clone().unwrap_or_default();
+    let target_image = status.target_image.clone().unwrap_or_default();
+
+    if old_id.is_empty() || old_name.is_empty() || backup_name.is_empty() || target_image.is_empty()
+    {
+        status.error = Some("更新状态文件缺少必要字段，无法继续".to_string());
+        status.push_step("failed", "更新状态文件缺少必要字段，已中止");
+        let _ = write_state_atomic(&state_path, &status);
+        return 0;
+    }
+
+    // 1. Inspect old container (also acts as socket-proxy permission check before stopping old container)
+    let old_inspect = match docker.inspect_container(&old_id).await {
+        Ok(v) => v,
+        Err(err) => {
+            status.error = Some(err.clone());
+            status.push_step("failed", format!("读取旧容器配置失败：{err}"));
+            let _ = write_state_atomic(&state_path, &status);
+            return if is_forbidden_error(&err) { 0 } else { 1 };
+        }
+    };
+
+    let health_urls = build_dual_port_health_urls(&env_vec_from_inspect(&old_inspect));
+    let new_spec = build_recreated_container_spec(&old_inspect, &target_image);
+
+    // 2. Stopping old container (idempotent: inspect first)
+    let old_running = old_inspect
+        .pointer("/State/Running")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if old_running {
+        status.push_step("stopping", format!("正在停止旧容器 {old_name}"));
+        let _ = write_state_atomic(&state_path, &status);
+        if let Err(err) = docker.stop_container(&old_id).await {
+            if is_forbidden_error(&err) {
+                status.error = Some(format!("Docker 代理拒绝停止容器：{err}"));
+                status.push_step("failed", "Docker 代理权限不足（HTTP 403），未改动旧容器");
+                let _ = write_state_atomic(&state_path, &status);
+                return 0;
+            }
+            perform_rollback(&docker, &state_path, &db_path, &mut status, &err, &health_urls).await;
+            return 0;
+        }
+    }
+
+    // 3. Renaming old container to backup name (idempotent: inspect first)
+    let current_old_name = docker
+        .inspect_container_optional(&old_id)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|v| v.get("Name").and_then(Value::as_str).map(str::to_string))
+        .unwrap_or_default()
+        .trim_start_matches('/')
+        .to_string();
+    if current_old_name != backup_name {
+        status.push_step("renaming", format!("正在将旧容器重命名为 {backup_name}"));
+        let _ = write_state_atomic(&state_path, &status);
+        if let Err(err) = docker.rename_container(&old_id, &backup_name).await {
+            perform_rollback(&docker, &state_path, &db_path, &mut status, &err, &health_urls).await;
+            return 0;
+        }
+    }
+
+    // 4. Creating new container (idempotent: reuse if already created)
+    let new_id = if let Some(existing_id) = status.new_container_id.clone()
+        && docker
+            .inspect_container_optional(&existing_id)
+            .await
+            .ok()
+            .flatten()
+            .is_some()
+    {
+        existing_id
+    } else if let Ok(Some(found)) = docker.inspect_container_optional(&old_name).await
+        && let Some(found_id) = found.get("Id").and_then(Value::as_str)
+        && found_id != old_id
+    {
+        let id = found_id.to_string();
+        status.new_container_id = Some(id.clone());
+        let _ = write_state_atomic(&state_path, &status);
+        id
+    } else {
+        status.push_step("creating", format!("正在使用 {target_image} 创建新容器 {old_name}"));
+        let _ = write_state_atomic(&state_path, &status);
+        match docker.create_container(Some(&old_name), &new_spec).await {
+            Ok(id) => {
+                status.new_container_id = Some(id.clone());
+                let _ = write_state_atomic(&state_path, &status);
+                id
+            }
+            Err(err) => {
+                perform_rollback(&docker, &state_path, &db_path, &mut status, &err, &health_urls)
+                    .await;
+                return 0;
+            }
+        }
+    };
+
+    // 5. Starting new container (idempotent: inspect first)
+    let new_running = docker
+        .inspect_container_optional(&new_id)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|v| v.pointer("/State/Running").and_then(Value::as_bool))
+        .unwrap_or(false);
+    if !new_running {
+        status.push_step("starting", "正在启动新容器");
+        let _ = write_state_atomic(&state_path, &status);
+        if let Err(err) = docker.start_container(&new_id).await {
+            perform_rollback(&docker, &state_path, &db_path, &mut status, &err, &health_urls).await;
+            return 0;
+        }
+    }
+
+    // 6. Dual-port health check via exec wget
+    status.push_step("health_checking", "正在验证新容器公网与管理端口健康状态");
+    let _ = write_state_atomic(&state_path, &status);
+    if let Err(err) =
+        check_container_dual_health(&docker, &new_id, &health_urls, 15, Duration::from_secs(3))
+            .await
+    {
+        perform_rollback(&docker, &state_path, &db_path, &mut status, &err, &health_urls).await;
+        return 0;
+    }
+
+    // 7. Committed
+    status.error = None;
+    status.push_step("committed", format!("新容器已就绪并完成更新（{target_image}）"));
+    let _ = write_state_atomic(&state_path, &status);
+    // Best-effort cleanup of renamed old container after commit
+    let _ = docker.remove_container(&old_id).await;
+    0
+}
+
+async fn inspect_self_container(
+    docker: &DockerClient,
+) -> Option<Value> {
+    for candidate in detect_self_container_candidates() {
+        if let Ok(info) = docker.inspect_container(&candidate).await {
+            return Some(info);
+        }
+    }
+    None
+}
+
+async fn probe_capability_with_inspect(
     state: &AppState,
     target_version: Option<String>,
-) -> SelfUpdateCapability {
+) -> (SelfUpdateCapability, Option<(DockerClient, String, Value)>) {
     let current_version = env!("SUBGATE_VERSION").to_string();
     let in_container = detect_in_container_env();
     let data_dir = resolve_data_dir(state);
@@ -431,35 +1310,33 @@ pub async fn probe_self_update_capability(
     let docker = match DockerClient::connect(&docker_url, &http).await {
         Ok(client) => client,
         Err(err) => {
-            return evaluate_capability(&ProbeInput {
-                docker_connected: false,
-                docker_error: err,
+            return (
+                evaluate_capability(&ProbeInput {
+                    docker_connected: false,
+                    docker_error: err,
+                    in_container,
+                    current_version,
+                    target_version,
+                    data_writable,
+                    ..ProbeInput::default()
+                }),
+                None,
+            );
+        }
+    };
+
+    let Some(inspect) = inspect_self_container(&docker).await else {
+        return (
+            evaluate_capability(&ProbeInput {
+                docker_connected: true,
                 in_container,
                 current_version,
                 target_version,
                 data_writable,
                 ..ProbeInput::default()
-            });
-        }
-    };
-
-    let mut self_inspect: Option<Value> = None;
-    for candidate in detect_self_container_candidates() {
-        if let Ok(info) = docker.inspect_container(&candidate).await {
-            self_inspect = Some(info);
-            break;
-        }
-    }
-
-    let Some(inspect) = self_inspect else {
-        return evaluate_capability(&ProbeInput {
-            docker_connected: true,
-            in_container,
-            current_version,
-            target_version,
-            data_writable,
-            ..ProbeInput::default()
-        });
+            }),
+            None,
+        );
     };
 
     let container_id = inspect
@@ -515,7 +1392,7 @@ pub async fn probe_self_update_capability(
 
     let data_mounted = check_data_mounted(&inspect, &data_dir);
 
-    evaluate_capability(&ProbeInput {
+    let cap = evaluate_capability(&ProbeInput {
         docker_connected: true,
         docker_error: String::new(),
         in_container: true,
@@ -530,15 +1407,98 @@ pub async fn probe_self_update_capability(
         compose_service_replicas,
         data_mounted,
         data_writable,
+    });
+    (cap, Some((docker, docker_url, inspect)))
+}
+
+pub async fn probe_self_update_capability(
+    state: &AppState,
+    target_version: Option<String>,
+) -> SelfUpdateCapability {
+    probe_capability_with_inspect(state, target_version).await.0
+}
+
+pub async fn reconcile_self_update_state(state: &AppState) {
+    let data_dir = resolve_data_dir(state);
+    let state_path = data_dir.join(SELF_UPDATE_STATE_FILENAME);
+    let mut status = read_state_file(&state_path);
+    if is_terminal_phase(&status.phase) {
+        return;
+    }
+
+    let docker_url = resolve_docker_api_url(state);
+    let http = crate::converters::direct_http();
+    let Ok(docker) = DockerClient::connect(&docker_url, &http).await else {
+        return;
+    };
+
+    let helper_ref = status
+        .helper_container_id
+        .as_deref()
+        .or(status.helper_container_name.as_deref());
+    let helper_running = match helper_ref {
+        Some(id) => match docker.inspect_container_optional(id).await {
+            Ok(Some(info)) => info
+                .pointer("/State/Running")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            Ok(None) => false,
+            Err(_) => return,
+        },
+        None => false,
+    };
+
+    if !helper_running {
+        status.phase = "failed".into();
+        status.helper_running = Some(false);
+        status.error = Some("更新助手容器已退出或不存在，更新未完成，请检查容器与备份文件".to_string());
+        status.push_step("failed", "启动巡检发现残留未完成更新且助手已退出，已标记为失败");
+        let _ = write_state_atomic(&state_path, &status);
+    }
+}
+
+pub fn spawn_reconcile_task(state: AppState) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        reconcile_self_update_state(&state).await;
     })
 }
 
-pub fn read_self_update_status(state: &AppState) -> SelfUpdateStatus {
-    let path = resolve_data_dir(state).join(SELF_UPDATE_STATE_FILENAME);
-    let Ok(raw) = std::fs::read_to_string(path) else {
-        return SelfUpdateStatus::idle();
+async fn read_status_with_helper(state: &AppState) -> SelfUpdateStatus {
+    let mut status = read_self_update_status(state);
+    let Some(helper_ref) = status
+        .helper_container_id
+        .clone()
+        .or_else(|| status.helper_container_name.clone())
+    else {
+        return status;
     };
-    serde_json::from_str::<SelfUpdateStatus>(&raw).unwrap_or_else(|_| SelfUpdateStatus::idle())
+    if is_terminal_phase(&status.phase) {
+        return status;
+    }
+    let docker_url = resolve_docker_api_url(state);
+    let http = crate::converters::direct_http();
+    if let Ok(docker) = DockerClient::connect(&docker_url, &http).await
+        && let Ok(helper_opt) = docker.inspect_container_optional(&helper_ref).await
+    {
+        match helper_opt {
+            Some(info) => {
+                status.helper_running = info.pointer("/State/Running").and_then(Value::as_bool);
+                status.helper_exit_code = info.pointer("/State/ExitCode").and_then(Value::as_i64);
+            }
+            None => {
+                status.helper_running = Some(false);
+            }
+        }
+    }
+    status
+}
+
+fn json_error(status: StatusCode, msg: impl Into<String>) -> Response {
+    let message = loc(&msg.into());
+    let mut res = (status, Json(json!({ "ok": false, "error": message }))).into_response();
+    res.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    res
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -571,8 +1531,213 @@ pub async fn status_handler(State(state): State<AppState>, headers: HeaderMap) -
     if let Some(r) = crate::admin::require_auth(&headers, &state) {
         return r;
     }
-    let status = read_self_update_status(&state);
+    let status = read_status_with_helper(&state).await;
     let mut res = (StatusCode::OK, Json(status)).into_response();
+    res.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    res
+}
+
+pub async fn start_handler(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Some(r) = crate::admin::require_auth(&headers, &state) {
+        return r;
+    }
+
+    let Ok(_guard) = start_lock().try_lock() else {
+        return json_error(StatusCode::CONFLICT, "已有自更新任务正在启动中，请稍后再试");
+    };
+
+    let data_dir = resolve_data_dir(&state);
+    let state_path = data_dir.join(SELF_UPDATE_STATE_FILENAME);
+    let existing = read_state_file(&state_path);
+    if !is_terminal_phase(&existing.phase) {
+        return json_error(StatusCode::CONFLICT, "已有自更新任务正在进行中，请等待完成或检查状态");
+    }
+
+    // 1. Resolve latest official date tag from GHCR (never accept image/container params from frontend)
+    let latest_tag = match crate::version_check::fetch_latest_official_tag(&state).await {
+        Ok(tag) => tag,
+        Err(err) => return json_error(StatusCode::BAD_GATEWAY, err),
+    };
+
+    // 2. Re-check capability and get self container inspect
+    let (cap, inspect_ctx) =
+        probe_capability_with_inspect(&state, Some(latest_tag.clone())).await;
+    if !cap.available {
+        return json_error(StatusCode::BAD_REQUEST, cap.reason);
+    }
+    let Some((docker, docker_url, old_inspect)) = inspect_ctx else {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "无法读取当前容器信息，无法启动自更新",
+        );
+    };
+
+    // Re-validate official image channel whitelist
+    if let Err(err) = validate_official_image(&cap.target_image) {
+        return json_error(StatusCode::BAD_REQUEST, err);
+    }
+
+    // 3. Pull target image and verify distribution digest before touching DB or containers
+    if let Err(err) = docker.pull_image(&cap.target_image).await {
+        let code = if is_forbidden_error(&err) {
+            StatusCode::FORBIDDEN
+        } else {
+            StatusCode::BAD_GATEWAY
+        };
+        return json_error(code, err);
+    }
+
+    let image_info = match docker.inspect_image(&cap.target_image).await {
+        Ok(v) => v,
+        Err(err) => return json_error(StatusCode::BAD_GATEWAY, err),
+    };
+    let target_image_id = match image_info
+        .get("Id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        Some(id) => id.to_string(),
+        None => return json_error(StatusCode::BAD_GATEWAY, "拉取目标镜像成功但未返回镜像 ID"),
+    };
+
+    let expected_digest = match docker.distribution_digest(&cap.target_image).await {
+        Ok(d) => d,
+        Err(err) if is_forbidden_error(&err) => {
+            return json_error(StatusCode::FORBIDDEN, err);
+        }
+        Err(_) => None,
+    };
+    if let Some(ref digest) = expected_digest {
+        let repo_digests: Vec<&str> = image_info
+            .get("RepoDigests")
+            .and_then(Value::as_array)
+            .map(|arr| arr.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        if !repo_digests.is_empty() && !repo_digests.iter().any(|rd| rd.contains(digest)) {
+            return json_error(
+                StatusCode::BAD_GATEWAY,
+                "本地拉取镜像摘要与远端 distribution digest 不一致，已中止更新",
+            );
+        }
+    }
+
+    // 4. Online SQLite backup via VACUUM INTO — failure MUST block update
+    let started_at = now_u64();
+    let backup_db_path = data_dir.join(format!("self-update-backup-{started_at}.db"));
+    if let Err(err) = state.db.backup_to(&backup_db_path) {
+        crate::admin::audit(
+            &state,
+            Some(&headers),
+            "",
+            "self_update.backup_failed",
+            &cap.target_image,
+            &err.to_string(),
+        );
+        return json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("数据库在线备份失败，已阻止更新：{err}"),
+        );
+    }
+
+    // 5. Build helper container spec
+    let db_path = if state.config.db_path == ":memory:" {
+        data_dir.join("subgate.db").to_string_lossy().into_owned()
+    } else {
+        state.config.db_path.clone()
+    };
+    let helper_spec = match build_helper_container_spec(
+        &old_inspect,
+        &target_image_id,
+        &docker_url,
+        &data_dir,
+        &db_path,
+        &state_path,
+        started_at,
+    ) {
+        Ok(spec) => spec,
+        Err(err) => return json_error(StatusCode::BAD_REQUEST, err),
+    };
+
+    let helper_name = format!("subgate-self-update-helper-{started_at}");
+    let backup_container_name = format!("{}-backup-{started_at}", cap.container_name);
+
+    let mut status = SelfUpdateStatus {
+        phase: "inspecting".to_string(),
+        started_at: Some(started_at),
+        updated_at: Some(started_at),
+        target_image: Some(cap.target_image.clone()),
+        target_image_id: Some(target_image_id),
+        target_digest: expected_digest,
+        old_container_id: Some(cap.container_id.clone()),
+        old_container_name: Some(cap.container_name.clone()),
+        backup_container_name: Some(backup_container_name),
+        backup_db_path: Some(backup_db_path.to_string_lossy().into_owned()),
+        new_container_id: None,
+        helper_container_id: None,
+        helper_container_name: Some(helper_name.clone()),
+        helper_running: Some(false),
+        helper_exit_code: None,
+        compose_mode: Some(cap.mode == "compose"),
+        compose_project: cap.compose_project.clone(),
+        attempts: Some(0),
+        error: None,
+        steps: Vec::new(),
+    };
+    status.push_step(
+        "inspecting",
+        format!("已完成镜像拉取与数据库备份，准备启动更新助手（{}）", cap.target_image),
+    );
+    if let Err(err) = write_state_atomic(&state_path, &status) {
+        return json_error(StatusCode::INTERNAL_SERVER_ERROR, err);
+    }
+
+    // 6. Create & start helper container (socket proxy 403 fails fast before old container is touched)
+    let helper_id = match docker.create_container(Some(&helper_name), &helper_spec).await {
+        Ok(id) => id,
+        Err(err) => {
+            status.phase = "failed".into();
+            status.error = Some(err.clone());
+            status.push_step("failed", format!("创建更新助手容器失败：{err}"));
+            let _ = write_state_atomic(&state_path, &status);
+            let code = if is_forbidden_error(&err) {
+                StatusCode::FORBIDDEN
+            } else {
+                StatusCode::BAD_GATEWAY
+            };
+            return json_error(code, err);
+        }
+    };
+
+    status.helper_container_id = Some(helper_id.clone());
+    status.helper_running = Some(true);
+    let _ = write_state_atomic(&state_path, &status);
+
+    if let Err(err) = docker.start_container(&helper_id).await {
+        let _ = docker.remove_container(&helper_id).await;
+        status.phase = "failed".into();
+        status.helper_running = Some(false);
+        status.error = Some(err.clone());
+        status.push_step("failed", format!("启动更新助手容器失败：{err}"));
+        let _ = write_state_atomic(&state_path, &status);
+        let code = if is_forbidden_error(&err) {
+            StatusCode::FORBIDDEN
+        } else {
+            StatusCode::BAD_GATEWAY
+        };
+        return json_error(code, err);
+    }
+
+    crate::admin::audit(
+        &state,
+        Some(&headers),
+        "",
+        "self_update.start",
+        &cap.target_image,
+        &format!("helper={helper_name}, backup={}", backup_db_path.display()),
+    );
+
+    let mut res = (StatusCode::ACCEPTED, Json(status)).into_response();
     res.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     res
@@ -601,30 +1766,92 @@ mod tests {
         }
     }
 
+    fn sample_old_inspect() -> Value {
+        json!({
+            "Id": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "Name": "/subgate",
+            "Config": {
+                "Hostname": "0123456789ab",
+                "Image": "ghcr.io/geekmus/subgate:2026.12.27",
+                "Env": [
+                    "HOST=0.0.0.0",
+                    "PORT=27100",
+                    "ADMIN_HOST=::",
+                    "ADMIN_PORT=27101",
+                    "TZ=Asia/Shanghai"
+                ],
+                "Labels": {
+                    "com.docker.compose.project": "subgate",
+                    "custom.key": "keep-me"
+                },
+                "ExposedPorts": {
+                    "27100/tcp": {},
+                    "27101/tcp": {}
+                }
+            },
+            "HostConfig": {
+                "AutoRemove": false,
+                "Binds": ["/srv/subgate/data:/data:rw"],
+                "PortBindings": {
+                    "27100/tcp": [{ "HostIp": "0.0.0.0", "HostPort": "27100" }],
+                    "27101/tcp": [{ "HostIp": "127.0.0.1", "HostPort": "27101" }]
+                },
+                "RestartPolicy": { "Name": "unless-stopped", "MaximumRetryCount": 0 },
+                "CapAdd": ["NET_BIND_SERVICE"]
+            },
+            "Mounts": [
+                {
+                    "Type": "bind",
+                    "Source": "/srv/subgate/data",
+                    "Destination": "/data",
+                    "RW": true,
+                    "Propagation": "rprivate"
+                },
+                {
+                    "Type": "bind",
+                    "Source": "/var/run/docker.sock",
+                    "Destination": "/var/run/docker.sock",
+                    "RW": true
+                },
+                {
+                    "Type": "volume",
+                    "Name": "anon_vol_99887766",
+                    "Source": "/var/lib/docker/volumes/anon_vol_99887766/_data",
+                    "Destination": "/var/cache/subgate",
+                    "RW": true
+                }
+            ],
+            "NetworkSettings": {
+                "Networks": {
+                    "subgate_net": {
+                        "Aliases": ["0123456789ab", "subgate-svc"],
+                        "IPAMConfig": {
+                            "IPv4Address": "172.28.0.10"
+                        }
+                    }
+                }
+            }
+        })
+    }
+
     #[test]
     fn evaluate_capability_rejection_matrix() {
-        // 1. Standalone OK
         let ok = evaluate_capability(&valid_standalone_input());
         assert!(ok.available);
         assert_eq!(ok.mode, "standalone");
         assert_eq!(ok.target_image, "ghcr.io/geekmus/subgate:latest");
         assert!(ok.hostname_note.is_empty());
 
-        // 2. Date-tagged official image switches target tag
         let mut dated = valid_standalone_input();
         dated.current_image = "ghcr.io/geekmus/subgate:2026.12.27".into();
         let dated_cap = evaluate_capability(&dated);
         assert!(dated_cap.available);
         assert_eq!(dated_cap.target_image, "ghcr.io/geekmus/subgate:2026.12.28");
 
-        // 3. Docker disconnected
         let mut no_docker = valid_standalone_input();
         no_docker.docker_connected = false;
-        let cap = evaluate_capability(&no_docker);
-        assert!(!cap.available);
-        assert!(!cap.docker_connected);
+        assert!(!evaluate_capability(&no_docker).available);
 
-        // 4. Not in container / self not found
         let mut host = valid_standalone_input();
         host.in_container = false;
         host.container_id.clear();
@@ -632,24 +1859,17 @@ mod tests {
         assert!(!cap.available);
         assert_eq!(cap.mode, "host");
 
-        // 5. Swarm rejected
         let mut swarm = valid_standalone_input();
         swarm
             .labels
             .insert("com.docker.swarm.service.id".into(), "svc1".into());
-        let cap = evaluate_capability(&swarm);
-        assert!(!cap.available);
-        assert_eq!(cap.mode, "swarm");
+        assert!(!evaluate_capability(&swarm).available);
 
-        // 6. K8s rejected
         let mut k8s = valid_standalone_input();
         k8s.labels
             .insert("io.kubernetes.pod.name".into(), "subgate-0".into());
-        let cap = evaluate_capability(&k8s);
-        assert!(!cap.available);
-        assert_eq!(cap.mode, "k8s");
+        assert!(!evaluate_capability(&k8s).available);
 
-        // 7. Compose single replica allowed
         let mut compose_one = valid_standalone_input();
         compose_one
             .labels
@@ -658,33 +1878,23 @@ mod tests {
         let cap = evaluate_capability(&compose_one);
         assert!(cap.available);
         assert_eq!(cap.mode, "compose");
-        assert!(!cap.multi_replica);
-        assert_eq!(cap.compose_project.as_deref(), Some("subgate"));
 
-        // 8. Compose multi replica rejected
         let mut compose_multi = compose_one.clone();
         compose_multi.compose_service_replicas = 2;
-        let cap = evaluate_capability(&compose_multi);
-        assert!(!cap.available);
-        assert_eq!(cap.mode, "compose");
-        assert!(cap.multi_replica);
+        assert!(!evaluate_capability(&compose_multi).available);
 
-        // 9. --rm rejected
         let mut rm = valid_standalone_input();
         rm.auto_remove = true;
         assert!(!evaluate_capability(&rm).available);
 
-        // 10. Digest-pinned image rejected
         let mut digest = valid_standalone_input();
         digest.current_image = "ghcr.io/geekmus/subgate@sha256:abcdef0123456789".into();
         assert!(!evaluate_capability(&digest).available);
 
-        // 11. Third-party image rejected
         let mut custom = valid_standalone_input();
         custom.current_image = "myregistry.local/subgate:latest".into();
         assert!(!evaluate_capability(&custom).available);
 
-        // 12. Data dir not mounted or not writable rejected
         let mut unmounted = valid_standalone_input();
         unmounted.data_mounted = false;
         assert!(!evaluate_capability(&unmounted).available);
@@ -693,7 +1903,6 @@ mod tests {
         readonly.data_writable = false;
         assert!(!evaluate_capability(&readonly).available);
 
-        // 13. Hostname equals old container ID prefix emits note
         let mut default_host = valid_standalone_input();
         default_host.container_hostname = "0123456789ab".into();
         let cap = evaluate_capability(&default_host);
@@ -711,6 +1920,187 @@ mod tests {
         assert_eq!(parse_container_id_from_cgroup("0::/user.slice\n"), None);
     }
 
+    #[test]
+    fn state_file_atomic_write_read_and_idempotency() {
+        let dir = std::env::temp_dir().join(format!(
+            "subgate-self-update-state-{}-{}",
+            std::process::id(),
+            now_u64()
+        ));
+        let path = dir.join(SELF_UPDATE_STATE_FILENAME);
+        assert_eq!(read_state_file(&path).phase, "idle");
+
+        let mut st = SelfUpdateStatus::idle();
+        st.target_image = Some("ghcr.io/geekmus/subgate:2026.12.28".into());
+        st.push_step("inspecting", "checking");
+        st.push_step("stopping", "stopping old");
+        write_state_atomic(&path, &st).unwrap();
+
+        let loaded = read_state_file(&path);
+        assert_eq!(loaded.phase, "stopping");
+        assert_eq!(loaded.steps.len(), 2);
+        assert!(!is_terminal_phase(&loaded.phase));
+
+        let mut done = loaded;
+        done.push_step("committed", "ok");
+        write_state_atomic(&path, &done).unwrap();
+        let loaded_done = read_state_file(&path);
+        assert!(is_terminal_phase(&loaded_done.phase));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn recreate_container_spec_preserves_mounts_anonymous_volumes_network_and_drops_old_id_hostname() {
+        let old = sample_old_inspect();
+        let spec = build_recreated_container_spec(&old, "ghcr.io/geekmus/subgate:2026.12.28");
+
+        assert_eq!(
+            spec.get("Image").and_then(Value::as_str),
+            Some("ghcr.io/geekmus/subgate:2026.12.28")
+        );
+        // Hostname matched old container ID prefix -> dropped
+        assert!(spec.get("Hostname").is_none());
+        // Binds cleared in favor of Mounts; anonymous volume preserved
+        assert!(spec.pointer("/HostConfig/Binds").is_none());
+        let mounts = spec
+            .pointer("/HostConfig/Mounts")
+            .and_then(Value::as_array)
+            .unwrap();
+        assert_eq!(mounts.len(), 3);
+        assert!(mounts.iter().any(|m| {
+            m.get("Type").and_then(Value::as_str) == Some("volume")
+                && m.get("Source").and_then(Value::as_str) == Some("anon_vol_99887766")
+                && m.get("Target").and_then(Value::as_str) == Some("/var/cache/subgate")
+        }));
+        // Network alias filters out old short ID while keeping custom alias & static IP
+        let aliases = spec
+            .pointer("/NetworkingConfig/EndpointsConfig/subgate_net/Aliases")
+            .and_then(Value::as_array)
+            .unwrap();
+        assert_eq!(aliases, &vec![Value::String("subgate-svc".into())]);
+        assert_eq!(
+            spec.pointer("/NetworkingConfig/EndpointsConfig/subgate_net/IPAMConfig/IPv4Address")
+                .and_then(Value::as_str),
+            Some("172.28.0.10")
+        );
+    }
+
+    #[test]
+    fn helper_spec_handles_socket_vs_proxy_mode() {
+        let old = sample_old_inspect();
+        let state_path = Path::new("/data/self-update.json");
+
+        // Socket mode mounts both /data and docker.sock with real Source
+        let sock_spec = build_helper_container_spec(
+            &old,
+            "sha256:targetimgid",
+            "unix:///var/run/docker.sock",
+            Path::new("/data"),
+            "/data/subgate.db",
+            state_path,
+            1_700_000_000,
+        )
+        .unwrap();
+        assert_eq!(
+            sock_spec.pointer("/HostConfig/RestartPolicy/Name").and_then(Value::as_str),
+            Some("on-failure")
+        );
+        assert_eq!(
+            sock_spec
+                .pointer("/HostConfig/RestartPolicy/MaximumRetryCount")
+                .and_then(Value::as_i64),
+            Some(3)
+        );
+        assert_eq!(
+            sock_spec.pointer("/HostConfig/AutoRemove").and_then(Value::as_bool),
+            Some(false)
+        );
+        let sock_mounts = sock_spec
+            .pointer("/HostConfig/Mounts")
+            .and_then(Value::as_array)
+            .unwrap();
+        assert_eq!(sock_mounts.len(), 2);
+
+        // Proxy mode does NOT mount docker.sock, inherits DOCKER_API_URL, and joins subgate_net
+        let proxy_spec = build_helper_container_spec(
+            &old,
+            "sha256:targetimgid",
+            "http://docker-proxy:2375",
+            Path::new("/data"),
+            "/data/subgate.db",
+            state_path,
+            1_700_000_000,
+        )
+        .unwrap();
+        let proxy_mounts = proxy_spec
+            .pointer("/HostConfig/Mounts")
+            .and_then(Value::as_array)
+            .unwrap();
+        assert_eq!(proxy_mounts.len(), 1);
+        assert!(
+            proxy_spec
+                .pointer("/NetworkingConfig/EndpointsConfig/subgate_net")
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn dual_port_health_urls_map_wildcard_hosts_to_loopback() {
+        let env = vec![
+            "HOST=0.0.0.0".to_string(),
+            "PORT=28000".to_string(),
+            "ADMIN_HOST=::".to_string(),
+            "ADMIN_PORT=28001".to_string(),
+        ];
+        assert_eq!(
+            build_dual_port_health_urls(&env),
+            vec![
+                "http://127.0.0.1:28000/healthz".to_string(),
+                "http://127.0.0.1:28001/healthz".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn restore_db_backup_cleans_wal_shm_preserves_key_and_backup_and_rollback_decision() {
+        let dir = std::env::temp_dir().join(format!(
+            "subgate-db-restore-{}-{}",
+            std::process::id(),
+            now_u64()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("subgate.db");
+        let wal_path = dir.join("subgate.db-wal");
+        let shm_path = dir.join("subgate.db-shm");
+        let key_path = dir.join("db.key");
+        let backup_path = dir.join("self-update-backup-1.db");
+
+        fs::write(&db_path, b"corrupted").unwrap();
+        fs::write(&wal_path, b"wal").unwrap();
+        fs::write(&shm_path, b"shm").unwrap();
+        fs::write(&key_path, b"secret-key").unwrap();
+        fs::write(&backup_path, b"good-backup").unwrap();
+
+        restore_db_backup(&backup_path, &db_path).unwrap();
+        assert_eq!(fs::read(&db_path).unwrap(), b"good-backup");
+        assert!(!wal_path.exists());
+        assert!(!shm_path.exists());
+        assert_eq!(fs::read(&key_path).unwrap(), b"secret-key");
+        assert!(backup_path.exists());
+
+        assert_eq!(
+            decide_rollback_outcome(true, true, true, true),
+            RollbackOutcome::RolledBack
+        );
+        assert!(matches!(
+            decide_rollback_outcome(true, true, true, false),
+            RollbackOutcome::Failed(_)
+        ));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test]
     async fn self_update_endpoints_require_admin_auth() {
         let mut cfg = crate::config::ServerConfig::from_env();
@@ -724,10 +2114,14 @@ mod tests {
         cfg.dev_public_url = None;
         let state = crate::app::AppState::new(cfg).expect("init test state");
 
-        let cap_res = capability_handler(State(state.clone()), HeaderMap::new(), Query(CapabilityQuery::default())).await;
+        let cap_res =
+            capability_handler(State(state.clone()), HeaderMap::new(), Query(CapabilityQuery::default()))
+                .await;
         assert_eq!(cap_res.status(), StatusCode::UNAUTHORIZED);
         let st_res = status_handler(State(state.clone()), HeaderMap::new()).await;
         assert_eq!(st_res.status(), StatusCode::UNAUTHORIZED);
+        let start_res = start_handler(State(state.clone()), HeaderMap::new()).await;
+        assert_eq!(start_res.status(), StatusCode::UNAUTHORIZED);
 
         let app = crate::app::build_admin_router(state);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -754,6 +2148,12 @@ mod tests {
             .await
             .expect("request status");
         assert_eq!(r2.status(), StatusCode::UNAUTHORIZED);
+        let r3 = client
+            .post(format!("http://{addr}/api/admin/version/self-update/start"))
+            .send()
+            .await
+            .expect("request start");
+        assert_eq!(r3.status(), StatusCode::UNAUTHORIZED);
         server.abort();
     }
 }

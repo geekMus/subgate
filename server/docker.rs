@@ -461,4 +461,150 @@ impl DockerClient {
     pub(crate) async fn inspect_network(&self, id: &str) -> Result<Value, String> {
         self.get_json(&format!("/networks/{id}")).await
     }
+
+    #[allow(dead_code)]
+    pub(crate) async fn inspect_container_optional(
+        &self,
+        id_or_name: &str,
+    ) -> Result<Option<Value>, String> {
+        let response = self
+            .http
+            .get(self.url(&format!("/containers/{id_or_name}/json")))
+            .timeout(Duration::from_secs(15))
+            .send()
+            .await
+            .map_err(|err| format!("Docker API 请求失败：{}", err.without_url()))?;
+        let status = response.status();
+        if status.as_u16() == 404 {
+            return Ok(None);
+        }
+        let text = response.text().await.unwrap_or_default();
+        if !status.is_success() {
+            return Err(format!(
+                "Docker API 返回 HTTP {}：{}",
+                status.as_u16(),
+                text.chars().take(200).collect::<String>()
+            ));
+        }
+        serde_json::from_str(&text)
+            .map(Some)
+            .map_err(|err| format!("Docker API 响应 JSON 无效：{err}"))
+    }
+
+    #[allow(dead_code)]
+    pub(crate) async fn pull_image(&self, image: &str) -> Result<(), String> {
+        let trimmed = image.trim();
+        let (from_image, tag) = match trimmed.rsplit_once(':') {
+            Some((repo, t)) if !t.contains('/') && !trimmed.contains('@') => (repo, t),
+            _ => (trimmed, ""),
+        };
+        let mut params = vec![("fromImage", from_image)];
+        if !tag.is_empty() {
+            params.push(("tag", tag));
+        }
+        let url = self.url(&format!("/images/create?{}", qs(&params)));
+        let response = self
+            .http
+            .post(url)
+            .timeout(Duration::from_secs(600))
+            .send()
+            .await
+            .map_err(|err| format!("拉取镜像失败：{}", err.without_url()))?;
+        let status = response.status();
+        let text = response.text().await.unwrap_or_default();
+        if !status.is_success() {
+            return Err(format!(
+                "拉取镜像失败：HTTP {} {}",
+                status.as_u16(),
+                text.chars().take(200).collect::<String>()
+            ));
+        }
+        for line in text.lines() {
+            let trimmed_line = line.trim();
+            if trimmed_line.is_empty() {
+                continue;
+            }
+            if let Ok(value) = serde_json::from_str::<Value>(trimmed_line)
+                && let Some(error) = value.get("error").and_then(Value::as_str)
+            {
+                return Err(format!("拉取镜像失败：{error}"));
+            }
+        }
+        Ok(())
+    }
+
+    #[allow(dead_code)]
+    pub(crate) async fn create_container(
+        &self,
+        name: Option<&str>,
+        body: &Value,
+    ) -> Result<String, String> {
+        let path = match name.map(str::trim).filter(|n| !n.is_empty()) {
+            Some(n) => format!("/containers/create?{}", qs(&[("name", n)])),
+            None => "/containers/create".to_string(),
+        };
+        let value = self.post_json(&path, body, 30).await?;
+        value
+            .get("Id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string)
+            .ok_or_else(|| "创建容器成功但未返回容器 ID".to_string())
+    }
+
+    #[allow(dead_code)]
+    pub(crate) async fn exec_create(
+        &self,
+        container_id: &str,
+        cmd: &[String],
+    ) -> Result<String, String> {
+        let body = serde_json::json!({
+            "AttachStdout": true,
+            "AttachStderr": true,
+            "Tty": false,
+            "Cmd": cmd,
+        });
+        let value = self
+            .post_json(&format!("/containers/{container_id}/exec"), &body, 15)
+            .await?;
+        value
+            .get("Id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string)
+            .ok_or_else(|| "创建容器 exec 任务失败：未返回 exec ID".to_string())
+    }
+
+    #[allow(dead_code)]
+    pub(crate) async fn exec_start(&self, exec_id: &str, timeout_sec: u64) -> Result<String, String> {
+        let body = serde_json::json!({
+            "Detach": false,
+            "Tty": false,
+        });
+        let response = self
+            .http
+            .post(self.url(&format!("/exec/{exec_id}/start")))
+            .timeout(Duration::from_secs(timeout_sec))
+            .header("Content-Type", "application/json")
+            .body(body.to_string())
+            .send()
+            .await
+            .map_err(|err| format!("执行容器 exec 失败：{}", err.without_url()))?;
+        let status = response.status();
+        let bytes = response.bytes().await.unwrap_or_default();
+        if !status.is_success() {
+            let text = String::from_utf8_lossy(&bytes);
+            return Err(format!(
+                "执行容器 exec 失败：HTTP {} {}",
+                status.as_u16(),
+                text.chars().take(200).collect::<String>()
+            ));
+        }
+        Ok(strip_docker_log_headers(&bytes))
+    }
+
+    #[allow(dead_code)]
+    pub(crate) async fn exec_inspect(&self, exec_id: &str) -> Result<Value, String> {
+        self.get_json(&format!("/exec/{exec_id}/json")).await
+    }
 }
