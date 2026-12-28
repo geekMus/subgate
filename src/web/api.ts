@@ -10,6 +10,7 @@ import type {
   AggRefreshResult,
   AggSourceInput,
   AggSourceListResponse,
+  AggSourceLogsResponse,
   AggSourceNodesResponse,
   AggSourceView,
   AlertSettingsInput,
@@ -614,6 +615,16 @@ export const api = {
     }),
   aggSourceNodes: (id: number) =>
     request<AggSourceNodesResponse>(`/api/admin/aggregation/sources/${id}/nodes`),
+  aggSourceLogs: (id: number, params?: { limit?: number; offset?: number; failedOnly?: boolean }) => {
+    const q = new URLSearchParams();
+    if (params?.limit) q.set("limit", String(params.limit));
+    if (params?.offset) q.set("offset", String(params.offset));
+    if (params?.failedOnly) q.set("failedOnly", "true");
+    const qs = q.toString();
+    return request<AggSourceLogsResponse>(
+      `/api/admin/aggregation/sources/${id}/logs${qs ? `?${qs}` : ""}`,
+    );
+  },
   reorderAggSources: (ids: number[]) =>
     request<{ ok: boolean }>("/api/admin/aggregation/sources/reorder", {
       method: "PUT",
