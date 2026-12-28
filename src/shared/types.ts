@@ -750,6 +750,7 @@ export interface ShortLinkRecord {
   updatedAt: number;
   lastAccessedAt: number | null;
   accessCount: number;
+  maxAccessCount: number | null;
 }
 
 export interface ShortLinkCreateInput {
@@ -757,12 +758,14 @@ export interface ShortLinkCreateInput {
   code?: string;
   note?: string;
   ttlDays?: number;
+  maxAccessCount?: number | null;
 }
 
 export interface ShortLinkUpdateInput {
   note?: string;
   enabled?: boolean;
   ttlDays?: number;
+  maxAccessCount?: number | null;
 }
 
 export interface BackendStatus {
@@ -1305,6 +1308,7 @@ export interface AggProfileView {
   issuedLinkCount: number;
   lastAccessAt: number | null;
   accessCount: number;
+  maxAccessCount: number | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -1329,6 +1333,7 @@ export interface AggProfileInput {
   nodeSort?: AggNodeSort;
   ruleConfigUrl?: string;
   enabled?: boolean;
+  maxAccessCount?: number | null;
 }
 
 export interface AggProfileAccessLog {
@@ -1359,6 +1364,7 @@ export interface AggProfileStatsResponse {
   activeShortLinkCount: number;
   totalShortLinkCount: number;
   totalAccessCount: number;
+  maxAccessCount: number | null;
   lastAccessAt: number | null;
   access24h: number;
   access7d: number;

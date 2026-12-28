@@ -418,6 +418,7 @@ pub enum CreateShortLinkError {
 
 /// Shared creation path for both admin and public handlers. Admin callers may
 /// point at `/sub?...` or `/agg/<token>[?target=...]`.
+#[allow(clippy::too_many_arguments)]
 pub fn create_short_link_record(
     db: &GuardDatabase,
     target_path: &str,
@@ -425,11 +426,14 @@ pub fn create_short_link_record(
     note: Option<&str>,
     ttl_days: Option<i64>,
     default_ttl_days: i64,
+    max_access_count: Option<i64>,
     now: i64,
 ) -> Result<ShortLinkRecord, CreateShortLinkError> {
     let target = normalize_admin_short_link_target(target_path)
         .map_err(CreateShortLinkError::Invalid)?;
     let ttl = normalize_ttl_days(ttl_days, default_ttl_days).map_err(CreateShortLinkError::Invalid)?;
+    let max_access_count = crate::models::normalize_max_access_count(max_access_count)
+        .map_err(CreateShortLinkError::Invalid)?;
     let note = sanitize_short_link_note(note);
     let agg_profile_id = extract_agg_token_from_target(&target)
         .and_then(|tok| db.find_agg_profile_id_by_token(&tok).ok().flatten());
@@ -464,8 +468,17 @@ pub fn create_short_link_record(
         }
     };
     let expires_at = short_link_expiry(now, ttl);
-    db.insert_short_link_with_profile(&code, &target, &note, ttl, expires_at, now, agg_profile_id)
-        .map_err(|e| CreateShortLinkError::Database(e.to_string()))
+    db.insert_short_link_with_profile(
+        &code,
+        &target,
+        &note,
+        ttl,
+        expires_at,
+        now,
+        agg_profile_id,
+        max_access_count,
+    )
+    .map_err(|e| CreateShortLinkError::Database(e.to_string()))
 }
 
 /// Public short link generation: return the existing active short link for

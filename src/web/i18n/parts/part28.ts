@@ -1,4 +1,13 @@
 export const part28: Record<string, string> = {
+  "最大访问次数（留空不限）": "Max access count (blank = unlimited)",
+  "留空表示不限，范围 1-1000000": "Blank for unlimited (1-1,000,000)",
+  "最大访问次数需为 1-1000000 的整数，或留空表示不限": "Max access count must be an integer between 1 and 1,000,000, or blank for unlimited",
+  "达到上限后短链将返回 410；留空表示不限次数。": "Returns 410 Gone once reached; leave blank for unlimited.",
+  "达到上限后订阅链接将返回 410；留空表示不限次数。": "Subscription link returns 410 Gone once reached; leave blank for unlimited.",
+  "{count} / 不限": "{count} / Unlimited",
+  "访问 {usage}": "Visits {usage}",
+  "{sources} 个订阅源 · 访问 {count} / {limit}": "{sources} sources · Visits {count} / {limit}",
+  "{sources} 个订阅源 · 访问 {count} / 不限": "{sources} sources · Visits {count} / Unlimited",
   "信息": "Info",
   "加载节点列表失败": "Failed to load nodes",
   "全部协议": "All protocols",

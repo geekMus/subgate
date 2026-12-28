@@ -1471,6 +1471,11 @@ fn render_public_error_page_with_brand(
             "Not Found",
             "你访问的地址不存在，可能已被移除、更名，或链接本身有误。",
         ),
+        StatusCode::GONE => (
+            "链接已达访问上限",
+            "Gone",
+            "该链接已达到最大访问次数限制，无法继续访问。",
+        ),
         StatusCode::METHOD_NOT_ALLOWED => (
             "请求不受支持",
             "Method Not Allowed",
@@ -1579,6 +1584,7 @@ fn public_error_response(
     let text = match status {
         StatusCode::FORBIDDEN => "Forbidden",
         StatusCode::NOT_FOUND => "Not Found",
+        StatusCode::GONE => "Gone",
         StatusCode::METHOD_NOT_ALLOWED => "Method Not Allowed",
         _ => "Request Failed",
     };
@@ -2089,8 +2095,13 @@ async fn public_fallback_handler(
             now,
             settings.short_link_sliding_renewal,
         ) {
-            Ok(Some(link)) => link,
-            Ok(None) => return public_error_response(&method, &headers, StatusCode::NOT_FOUND, &state),
+            Ok(crate::db::ShortLinkTouchOutcome::Allowed(link)) => link,
+            Ok(crate::db::ShortLinkTouchOutcome::LimitReached) => {
+                return public_error_response(&method, &headers, StatusCode::GONE, &state);
+            }
+            Ok(crate::db::ShortLinkTouchOutcome::NotFound) => {
+                return public_error_response(&method, &headers, StatusCode::NOT_FOUND, &state);
+            }
             Err(_) => {
                 return public_error_response(
                     &method,
@@ -2422,8 +2433,15 @@ async fn handle_agg_public_request(
         &state.db,
         raw_token,
     ) {
-        Ok(Some(meta)) => meta,
-        Ok(None) => return public_error_response(&method, headers, StatusCode::NOT_FOUND, state),
+        Ok(crate::aggregation::ProfileLookupOutcome::Found(id, rule_url, block_browser)) => {
+            (id, rule_url, block_browser)
+        }
+        Ok(crate::aggregation::ProfileLookupOutcome::LimitReached) => {
+            return public_error_response(&method, headers, StatusCode::GONE, state);
+        }
+        Ok(crate::aggregation::ProfileLookupOutcome::NotFound) => {
+            return public_error_response(&method, headers, StatusCode::NOT_FOUND, state);
+        }
         Err(_) => {
             return public_error_response(
                 &method,
@@ -2555,8 +2573,15 @@ async fn handle_agg_public_request(
         short_code.unwrap_or(""),
         "",
     ) {
-        Ok(Some(output)) => build_agg_public_response(output, method == Method::HEAD, browser_request),
-        Ok(None) => public_error_response(&method, headers, StatusCode::NOT_FOUND, state),
+        Ok(crate::aggregation::ServeProfileOutcome::Served(output)) => {
+            build_agg_public_response(output, method == Method::HEAD, browser_request)
+        }
+        Ok(crate::aggregation::ServeProfileOutcome::LimitReached) => {
+            public_error_response(&method, headers, StatusCode::GONE, state)
+        }
+        Ok(crate::aggregation::ServeProfileOutcome::NotFound) => {
+            public_error_response(&method, headers, StatusCode::NOT_FOUND, state)
+        }
         Err(_) => public_error_response(
             &method,
             headers,
@@ -11209,6 +11234,188 @@ custom_proxy_group=Proxy`select`.*
         assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
         let bad_text = bad.text().await.unwrap();
         assert!(bad_text.contains("不支持的后端适配器类型"), "{bad_text}");
+    }
+
+    #[tokio::test]
+    async fn short_link_and_agg_profile_max_access_count_api_and_410() {
+        let (_state, public_base, admin_base, client) = test_admin_state().await;
+        let auth = "Bearer test-admin-secret";
+
+        // 1. Invalid maxAccessCount on short link create -> 400
+        let bad_short = client
+            .post(format!("{admin_base}/api/admin/short-links"))
+            .header("authorization", auth)
+            .json(&serde_json::json!({
+                "targetPath": "/sub?target=clash&url=https%3A%2F%2Fexample.com%2Fa",
+                "maxAccessCount": 0
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_short.status(), StatusCode::BAD_REQUEST);
+
+        let over_short = client
+            .post(format!("{admin_base}/api/admin/short-links"))
+            .header("authorization", auth)
+            .json(&serde_json::json!({
+                "targetPath": "/sub?target=clash&url=https%3A%2F%2Fexample.com%2Fa",
+                "maxAccessCount": 1_000_001
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(over_short.status(), StatusCode::BAD_REQUEST);
+
+        // 2. Invalid maxAccessCount on agg profile create -> 400
+        let bad_profile = client
+            .post(format!("{admin_base}/api/admin/aggregation/profiles"))
+            .header("authorization", auth)
+            .json(&serde_json::json!({
+                "name": "非法上限分组",
+                "maxAccessCount": 0
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_profile.status(), StatusCode::BAD_REQUEST);
+
+        // 3. Create agg profile with maxAccessCount = 1 (blockBrowser = false for direct test)
+        let create_profile = client
+            .post(format!("{admin_base}/api/admin/aggregation/profiles"))
+            .header("authorization", auth)
+            .json(&serde_json::json!({
+                "name": "限次聚合测试",
+                "blockBrowser": false,
+                "maxAccessCount": 1
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(create_profile.status(), StatusCode::CREATED);
+        let profile_body: serde_json::Value = create_profile.json().await.unwrap();
+        let profile_id = profile_body["id"].as_i64().unwrap();
+        let profile_token = profile_body["token"].as_str().unwrap().to_string();
+        assert_eq!(profile_body["maxAccessCount"], serde_json::json!(1));
+
+        // First direct hit -> 200; second hit -> 410 Gone
+        let hit1 = client
+            .get(format!("{public_base}/agg/{profile_token}?target=clash"))
+            .header("user-agent", "ClashVerge/1.0")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(hit1.status(), StatusCode::OK);
+
+        let hit2 = client
+            .get(format!("{public_base}/agg/{profile_token}?target=clash"))
+            .header("user-agent", "ClashVerge/1.0")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(hit2.status(), StatusCode::GONE);
+        assert_eq!(hit2.text().await.unwrap(), "Gone");
+
+        // HTML browser accept header gets friendly 410 page
+        let hit2_html = client
+            .get(format!("{public_base}/agg/{profile_token}?target=clash"))
+            .header("accept", "text/html")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(hit2_html.status(), StatusCode::GONE);
+        let html_body = hit2_html.text().await.unwrap();
+        assert!(html_body.contains("410"), "{html_body}");
+
+        // Disabling profile takes priority over 410 -> returns 404
+        let disable_res = client
+            .patch(format!("{admin_base}/api/admin/aggregation/profiles/{profile_id}"))
+            .header("authorization", auth)
+            .json(&serde_json::json!({ "enabled": false }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(disable_res.status(), StatusCode::OK);
+
+        let hit_disabled = client
+            .get(format!("{public_base}/agg/{profile_token}?target=clash"))
+            .header("user-agent", "ClashVerge/1.0")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(hit_disabled.status(), StatusCode::NOT_FOUND);
+
+        // Re-enable and clear maxAccessCount (null) -> 200 again
+        let uncap_res = client
+            .patch(format!("{admin_base}/api/admin/aggregation/profiles/{profile_id}"))
+            .header("authorization", auth)
+            .json(&serde_json::json!({ "enabled": true, "maxAccessCount": null }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(uncap_res.status(), StatusCode::OK);
+        let uncap_body: serde_json::Value = uncap_res.json().await.unwrap();
+        assert!(uncap_body["maxAccessCount"].is_null());
+
+        let hit_uncapped = client
+            .get(format!("{public_base}/agg/{profile_token}?target=clash"))
+            .header("user-agent", "ClashVerge/1.0")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(hit_uncapped.status(), StatusCode::OK);
+
+        // 4. Short link pointing to this uncapped agg profile with maxAccessCount = 1
+        let create_short = client
+            .post(format!("{admin_base}/api/admin/short-links"))
+            .header("authorization", auth)
+            .json(&serde_json::json!({
+                "targetPath": format!("/agg/{profile_token}?target=clash"),
+                "code": "caplink1",
+                "maxAccessCount": 1
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(create_short.status(), StatusCode::CREATED);
+        let short_body: serde_json::Value = create_short.json().await.unwrap();
+        let short_id = short_body["id"].as_i64().unwrap();
+        assert_eq!(short_body["maxAccessCount"], serde_json::json!(1));
+
+        let short_hit1 = client
+            .get(format!("{public_base}/d/caplink1"))
+            .header("user-agent", "ClashVerge/1.0")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(short_hit1.status(), StatusCode::OK);
+
+        let short_hit2 = client
+            .get(format!("{public_base}/d/caplink1"))
+            .header("user-agent", "ClashVerge/1.0")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(short_hit2.status(), StatusCode::GONE);
+
+        // Clearing short link maxAccessCount via PATCH null -> 200 again
+        let patch_clear = client
+            .patch(format!("{admin_base}/api/admin/short-links/{short_id}"))
+            .header("authorization", auth)
+            .json(&serde_json::json!({ "maxAccessCount": null }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(patch_clear.status(), StatusCode::OK);
+        let patched: serde_json::Value = patch_clear.json().await.unwrap();
+        assert!(patched["maxAccessCount"].is_null());
+
+        let short_hit3 = client
+            .get(format!("{public_base}/d/caplink1"))
+            .header("user-agent", "ClashVerge/1.0")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(short_hit3.status(), StatusCode::OK);
     }
 
     #[tokio::test]

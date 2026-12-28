@@ -11,7 +11,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use percent_encoding::percent_decode_str;
-use rusqlite::{params, Connection, Row};
+use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map as JsonMap, Value};
 use url::Url;
@@ -36,7 +36,7 @@ const OBFS_PASSWORD_KEY: &str = concat!("obfs-", "pass", "word");
 
 const SOURCE_COLUMNS: &str = "id, name, url, user_agent, note, enabled, sort_order, last_fetch_at, last_status, last_error, format, node_count, upload, download, total, expire_at, nodes_json, created_at, updated_at, refresh_interval_minutes, pause_refresh";
 const SOURCE_META_COLUMNS: &str = "id, name, url, user_agent, note, enabled, sort_order, last_fetch_at, last_status, last_error, format, node_count, upload, download, total, expire_at, created_at, updated_at, refresh_interval_minutes, pause_refresh";
-const PROFILE_COLUMNS: &str = "id, name, description, token, enabled, sort_order, source_ids_json, include_keywords, exclude_keywords, region_groups, prefix_source_name, dedup_nodes, node_sort, rule_config_url, last_access_at, access_count, created_at, updated_at, rename_nodes, keep_node_traits, hide_traffic, hide_expire, block_browser";
+const PROFILE_COLUMNS: &str = "id, name, description, token, enabled, sort_order, source_ids_json, include_keywords, exclude_keywords, region_groups, prefix_source_name, dedup_nodes, node_sort, rule_config_url, last_access_at, access_count, created_at, updated_at, rename_nodes, keep_node_traits, hide_traffic, hide_expire, block_browser, max_access_count";
 
 const MAX_CONCURRENT_REFRESHES: usize = 8;
 const MAX_CONCURRENT_BG_REFRESHES: usize = 6;
@@ -128,6 +128,7 @@ pub struct AggProfileRow {
     pub rule_config_url: String,
     pub last_access_at: Option<i64>,
     pub access_count: i64,
+    pub max_access_count: Option<i64>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -202,6 +203,7 @@ pub fn resolve_output_format(explicit: Option<&str>, user_agent: Option<&str>) -
     OutputFormat::Clash
 }
 
+#[derive(Debug, Clone)]
 pub struct PublicProfileOutput {
     pub node_count: usize,
     pub body: String,
@@ -551,6 +553,7 @@ fn map_profile_row(row: &Row<'_>) -> rusqlite::Result<AggProfileRow> {
         hide_traffic: row.get::<_, i64>(20)? != 0,
         hide_expire: row.get::<_, i64>(21)? != 0,
         block_browser: row.get::<_, i64>(22)? != 0,
+        max_access_count: row.get(23)?,
     })
 }
 
@@ -908,13 +911,14 @@ fn insert_profile_conn(
     node_sort: &str,
     rule_config_url: &str,
     enabled: bool,
+    max_access_count: Option<i64>,
     now: i64,
 ) -> rusqlite::Result<AggProfileRow> {
     let token = create_unique_token(conn)?;
     let sort_order = next_sort_order(conn, "agg_profiles")?;
     let source_ids_json = serde_json::to_string(source_ids).unwrap_or_else(|_| "[]".into());
     conn.execute(
-        "INSERT INTO agg_profiles (name, description, token, enabled, sort_order, source_ids_json, include_keywords, exclude_keywords, region_groups, prefix_source_name, dedup_nodes, node_sort, rule_config_url, created_at, updated_at, rename_nodes, keep_node_traits, hide_traffic, hide_expire, block_browser) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
+        "INSERT INTO agg_profiles (name, description, token, enabled, sort_order, source_ids_json, include_keywords, exclude_keywords, region_groups, prefix_source_name, dedup_nodes, node_sort, rule_config_url, created_at, updated_at, rename_nodes, keep_node_traits, hide_traffic, hide_expire, block_browser, max_access_count) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
         params![
             name,
             description,
@@ -935,7 +939,8 @@ fn insert_profile_conn(
             if keep_node_traits { 1 } else { 0 },
             if hide_traffic { 1 } else { 0 },
             if hide_expire { 1 } else { 0 },
-            if block_browser { 1 } else { 0 }
+            if block_browser { 1 } else { 0 },
+            max_access_count
         ],
     )?;
     let id = conn.last_insert_rowid();
@@ -951,7 +956,7 @@ fn update_profile_conn(
     let source_ids_json =
         serde_json::to_string(&row.source_ids).unwrap_or_else(|_| "[]".into());
     conn.execute(
-        "UPDATE agg_profiles SET name = ?1, description = ?2, enabled = ?3, source_ids_json = ?4, include_keywords = ?5, exclude_keywords = ?6, region_groups = ?7, prefix_source_name = ?8, dedup_nodes = ?9, node_sort = ?10, rule_config_url = ?11, updated_at = ?12, rename_nodes = ?13, keep_node_traits = ?14, hide_traffic = ?15, hide_expire = ?16, block_browser = ?17 WHERE id = ?18",
+        "UPDATE agg_profiles SET name = ?1, description = ?2, enabled = ?3, source_ids_json = ?4, include_keywords = ?5, exclude_keywords = ?6, region_groups = ?7, prefix_source_name = ?8, dedup_nodes = ?9, node_sort = ?10, rule_config_url = ?11, updated_at = ?12, rename_nodes = ?13, keep_node_traits = ?14, hide_traffic = ?15, hide_expire = ?16, block_browser = ?17, max_access_count = ?18 WHERE id = ?19",
         params![
             row.name,
             row.description,
@@ -970,6 +975,7 @@ fn update_profile_conn(
             if row.hide_traffic { 1 } else { 0 },
             if row.hide_expire { 1 } else { 0 },
             if row.block_browser { 1 } else { 0 },
+            row.max_access_count,
             row.id
         ],
     )?;
@@ -3347,6 +3353,7 @@ fn profile_view(
         "issuedLinkCount": issued_link_count,
         "lastAccessAt": profile.last_access_at,
         "accessCount": profile.access_count,
+        "maxAccessCount": profile.max_access_count,
         "createdAt": profile.created_at,
         "updatedAt": profile.updated_at,
     })
@@ -3607,6 +3614,8 @@ pub struct ProfileInput {
     pub node_sort: Option<String>,
     pub rule_config_url: Option<String>,
     pub enabled: Option<bool>,
+    #[serde(default, deserialize_with = "crate::models::deserialize_double_option")]
+    pub max_access_count: Option<Option<i64>>,
 }
 
 fn build_facet_counts(nodes: &[Value]) -> (Vec<Value>, Vec<Value>, Vec<Value>) {
@@ -4232,6 +4241,7 @@ pub async fn preview_profile_handler(
         rule_config_url: String::new(),
         last_access_at: None,
         access_count: 0,
+        max_access_count: None,
         created_at: 0,
         updated_at: 0,
     };
@@ -4335,6 +4345,10 @@ pub async fn create_profile_handler(
         Err(message) => return api_error(StatusCode::BAD_REQUEST, &message),
     };
     let enabled = input.enabled.unwrap_or(true);
+    let max_access_count = match crate::models::normalize_max_access_count(input.max_access_count.flatten()) {
+        Ok(value) => value,
+        Err(message) => return api_error(StatusCode::BAD_REQUEST, &message),
+    };
     let now = now_ms();
     match state.db.with_conn(|conn| {
         insert_profile_conn(
@@ -4355,6 +4369,7 @@ pub async fn create_profile_handler(
             node_sort,
             &rule_config_url,
             enabled,
+            max_access_count,
             now,
         )
     }) {
@@ -4452,6 +4467,12 @@ pub async fn update_profile_handler(
     }
     if let Some(enabled) = input.enabled {
         next.enabled = enabled;
+    }
+    if let Some(raw_max) = input.max_access_count {
+        match crate::models::normalize_max_access_count(raw_max) {
+            Ok(value) => next.max_access_count = value,
+            Err(message) => return api_error(StatusCode::BAD_REQUEST, &message),
+        }
     }
     let now = now_ms();
     match state.db.with_conn(|conn| update_profile_conn(conn, &next, now)) {
@@ -4583,6 +4604,27 @@ fn insert_agg_access_log_conn(
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProfileAccessOutcome {
+    Allowed,
+    NotFound,
+    LimitReached,
+}
+
+#[derive(Debug, Clone)]
+pub enum ProfileLookupOutcome {
+    Found(i64, String, bool),
+    NotFound,
+    LimitReached,
+}
+
+#[derive(Debug, Clone)]
+pub enum ServeProfileOutcome {
+    Served(PublicProfileOutput),
+    NotFound,
+    LimitReached,
+}
+
 pub fn record_profile_access_by_token(
     db: &GuardDatabase,
     token: &str,
@@ -4593,6 +4635,18 @@ pub fn record_profile_access_by_token(
         return;
     }
     let _ = db.with_conn(|conn| {
+        let changed = conn.execute(
+            "UPDATE agg_profiles
+             SET last_access_at = MAX(COALESCE(last_access_at, 0), ?1),
+                 access_count = access_count + 1
+             WHERE token = ?2
+               AND enabled = 1
+               AND (max_access_count IS NULL OR access_count < max_access_count)",
+            params![log.ts, &normalized],
+        )?;
+        if changed == 0 {
+            return Ok(());
+        }
         let profile_id: Option<i64> = conn
             .query_row(
                 "SELECT id FROM agg_profiles WHERE token = ?1",
@@ -4600,17 +4654,10 @@ pub fn record_profile_access_by_token(
                 |row| row.get(0),
             )
             .ok();
-        let Some(profile_id) = profile_id else {
-            return Ok(());
-        };
-        conn.execute(
-            "UPDATE agg_profiles
-             SET last_access_at = MAX(COALESCE(last_access_at, 0), ?1),
-                 access_count = access_count + 1
-             WHERE id = ?2",
-            params![log.ts, profile_id],
-        )?;
-        insert_agg_access_log_conn(conn, profile_id, &log)
+        if let Some(profile_id) = profile_id {
+            insert_agg_access_log_conn(conn, profile_id, &log)?;
+        }
+        Ok(())
     });
 }
 
@@ -4622,16 +4669,29 @@ pub struct PreparedAggProfile {
 pub fn lookup_enabled_profile_meta_by_token(
     db: &GuardDatabase,
     token: &str,
-) -> Result<Option<(i64, String, bool)>, String> {
+) -> Result<ProfileLookupOutcome, String> {
     let normalized = token.trim().to_ascii_lowercase();
     if !valid_token(&normalized) {
-        return Ok(None);
+        return Ok(ProfileLookupOutcome::NotFound);
     }
     db.with_conn(|conn| {
-        let profile = get_profile_by_token_conn(conn, &normalized)?;
-        Ok(profile
-            .filter(|p| p.enabled)
-            .map(|p| (p.id, p.rule_config_url, p.block_browser)))
+        let Some(profile) = get_profile_by_token_conn(conn, &normalized)? else {
+            return Ok(ProfileLookupOutcome::NotFound);
+        };
+        if !profile.enabled {
+            return Ok(ProfileLookupOutcome::NotFound);
+        }
+        if profile
+            .max_access_count
+            .is_some_and(|limit| profile.access_count >= limit)
+        {
+            return Ok(ProfileLookupOutcome::LimitReached);
+        }
+        Ok(ProfileLookupOutcome::Found(
+            profile.id,
+            profile.rule_config_url,
+            profile.block_browser,
+        ))
     })
     .map_err(|err| err.to_string())
 }
@@ -4675,16 +4735,35 @@ pub fn record_profile_access_by_id(
     db: &GuardDatabase,
     profile_id: i64,
     log: AggAccessLogInput<'_>,
-) -> Result<(), String> {
+) -> Result<ProfileAccessOutcome, String> {
     db.with_conn(|conn| {
-        conn.execute(
+        let changed = conn.execute(
             "UPDATE agg_profiles
              SET last_access_at = MAX(COALESCE(last_access_at, 0), ?1),
                  access_count = access_count + 1
-             WHERE id = ?2",
+             WHERE id = ?2
+               AND enabled = 1
+               AND (max_access_count IS NULL OR access_count < max_access_count)",
             params![log.ts, profile_id],
         )?;
-        insert_agg_access_log_conn(conn, profile_id, &log)
+        if changed > 0 {
+            insert_agg_access_log_conn(conn, profile_id, &log)?;
+            return Ok(ProfileAccessOutcome::Allowed);
+        }
+        let state_row: Option<(i64, Option<i64>, i64)> = conn
+            .query_row(
+                "SELECT enabled, max_access_count, access_count FROM agg_profiles WHERE id = ?1",
+                [profile_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        if let Some((enabled, max_access_count, access_count)) = state_row
+            && enabled != 0
+            && max_access_count.is_some_and(|limit| access_count >= limit)
+        {
+            return Ok(ProfileAccessOutcome::LimitReached);
+        }
+        Ok(ProfileAccessOutcome::NotFound)
     })
     .map_err(|err| err.to_string())
 }
@@ -4702,11 +4781,11 @@ pub fn serve_profile_by_token_logged(
     via: &str,
     short_code: &str,
     rule_url: &str,
-) -> Result<Option<PublicProfileOutput>, String> {
+) -> Result<ServeProfileOutcome, String> {
     let Some(prepared) =
         prepare_profile_by_token(db, token, format, default_refresh_minutes, default_name)?
     else {
-        return Ok(None);
+        return Ok(ServeProfileOutcome::NotFound);
     };
     let log = AggAccessLogInput {
         client_ip,
@@ -4719,8 +4798,11 @@ pub fn serve_profile_by_token_logged(
         status: 200,
         ts: now,
     };
-    record_profile_access_by_id(db, prepared.profile_id, log)?;
-    Ok(Some(prepared.output))
+    match record_profile_access_by_id(db, prepared.profile_id, log)? {
+        ProfileAccessOutcome::Allowed => Ok(ServeProfileOutcome::Served(prepared.output)),
+        ProfileAccessOutcome::LimitReached => Ok(ServeProfileOutcome::LimitReached),
+        ProfileAccessOutcome::NotFound => Ok(ServeProfileOutcome::NotFound),
+    }
 }
 
 #[cfg(test)]
@@ -4729,7 +4811,7 @@ pub fn serve_profile_by_token(
     token: &str,
     now: i64,
 ) -> Result<Option<PublicProfileOutput>, String> {
-    serve_profile_by_token_logged(
+    match serve_profile_by_token_logged(
         db,
         token,
         OutputFormat::Clash,
@@ -4741,7 +4823,10 @@ pub fn serve_profile_by_token(
         "direct",
         "",
         "",
-    )
+    )? {
+        ServeProfileOutcome::Served(output) => Ok(Some(output)),
+        ServeProfileOutcome::NotFound | ServeProfileOutcome::LimitReached => Ok(None),
+    }
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -4901,6 +4986,7 @@ pub async fn profile_stats_handler(
                 "activeShortLinkCount": active_short_links,
                 "totalShortLinkCount": total_short_links,
                 "totalAccessCount": profile.access_count,
+                "maxAccessCount": profile.max_access_count,
                 "lastAccessAt": profile.last_access_at,
                 "access24h": access_24h,
                 "access7d": access_7d,
@@ -5249,6 +5335,7 @@ mod tests {
             rule_config_url: String::new(),
             last_access_at: None,
             access_count: 0,
+            max_access_count: None,
             created_at: 1,
             updated_at: 1,
         }
@@ -5269,7 +5356,7 @@ mod tests {
         .unwrap();
         let profile = db
             .with_conn(|conn| {
-                insert_profile_conn(conn, "分组", "", &[source.id], "", "", true, false, false, false, true, false, false, true, "default", "", true, 3)
+                insert_profile_conn(conn, "分组", "", &[source.id], "", "", true, false, false, false, true, false, false, true, "default", "", true, None, 3)
             })
             .unwrap();
         let first = serve_profile_by_token(&db, &profile.token, 10).unwrap().unwrap();
@@ -5430,13 +5517,177 @@ Connection: close
     }
 
     #[test]
+    fn profile_max_access_count_enforces_limit_priority_and_concurrency() {
+        let db = std::sync::Arc::new(GuardDatabase::open(":memory:").unwrap());
+        let source = db
+            .with_conn(|conn| {
+                insert_source_conn(
+                    conn,
+                    "机场",
+                    "https://example.com/a",
+                    "",
+                    "",
+                    true,
+                    false,
+                    0,
+                    1,
+                )
+            })
+            .unwrap();
+        let nodes = vec![clash_node("香港 01")];
+        db.with_conn(|conn| save_source_success_conn(conn, source.id, 2, "clash", &nodes, None))
+            .unwrap();
+
+        let profile = db
+            .with_conn(|conn| {
+                insert_profile_conn(
+                    conn,
+                    "限次分组",
+                    "",
+                    &[source.id],
+                    "",
+                    "",
+                    true,
+                    false,
+                    false,
+                    false,
+                    true,
+                    false,
+                    false,
+                    false,
+                    "default",
+                    "",
+                    true,
+                    Some(5),
+                    3,
+                )
+            })
+            .unwrap();
+        assert_eq!(profile.max_access_count, Some(5));
+
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(16));
+        let mut handles = Vec::with_capacity(16);
+        for idx in 0..16i64 {
+            let db_clone = std::sync::Arc::clone(&db);
+            let barrier_clone = std::sync::Arc::clone(&barrier);
+            let pid = profile.id;
+            handles.push(std::thread::spawn(move || {
+                barrier_clone.wait();
+                record_profile_access_by_id(
+                    &db_clone,
+                    pid,
+                    AggAccessLogInput {
+                        client_ip: "127.0.0.1",
+                        user_agent: "Clash",
+                        format: "clash",
+                        via: "direct",
+                        short_code: "",
+                        rule_url: "",
+                        node_count: 1,
+                        status: 200,
+                        ts: 100 + idx,
+                    },
+                )
+                .unwrap()
+            }));
+        }
+
+        let mut allowed = 0usize;
+        let mut limited = 0usize;
+        for handle in handles {
+            match handle.join().unwrap() {
+                ProfileAccessOutcome::Allowed => allowed += 1,
+                ProfileAccessOutcome::LimitReached => limited += 1,
+                ProfileAccessOutcome::NotFound => panic!("unexpected NotFound"),
+            }
+        }
+        assert_eq!(allowed, 5);
+        assert_eq!(limited, 11);
+        assert_eq!(get_profile(&db, profile.id).unwrap().unwrap().access_count, 5);
+        assert!(matches!(
+            lookup_enabled_profile_meta_by_token(&db, &profile.token).unwrap(),
+            ProfileLookupOutcome::LimitReached
+        ));
+        assert!(matches!(
+            serve_profile_by_token_logged(
+                &db,
+                &profile.token,
+                OutputFormat::Clash,
+                360,
+                "Subgate",
+                200,
+                "127.0.0.1",
+                "Clash",
+                "direct",
+                "",
+                "",
+            )
+            .unwrap(),
+            ServeProfileOutcome::LimitReached
+        ));
+
+        // Disabled takes priority over limit reached (returns NotFound, not LimitReached).
+        let mut current = get_profile(&db, profile.id).unwrap().unwrap();
+        current.enabled = false;
+        db.with_conn(|conn| update_profile_conn(conn, &current, 210))
+            .unwrap();
+        assert!(matches!(
+            lookup_enabled_profile_meta_by_token(&db, &profile.token).unwrap(),
+            ProfileLookupOutcome::NotFound
+        ));
+        assert!(matches!(
+            record_profile_access_by_id(
+                &db,
+                profile.id,
+                AggAccessLogInput {
+                    client_ip: "127.0.0.1",
+                    user_agent: "Clash",
+                    format: "clash",
+                    via: "direct",
+                    short_code: "",
+                    rule_url: "",
+                    node_count: 1,
+                    status: 200,
+                    ts: 220,
+                },
+            )
+            .unwrap(),
+            ProfileAccessOutcome::NotFound
+        ));
+
+        // Re-enabling and clearing max_access_count (None) restores unlimited access.
+        current.enabled = true;
+        current.max_access_count = None;
+        db.with_conn(|conn| update_profile_conn(conn, &current, 230))
+            .unwrap();
+        assert!(matches!(
+            serve_profile_by_token_logged(
+                &db,
+                &profile.token,
+                OutputFormat::Clash,
+                360,
+                "Subgate",
+                240,
+                "127.0.0.1",
+                "Clash",
+                "direct",
+                "",
+                "",
+            )
+            .unwrap(),
+            ServeProfileOutcome::Served(_)
+        ));
+        assert_eq!(get_profile(&db, profile.id).unwrap().unwrap().access_count, 6);
+    }
+
+    #[test]
     fn stores_and_resets_profile_tokens_in_memory_db() {
         let db = GuardDatabase::open(":memory:").unwrap();
         let source = db
             .with_conn(|conn| insert_source_conn(conn, "机场A", "https://example.com/sub", "", "", true, false, 0, 1))
             .unwrap();
         let profile = db
-            .with_conn(|conn| insert_profile_conn(conn, "分组", "", &[source.id], "", "", true, false, false, false, true, false, false, true, "default", "", true, 1))
+            .with_conn(|conn| insert_profile_conn(conn, "分组", "", &[source.id], "", "", true, false, false, false, true, false, false, true, "default", "", true, None, 1))
             .unwrap();
         assert!(valid_token(&profile.token));
         assert_eq!(profile.token.len(), TOKEN_LEN);

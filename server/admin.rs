@@ -1466,6 +1466,7 @@ pub async fn create_short_link_handler(
         input.note.as_deref(),
         input.ttl_days,
         settings.short_link_default_ttl_days,
+        input.max_access_count,
         now,
     ) {
         Ok(mut link) => {
@@ -1499,7 +1500,11 @@ pub async fn update_short_link_handler(
     if let Some(r) = require_auth(&headers, &state) {
         return r;
     }
-    if patch.note.is_none() && patch.enabled.is_none() && patch.ttl_days.is_none() {
+    if patch.note.is_none()
+        && patch.enabled.is_none()
+        && patch.ttl_days.is_none()
+        && patch.max_access_count.is_none()
+    {
         return err_response(StatusCode::BAD_REQUEST, "没有需要更新的字段");
     }
     let current = match state.db.get_short_link_by_id(id) {
@@ -1513,6 +1518,13 @@ pub async fn update_short_link_handler(
         .map(|value| sanitize_short_link_note(Some(value)))
         .unwrap_or(current.note);
     let enabled = patch.enabled.unwrap_or(current.enabled);
+    let max_access_count = match patch.max_access_count {
+        Some(raw) => match crate::models::normalize_max_access_count(raw) {
+            Ok(valid) => valid,
+            Err(msg) => return err_response(StatusCode::BAD_REQUEST, &msg),
+        },
+        None => current.max_access_count,
+    };
     let now = now_ms();
     let (ttl_days, expires_at) = match patch.ttl_days {
         Some(days) => match normalize_ttl_days(Some(days), current.ttl_days) {
@@ -1521,9 +1533,15 @@ pub async fn update_short_link_handler(
         },
         None => (current.ttl_days, current.expires_at),
     };
-    match state
-        .db
-        .update_short_link(id, &note, enabled, ttl_days, expires_at, now)
+    match state.db.update_short_link(
+        id,
+        &note,
+        enabled,
+        ttl_days,
+        expires_at,
+        max_access_count,
+        now,
+    )
     {
         Ok(Some(mut updated)) => {
             audit(

@@ -110,7 +110,6 @@ const shortLinkColumnsAll = computed<DataTableColumn<ShortLinkRecord>[]>(() => [
     tabletWidth: 120,
     maxWidth: 142,
     grow: 0.05,
-    defaultHidden: true,
     tdClass: "whitespace-nowrap",
   },
   {
@@ -344,11 +343,41 @@ function onPageSizeChange(next: number) {
 const createOpen = ref(false);
 const createError = ref("");
 const creating = ref(false);
+const MAX_ACCESS_COUNT_LIMIT = 1_000_000;
+
+function parseMaxAccessCountInput(raw: string): { valid: boolean; value: number | null } {
+  const trimmed = raw.trim();
+  if (!trimmed) return { valid: true, value: null };
+  if (!/^\d+$/.test(trimmed)) return { valid: false, value: null };
+  const parsed = Number(trimmed);
+  if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > MAX_ACCESS_COUNT_LIMIT) {
+    return { valid: false, value: null };
+  }
+  return { valid: true, value: parsed };
+}
+
+function formatAccessUsage(link: ShortLinkRecord): string {
+  const current = link.accessCount.toLocaleString();
+  if (link.maxAccessCount !== null && link.maxAccessCount !== undefined) {
+    return `${current} / ${link.maxAccessCount.toLocaleString()}`;
+  }
+  return t("{count} / 不限", { count: current });
+}
+
+function isAccessLimitReached(link: ShortLinkRecord): boolean {
+  return (
+    link.maxAccessCount !== null &&
+    link.maxAccessCount !== undefined &&
+    link.accessCount >= link.maxAccessCount
+  );
+}
+
 const createForm = reactive({
   targetPath: "",
   code: "",
   note: "",
   ttlDays: 90,
+  maxAccessCount: "",
 });
 
 function openCreate() {
@@ -357,6 +386,7 @@ function openCreate() {
   createForm.code = "";
   createForm.note = "";
   createForm.ttlDays = settings.value?.shortLinkDefaultTtlDays ?? 90;
+  createForm.maxAccessCount = "";
   createOpen.value = true;
 }
 
@@ -371,6 +401,11 @@ async function submitCreate() {
     createError.value = t("有效期需为 1-3650 天的整数");
     return;
   }
+  const parsedMax = parseMaxAccessCountInput(createForm.maxAccessCount);
+  if (!parsedMax.valid) {
+    createError.value = t("最大访问次数需为 1-1000000 的整数，或留空表示不限");
+    return;
+  }
   createError.value = "";
   creating.value = true;
   try {
@@ -379,6 +414,7 @@ async function submitCreate() {
       code: createForm.code.trim() || undefined,
       note: createForm.note.trim() || undefined,
       ttlDays: createForm.ttlDays,
+      maxAccessCount: parsedMax.value,
     });
     createOpen.value = false;
     page.value = 1;
@@ -398,12 +434,16 @@ const detailOpen = ref(false);
 const editError = ref("");
 const savingEdit = ref(false);
 const renewing = ref(false);
-const editForm = reactive({ note: "", ttlDays: 90, enabled: true });
+const editForm = reactive({ note: "", ttlDays: 90, enabled: true, maxAccessCount: "" });
 
 function syncEditForm(link: ShortLinkRecord) {
   editForm.note = link.note;
   editForm.ttlDays = link.ttlDays;
   editForm.enabled = link.enabled;
+  editForm.maxAccessCount =
+    link.maxAccessCount !== null && link.maxAccessCount !== undefined
+      ? String(link.maxAccessCount)
+      : "";
   editError.value = "";
 }
 
@@ -467,11 +507,19 @@ async function saveEdit() {
     editError.value = t("有效期需为 1-3650 天的整数");
     return;
   }
+  const parsedMax = parseMaxAccessCountInput(editForm.maxAccessCount);
+  if (!parsedMax.valid) {
+    editError.value = t("最大访问次数需为 1-1000000 的整数，或留空表示不限");
+    return;
+  }
   const patch: ShortLinkUpdateInput = {};
   const nextNote = editForm.note.trim();
   if (nextNote !== current.note) patch.note = nextNote;
   if (editForm.ttlDays !== current.ttlDays) patch.ttlDays = editForm.ttlDays;
   if (editForm.enabled !== current.enabled) patch.enabled = editForm.enabled;
+  if (parsedMax.value !== (current.maxAccessCount ?? null)) {
+    patch.maxAccessCount = parsedMax.value;
+  }
   if (Object.keys(patch).length === 0) {
     editError.value = t("没有需要保存的更改");
     return;
@@ -725,7 +773,12 @@ onBeforeUnmount(() => {
             <div class="mt-1 text-[11.5px] font-medium" :class="statusTextClass(row)">{{ remainingText(row) }}</div>
           </template>
           <template #cell-access="{ row }">
-            <div class="mono text-[13px] font-medium text-ink">{{ t("{count} 次", { count: row.accessCount.toLocaleString() }) }}</div>
+            <div
+              class="mono text-[13px] font-medium"
+              :class="isAccessLimitReached(row) ? 'text-bad' : 'text-ink'"
+            >
+              {{ formatAccessUsage(row) }}
+            </div>
             <div class="mt-1 whitespace-nowrap text-[11.5px] text-ink-3">
               {{ row.lastAccessedAt ? formatTime(row.lastAccessedAt) : t("尚未访问") }}
             </div>
@@ -779,7 +832,8 @@ onBeforeUnmount(() => {
                 </span>
                 <span class="st-mcard-facts__item" :class="statusTextClass(row)">{{ remainingText(row) }}</span>
                 <span class="st-mcard-facts__item">
-                  {{ t("访问") }} <span class="mono">{{ t("{count} 次", { count: row.accessCount.toLocaleString() }) }}</span>
+                  {{ t("访问") }}
+                  <span class="mono" :class="isAccessLimitReached(row) ? 'text-bad' : ''">{{ formatAccessUsage(row) }}</span>
                 </span>
                 <span class="st-mcard-facts__item">
                   {{ t("最近") }} <span class="mono">{{ row.lastAccessedAt ? formatTime(row.lastAccessedAt) : t("尚未访问") }}</span>
@@ -862,9 +916,23 @@ onBeforeUnmount(() => {
               <p class="st-hint">{{ t("默认值来自「公开服务配置 → 更多设置 → 短链」；后续有效访问会按这个天数顺延。") }}</p>
             </div>
           </div>
-          <div>
-            <label class="st-label">{{ t("备注（可选）") }}</label>
-            <el-input v-model="createForm.note" maxlength="80" :placeholder="t('例如：机场 A 的 Clash 订阅')" />
+          <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label class="st-label">{{ t("最大访问次数（留空不限）") }}</label>
+              <el-input
+                v-model="createForm.maxAccessCount"
+                class="mono"
+                inputmode="numeric"
+                clearable
+                maxlength="7"
+                :placeholder="t('留空表示不限，范围 1-1000000')"
+              />
+              <p class="st-hint">{{ t("达到上限后短链将返回 410；留空表示不限次数。") }}</p>
+            </div>
+            <div>
+              <label class="st-label">{{ t("备注（可选）") }}</label>
+              <el-input v-model="createForm.note" maxlength="80" :placeholder="t('例如：机场 A 的 Clash 订阅')" />
+            </div>
           </div>
           <p v-if="createError" class="st-field-error" role="alert">{{ createError }}</p>
         </form>
@@ -888,7 +956,7 @@ onBeforeUnmount(() => {
           <div class="flex flex-wrap items-center gap-2">
             <el-tag class="st-pill st-pill--dot" :class="statusClass(selected)">{{ statusLabel(selected) }}</el-tag>
             <el-tag class="st-pill">{{ t("有效期 {count} 天", { count: selected.ttlDays }) }}</el-tag>
-            <el-tag class="st-pill">{{ t("访问 {count} 次", { count: selected.accessCount.toLocaleString() }) }}</el-tag>
+            <el-tag class="st-pill">{{ t("访问 {usage}", { usage: formatAccessUsage(selected) }) }}</el-tag>
             <el-tag v-if="selected.note" class="st-pill st-shortlink-note-pill">{{ selected.note }}</el-tag>
           </div>
 
@@ -1012,6 +1080,18 @@ onBeforeUnmount(() => {
                 />
                 <p class="st-hint">{{ t("修改有效期会从当前时间重新计算到期时间。") }}</p>
               </div>
+            </div>
+            <div>
+              <label class="st-label">{{ t("最大访问次数（留空不限）") }}</label>
+              <el-input
+                v-model="editForm.maxAccessCount"
+                class="mono"
+                inputmode="numeric"
+                clearable
+                maxlength="7"
+                :placeholder="t('留空表示不限，范围 1-1000000')"
+              />
+              <p class="st-hint">{{ t("达到上限后短链将返回 410；留空表示不限次数。") }}</p>
             </div>
             <div class="flex items-start justify-between gap-4 rounded-card border border-line bg-soft p-3.5">
               <div>

@@ -84,7 +84,21 @@ const form = reactive({
   nodeSort: "default" as AggNodeSort,
   ruleConfigUrl: "",
   enabled: true,
+  maxAccessCount: "",
 });
+
+const MAX_ACCESS_COUNT_LIMIT = 1_000_000;
+
+function parseMaxAccessCountInput(raw: string): { valid: boolean; value: number | null } {
+  const trimmed = raw.trim();
+  if (!trimmed) return { valid: true, value: null };
+  if (!/^\d+$/.test(trimmed)) return { valid: false, value: null };
+  const parsed = Number(trimmed);
+  if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > MAX_ACCESS_COUNT_LIMIT) {
+    return { valid: false, value: null };
+  }
+  return { valid: true, value: parsed };
+}
 const formError = ref("");
 const saving = ref(false);
 
@@ -401,6 +415,7 @@ function openCreate() {
     nodeSort: "default",
     ruleConfigUrl: fallbackRule,
     enabled: true,
+    maxAccessCount: "",
   });
   formError.value = "";
   formOpen.value = true;
@@ -424,6 +439,10 @@ function openEdit(profile: AggProfileView) {
     nodeSort: profile.nodeSort || "default",
     ruleConfigUrl: profile.ruleConfigUrl || "",
     enabled: profile.enabled,
+    maxAccessCount:
+      profile.maxAccessCount !== null && profile.maxAccessCount !== undefined
+        ? String(profile.maxAccessCount)
+        : "",
   });
   formError.value = "";
   formOpen.value = true;
@@ -457,6 +476,11 @@ async function submitForm() {
     formError.value = t("请选择默认分流规则");
     return;
   }
+  const parsedMax = parseMaxAccessCountInput(form.maxAccessCount);
+  if (!parsedMax.valid) {
+    formError.value = t("最大访问次数需为 1-1000000 的整数，或留空表示不限");
+    return;
+  }
   const payload: AggProfileInput = {
     name,
     description: form.description.trim(),
@@ -473,6 +497,7 @@ async function submitForm() {
     nodeSort: form.nodeSort,
     ruleConfigUrl: form.ruleConfigUrl.trim(),
     enabled: form.enabled,
+    maxAccessCount: parsedMax.value,
   };
   saving.value = true;
   formError.value = "";
@@ -694,10 +719,16 @@ onMounted(() => {
                   <h3 class="truncate font-display text-[0.98rem] font-semibold text-ink">{{ profile.name }}</h3>
                   <p class="text-[11.5px] text-ink-3">
                     {{
-                      t("{sources} 个订阅源 · 拉取 {count} 次", {
-                        sources: profile.sourceIds.length,
-                        count: profile.accessCount,
-                      })
+                      profile.maxAccessCount !== null && profile.maxAccessCount !== undefined
+                        ? t("{sources} 个订阅源 · 访问 {count} / {limit}", {
+                            sources: profile.sourceIds.length,
+                            count: profile.accessCount.toLocaleString(),
+                            limit: profile.maxAccessCount.toLocaleString(),
+                          })
+                        : t("{sources} 个订阅源 · 访问 {count} / 不限", {
+                            sources: profile.sourceIds.length,
+                            count: profile.accessCount.toLocaleString(),
+                          })
                     }}
                   </p>
                 </div>
@@ -1099,6 +1130,19 @@ onMounted(() => {
                 <p class="st-agg-toggle-row__desc">{{ t("开启后通过浏览器打开订阅链接将返回 404，不影响代理客户端拉取；关闭后浏览器可直接在线查看订阅内容。") }}</p>
               </div>
               <UiSwitch v-model="form.blockBrowser" :label="t('禁止浏览器访问')" />
+            </div>
+
+            <div class="pt-1">
+              <label class="st-label">{{ t("最大访问次数（留空不限）") }}</label>
+              <el-input
+                v-model="form.maxAccessCount"
+                class="mono"
+                inputmode="numeric"
+                clearable
+                maxlength="7"
+                :placeholder="t('留空表示不限，范围 1-1000000')"
+              />
+              <p class="st-hint">{{ t("达到上限后订阅链接将返回 410；留空表示不限次数。") }}</p>
             </div>
           </div>
         </section>

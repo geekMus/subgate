@@ -3770,5 +3770,17 @@
   {
     "zh": "保存回滚实例状态失败，正在恢复原容器与托管后端",
     "en": "Failed to persist rollback instance state; restoring original container and managed backend"
+  },
+  {
+    "zh": "最大访问次数需在 1 到 1000000 之间",
+    "en": "Max access count must be between 1 and 1,000,000"
+  },
+  {
+    "zh": "链接已达访问上限",
+    "en": "Link access limit reached"
+  },
+  {
+    "zh": "该链接已达到最大访问次数限制，无法继续访问。",
+    "en": "This link has reached its maximum access count and is no longer available."
   }
 ]
