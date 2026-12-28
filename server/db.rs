@@ -707,6 +707,29 @@ pub struct GuardDatabase {
     store: crate::secure_store::SecureStore,
 }
 
+#[cfg(unix)]
+fn tighten_sqlite_file_permissions(db_path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mode = fs::Permissions::from_mode(0o600);
+    if db_path.exists() {
+        fs::set_permissions(db_path, mode.clone())?;
+    }
+    let db_str = db_path.to_string_lossy();
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let sidecar = PathBuf::from(format!("{db_str}{suffix}"));
+        if sidecar.exists() {
+            fs::set_permissions(&sidecar, mode.clone())?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn tighten_sqlite_file_permissions(_db_path: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
 impl GuardDatabase {
     /// 进程内唯一实例标识，用于将内存缓存与具体数据库实例隔离。
     pub fn instance_id(&self) -> u64 {
@@ -728,6 +751,10 @@ impl GuardDatabase {
         let dest_str = dest.to_string_lossy().into_owned();
         let conn = self.conn.lock().unwrap();
         conn.execute("VACUUM INTO ?1", params![dest_str])?;
+        drop(conn);
+        if let Err(err) = tighten_sqlite_file_permissions(dest) {
+            return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(err)));
+        }
         Ok(())
     }
 
@@ -5744,6 +5771,28 @@ mod tests {
         file_db.backup_to(&file_backup).unwrap();
         file_db.set_app_setting("backupTestKey", "from-file-v2").unwrap();
         file_db.backup_to(&file_backup).unwrap();
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mem_mode = fs::metadata(&mem_backup).unwrap().permissions().mode() & 0o777;
+            let file_mode = fs::metadata(&file_backup).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mem_mode, 0o600);
+            assert_eq!(file_mode, 0o600);
+
+            // Sidecar -wal / -shm / -journal files in the same directory are also tightened to 0600.
+            let wal_path = PathBuf::from(format!("{}-wal", file_backup.to_string_lossy()));
+            let shm_path = PathBuf::from(format!("{}-shm", file_backup.to_string_lossy()));
+            fs::write(&wal_path, b"wal").unwrap();
+            fs::write(&shm_path, b"shm").unwrap();
+            fs::set_permissions(&wal_path, fs::Permissions::from_mode(0o644)).unwrap();
+            fs::set_permissions(&shm_path, fs::Permissions::from_mode(0o644)).unwrap();
+            tighten_sqlite_file_permissions(&file_backup).unwrap();
+            assert_eq!(fs::metadata(&wal_path).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(fs::metadata(&shm_path).unwrap().permissions().mode() & 0o777, 0o600);
+            let _ = fs::remove_file(&wal_path);
+            let _ = fs::remove_file(&shm_path);
+        }
 
         let reopened_file = GuardDatabase::open(file_backup.to_str().unwrap()).unwrap();
         assert_eq!(

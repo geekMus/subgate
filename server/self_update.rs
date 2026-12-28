@@ -1077,8 +1077,17 @@ pub fn restore_db_backup(
     ));
     let mut src = fs::File::open(backup_db_path)
         .map_err(|err| format!("复制数据库备份失败：{err}"))?;
-    let mut dst = fs::File::create(&tmp_restore)
-        .map_err(|err| format!("复制数据库备份失败：{err}"))?;
+    let mut dst = {
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        opts.open(&tmp_restore)
+            .map_err(|err| format!("复制数据库备份失败：{err}"))?
+    };
     if let Err(err) = std::io::copy(&mut src, &mut dst) {
         drop(dst);
         let _ = fs::remove_file(&tmp_restore);
