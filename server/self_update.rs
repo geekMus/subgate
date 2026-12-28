@@ -1303,20 +1303,34 @@ pub fn build_recreated_container_spec(old_inspect: &Value, target_image: &str) -
     Value::Object(body)
 }
 
-/// Maps a bind address to ordered loopback probe host(s).
+/// Maps a bind address to ordered loopback/local probe host(s).
 /// For IPv6 wildcard `::`, probe `[::1]` first (works under both `bindv6only=0` and `bindv6only=1`)
-/// with `127.0.0.1` as fallback.
+/// with `127.0.0.1` as fallback. Rejects arbitrary hostnames, link-local/metadata IPs, and
+/// malformed strings by falling back to `127.0.0.1`.
 pub fn health_check_hosts(bind_host: &str) -> Vec<String> {
     let trimmed = bind_host.trim().trim_matches(['[', ']']);
     if trimmed == "::" {
-        vec!["[::1]".to_string(), "127.0.0.1".to_string()]
-    } else if trimmed.is_empty() || trimmed == "0.0.0.0" {
-        vec!["127.0.0.1".to_string()]
-    } else if trimmed.contains(':') {
-        vec![format!("[{trimmed}]")]
-    } else {
-        vec![trimmed.to_string()]
+        return vec!["[::1]".to_string(), "127.0.0.1".to_string()];
     }
+    if trimmed.is_empty()
+        || trimmed == "0.0.0.0"
+        || trimmed.eq_ignore_ascii_case("localhost")
+    {
+        return vec!["127.0.0.1".to_string()];
+    }
+    match trimmed.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(v4)) if !v4.is_link_local() => vec![v4.to_string()],
+        Ok(std::net::IpAddr::V6(v6)) if (v6.segments()[0] & 0xffc0) != 0xfe80 => {
+            vec![format!("[{v6}]")]
+        }
+        _ => vec!["127.0.0.1".to_string()],
+    }
+}
+
+fn parse_health_port(raw: Option<&str>, default_port: u16) -> u16 {
+    raw.and_then(|v| v.trim().parse::<u16>().ok())
+        .filter(|port| *port > 0)
+        .unwrap_or(default_port)
 }
 
 /// Returns two candidate URL groups (public port and admin port) for dual-port `/healthz` checks.
@@ -1329,17 +1343,9 @@ pub fn build_dual_port_health_targets(env: &[String]) -> Vec<Vec<String>> {
         }
     }
     let pub_hosts = health_check_hosts(map.get("HOST").copied().unwrap_or("0.0.0.0"));
-    let pub_port = map
-        .get("PORT")
-        .copied()
-        .filter(|v| !v.is_empty())
-        .unwrap_or("27100");
+    let pub_port = parse_health_port(map.get("PORT").copied(), 27100);
     let admin_hosts = health_check_hosts(map.get("ADMIN_HOST").copied().unwrap_or("0.0.0.0"));
-    let admin_port = map
-        .get("ADMIN_PORT")
-        .copied()
-        .filter(|v| !v.is_empty())
-        .unwrap_or("27101");
+    let admin_port = parse_health_port(map.get("ADMIN_PORT").copied(), 27101);
 
     vec![
         pub_hosts
@@ -3619,5 +3625,24 @@ mod tests {
         cleanup_helper_docker_url_file(&dir, Some(ts));
         cleanup_helper_docker_url_file(&dir, None);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn build_dual_port_health_targets_sanitizes_malformed_and_ssrf_env_values() {
+        let env = vec![
+            "HOST=169.254.169.254".to_string(),
+            "PORT=27100 --post-file=/data/db.key".to_string(),
+            "ADMIN_HOST=evil.example.com/path".to_string(),
+            "ADMIN_PORT=0".to_string(),
+        ];
+        assert_eq!(
+            build_dual_port_health_targets(&env),
+            vec![
+                vec!["http://127.0.0.1:27100/healthz".to_string()],
+                vec!["http://127.0.0.1:27101/healthz".to_string()],
+            ]
+        );
+        assert_eq!(health_check_hosts("fe80::1"), vec!["127.0.0.1".to_string()]);
+        assert_eq!(health_check_hosts("localhost"), vec!["127.0.0.1".to_string()]);
     }
 }
