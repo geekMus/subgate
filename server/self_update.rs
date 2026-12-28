@@ -941,31 +941,38 @@ pub fn build_recreated_container_spec(old_inspect: &Value, target_image: &str) -
     Value::Object(body)
 }
 
-pub fn health_check_host(bind_host: &str) -> String {
+/// Maps a bind address to ordered loopback probe host(s).
+/// For IPv6 wildcard `::`, probe `[::1]` first (works under both `bindv6only=0` and `bindv6only=1`)
+/// with `127.0.0.1` as fallback.
+pub fn health_check_hosts(bind_host: &str) -> Vec<String> {
     let trimmed = bind_host.trim().trim_matches(['[', ']']);
-    if trimmed.is_empty() || trimmed == "0.0.0.0" || trimmed == "::" {
-        "127.0.0.1".to_string()
+    if trimmed == "::" {
+        vec!["[::1]".to_string(), "127.0.0.1".to_string()]
+    } else if trimmed.is_empty() || trimmed == "0.0.0.0" {
+        vec!["127.0.0.1".to_string()]
     } else if trimmed.contains(':') {
-        format!("[{trimmed}]")
+        vec![format!("[{trimmed}]")]
     } else {
-        trimmed.to_string()
+        vec![trimmed.to_string()]
     }
 }
 
-pub fn build_dual_port_health_urls(env: &[String]) -> Vec<String> {
+/// Returns two candidate URL groups (public port and admin port) for dual-port `/healthz` checks.
+/// A port is considered healthy as soon as any candidate URL in its group succeeds.
+pub fn build_dual_port_health_targets(env: &[String]) -> Vec<Vec<String>> {
     let mut map: HashMap<&str, &str> = HashMap::new();
     for item in env {
         if let Some((k, v)) = item.split_once('=') {
             map.insert(k.trim(), v.trim());
         }
     }
-    let pub_host = health_check_host(map.get("HOST").copied().unwrap_or("0.0.0.0"));
+    let pub_hosts = health_check_hosts(map.get("HOST").copied().unwrap_or("0.0.0.0"));
     let pub_port = map
         .get("PORT")
         .copied()
         .filter(|v| !v.is_empty())
         .unwrap_or("27100");
-    let admin_host = health_check_host(map.get("ADMIN_HOST").copied().unwrap_or("0.0.0.0"));
+    let admin_hosts = health_check_hosts(map.get("ADMIN_HOST").copied().unwrap_or("0.0.0.0"));
     let admin_port = map
         .get("ADMIN_PORT")
         .copied()
@@ -973,8 +980,14 @@ pub fn build_dual_port_health_urls(env: &[String]) -> Vec<String> {
         .unwrap_or("27101");
 
     vec![
-        format!("http://{pub_host}:{pub_port}/healthz"),
-        format!("http://{admin_host}:{admin_port}/healthz"),
+        pub_hosts
+            .into_iter()
+            .map(|h| format!("http://{h}:{pub_port}/healthz"))
+            .collect(),
+        admin_hosts
+            .into_iter()
+            .map(|h| format!("http://{h}:{admin_port}/healthz"))
+            .collect(),
     ]
 }
 
@@ -1042,10 +1055,36 @@ pub fn restore_db_backup(
 }
 
 
+async fn probe_health_url_via_exec(
+    docker: &DockerClient,
+    container_id: &str,
+    url: &str,
+) -> Result<(), String> {
+    let cmd = vec![
+        "wget".to_string(),
+        "-qO-".to_string(),
+        "-T".to_string(),
+        "3".to_string(),
+        url.to_string(),
+    ];
+    let exec_id = docker.exec_create(container_id, &cmd).await?;
+    docker.exec_start(&exec_id, 8).await?;
+    let exec_info = docker.exec_inspect(&exec_id).await?;
+    let code = exec_info
+        .get("ExitCode")
+        .and_then(Value::as_i64)
+        .unwrap_or(-1);
+    if code == 0 {
+        Ok(())
+    } else {
+        Err(format!("健康检查 {url} 返回退出码 {code}"))
+    }
+}
+
 async fn check_container_dual_health(
     docker: &DockerClient,
     container_id: &str,
-    urls: &[String],
+    target_groups: &[Vec<String>],
     max_attempts: usize,
     delay: Duration,
 ) -> Result<(), String> {
@@ -1074,44 +1113,22 @@ async fn check_container_dual_health(
         }
 
         let mut all_ok = true;
-        for url in urls {
-            let cmd = vec![
-                "wget".to_string(),
-                "-qO-".to_string(),
-                "-T".to_string(),
-                "3".to_string(),
-                url.clone(),
-            ];
-            let exec_id = match docker.exec_create(container_id, &cmd).await {
-                Ok(id) => id,
-                Err(err) => {
-                    last_err = err;
-                    all_ok = false;
-                    break;
-                }
-            };
-            if let Err(err) = docker.exec_start(&exec_id, 8).await {
-                last_err = err;
-                all_ok = false;
-                break;
-            }
-            match docker.exec_inspect(&exec_id).await {
-                Ok(exec_info) => {
-                    let code = exec_info
-                        .get("ExitCode")
-                        .and_then(Value::as_i64)
-                        .unwrap_or(-1);
-                    if code != 0 {
-                        last_err = format!("健康检查 {url} 返回退出码 {code}");
-                        all_ok = false;
+        for candidates in target_groups {
+            let mut port_ok = false;
+            for url in candidates {
+                match probe_health_url_via_exec(docker, container_id, url).await {
+                    Ok(()) => {
+                        port_ok = true;
                         break;
                     }
+                    Err(err) => {
+                        last_err = err;
+                    }
                 }
-                Err(err) => {
-                    last_err = err;
-                    all_ok = false;
-                    break;
-                }
+            }
+            if !port_ok {
+                all_ok = false;
+                break;
             }
         }
         if all_ok {
@@ -1159,7 +1176,7 @@ async fn perform_rollback(
     db_path: &Path,
     status: &mut SelfUpdateStatus,
     original_error: &str,
-    health_urls: &[String],
+    health_urls: &[Vec<String>],
 ) {
     status.error = Some(original_error.to_string());
     status.push_step("rolling_back", format!("更新失败，开始回滚：{original_error}"));
@@ -1408,7 +1425,7 @@ pub async fn run_self_update_helper(args: &[String]) -> i32 {
         }
     };
 
-    let health_urls = build_dual_port_health_urls(&env_vec_from_inspect(&old_inspect));
+    let health_urls = build_dual_port_health_targets(&env_vec_from_inspect(&old_inspect));
     let new_spec = build_recreated_container_spec(&old_inspect, &target_image);
     let (_, extra_networks) = extract_recreate_networks(&old_inspect);
 
@@ -2397,12 +2414,17 @@ mod tests {
             "ADMIN_PORT=28001".to_string(),
         ];
         assert_eq!(
-            build_dual_port_health_urls(&env),
+            build_dual_port_health_targets(&env),
             vec![
-                "http://127.0.0.1:28000/healthz".to_string(),
-                "http://127.0.0.1:28001/healthz".to_string(),
+                vec!["http://127.0.0.1:28000/healthz".to_string()],
+                vec![
+                    "http://[::1]:28001/healthz".to_string(),
+                    "http://127.0.0.1:28001/healthz".to_string(),
+                ],
             ]
         );
+        assert_eq!(health_check_hosts("::1"), vec!["[::1]".to_string()]);
+        assert_eq!(health_check_hosts("127.0.0.1"), vec!["127.0.0.1".to_string()]);
     }
 
     #[test]
