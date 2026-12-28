@@ -817,13 +817,17 @@ pub fn extract_helper_networks(old_inspect: &Value) -> (Option<String>, Vec<Stri
     (primary, extras)
 }
 
+/// Named Docker network endpoint `(network_name, endpoint_config)`.
+pub type NetworkEndpoint = (String, Value);
+
+/// Split container networks into `(primary_endpoint, extra_endpoints)` for Docker Engine < 25 compatibility.
+pub type NetworkEndpointPlan = (Option<NetworkEndpoint>, Vec<NetworkEndpoint>);
+
 /// Extracts `(primary_endpoint, extra_endpoints)` for recreating the target container.
 /// Docker Engine < 25 (API < 1.44) allows at most 1 network in `POST /containers/create`
 /// `NetworkingConfig.EndpointsConfig`; additional networks must be attached via
 /// `POST /networks/{name}/connect` after creation.
-pub fn extract_recreate_networks(
-    old_inspect: &Value,
-) -> (Option<(String, Value)>, Vec<(String, Value)>) {
+pub fn extract_recreate_networks(old_inspect: &Value) -> NetworkEndpointPlan {
     let network_mode = old_inspect
         .pointer("/HostConfig/NetworkMode")
         .and_then(Value::as_str)
@@ -850,7 +854,7 @@ pub fn extract_recreate_networks(
         old_id
     };
 
-    let mut all_entries: Vec<(String, Value)> = Vec::new();
+    let mut all_entries: Vec<NetworkEndpoint> = Vec::new();
     for (net_name, net_val) in networks {
         if matches!(net_name.as_str(), "host" | "none") {
             continue;
@@ -2959,5 +2963,65 @@ mod tests {
             .collect();
         assert!(leftover_temps.is_empty(), "leftover temp files: {leftover_temps:?}");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn extract_recreate_networks_preserves_primary_connect_list_aliases_and_static_ipam() {
+        let mut old = sample_old_inspect();
+        old["HostConfig"]["NetworkMode"] = json!("backend");
+        old["NetworkSettings"]["Networks"] = json!({
+            "mgmt": {
+                "Aliases": ["0123456789ab", "subgate-mgmt"],
+                "IPAMConfig": {
+                    "IPv4Address": "10.20.30.40",
+                    "IPv6Address": "fd00:20::40"
+                }
+            },
+            "backend": {
+                "Aliases": [
+                    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                    "0123456789ab",
+                    "subgate-backend"
+                ],
+                "IPAMConfig": {
+                    "IPv4Address": "172.30.0.10"
+                }
+            },
+            "frontend": {
+                "Aliases": ["subgate-edge"],
+                "IPAMConfig": {
+                    "IPv4Address": "172.31.0.20"
+                }
+            }
+        });
+
+        let (primary, extras): NetworkEndpointPlan = extract_recreate_networks(&old);
+
+        let (primary_name, primary_ep) = primary.expect("primary network should be returned");
+        assert_eq!(primary_name, "backend");
+        assert_eq!(
+            primary_ep.pointer("/IPAMConfig/IPv4Address").and_then(Value::as_str),
+            Some("172.30.0.10")
+        );
+        assert_eq!(primary_ep["Aliases"], json!(["subgate-backend"]));
+
+        let extra_names: Vec<&str> = extras.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(extra_names, vec!["frontend", "mgmt"]);
+
+        assert_eq!(
+            extras[0].1.pointer("/IPAMConfig/IPv4Address").and_then(Value::as_str),
+            Some("172.31.0.20")
+        );
+        assert_eq!(extras[0].1["Aliases"], json!(["subgate-edge"]));
+
+        assert_eq!(
+            extras[1].1.pointer("/IPAMConfig/IPv4Address").and_then(Value::as_str),
+            Some("10.20.30.40")
+        );
+        assert_eq!(
+            extras[1].1.pointer("/IPAMConfig/IPv6Address").and_then(Value::as_str),
+            Some("fd00:20::40")
+        );
+        assert_eq!(extras[1].1["Aliases"], json!(["subgate-mgmt"]));
     }
 }
