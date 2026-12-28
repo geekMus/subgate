@@ -2459,7 +2459,9 @@ async fn probe_capability_with_inspect(
                 format!("com.docker.compose.service={service}")
             ]
         });
-        if let Ok(list) = docker.list_containers(false, Some(&filters)).await {
+        // Include all container states (all=true) so crashing/restarting/stopped replicas
+        // cannot bypass multi-replica Compose detection.
+        if let Ok(list) = docker.list_containers(true, Some(&filters)).await {
             compose_service_replicas = list.len();
         }
     }
