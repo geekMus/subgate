@@ -944,6 +944,17 @@ fn write_helper_docker_url_file(path: &Path, docker_url: &str) -> Result<(), Str
     Ok(())
 }
 
+/// Removes the short-lived helper Docker URL credential file for `started_at` if it still exists.
+/// Called when a helper reaches a terminal state or is converged after an unexpected crash/OOM/SIGKILL.
+pub fn cleanup_helper_docker_url_file(data_dir: &Path, started_at: Option<u64>) {
+    if let Some(ts) = started_at {
+        let path = data_dir.join(format!(".self-update-docker-url-{ts}"));
+        if path.exists() {
+            let _ = fs::remove_file(&path);
+        }
+    }
+}
+
 /// Builds the Docker container creation payload for the one-shot helper container.
 /// Pure function for unit testing without a live Docker daemon.
 /// When `docker_url` contains embedded `user:pass@` credentials, pass `docker_url_file`
@@ -1292,20 +1303,34 @@ pub fn build_recreated_container_spec(old_inspect: &Value, target_image: &str) -
     Value::Object(body)
 }
 
-/// Maps a bind address to ordered loopback probe host(s).
+/// Maps a bind address to ordered loopback/local probe host(s).
 /// For IPv6 wildcard `::`, probe `[::1]` first (works under both `bindv6only=0` and `bindv6only=1`)
-/// with `127.0.0.1` as fallback.
+/// with `127.0.0.1` as fallback. Rejects arbitrary hostnames, link-local/metadata IPs, and
+/// malformed strings by falling back to `127.0.0.1`.
 pub fn health_check_hosts(bind_host: &str) -> Vec<String> {
     let trimmed = bind_host.trim().trim_matches(['[', ']']);
     if trimmed == "::" {
-        vec!["[::1]".to_string(), "127.0.0.1".to_string()]
-    } else if trimmed.is_empty() || trimmed == "0.0.0.0" {
-        vec!["127.0.0.1".to_string()]
-    } else if trimmed.contains(':') {
-        vec![format!("[{trimmed}]")]
-    } else {
-        vec![trimmed.to_string()]
+        return vec!["[::1]".to_string(), "127.0.0.1".to_string()];
     }
+    if trimmed.is_empty()
+        || trimmed == "0.0.0.0"
+        || trimmed.eq_ignore_ascii_case("localhost")
+    {
+        return vec!["127.0.0.1".to_string()];
+    }
+    match trimmed.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(v4)) if !v4.is_link_local() => vec![v4.to_string()],
+        Ok(std::net::IpAddr::V6(v6)) if (v6.segments()[0] & 0xffc0) != 0xfe80 => {
+            vec![format!("[{v6}]")]
+        }
+        _ => vec!["127.0.0.1".to_string()],
+    }
+}
+
+fn parse_health_port(raw: Option<&str>, default_port: u16) -> u16 {
+    raw.and_then(|v| v.trim().parse::<u16>().ok())
+        .filter(|port| *port > 0)
+        .unwrap_or(default_port)
 }
 
 /// Returns two candidate URL groups (public port and admin port) for dual-port `/healthz` checks.
@@ -1318,17 +1343,9 @@ pub fn build_dual_port_health_targets(env: &[String]) -> Vec<Vec<String>> {
         }
     }
     let pub_hosts = health_check_hosts(map.get("HOST").copied().unwrap_or("0.0.0.0"));
-    let pub_port = map
-        .get("PORT")
-        .copied()
-        .filter(|v| !v.is_empty())
-        .unwrap_or("27100");
+    let pub_port = parse_health_port(map.get("PORT").copied(), 27100);
     let admin_hosts = health_check_hosts(map.get("ADMIN_HOST").copied().unwrap_or("0.0.0.0"));
-    let admin_port = map
-        .get("ADMIN_PORT")
-        .copied()
-        .filter(|v| !v.is_empty())
-        .unwrap_or("27101");
+    let admin_port = parse_health_port(map.get("ADMIN_PORT").copied(), 27101);
 
     vec![
         pub_hosts
@@ -1358,16 +1375,50 @@ fn env_vec_from_inspect(inspect: &Value) -> Vec<String> {
 /// Restores SQLite database from backup: removes `-wal`/`-shm`/`-journal`, never touches `db.key`,
 /// and keeps the backup file intact by copying to a writable temp file, syncing, closing, and renaming over `db_path`.
 /// Returns an optional non-fatal sync warning so rollback is never aborted solely due to filesystem sync restrictions.
+/// Validates that `backup_db_path` is a regular, non-symlink `self-update-backup-*.db` file
+/// located directly inside `db_path`'s parent directory, preventing state-file path traversal
+/// or accidental overwrite from unrelated files such as `db.key`.
+pub fn validate_backup_db_path(backup_db_path: &Path, db_path: &Path) -> Result<PathBuf, String> {
+    let meta = fs::symlink_metadata(backup_db_path).map_err(|_| {
+        format!(
+            "数据库备份文件不存在，无法恢复：{}",
+            backup_db_path.display()
+        )
+    })?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err("数据库备份路径非法（仅允许数据目录内的普通备份文件），已拒绝恢复".to_string());
+    }
+    let db_dir = db_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let canon_dir = fs::canonicalize(db_dir)
+        .map_err(|err| format!("校验数据库目录失败：{err}"))?;
+    let canon_backup = fs::canonicalize(backup_db_path)
+        .map_err(|err| format!("校验数据库备份路径失败：{err}"))?;
+    if canon_backup.parent() != Some(canon_dir.as_path()) {
+        return Err("数据库备份路径越界，已拒绝从数据目录外部恢复".to_string());
+    }
+    let file_name = canon_backup
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
+    if !file_name.starts_with("self-update-backup-") || !file_name.ends_with(".db") {
+        return Err("数据库备份文件名不符合规范，已拒绝恢复".to_string());
+    }
+    if let Ok(canon_db) = fs::canonicalize(db_path)
+        && canon_backup == canon_db
+    {
+        return Err("数据库备份路径不能与目标数据库文件相同".to_string());
+    }
+    Ok(canon_backup)
+}
+
 pub fn restore_db_backup(
     backup_db_path: &Path,
     db_path: &Path,
 ) -> Result<Option<String>, String> {
-    if !backup_db_path.is_file() {
-        return Err(format!(
-            "数据库备份文件不存在，无法恢复：{}",
-            backup_db_path.display()
-        ));
-    }
+    let validated_backup = validate_backup_db_path(backup_db_path, db_path)?;
     let db_str = db_path.to_string_lossy();
     for suffix in ["-wal", "-shm", "-journal"] {
         let sidecar = PathBuf::from(format!("{db_str}{suffix}"));
@@ -1386,7 +1437,7 @@ pub fn restore_db_backup(
         crate::db::now_ms(),
         next_temp_seq()
     ));
-    let mut src = fs::File::open(backup_db_path)
+    let mut src = fs::File::open(&validated_backup)
         .map_err(|err| format!("复制数据库备份失败：{err}"))?;
     let mut dst = {
         let mut opts = fs::OpenOptions::new();
@@ -2140,6 +2191,7 @@ pub async fn reconcile_self_update_state(state: &AppState) {
     let state_path = data_dir.join(SELF_UPDATE_STATE_FILENAME);
     let mut status = read_state_file(&state_path);
     if is_terminal_phase(&status.phase) {
+        cleanup_helper_docker_url_file(&data_dir, status.started_at);
         return;
     }
 
@@ -2168,6 +2220,7 @@ pub async fn reconcile_self_update_state(state: &AppState) {
     if !helper_active {
         // Re-read state in case helper wrote terminal state right before exiting
         let fresh = read_state_file(&state_path);
+        cleanup_helper_docker_url_file(&data_dir, fresh.started_at.or(status.started_at));
         if is_terminal_phase(&fresh.phase) {
             return;
         }
@@ -2224,6 +2277,7 @@ async fn read_status_with_helper(state: &AppState) -> SelfUpdateStatus {
             && let Ok(_guard) = start_lock().try_lock()
         {
             let mut fresh = read_state_file(&state_path);
+            cleanup_helper_docker_url_file(&data_dir, fresh.started_at.or(status.started_at));
             fresh.helper_running = Some(false);
             if exit_code.is_some() {
                 fresh.helper_exit_code = exit_code;
@@ -3509,5 +3563,86 @@ mod tests {
         assert!(!host_cap.in_container);
         assert_eq!(host_cap.mode, "host");
         assert!(host_cap.reason.contains("未在容器环境"));
+    }
+
+    #[test]
+    fn restore_db_backup_rejects_path_traversal_wrong_filename_and_symlinks() {
+        let base = std::env::temp_dir().join(format!(
+            "subgate-backup-validate-{}-{}",
+            std::process::id(),
+            crate::db::now_ms()
+        ));
+        let data_dir = base.join("data");
+        let outside_dir = base.join("outside");
+        fs::create_dir_all(&data_dir).unwrap();
+        fs::create_dir_all(&outside_dir).unwrap();
+
+        let db_path = data_dir.join("subgate.db");
+        let key_path = data_dir.join("db.key");
+        let outside_backup = outside_dir.join("self-update-backup-999.db");
+        fs::write(&db_path, b"orig-db").unwrap();
+        fs::write(&key_path, b"secret-key").unwrap();
+        fs::write(&outside_backup, b"evil-db").unwrap();
+
+        // 1. Path traversal outside data_dir is rejected
+        let traversal = data_dir.join("..").join("outside").join("self-update-backup-999.db");
+        assert!(restore_db_backup(&traversal, &db_path).is_err());
+        assert_eq!(fs::read(&db_path).unwrap(), b"orig-db");
+
+        // 2. Non-backup file in same dir (e.g. db.key) is rejected
+        assert!(restore_db_backup(&key_path, &db_path).is_err());
+        assert_eq!(fs::read(&db_path).unwrap(), b"orig-db");
+
+        // 3. Symlink inside data_dir pointing outside is rejected on Unix
+        #[cfg(unix)]
+        {
+            let link_path = data_dir.join("self-update-backup-link.db");
+            std::os::unix::fs::symlink(&outside_backup, &link_path).unwrap();
+            assert!(restore_db_backup(&link_path, &db_path).is_err());
+            assert_eq!(fs::read(&db_path).unwrap(), b"orig-db");
+        }
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn cleanup_helper_docker_url_file_removes_stale_credential_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "subgate-cred-cleanup-{}-{}",
+            std::process::id(),
+            crate::db::now_ms()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let ts = 1_700_000_123u64;
+        let cred_file = dir.join(format!(".self-update-docker-url-{ts}"));
+        write_helper_docker_url_file(&cred_file, "http://admin:secret@proxy:2375").unwrap();
+        assert!(cred_file.exists());
+
+        cleanup_helper_docker_url_file(&dir, Some(ts));
+        assert!(!cred_file.exists());
+
+        // Safe no-op when already removed or started_at is None
+        cleanup_helper_docker_url_file(&dir, Some(ts));
+        cleanup_helper_docker_url_file(&dir, None);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn build_dual_port_health_targets_sanitizes_malformed_and_ssrf_env_values() {
+        let env = vec![
+            "HOST=169.254.169.254".to_string(),
+            "PORT=27100 --post-file=/data/db.key".to_string(),
+            "ADMIN_HOST=evil.example.com/path".to_string(),
+            "ADMIN_PORT=0".to_string(),
+        ];
+        assert_eq!(
+            build_dual_port_health_targets(&env),
+            vec![
+                vec!["http://127.0.0.1:27100/healthz".to_string()],
+                vec!["http://127.0.0.1:27101/healthz".to_string()],
+            ]
+        );
+        assert_eq!(health_check_hosts("fe80::1"), vec!["127.0.0.1".to_string()]);
+        assert_eq!(health_check_hosts("localhost"), vec!["127.0.0.1".to_string()]);
     }
 }
