@@ -944,6 +944,17 @@ fn write_helper_docker_url_file(path: &Path, docker_url: &str) -> Result<(), Str
     Ok(())
 }
 
+/// Removes the short-lived helper Docker URL credential file for `started_at` if it still exists.
+/// Called when a helper reaches a terminal state or is converged after an unexpected crash/OOM/SIGKILL.
+pub fn cleanup_helper_docker_url_file(data_dir: &Path, started_at: Option<u64>) {
+    if let Some(ts) = started_at {
+        let path = data_dir.join(format!(".self-update-docker-url-{ts}"));
+        if path.exists() {
+            let _ = fs::remove_file(&path);
+        }
+    }
+}
+
 /// Builds the Docker container creation payload for the one-shot helper container.
 /// Pure function for unit testing without a live Docker daemon.
 /// When `docker_url` contains embedded `user:pass@` credentials, pass `docker_url_file`
@@ -2174,6 +2185,7 @@ pub async fn reconcile_self_update_state(state: &AppState) {
     let state_path = data_dir.join(SELF_UPDATE_STATE_FILENAME);
     let mut status = read_state_file(&state_path);
     if is_terminal_phase(&status.phase) {
+        cleanup_helper_docker_url_file(&data_dir, status.started_at);
         return;
     }
 
@@ -2202,6 +2214,7 @@ pub async fn reconcile_self_update_state(state: &AppState) {
     if !helper_active {
         // Re-read state in case helper wrote terminal state right before exiting
         let fresh = read_state_file(&state_path);
+        cleanup_helper_docker_url_file(&data_dir, fresh.started_at.or(status.started_at));
         if is_terminal_phase(&fresh.phase) {
             return;
         }
@@ -2258,6 +2271,7 @@ async fn read_status_with_helper(state: &AppState) -> SelfUpdateStatus {
             && let Ok(_guard) = start_lock().try_lock()
         {
             let mut fresh = read_state_file(&state_path);
+            cleanup_helper_docker_url_file(&data_dir, fresh.started_at.or(status.started_at));
             fresh.helper_running = Some(false);
             if exit_code.is_some() {
                 fresh.helper_exit_code = exit_code;
@@ -3583,5 +3597,27 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn cleanup_helper_docker_url_file_removes_stale_credential_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "subgate-cred-cleanup-{}-{}",
+            std::process::id(),
+            crate::db::now_ms()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let ts = 1_700_000_123u64;
+        let cred_file = dir.join(format!(".self-update-docker-url-{ts}"));
+        write_helper_docker_url_file(&cred_file, "http://admin:secret@proxy:2375").unwrap();
+        assert!(cred_file.exists());
+
+        cleanup_helper_docker_url_file(&dir, Some(ts));
+        assert!(!cred_file.exists());
+
+        // Safe no-op when already removed or started_at is None
+        cleanup_helper_docker_url_file(&dir, Some(ts));
+        cleanup_helper_docker_url_file(&dir, None);
+        let _ = fs::remove_dir_all(&dir);
     }
 }
