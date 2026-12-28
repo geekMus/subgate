@@ -2689,13 +2689,110 @@ async fn cleanup_stale_helper_containers(docker: &DockerClient) {
     }
 }
 
-pub async fn reconcile_self_update_state(state: &AppState) {
+const HELPER_CLEANUP_POLL_INTERVAL: Duration = Duration::from_secs(4);
+const HELPER_CLEANUP_MAX_POLLS: usize = 36; // 36 * 4s = 144s (~2.4 min)
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HelperContainerState {
+    NotFound,
+    Active,
+    Inactive,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HelperCleanupDecision {
+    AlreadyGone,
+    RemoveNow,
+    Wait,
+    GiveUp,
+}
+
+#[derive(Debug, Clone)]
+pub struct HelperCleanupTarget {
+    helper_ref: String,
+    started_at: Option<u64>,
+}
+
+pub fn classify_helper_container_state(
+    inspect_result: Result<Option<&Value>, ()>,
+) -> HelperContainerState {
+    match inspect_result {
+        Ok(None) => HelperContainerState::NotFound,
+        Err(()) => HelperContainerState::Unknown,
+        Ok(Some(info)) => {
+            let running = info
+                .pointer("/State/Running")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let restarting = info
+                .pointer("/State/Restarting")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let status = info
+                .pointer("/State/Status")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase();
+            if running || restarting || matches!(status.as_str(), "running" | "restarting") {
+                HelperContainerState::Active
+            } else if matches!(status.as_str(), "exited" | "created" | "dead") {
+                HelperContainerState::Inactive
+            } else {
+                HelperContainerState::Unknown
+            }
+        }
+    }
+}
+
+pub fn decide_helper_cleanup_step(
+    state: HelperContainerState,
+    attempt: usize,
+    max_attempts: usize,
+) -> HelperCleanupDecision {
+    match state {
+        HelperContainerState::NotFound => HelperCleanupDecision::AlreadyGone,
+        HelperContainerState::Inactive => HelperCleanupDecision::RemoveNow,
+        HelperContainerState::Active | HelperContainerState::Unknown => {
+            if attempt + 1 >= max_attempts {
+                HelperCleanupDecision::GiveUp
+            } else {
+                HelperCleanupDecision::Wait
+            }
+        }
+    }
+}
+
+pub fn should_yield_helper_cleanup_watcher(
+    fresh: &SelfUpdateStatus,
+    target_helper_ref: &str,
+    target_started_at: Option<u64>,
+) -> bool {
+    if fresh.phase == "corrupted" {
+        return true;
+    }
+    if fresh.started_at != target_started_at {
+        return true;
+    }
+    let matches_id = fresh.helper_container_id.as_deref() == Some(target_helper_ref);
+    let matches_name = fresh.helper_container_name.as_deref() == Some(target_helper_ref);
+    !(matches_id || matches_name)
+}
+
+fn inspect_has_helper_role_label(info: &Value) -> bool {
+    info.pointer(&format!("/Config/Labels/{HELPER_ROLE_LABEL}"))
+        .and_then(Value::as_str)
+        == Some(HELPER_ROLE_VALUE)
+}
+
+pub async fn reconcile_self_update_state(state: &AppState) -> Option<HelperCleanupTarget> {
     let _guard = start_lock().lock().await;
     let data_dir = resolve_data_dir(state);
     let state_path = data_dir.join(SELF_UPDATE_STATE_FILENAME);
     let mut status = read_state_file(&state_path);
     if status.phase == "corrupted" {
-        return;
+        return None;
     }
 
     let http = crate::converters::direct_http();
@@ -2703,27 +2800,43 @@ pub async fn reconcile_self_update_state(state: &AppState) {
         cleanup_helper_docker_url_file(&data_dir, status.started_at);
         if let Ok(connected) = connect_docker_with_fallback(state, &http).await {
             cleanup_stale_helper_containers(&connected.client).await;
+            // If helper just wrote a terminal state right before exiting, watch until it exits.
+            if let Some(helper_ref) = status
+                .helper_container_id
+                .clone()
+                .or_else(|| status.helper_container_name.clone())
+                && let Ok(Some(info)) = connected.client.inspect_container_optional(&helper_ref).await
+                && matches!(
+                    classify_helper_container_state(Ok(Some(&info))),
+                    HelperContainerState::Active
+                )
+            {
+                return Some(HelperCleanupTarget {
+                    helper_ref,
+                    started_at: status.started_at,
+                });
+            }
         }
-        return;
+        return None;
     }
 
     let Ok(connected) = connect_docker_with_fallback(state, &http).await else {
-        return;
+        return None;
     };
     let docker = connected.client;
 
     let helper_ref = status
         .helper_container_id
-        .as_deref()
-        .or(status.helper_container_name.as_deref());
-    let (helper_active, exit_code) = match helper_ref {
+        .clone()
+        .or_else(|| status.helper_container_name.clone());
+    let (helper_active, exit_code) = match helper_ref.as_deref() {
         Some(id) => match docker.inspect_container_optional(id).await {
             Ok(Some(info)) => (
                 helper_container_is_active(&info),
                 info.pointer("/State/ExitCode").and_then(Value::as_i64),
             ),
             Ok(None) => (false, None),
-            Err(_) => return,
+            Err(_) => return None,
         },
         None => (false, None),
     };
@@ -2733,7 +2846,8 @@ pub async fn reconcile_self_update_state(state: &AppState) {
         let fresh = read_state_file(&state_path);
         cleanup_helper_docker_url_file(&data_dir, fresh.started_at.or(status.started_at));
         if is_terminal_phase(&fresh.phase) {
-            return;
+            cleanup_stale_helper_containers(&docker).await;
+            return None;
         }
         status = fresh;
         status.phase = "failed".into();
@@ -2745,12 +2859,119 @@ pub async fn reconcile_self_update_state(state: &AppState) {
         status.push_step("failed", "启动巡检发现残留未完成更新且助手已退出，已标记为失败");
         let _ = write_state_atomic(&state_path, &status);
         cleanup_stale_helper_containers(&docker).await;
+        return None;
+    }
+
+    // Active helper is still running health checks/commit; sweep older leftovers now and watch this helper.
+    cleanup_stale_helper_containers(&docker).await;
+    helper_ref.map(|id| HelperCleanupTarget {
+        helper_ref: id,
+        started_at: status.started_at,
+    })
+}
+
+async fn watch_and_cleanup_helper_container(state: &AppState, target: HelperCleanupTarget) {
+    let data_dir = resolve_data_dir(state);
+    let state_path = data_dir.join(SELF_UPDATE_STATE_FILENAME);
+    let http = crate::converters::direct_http();
+
+    for attempt in 0..HELPER_CLEANUP_MAX_POLLS {
+        tokio::time::sleep(HELPER_CLEANUP_POLL_INTERVAL).await;
+
+        // Never hold start_lock while sleeping; acquire non-blockingly on each tick
+        // so a newly initiated /start request is never blocked or raced.
+        let Ok(_guard) = start_lock().try_lock() else {
+            if attempt + 1 >= HELPER_CLEANUP_MAX_POLLS {
+                eprintln!(
+                    "[self-update] helper cleanup watcher timed out while start lock was busy; preserving {}",
+                    target.helper_ref
+                );
+                return;
+            }
+            continue;
+        };
+
+        let fresh = read_state_file(&state_path);
+        if should_yield_helper_cleanup_watcher(&fresh, &target.helper_ref, target.started_at) {
+            eprintln!(
+                "[self-update] helper cleanup watcher yielding because state changed or is corrupted (tracked={})",
+                target.helper_ref
+            );
+            return;
+        }
+
+        let docker = match connect_docker_with_fallback(state, &http).await {
+            Ok(connected) => connected.client,
+            Err(err) => {
+                if attempt + 1 >= HELPER_CLEANUP_MAX_POLLS {
+                    eprintln!(
+                        "[self-update] helper cleanup watcher could not reach Docker after {}s ({err}); preserving {}",
+                        HELPER_CLEANUP_POLL_INTERVAL.as_secs() * HELPER_CLEANUP_MAX_POLLS as u64,
+                        target.helper_ref
+                    );
+                    return;
+                }
+                continue;
+            }
+        };
+
+        let inspect_res = docker.inspect_container_optional(&target.helper_ref).await;
+        let container_state = match &inspect_res {
+            Ok(Some(info)) => classify_helper_container_state(Ok(Some(info))),
+            Ok(None) => classify_helper_container_state(Ok(None)),
+            Err(_) => classify_helper_container_state(Err(())),
+        };
+
+        match decide_helper_cleanup_step(container_state, attempt, HELPER_CLEANUP_MAX_POLLS) {
+            HelperCleanupDecision::AlreadyGone => {
+                if is_terminal_phase(&fresh.phase) {
+                    cleanup_helper_docker_url_file(&data_dir, target.started_at);
+                }
+                cleanup_stale_helper_containers(&docker).await;
+                return;
+            }
+            HelperCleanupDecision::RemoveNow => {
+                if let Ok(Some(info)) = &inspect_res
+                    && !inspect_has_helper_role_label(info)
+                {
+                    eprintln!(
+                        "[self-update] refusing to remove {} because helper role label is missing",
+                        target.helper_ref
+                    );
+                    return;
+                }
+                if let Err(err) = docker.remove_container(&target.helper_ref).await {
+                    eprintln!(
+                        "[self-update] failed to remove finished helper container {}: {err}",
+                        target.helper_ref
+                    );
+                }
+                if is_terminal_phase(&fresh.phase) {
+                    cleanup_helper_docker_url_file(&data_dir, target.started_at);
+                }
+                cleanup_stale_helper_containers(&docker).await;
+                return;
+            }
+            HelperCleanupDecision::Wait => {
+                // Drop _guard at end of loop iteration before sleeping.
+            }
+            HelperCleanupDecision::GiveUp => {
+                eprintln!(
+                    "[self-update] helper container {} did not exit within {}s; preserving container for inspection",
+                    target.helper_ref,
+                    HELPER_CLEANUP_POLL_INTERVAL.as_secs() * HELPER_CLEANUP_MAX_POLLS as u64
+                );
+                return;
+            }
+        }
     }
 }
 
 pub fn spawn_reconcile_task(state: AppState) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        reconcile_self_update_state(&state).await;
+        if let Some(target) = reconcile_self_update_state(&state).await {
+            watch_and_cleanup_helper_container(&state, target).await;
+        }
     })
 }
 
@@ -4523,5 +4744,130 @@ mod tests {
                 "helper-dead".to_string(),
             ]
         );
+    }
+
+    #[test]
+    fn helper_cleanup_watcher_decisions_cover_wait_remove_gone_and_give_up() {
+        let running = json!({ "State": { "Running": true, "Status": "running" } });
+        let restarting = json!({ "State": { "Running": false, "Restarting": true, "Status": "restarting" } });
+        let exited = json!({ "State": { "Running": false, "Status": "exited" } });
+        let created = json!({ "State": { "Running": false, "Status": "created" } });
+        let dead = json!({ "State": { "Running": false, "Status": "dead" } });
+
+        assert_eq!(
+            classify_helper_container_state(Ok(Some(&running))),
+            HelperContainerState::Active
+        );
+        assert_eq!(
+            classify_helper_container_state(Ok(Some(&restarting))),
+            HelperContainerState::Active
+        );
+        assert_eq!(
+            classify_helper_container_state(Ok(Some(&exited))),
+            HelperContainerState::Inactive
+        );
+        assert_eq!(
+            classify_helper_container_state(Ok(Some(&created))),
+            HelperContainerState::Inactive
+        );
+        assert_eq!(
+            classify_helper_container_state(Ok(Some(&dead))),
+            HelperContainerState::Inactive
+        );
+        assert_eq!(
+            classify_helper_container_state(Ok(None)),
+            HelperContainerState::NotFound
+        );
+        assert_eq!(
+            classify_helper_container_state(Err(())),
+            HelperContainerState::Unknown
+        );
+
+        // Sequence 1: active -> active -> exited => wait, wait, remove
+        let seq_remove = [
+            classify_helper_container_state(Ok(Some(&running))),
+            classify_helper_container_state(Ok(Some(&running))),
+            classify_helper_container_state(Ok(Some(&exited))),
+        ];
+        let decisions_remove: Vec<_> = seq_remove
+            .iter()
+            .enumerate()
+            .map(|(i, st)| decide_helper_cleanup_step(*st, i, 5))
+            .collect();
+        assert_eq!(
+            decisions_remove,
+            vec![
+                HelperCleanupDecision::Wait,
+                HelperCleanupDecision::Wait,
+                HelperCleanupDecision::RemoveNow,
+            ]
+        );
+
+        // Sequence 2: active -> disappeared => wait, already gone
+        let seq_gone = [
+            classify_helper_container_state(Ok(Some(&running))),
+            classify_helper_container_state(Ok(None)),
+        ];
+        let decisions_gone: Vec<_> = seq_gone
+            .iter()
+            .enumerate()
+            .map(|(i, st)| decide_helper_cleanup_step(*st, i, 5))
+            .collect();
+        assert_eq!(
+            decisions_gone,
+            vec![
+                HelperCleanupDecision::Wait,
+                HelperCleanupDecision::AlreadyGone,
+            ]
+        );
+
+        // Sequence 3: stays active/unknown until max_attempts => wait..., give up (never force-remove)
+        let seq_hang = [
+            HelperContainerState::Active,
+            HelperContainerState::Unknown,
+            HelperContainerState::Active,
+        ];
+        let decisions_hang: Vec<_> = seq_hang
+            .iter()
+            .enumerate()
+            .map(|(i, st)| decide_helper_cleanup_step(*st, i, 3))
+            .collect();
+        assert_eq!(
+            decisions_hang,
+            vec![
+                HelperCleanupDecision::Wait,
+                HelperCleanupDecision::Wait,
+                HelperCleanupDecision::GiveUp,
+            ]
+        );
+
+        // Race-prevention check: watcher yields if a newer update or corrupted state replaced tracked target
+        let mut fresh = SelfUpdateStatus::idle();
+        fresh.phase = "committed".into();
+        fresh.started_at = Some(1000);
+        fresh.helper_container_id = Some("helper-old".into());
+        assert!(!should_yield_helper_cleanup_watcher(
+            &fresh,
+            "helper-old",
+            Some(1000)
+        ));
+
+        let mut newer = fresh.clone();
+        newer.phase = "preparing".into();
+        newer.started_at = Some(2000);
+        newer.helper_container_id = Some("helper-new".into());
+        assert!(should_yield_helper_cleanup_watcher(
+            &newer,
+            "helper-old",
+            Some(1000)
+        ));
+
+        let mut corrupted = fresh.clone();
+        corrupted.phase = "corrupted".into();
+        assert!(should_yield_helper_cleanup_watcher(
+            &corrupted,
+            "helper-old",
+            Some(1000)
+        ));
     }
 }
