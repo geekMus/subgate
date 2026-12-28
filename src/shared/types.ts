@@ -731,6 +731,10 @@ export interface NodeMaskStats {
 export interface NodeMaskStatus {
   enabled: boolean;
   publicBaseUrl: string;
+  effectiveBaseUrl?: string;
+  usingInternalFallback?: boolean;
+  internalFallbackUrl?: string | null;
+  hasInternalBackend?: boolean;
   callbackPathPrefix: string;
   requiresReachableDomain: boolean;
   active: NodeMaskTask[];

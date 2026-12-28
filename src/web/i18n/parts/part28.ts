@@ -650,4 +650,5 @@ export const part28: Record<string, string> = {
   "填内网 IP 或容器名时优先走内网直连，不可达时自动回退上方主地址。": "Uses direct internal connection first (LAN IP or container name) and falls back to the primary URL if unreachable.",
   "请至少填写订阅链接或内网地址": "Enter at least a subscription URL or an internal URL",
   "若订阅源部署在同内网/容器网络，填此项将优先内网直连，不可达时自动回退公网链接。": "If the source is on the same LAN/container network, Subgate tries this internal URL first and falls back to the public URL.",
+  "当前未填公网地址，将自动回退内网基址（{url}）：仅内网可用，公网客户端无法使用。": "No public base URL set; falling back to internal base URL ({url}). Internal network only — public clients cannot use this.",
 };

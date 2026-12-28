@@ -778,7 +778,7 @@ pub async fn node_mask_status(State(state): State<AppState>, headers: HeaderMap)
         return r;
     }
     let settings = state.get_settings();
-    Json(state.node_mask.status_json(&settings)).into_response()
+    Json(state.node_mask.status_json_for_state(&state, &settings)).into_response()
 }
 
 pub async fn node_mask_task(
@@ -1904,11 +1904,10 @@ pub async fn save_settings(
         Ok(url) => body.node_mask_public_base_url = url,
         Err(msg) => return err_response(StatusCode::BAD_REQUEST, &msg),
     }
-    if body.node_mask_enabled && body.node_mask_public_base_url.trim().is_empty() {
-        return err_response(
-            StatusCode::BAD_REQUEST,
-            "启用节点脱敏前请填写后端可访问的公开基础地址",
-        );
+    if body.node_mask_enabled
+        && let Err(msg) = crate::node_mask::resolve_mask_base_url(&state, &body)
+    {
+        return err_response(StatusCode::BAD_REQUEST, &msg);
     }
     body.version_provider = sanitize_version_provider(&body.version_provider);
     body.brand_name = sanitize_brand_name(&body.brand_name);
@@ -2798,11 +2797,10 @@ pub async fn import_config_handler(
                     Ok(url) => url,
                     Err(msg) => return err_response(StatusCode::BAD_REQUEST, &msg),
                 };
-                if settings.node_mask_enabled && settings.node_mask_public_base_url.trim().is_empty() {
-                    return err_response(
-                        StatusCode::BAD_REQUEST,
-                        "启用节点脱敏前请填写后端可访问的公开基础地址",
-                    );
+                if settings.node_mask_enabled
+                    && let Err(msg) = crate::node_mask::resolve_mask_base_url(&state, &settings)
+                {
+                    return err_response(StatusCode::BAD_REQUEST, &msg);
                 }
                 Some(settings)
             }

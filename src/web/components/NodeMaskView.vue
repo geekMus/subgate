@@ -91,8 +91,14 @@ watch(
   },
   { immediate: true },
 );
+const canUseInternalFallback = computed(() =>
+  Boolean(status.value?.hasInternalBackend && status.value?.internalFallbackUrl),
+);
+const showingInternalFallbackNotice = computed(
+  () => edit.publicBaseUrl.trim().length === 0 && canUseInternalFallback.value,
+);
 const publicBaseMissing = computed(
-  () => edit.enabled && edit.publicBaseUrl.trim().length === 0,
+  () => edit.enabled && edit.publicBaseUrl.trim().length === 0 && !canUseInternalFallback.value,
 );
 const loadAlert = computed(() => {
   if (!statusError.value && !settingsError.value) return null;
@@ -341,7 +347,8 @@ async function reloadAll() {
 
 async function saveMaskSettings() {
   if (saving.value) return;
-  const urlError = validateBaseUrl(edit.publicBaseUrl);
+  const hasPublicInput = edit.publicBaseUrl.trim().length > 0;
+  const urlError = hasPublicInput || !canUseInternalFallback.value ? validateBaseUrl(edit.publicBaseUrl) : "";
   if (edit.enabled && urlError) {
     saveError.value = urlError;
     return;
@@ -460,6 +467,13 @@ onBeforeUnmount(() => {
         </div>
         <p v-if="publicBaseMissing" class="nm-field-error">{{ t("请先填写后端访问地址") }}</p>
         <p v-else-if="saveError" class="nm-field-error">{{ saveError }}</p>
+        <p v-else-if="showingInternalFallbackNotice" class="st-hint">
+          {{
+            t("当前未填公网地址，将自动回退内网基址（{url}）：仅内网可用，公网客户端无法使用。", {
+              url: status?.internalFallbackUrl ?? "",
+            })
+          }}
+        </p>
         <p v-else-if="settingsError" class="nm-field-error">{{ t("设置加载失败：{error}", { error: settingsError }) }}</p>
       </div>
     </section>
