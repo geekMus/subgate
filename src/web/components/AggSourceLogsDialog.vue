@@ -149,7 +149,7 @@ watch(failedOnly, () => {
       <!-- Toolbar -->
       <div class="flex flex-wrap items-center justify-between gap-2 rounded-field border border-line bg-bg px-3 py-2">
         <div class="flex flex-wrap items-center gap-2 text-[12px]">
-          <span class="st-pill st-pill--compact st-pill--neutral">
+          <span class="st-pill st-pill--compact">
             {{ t("共 {count} 条", { count: total }) }}
           </span>
           <span
@@ -245,7 +245,7 @@ watch(failedOnly, () => {
                 <td class="px-2 py-2 whitespace-nowrap">
                   <span
                     class="st-pill st-pill--compact"
-                    :class="row.endpointKind === 'internal' ? 'st-pill--brand' : 'st-pill--neutral'"
+                    :class="row.endpointKind === 'internal' ? 'st-pill--accent' : ''"
                   >
                     {{ endpointLabel(row.endpointKind) }}
                   </span>
@@ -314,7 +314,7 @@ watch(failedOnly, () => {
                 </span>
                 <span
                   class="st-pill st-pill--compact"
-                  :class="row.endpointKind === 'internal' ? 'st-pill--brand' : 'st-pill--neutral'"
+                  :class="row.endpointKind === 'internal' ? 'st-pill--accent' : ''"
                 >
                   {{ endpointLabel(row.endpointKind) }}
                 </span>
