@@ -1418,6 +1418,64 @@ fn parse_health_port(raw: Option<&str>, default_port: u16) -> u16 {
 
 /// Returns two candidate URL groups (public port and admin port) for dual-port `/healthz` checks.
 /// A port is considered healthy as soon as any candidate URL in its group succeeds.
+/// Extracts TCP port numbers declared in a container's `Config.ExposedPorts`.
+pub fn extract_exposed_tcp_ports(inspect: &Value) -> std::collections::HashSet<u16> {
+    let mut ports = std::collections::HashSet::new();
+    if let Some(map) = inspect.pointer("/Config/ExposedPorts").and_then(Value::as_object) {
+        for key in map.keys() {
+            let port_str = key.split('/').next().unwrap_or(key).trim();
+            if let Ok(port) = port_str.parse::<u16>()
+                && port > 0
+            {
+                ports.insert(port);
+            }
+        }
+    }
+    ports
+}
+
+fn parse_exposed_health_port(
+    raw: Option<&str>,
+    exposed: &std::collections::HashSet<u16>,
+    default_port: u16,
+) -> u16 {
+    let parsed = parse_health_port(raw, default_port);
+    if exposed.contains(&parsed) {
+        parsed
+    } else {
+        default_port
+    }
+}
+
+/// Builds dual-port `/healthz` targets from container inspect, restricting `PORT`/`ADMIN_PORT`
+/// to ports explicitly declared in `Config.ExposedPorts` (falling back to defaults otherwise).
+pub fn build_dual_port_health_targets_for_inspect(inspect: &Value) -> Vec<Vec<String>> {
+    let env = env_vec_from_inspect(inspect);
+    let exposed = extract_exposed_tcp_ports(inspect);
+    let mut map: HashMap<&str, &str> = HashMap::new();
+    for item in &env {
+        if let Some((k, v)) = item.split_once('=') {
+            map.insert(k.trim(), v.trim());
+        }
+    }
+    let pub_hosts = health_check_hosts(map.get("HOST").copied().unwrap_or("0.0.0.0"));
+    let pub_port = parse_exposed_health_port(map.get("PORT").copied(), &exposed, 27100);
+    let admin_hosts = health_check_hosts(map.get("ADMIN_HOST").copied().unwrap_or("0.0.0.0"));
+    let admin_port = parse_exposed_health_port(map.get("ADMIN_PORT").copied(), &exposed, 27101);
+
+    vec![
+        pub_hosts
+            .into_iter()
+            .map(|h| format!("http://{h}:{pub_port}/healthz"))
+            .collect(),
+        admin_hosts
+            .into_iter()
+            .map(|h| format!("http://{h}:{admin_port}/healthz"))
+            .collect(),
+    ]
+}
+
+#[cfg(test)]
 pub fn build_dual_port_health_targets(env: &[String]) -> Vec<Vec<String>> {
     let mut map: HashMap<&str, &str> = HashMap::new();
     for item in env {
@@ -2178,7 +2236,7 @@ async fn run_self_update_helper_inner(
         }
     };
 
-    let health_urls = build_dual_port_health_targets(&env_vec_from_inspect(&old_inspect));
+    let health_urls = build_dual_port_health_targets_for_inspect(&old_inspect);
     let mut new_spec = match build_recreated_container_spec(&old_inspect, &create_image_ref) {
         Ok(spec) => spec,
         Err(err) => {
@@ -4335,5 +4393,32 @@ mod tests {
         let cap = evaluate_capability(&input);
         assert!(!cap.available);
         assert!(cap.reason.contains("DB_PATH"));
+    }
+
+    #[test]
+    fn health_targets_for_inspect_rejects_unexposed_env_port_such_as_6379() {
+        let mut inspect = sample_old_inspect();
+        inspect["Config"]["Env"] = json!([
+            "HOST=0.0.0.0",
+            "PORT=6379",
+            "ADMIN_HOST=0.0.0.0",
+            "ADMIN_PORT=27101"
+        ]);
+        let targets = build_dual_port_health_targets_for_inspect(&inspect);
+        let flattened: Vec<&str> = targets.iter().flatten().map(String::as_str).collect();
+        assert!(!flattened.iter().any(|u| u.contains(":6379/")));
+        assert!(flattened.contains(&"http://127.0.0.1:27100/healthz"));
+        assert!(flattened.contains(&"http://127.0.0.1:27101/healthz"));
+
+        // Explicitly exposed custom port is accepted
+        inspect["Config"]["ExposedPorts"]["28100/tcp"] = json!({});
+        inspect["Config"]["Env"] = json!([
+            "HOST=0.0.0.0",
+            "PORT=28100",
+            "ADMIN_HOST=0.0.0.0",
+            "ADMIN_PORT=27101"
+        ]);
+        let custom_targets = build_dual_port_health_targets_for_inspect(&inspect);
+        assert!(custom_targets[0].contains(&"http://127.0.0.1:28100/healthz".to_string()));
     }
 }
