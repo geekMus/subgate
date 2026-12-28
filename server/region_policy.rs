@@ -1631,11 +1631,18 @@ fn build_default_fake_ip_dns() -> Value {
             "*.lan",
             "*.local",
             "localhost",
-            "*.arpa",
+            "+.arpa",
             "+.msftconnecttest.com",
             "+.msftncsi.com",
+            "captive.apple.com",
+            "connectivitycheck.gstatic.com",
             "time.*.com",
+            "time.*.gov",
+            "time.*.edu.cn",
             "ntp.*.com",
+            "*.pool.ntp.org",
+            "+.stun.*.*",
+            "+.stun.*.*.*",
         ]),
     );
     map_set(&mut dns, "respect-rules", Value::Bool(false));
@@ -1690,6 +1697,11 @@ fn apply_dns_leak_prevention(doc: &mut Value, enabled: bool) -> bool {
         }
     }
     if let Some(dns) = map_get_mut(root, "dns").and_then(Value::as_mapping_mut) {
+        let is_enabled = map_get(dns, "enable").and_then(Value::as_bool) == Some(true);
+        if !is_enabled {
+            map_set(dns, "enable", Value::Bool(true));
+            changed = true;
+        }
         let is_fake_ip = map_get(dns, "enhanced-mode")
             .and_then(Value::as_str)
             .is_some_and(|mode| mode.trim().eq_ignore_ascii_case("fake-ip"));
@@ -3401,8 +3413,13 @@ rules:
             .filter_map(Value::as_str)
             .collect();
         assert!(filters.contains(&"*.lan"));
+        assert!(filters.contains(&"+.arpa"));
         assert!(filters.contains(&"+.msftconnecttest.com"));
+        assert!(filters.contains(&"captive.apple.com"));
+        assert!(filters.contains(&"connectivitycheck.gstatic.com"));
         assert!(filters.contains(&"ntp.*.com"));
+        assert!(filters.contains(&"*.pool.ntp.org"));
+        assert!(filters.contains(&"+.stun.*.*"));
 
         for key in ["nameserver", "direct-nameserver", "proxy-server-nameserver"] {
             let list: Vec<&str> = dns
@@ -3434,5 +3451,49 @@ rules:
         // Second pass must be idempotent
         let second = process_clash_yaml(&body, &HashMap::new(), &cfg);
         assert!(second.body.is_none(), "second pass must be a no-op");
+    }
+
+    #[test]
+    fn prevent_dns_leak_enables_disabled_dns_and_preserves_custom_fields() {
+        let yaml = r#"
+dns:
+  enable: false
+  ipv6: true
+  enhanced-mode: redir-host
+  nameserver:
+    - "https://custom.dns.example/dns-query"
+proxies:
+  - name: "JP 01"
+    type: ss
+    server: 1.2.3.4
+    port: 443
+proxy-groups:
+  - name: "🚀 节点选择"
+    type: select
+    proxies:
+      - "JP 01"
+rules:
+  - "MATCH,🚀 节点选择"
+"#;
+        let cfg = RegionPolicyConfig {
+            prevent_dns_leak: true,
+            ..RegionPolicyConfig::default()
+        };
+        let out = process_clash_yaml(yaml.as_bytes(), &HashMap::new(), &cfg);
+        let body = out.body.expect("disabled dns section should be upgraded");
+        let doc: Value = serde_yaml::from_slice(&body).unwrap();
+        let dns = doc.get("dns").and_then(Value::as_mapping).unwrap();
+        assert_eq!(dns.get("enable").and_then(Value::as_bool), Some(true));
+        assert_eq!(dns.get("enhanced-mode").and_then(Value::as_str), Some("fake-ip"));
+        // Custom user fields in existing dns section must remain untouched
+        assert_eq!(dns.get("ipv6").and_then(Value::as_bool), Some(true));
+        let ns: Vec<&str> = dns
+            .get("nameserver")
+            .and_then(Value::as_sequence)
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(ns, vec!["https://custom.dns.example/dns-query"]);
     }
 }

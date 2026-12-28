@@ -425,6 +425,12 @@ html.dark {
   max-width: 100%;
   overflow: hidden;
 }
+.st-data-table .el-table .cell .el-tag.st-pill .el-tag__content:not(:has(svg)) {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
 .st-data-table--fill .el-table__empty-block {
   min-height: 100%;
@@ -928,6 +934,9 @@ html.dark {
   align-items: center;
   gap: 4px;
   min-width: 0;
+}
+.el-tag.st-pill.mono {
+  font-family: var(--st-font-mono);
 }
 .el-tag.st-pill.st-pill--dot::before {
   content: "";

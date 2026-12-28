@@ -351,6 +351,22 @@ export interface RuleDetail extends DynamicRule {
   publicUrl: string;
 }
 
+export interface RuleRevisionMeta {
+  id: number;
+  ruleId: string;
+  source: "publish" | "restore" | string;
+  createdAt: number;
+  size: number;
+}
+
+export interface RuleRevisionDetail {
+  id: number;
+  ruleId: string;
+  source: "publish" | "restore" | string;
+  createdAt: number;
+  snapshot: DynamicRule;
+}
+
 export interface RuleSummary {
   id: string;
   name: string;
@@ -734,6 +750,7 @@ export interface ShortLinkRecord {
   updatedAt: number;
   lastAccessedAt: number | null;
   accessCount: number;
+  maxAccessCount: number | null;
 }
 
 export interface ShortLinkCreateInput {
@@ -741,12 +758,14 @@ export interface ShortLinkCreateInput {
   code?: string;
   note?: string;
   ttlDays?: number;
+  maxAccessCount?: number | null;
 }
 
 export interface ShortLinkUpdateInput {
   note?: string;
   enabled?: boolean;
   ttlDays?: number;
+  maxAccessCount?: number | null;
 }
 
 export interface BackendStatus {
@@ -972,6 +991,62 @@ export interface VersionCheckResponse {
   releaseNotes?: string | null;
   releaseUrl?: string | null;
   publishedAt?: string | null;
+}
+
+export type SelfUpdateMode = "standalone" | "compose" | "swarm" | "k8s" | "host";
+
+export interface SelfUpdateManualCommands {
+  compose: string;
+  dockerRun: string;
+}
+
+export interface SelfUpdateCapability {
+  available: boolean;
+  reason: string;
+  mode: SelfUpdateMode;
+  dockerConnected: boolean;
+  inContainer: boolean;
+  containerId: string;
+  containerName: string;
+  currentImage: string;
+  currentVersion: string;
+  targetVersion: string | null;
+  targetImage: string;
+  composeProject: string | null;
+  multiReplica: boolean;
+  dataMounted: boolean;
+  dataWritable: boolean;
+  hostnameNote: string;
+  manualCommands: SelfUpdateManualCommands;
+}
+
+export interface SelfUpdateStep {
+  at: number;
+  phase: string;
+  message: string;
+}
+
+export interface SelfUpdateStatus {
+  phase: string;
+  startedAt?: number;
+  updatedAt?: number;
+  targetImage?: string;
+  targetImageId?: string;
+  targetDigest?: string;
+  oldContainerId?: string;
+  oldContainerName?: string;
+  backupContainerName?: string;
+  backupDbPath?: string;
+  newContainerId?: string;
+  helperContainerId?: string;
+  helperContainerName?: string;
+  helperRunning?: boolean;
+  helperExitCode?: number;
+  composeMode?: boolean;
+  composeProject?: string;
+  attempts?: number;
+  error?: string;
+  steps?: SelfUpdateStep[];
 }
 
 export interface ConverterCatalogResponse {
@@ -1289,6 +1364,7 @@ export interface AggProfileView {
   issuedLinkCount: number;
   lastAccessAt: number | null;
   accessCount: number;
+  maxAccessCount: number | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -1313,6 +1389,7 @@ export interface AggProfileInput {
   nodeSort?: AggNodeSort;
   ruleConfigUrl?: string;
   enabled?: boolean;
+  maxAccessCount?: number | null;
 }
 
 export interface AggProfileAccessLog {
@@ -1343,6 +1420,7 @@ export interface AggProfileStatsResponse {
   activeShortLinkCount: number;
   totalShortLinkCount: number;
   totalAccessCount: number;
+  maxAccessCount: number | null;
   lastAccessAt: number | null;
   access24h: number;
   access7d: number;
@@ -1431,4 +1509,44 @@ export interface AggProfilePreviewResponse {
   sources: AggSourceFacetItem[];
   nodes: AggNodeItem[];
   truncated: boolean;
+}
+
+export interface PublicPreviewSampleNode {
+  name: string;
+  protocol: string;
+}
+
+export interface PublicPreviewWarning {
+  code: string;
+  message: string;
+}
+
+export interface PublicPreviewResponse {
+  ok: boolean;
+  format: string;
+  status: number;
+  bytes: number;
+  elapsedMs: number;
+  nodeCount: number | null;
+  protocolCounts: Record<string, number>;
+  sample: PublicPreviewSampleNode[];
+  groupCount: number | null;
+  ruleCount: number | null;
+  warnings: PublicPreviewWarning[];
+}
+
+export type SelfCheckLevel = "ok" | "warn" | "fail" | "skip";
+
+export interface SelfCheckItem {
+  id: string;
+  level: SelfCheckLevel;
+  title: string;
+  detail: string;
+  hint: string;
+}
+
+export interface SelfCheckResponse {
+  overall: "ok" | "warn" | "fail";
+  elapsedMs: number;
+  items: SelfCheckItem[];
 }

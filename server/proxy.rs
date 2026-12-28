@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -7,6 +8,7 @@ use axum::body::Body;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::response::Response;
 use bytes::Bytes;
+use serde::Serialize;
 use url::form_urlencoded;
 
 use crate::app::AppState;
@@ -33,6 +35,27 @@ pub fn is_guarded_path(path: &str) -> bool {
             | "/sub2clashr"
             | "/surge2clash"
     )
+}
+
+/// 校验公开预览请求路径：仅允许现有公开转换路径白名单，拒绝绝对 URL 或异常字符。
+pub fn validate_public_preview_path(raw: &str) -> Result<&str, &'static str> {
+    let path = raw.trim();
+    if path.is_empty() {
+        return Err("缺少转换路径");
+    }
+    if path.contains("://")
+        || path.starts_with("//")
+        || path.contains('?')
+        || path.contains('#')
+        || path.contains('\\')
+        || path.bytes().any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+    {
+        return Err("仅支持本站公开转换路径，不允许绝对 URL 或非法字符");
+    }
+    if !is_guarded_path(path) {
+        return Err("不支持的预览转换路径");
+    }
+    Ok(path)
 }
 
 pub fn is_blocked_public_admin_path(path: &str) -> bool {
@@ -1797,6 +1820,763 @@ async fn dispatch_with_optional_mask(
     result
 }
 
+pub const PREVIEW_MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
+pub const PREVIEW_SAMPLE_LIMIT: usize = 8;
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewSampleNode {
+    pub name: String,
+    pub protocol: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewWarning {
+    pub code: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PublicPreviewResponse {
+    pub ok: bool,
+    pub format: String,
+    pub status: u16,
+    pub bytes: usize,
+    pub elapsed_ms: u64,
+    pub node_count: Option<usize>,
+    pub protocol_counts: BTreeMap<String, usize>,
+    pub sample: Vec<PreviewSampleNode>,
+    pub group_count: Option<usize>,
+    pub rule_count: Option<usize>,
+    pub warnings: Vec<PreviewWarning>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PublicPreviewError {
+    pub status: StatusCode,
+    pub message: String,
+}
+
+enum GuardedReject {
+    Guard(Box<crate::guard::GuardDecision>),
+    Block(StatusCode, String),
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_upstream_query_and_rules(
+    state: &AppState,
+    settings: &crate::models::RuntimeSettings,
+    headers: &HeaderMap,
+    query_raw: &str,
+    safe_request_url: Option<&str>,
+    parsed: &ParsedSubRequest,
+    peer_trusted_proxy: bool,
+) -> (
+    Option<String>,
+    Option<&'static crate::builtin_rules::BuiltinRule>,
+    Option<crate::rule_center::DynamicRule>,
+) {
+    let auto_target_query = if parsed.target == "auto" {
+        let effective_ua = upstream_user_agent(headers)
+            .and_then(|value| value.to_str().ok().map(str::to_owned))
+            .unwrap_or_default();
+        rewrite_auto_target_query(query_raw, &effective_ua)
+    } else {
+        None
+    };
+    let mut upstream_query_owned = auto_target_query;
+    let builtin_config_rule = crate::builtin_rules::rule_from_config_url(&parsed.config_url);
+    let dynamic_config_rule =
+        crate::rule_center::dynamic_rule_id_from_config_url(&parsed.config_url).and_then(|id| {
+            settings
+                .dynamic_rules
+                .iter()
+                .find(|rule| rule.id == id && rule.status == "published")
+                .cloned()
+        });
+    if let Some(rule) = &dynamic_config_rule {
+        let service_origin =
+            resolve_service_callback_origin_for_peer(state, settings, headers, peer_trusted_proxy);
+        let fetch_url = crate::rule_center::dynamic_rule_fetch_url(
+            &rule.id,
+            settings,
+            Some(service_origin.as_str()),
+        );
+        let base_query = upstream_query_owned.as_deref().unwrap_or(query_raw);
+        if let Some(rewritten) = rewrite_config_query(base_query, &fetch_url) {
+            upstream_query_owned = Some(rewritten);
+        }
+    } else if let Some(rule) = builtin_config_rule {
+        let fetch_url = crate::builtin_rules::upstream_fetch_url_for_request(
+            rule,
+            settings,
+            safe_request_url,
+        );
+        let base_query = upstream_query_owned.as_deref().unwrap_or(query_raw);
+        if let Some(rewritten) = rewrite_config_query(base_query, &fetch_url) {
+            upstream_query_owned = Some(rewritten);
+        }
+    }
+    (upstream_query_owned, builtin_config_rule, dynamic_config_rule)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn validate_guarded_execution(
+    state: &AppState,
+    settings: &crate::models::RuntimeSettings,
+    headers: &HeaderMap,
+    path: &str,
+    query_raw: &str,
+    client_ip: &str,
+    user_agent: &str,
+    parsed: &ParsedSubRequest,
+    has_internal_rule_config: bool,
+    peer_trusted_proxy: bool,
+) -> Result<SelectionContext, GuardedReject> {
+    if has_multiple_config_params(query_raw) {
+        return Err(GuardedReject::Block(
+            StatusCode::BAD_REQUEST,
+            "不支持同时传入多个不同的 config 参数".into(),
+        ));
+    }
+
+    let decision = state
+        .guard
+        .evaluate(client_ip, user_agent, parsed, settings);
+    if !decision.allowed {
+        return Err(GuardedReject::Guard(Box::new(decision)));
+    }
+
+    let config_for_validation = if has_internal_rule_config {
+        ""
+    } else {
+        parsed.config_url.as_str()
+    };
+    if let Err(err) = crate::net_guard::validate_forward_targets(
+        &parsed.sub_urls,
+        config_for_validation,
+        state.outbound.policy(),
+    ) {
+        return Err(GuardedReject::Block(
+            StatusCode::BAD_REQUEST,
+            err.message().to_string(),
+        ));
+    }
+
+    let forward_depth = crate::short_links::request_forward_depth(headers);
+    if forward_depth > crate::short_links::MAX_SUBGATE_FORWARD_DEPTH {
+        return Err(GuardedReject::Block(
+            StatusCode::BAD_REQUEST,
+            "转换请求嵌套层级过深，请检查后端配置是否形成循环".into(),
+        ));
+    }
+    if let Some(message) = crate::short_links::find_source_cycle_request(
+        path,
+        query_raw,
+        headers,
+        settings,
+        peer_trusted_proxy,
+        Some(&state.config.host),
+        Some(state.config.port),
+        &state.db,
+    ) {
+        return Err(GuardedReject::Block(
+            StatusCode::BAD_REQUEST,
+            message.to_string(),
+        ));
+    }
+
+    if settings.node_mask_enabled {
+        if crate::node_mask::is_unsupported_path_in_mask_mode(path) {
+            return Err(GuardedReject::Block(
+                StatusCode::FORBIDDEN,
+                "节点脱敏模式开启时暂不支持该接口".into(),
+            ));
+        }
+        if path == crate::node_mask::MASK_SUPPORTED_PATH
+            && let Err(message) = crate::node_mask::validate_mask_request_query(query_raw)
+        {
+            return Err(GuardedReject::Block(StatusCode::BAD_REQUEST, message));
+        }
+    }
+
+    Ok(SelectionContext {
+        client_ip: client_ip.to_string(),
+        sub_id: parsed.sub_ids.first().cloned(),
+        sticky_url: if !parsed.sub_urls.is_empty() {
+            parsed.sub_urls.join("|")
+        } else {
+            parsed.config_url.clone()
+        },
+    })
+}
+
+/// 公开页订阅快检与转换预览：复用与 `/sub` 相同的 guard / SSRF / 黑名单 / 规则改写 / 后端选择管道，
+/// 但不读写响应缓存，也不记录响应正文。
+pub async fn handle_guarded_preview(
+    state: &AppState,
+    path: &str,
+    query_raw: &str,
+    headers: &HeaderMap,
+    client_ip: String,
+    peer_trusted_proxy: bool,
+) -> Result<PublicPreviewResponse, PublicPreviewError> {
+    let start = Instant::now();
+    let user_agent = headers
+        .get("user-agent")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let settings = state.get_settings();
+    let request_url = build_request_url(headers, path, query_raw, peer_trusted_proxy);
+    let trusted_request_origin = extract_url_origin(&request_url)
+        .filter(|origin| is_trusted_callback_origin(origin, state, &settings, peer_trusted_proxy));
+    let safe_request_url = trusted_request_origin
+        .as_deref()
+        .map(|origin| format!("{origin}{path}"));
+    let parsed = parse_subscription_request(path, query_raw);
+    let (upstream_query_owned, builtin_config_rule, dynamic_config_rule) =
+        resolve_upstream_query_and_rules(
+            state,
+            &settings,
+            headers,
+            query_raw,
+            safe_request_url.as_deref(),
+            &parsed,
+            peer_trusted_proxy,
+        );
+    let upstream_query = upstream_query_owned.as_deref().unwrap_or(query_raw);
+
+    let sel_ctx = match validate_guarded_execution(
+        state,
+        &settings,
+        headers,
+        path,
+        query_raw,
+        &client_ip,
+        user_agent,
+        &parsed,
+        builtin_config_rule.is_some() || dynamic_config_rule.is_some(),
+        peer_trusted_proxy,
+    ) {
+        Ok(ctx) => ctx,
+        Err(GuardedReject::Guard(decision)) => {
+            return Err(PublicPreviewError {
+                status: StatusCode::from_u16(decision.status_code)
+                    .unwrap_or(StatusCode::FORBIDDEN),
+                message: decision.message.to_string(),
+            });
+        }
+        Err(GuardedReject::Block(status, message)) => {
+            return Err(PublicPreviewError { status, message });
+        }
+    };
+
+    let result = dispatch_with_optional_mask(
+        state,
+        &Method::GET,
+        path,
+        upstream_query,
+        headers,
+        &[],
+        &client_ip,
+        &parsed,
+        None,
+        &sel_ctx,
+        settings.node_mask_enabled,
+        None,
+        if settings.builtin_rules_enabled {
+            builtin_config_rule
+        } else {
+            None
+        },
+        dynamic_config_rule,
+    )
+    .await;
+
+    let effective_target = effective_output_target(upstream_query, headers);
+    let elapsed_ms = start.elapsed().as_millis() as u64;
+    Ok(analyze_preview_response(
+        result.response.status,
+        result.from_upstream,
+        result.upstream_status,
+        &result.response.headers,
+        &result.response.body,
+        &effective_target,
+        elapsed_ms,
+    ))
+}
+
+fn preview_warning(code: &str, message: &str) -> PreviewWarning {
+    PreviewWarning {
+        code: code.to_string(),
+        message: crate::i18n::localize(message),
+    }
+}
+
+fn normalize_preview_protocol(raw: &str) -> String {
+    let lower = raw.trim().to_ascii_lowercase();
+    match lower.as_str() {
+        "" => "unknown".to_string(),
+        "hy2" => "hysteria2".to_string(),
+        "wg" => "wireguard".to_string(),
+        "naive+https" => "naive".to_string(),
+        _ => lower,
+    }
+}
+
+fn sanitize_preview_node_name(raw: &str) -> String {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(120)
+        .collect();
+    if cleaned.is_empty() {
+        crate::i18n::localize("未命名节点")
+    } else {
+        cleaned
+    }
+}
+
+fn is_html_preview(headers: &[(String, String)], trimmed: &str) -> bool {
+    if header_from_pairs(headers, "content-type")
+        .is_some_and(|v| v.to_ascii_lowercase().contains("text/html"))
+    {
+        return true;
+    }
+    let head = trimmed
+        .as_bytes()
+        .get(..15)
+        .unwrap_or(trimmed.as_bytes());
+    let head_lower = String::from_utf8_lossy(head).to_ascii_lowercase();
+    head_lower.starts_with("<!doctype html") || head_lower.starts_with("<html")
+}
+
+struct ParsedClashPreview {
+    node_count: usize,
+    protocol_counts: BTreeMap<String, usize>,
+    sample: Vec<PreviewSampleNode>,
+    group_count: Option<usize>,
+    rule_count: Option<usize>,
+}
+
+fn yaml_get_case_insensitive<'a>(
+    map: &'a serde_yaml::Mapping,
+    key: &str,
+) -> Option<&'a serde_yaml::Value> {
+    map.get(key).or_else(|| {
+        map.iter().find_map(|(k, v)| {
+            k.as_str()
+                .filter(|s| s.eq_ignore_ascii_case(key))
+                .map(|_| v)
+        })
+    })
+}
+
+fn looks_like_clash_yaml(trimmed: &str) -> bool {
+    trimmed.lines().take(120).any(|line| {
+        let l = line.trim_start();
+        l.starts_with("proxies:")
+            || l.starts_with("Proxy:")
+            || l.starts_with("proxy-groups:")
+            || l.starts_with("Proxy Group:")
+            || l.starts_with("rules:")
+            || l.starts_with("Rule:")
+    })
+}
+
+fn parse_clash_yaml_preview(trimmed: &str) -> Option<ParsedClashPreview> {
+    let value: serde_yaml::Value = serde_yaml::from_str(trimmed).ok()?;
+    let map = value.as_mapping()?;
+
+    let proxies_val = yaml_get_case_insensitive(map, "proxies")
+        .or_else(|| yaml_get_case_insensitive(map, "Proxy"));
+    let groups_val = yaml_get_case_insensitive(map, "proxy-groups")
+        .or_else(|| yaml_get_case_insensitive(map, "Proxy Group"));
+    let rules_val = yaml_get_case_insensitive(map, "rules")
+        .or_else(|| yaml_get_case_insensitive(map, "Rule"));
+
+    if proxies_val.is_none() && groups_val.is_none() && rules_val.is_none() {
+        return None;
+    }
+
+    let mut protocol_counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut sample: Vec<PreviewSampleNode> = Vec::new();
+    let mut node_count = 0usize;
+
+    if let Some(serde_yaml::Value::Sequence(proxies)) = proxies_val {
+        node_count = proxies.len();
+        for item in proxies {
+            let (name, protocol) = if let Some(obj) = item.as_mapping() {
+                let raw_name = yaml_get_case_insensitive(obj, "name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let raw_type = yaml_get_case_insensitive(obj, "type")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                (
+                    sanitize_preview_node_name(raw_name),
+                    normalize_preview_protocol(raw_type),
+                )
+            } else {
+                (
+                    crate::i18n::localize("未命名节点"),
+                    "unknown".to_string(),
+                )
+            };
+            *protocol_counts.entry(protocol.clone()).or_insert(0) += 1;
+            if sample.len() < PREVIEW_SAMPLE_LIMIT {
+                sample.push(PreviewSampleNode { name, protocol });
+            }
+        }
+    }
+
+    let group_count = groups_val.and_then(|v| match v {
+        serde_yaml::Value::Sequence(seq) => Some(seq.len()),
+        serde_yaml::Value::Null => Some(0),
+        _ => None,
+    });
+    let rule_count = rules_val.and_then(|v| match v {
+        serde_yaml::Value::Sequence(seq) => Some(seq.len()),
+        serde_yaml::Value::Null => Some(0),
+        _ => None,
+    });
+
+    Some(ParsedClashPreview {
+        node_count,
+        protocol_counts,
+        sample,
+        group_count,
+        rule_count,
+    })
+}
+
+fn match_preview_uri_scheme(line: &str) -> Option<(&'static str, &str)> {
+    const SCHEMES: &[&str] = &[
+        "vmess",
+        "vless",
+        "trojan",
+        "ss",
+        "ssr",
+        "hysteria2",
+        "hysteria",
+        "hy2",
+        "tuic",
+        "anytls",
+        "socks5",
+        "socks",
+        "snell",
+        "wireguard",
+        "wg",
+        "naive+https",
+        "naive",
+        "juicity",
+        "mieru",
+        "ssh",
+    ];
+    let trimmed = line.trim();
+    let idx = trimmed.find("://")?;
+    let head = &trimmed[..idx];
+    let rest = &trimmed[idx + 3..];
+    for &scheme in SCHEMES {
+        if head.eq_ignore_ascii_case(scheme) {
+            return Some((scheme, rest));
+        }
+    }
+    None
+}
+
+fn extract_uri_node_name(scheme: &str, rest: &str) -> String {
+    if scheme == "vmess" {
+        let payload = rest.split('#').next().unwrap_or(rest).trim();
+        if let Some(decoded) = crate::parser::decode_base64_loose(payload)
+            && let Ok(val) = serde_json::from_slice::<serde_json::Value>(&decoded)
+            && let Some(ps) = val.get("ps").and_then(|v| v.as_str())
+            && !ps.trim().is_empty()
+        {
+            return sanitize_preview_node_name(ps);
+        }
+    }
+    if scheme == "ssr" {
+        let payload = rest.split('#').next().unwrap_or(rest).trim();
+        if let Some(decoded) = crate::parser::decode_base64_loose(payload) {
+            let text = String::from_utf8_lossy(&decoded);
+            if let Some((_, query)) = text.split_once("/?") {
+                for pair in query.split('&') {
+                    if let Some((k, v)) = pair.split_once('=')
+                        && k.eq_ignore_ascii_case("remarks")
+                        && let Some(rem_bytes) = crate::parser::decode_base64_loose(v.trim())
+                    {
+                        let rem = String::from_utf8_lossy(&rem_bytes);
+                        if !rem.trim().is_empty() {
+                            return sanitize_preview_node_name(&rem);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Some((_, fragment)) = rest.rsplit_once('#') {
+        let decoded = percent_encoding::percent_decode_str(fragment.trim()).decode_utf8_lossy();
+        if !decoded.trim().is_empty() {
+            return sanitize_preview_node_name(&decoded);
+        }
+    }
+    crate::i18n::localize("未命名节点")
+}
+
+struct ParsedUriPreview {
+    node_count: usize,
+    protocol_counts: BTreeMap<String, usize>,
+    sample: Vec<PreviewSampleNode>,
+}
+
+fn parse_uri_lines_preview(text: &str) -> Option<ParsedUriPreview> {
+    let mut node_count = 0usize;
+    let mut protocol_counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut sample: Vec<PreviewSampleNode> = Vec::new();
+
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Some((scheme, rest)) = match_preview_uri_scheme(trimmed) else {
+            continue;
+        };
+        let protocol = normalize_preview_protocol(scheme);
+        let name = extract_uri_node_name(scheme, rest);
+        node_count += 1;
+        *protocol_counts.entry(protocol.clone()).or_insert(0) += 1;
+        if sample.len() < PREVIEW_SAMPLE_LIMIT {
+            sample.push(PreviewSampleNode { name, protocol });
+        }
+    }
+
+    (node_count > 0).then_some(ParsedUriPreview {
+        node_count,
+        protocol_counts,
+        sample,
+    })
+}
+
+pub(crate) fn analyze_preview_response(
+    status: u16,
+    from_upstream: bool,
+    upstream_status: Option<u16>,
+    headers: &[(String, String)],
+    body: &[u8],
+    effective_target: &str,
+    elapsed_ms: u64,
+) -> PublicPreviewResponse {
+    let effective_status = upstream_status.unwrap_or(status);
+    let bytes = body.len();
+
+    if !from_upstream && upstream_status.is_none() {
+        return PublicPreviewResponse {
+            ok: false,
+            format: "error".to_string(),
+            status: effective_status,
+            bytes: 0,
+            elapsed_ms,
+            node_count: None,
+            protocol_counts: BTreeMap::new(),
+            sample: Vec::new(),
+            group_count: None,
+            rule_count: None,
+            warnings: vec![preview_warning(
+                "upstream_unreachable",
+                "上游订阅或转换后端不可达，请检查订阅链接是否有效或稍后重试",
+            )],
+        };
+    }
+
+    if effective_status >= 400 {
+        let msg = if effective_status >= 500 {
+            "上游服务返回 5xx 错误，请稍后重试或检查订阅源状态"
+        } else {
+            "上游返回 4xx 错误，请检查订阅链接、参数或访问权限"
+        };
+        return PublicPreviewResponse {
+            ok: false,
+            format: "error".to_string(),
+            status: effective_status,
+            bytes,
+            elapsed_ms,
+            node_count: None,
+            protocol_counts: BTreeMap::new(),
+            sample: Vec::new(),
+            group_count: None,
+            rule_count: None,
+            warnings: vec![preview_warning("upstream_http_error", msg)],
+        };
+    }
+
+    if bytes > PREVIEW_MAX_BODY_BYTES {
+        return PublicPreviewResponse {
+            ok: false,
+            format: "oversized".to_string(),
+            status: effective_status,
+            bytes,
+            elapsed_ms,
+            node_count: None,
+            protocol_counts: BTreeMap::new(),
+            sample: Vec::new(),
+            group_count: None,
+            rule_count: None,
+            warnings: vec![preview_warning(
+                "response_too_large",
+                "转换结果超过 4 MB 预览上限，已跳过正文解析",
+            )],
+        };
+    }
+
+    let text = String::from_utf8_lossy(body);
+    let trimmed = text.trim_start_matches('\u{feff}').trim();
+
+    if is_html_preview(headers, trimmed) {
+        return PublicPreviewResponse {
+            ok: false,
+            format: "html".to_string(),
+            status: effective_status,
+            bytes,
+            elapsed_ms,
+            node_count: None,
+            protocol_counts: BTreeMap::new(),
+            sample: Vec::new(),
+            group_count: None,
+            rule_count: None,
+            warnings: vec![preview_warning(
+                "html_response",
+                "上游返回了 HTML 网页而非订阅配置，订阅链接可能已失效、需要登录或被拦截",
+            )],
+        };
+    }
+
+    if trimmed.is_empty() {
+        return PublicPreviewResponse {
+            ok: false,
+            format: "empty".to_string(),
+            status: effective_status,
+            bytes,
+            elapsed_ms,
+            node_count: Some(0),
+            protocol_counts: BTreeMap::new(),
+            sample: Vec::new(),
+            group_count: None,
+            rule_count: None,
+            warnings: vec![preview_warning(
+                "empty_nodes",
+                "转换结果为空，未解析到可用节点，请检查原订阅或过滤条件",
+            )],
+        };
+    }
+
+    if (is_clash_family_target(effective_target) || looks_like_clash_yaml(trimmed))
+        && let Some(clash) = parse_clash_yaml_preview(trimmed)
+    {
+        let mut warnings = Vec::new();
+        let ok = if clash.node_count == 0 {
+            warnings.push(preview_warning(
+                "empty_nodes",
+                "转换结果中未包含任何节点，请检查原订阅是否有效或过滤条件是否过严",
+            ));
+            false
+        } else {
+            true
+        };
+        return PublicPreviewResponse {
+            ok,
+            format: "clash_yaml".to_string(),
+            status: effective_status,
+            bytes,
+            elapsed_ms,
+            node_count: Some(clash.node_count),
+            protocol_counts: clash.protocol_counts,
+            sample: clash.sample,
+            group_count: clash.group_count,
+            rule_count: clash.rule_count,
+            warnings,
+        };
+    }
+
+    if let Some(plain_uris) = parse_uri_lines_preview(trimmed) {
+        return PublicPreviewResponse {
+            ok: true,
+            format: "uri_list".to_string(),
+            status: effective_status,
+            bytes,
+            elapsed_ms,
+            node_count: Some(plain_uris.node_count),
+            protocol_counts: plain_uris.protocol_counts,
+            sample: plain_uris.sample,
+            group_count: None,
+            rule_count: None,
+            warnings: Vec::new(),
+        };
+    }
+
+    if let Some(decoded) = crate::parser::decode_base64_loose(trimmed) {
+        let decoded_text = String::from_utf8_lossy(&decoded);
+        if decoded_text.trim().is_empty() {
+            return PublicPreviewResponse {
+                ok: false,
+                format: "base64_uri".to_string(),
+                status: effective_status,
+                bytes,
+                elapsed_ms,
+                node_count: Some(0),
+                protocol_counts: BTreeMap::new(),
+                sample: Vec::new(),
+                group_count: None,
+                rule_count: None,
+                warnings: vec![preview_warning(
+                    "empty_nodes",
+                    "转换结果中未包含任何节点，请检查原订阅是否有效或过滤条件是否过严",
+                )],
+            };
+        }
+        if let Some(b64_uris) = parse_uri_lines_preview(&decoded_text) {
+            return PublicPreviewResponse {
+                ok: true,
+                format: "base64_uri".to_string(),
+                status: effective_status,
+                bytes,
+                elapsed_ms,
+                node_count: Some(b64_uris.node_count),
+                protocol_counts: b64_uris.protocol_counts,
+                sample: b64_uris.sample,
+                group_count: None,
+                rule_count: None,
+                warnings: Vec::new(),
+            };
+        }
+    }
+
+    PublicPreviewResponse {
+        ok: true,
+        format: if effective_target.is_empty() {
+            "other".to_string()
+        } else {
+            effective_target.to_string()
+        },
+        status: effective_status,
+        bytes,
+        elapsed_ms,
+        node_count: None,
+        protocol_counts: BTreeMap::new(),
+        sample: Vec::new(),
+        group_count: None,
+        rule_count: None,
+        warnings: vec![preview_warning(
+            "unsupported_format",
+            "当前目标格式暂不支持解析节点明细，仅返回响应状态与大小",
+        )],
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn handle_guarded_proxy(
     state: &AppState,
@@ -1888,47 +2668,16 @@ async fn handle_guarded_request(
         .as_deref()
         .map(|origin| format!("{origin}{origin_path}"));
     let parsed = parse_subscription_request(path, query_raw);
-    let auto_target_query = if parsed.target == "auto" {
-        let effective_ua = upstream_user_agent(headers)
-            .and_then(|value| value.to_str().ok().map(str::to_owned))
-            .unwrap_or_default();
-        rewrite_auto_target_query(query_raw, &effective_ua)
-    } else {
-        None
-    };
-    let mut upstream_query_owned = auto_target_query;
-    let builtin_config_rule = crate::builtin_rules::rule_from_config_url(&parsed.config_url);
-    let dynamic_config_rule = crate::rule_center::dynamic_rule_id_from_config_url(&parsed.config_url)
-        .and_then(|id| {
-            settings
-                .dynamic_rules
-                .iter()
-                .find(|rule| rule.id == id && rule.status == "published")
-                .cloned()
-        });
-    if let Some(rule) = &dynamic_config_rule {
-        let service_origin =
-            resolve_service_callback_origin_for_peer(state, &settings, headers, peer_trusted_proxy);
-        let fetch_url = crate::rule_center::dynamic_rule_fetch_url(
-            &rule.id,
+    let (upstream_query_owned, builtin_config_rule, dynamic_config_rule) =
+        resolve_upstream_query_and_rules(
+            state,
             &settings,
-            Some(service_origin.as_str()),
-        );
-        let base_query = upstream_query_owned.as_deref().unwrap_or(query_raw);
-        if let Some(rewritten) = rewrite_config_query(base_query, &fetch_url) {
-            upstream_query_owned = Some(rewritten);
-        }
-    } else if let Some(rule) = builtin_config_rule {
-        let fetch_url = crate::builtin_rules::upstream_fetch_url_for_request(
-            rule,
-            &settings,
+            headers,
+            query_raw,
             safe_request_url.as_deref(),
+            &parsed,
+            peer_trusted_proxy,
         );
-        let base_query = upstream_query_owned.as_deref().unwrap_or(query_raw);
-        if let Some(rewritten) = rewrite_config_query(base_query, &fetch_url) {
-            upstream_query_owned = Some(rewritten);
-        }
-    }
     let upstream_query = upstream_query_owned.as_deref().unwrap_or(query_raw);
 
     let meta = RequestMeta {
@@ -1946,120 +2695,64 @@ async fn handle_guarded_request(
         parsed: &parsed,
     };
 
-    if has_multiple_config_params(query_raw) {
-        return mask_block_response(
-            state,
-            &meta,
-            StatusCode::BAD_REQUEST,
-            "不支持同时传入多个不同的 config 参数",
-        );
-    }
-
-    let decision = state
-        .guard
-        .evaluate(&client_ip, user_agent, &parsed, &settings);
-
-    if !decision.allowed {
-        match decision.action {
-            RequestAction::Ratelimit => {
-                state.metrics.ratelimited_total.fetch_add(1, Ordering::Relaxed);
-            }
-            _ => {
-                state.metrics.blocked_total.fetch_add(1, Ordering::Relaxed);
-            }
-        }
-        let matched = decision.matched_rule;
-        write_log(
-            state,
-            &meta,
-            LogDetails {
-                status_code: decision.status_code,
-                upstream_status: None,
-                response_bytes: 0,
-                action: decision.action,
-                error_message: Some(decision.message.to_string()),
-                userinfo: None,
-                response_kind: None,
-                node_count: None,
-                matched_rule_id: matched.as_ref().map(|r| r.id),
-                matched_rule_type: matched.as_ref().map(|r| r.rule_type),
-                matched_rule_value: matched.map(|r| r.pattern),
-                backend_id: None,
-                backend_name: None,
-                attempts: Vec::new(),
-                cache_status: None,
-            },
-        );
-        return Response::builder()
-            .status(StatusCode::from_u16(decision.status_code).unwrap_or(StatusCode::FORBIDDEN))
-            .header("content-type", "text/plain; charset=utf-8")
-            .header("x-subgate-action", decision.action.as_str())
-            .body(Body::from(decision.message))
-            .unwrap();
-    }
-
-    let config_for_validation = if builtin_config_rule.is_some() || dynamic_config_rule.is_some() {
-        ""
-    } else {
-        parsed.config_url.as_str()
-    };
-    if let Err(err) = crate::net_guard::validate_forward_targets(
-        &parsed.sub_urls,
-        config_for_validation,
-        state.outbound.policy(),
-    ) {
-        return mask_block_response(state, &meta, StatusCode::BAD_REQUEST, err.message());
-    }
-
-    let forward_depth = crate::short_links::request_forward_depth(headers);
-    if forward_depth > crate::short_links::MAX_SUBGATE_FORWARD_DEPTH {
-        return mask_block_response(
-            state,
-            &meta,
-            StatusCode::BAD_REQUEST,
-            "转换请求嵌套层级过深，请检查后端配置是否形成循环",
-        );
-    }
-    if let Some(message) = crate::short_links::find_source_cycle_request(
+    let sel_ctx = match validate_guarded_execution(
+        state,
+        &settings,
+        headers,
         path,
         query_raw,
-        headers,
-        &settings,
+        &client_ip,
+        user_agent,
+        &parsed,
+        builtin_config_rule.is_some() || dynamic_config_rule.is_some(),
         peer_trusted_proxy,
-        Some(&state.config.host),
-        Some(state.config.port),
-        &state.db,
     ) {
-        return mask_block_response(state, &meta, StatusCode::BAD_REQUEST, message);
-    }
-
-    let mask_enabled = settings.node_mask_enabled;
-    if mask_enabled {
-        if crate::node_mask::is_unsupported_path_in_mask_mode(path) {
-            return mask_block_response(
+        Ok(ctx) => ctx,
+        Err(GuardedReject::Guard(decision)) => {
+            match decision.action {
+                RequestAction::Ratelimit => {
+                    state.metrics.ratelimited_total.fetch_add(1, Ordering::Relaxed);
+                }
+                _ => {
+                    state.metrics.blocked_total.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            let matched = decision.matched_rule;
+            write_log(
                 state,
                 &meta,
-                StatusCode::FORBIDDEN,
-                "节点脱敏模式开启时暂不支持该接口",
+                LogDetails {
+                    status_code: decision.status_code,
+                    upstream_status: None,
+                    response_bytes: 0,
+                    action: decision.action,
+                    error_message: Some(decision.message.to_string()),
+                    userinfo: None,
+                    response_kind: None,
+                    node_count: None,
+                    matched_rule_id: matched.as_ref().map(|r| r.id),
+                    matched_rule_type: matched.as_ref().map(|r| r.rule_type),
+                    matched_rule_value: matched.map(|r| r.pattern),
+                    backend_id: None,
+                    backend_name: None,
+                    attempts: Vec::new(),
+                    cache_status: None,
+                },
             );
+            return Response::builder()
+                .status(StatusCode::from_u16(decision.status_code).unwrap_or(StatusCode::FORBIDDEN))
+                .header("content-type", "text/plain; charset=utf-8")
+                .header("x-subgate-action", decision.action.as_str())
+                .body(Body::from(decision.message))
+                .unwrap();
         }
-        if path == crate::node_mask::MASK_SUPPORTED_PATH
-            && let Err(message) = crate::node_mask::validate_mask_request_query(query_raw)
-        {
-            return mask_block_response(state, &meta, StatusCode::BAD_REQUEST, &message);
+        Err(GuardedReject::Block(status, message)) => {
+            return mask_block_response(state, &meta, status, &message);
         }
-    }
-
-    let routing = state.pool.routing();
-    let sel_ctx = SelectionContext {
-        client_ip: client_ip.clone(),
-        sub_id: parsed.sub_ids.first().cloned(),
-        sticky_url: if !parsed.sub_urls.is_empty() {
-            parsed.sub_urls.join("|")
-        } else {
-            parsed.config_url.clone()
-        },
     };
+
+    let mask_enabled = settings.node_mask_enabled;
+    let routing = state.pool.routing();
 
     let policy_fingerprint = {
         let base = policy_fingerprint_for(&parsed, &settings, dynamic_config_rule.as_ref())
@@ -3044,6 +3737,209 @@ Connection: close
         assert_eq!(result.attempts.len(), 2);
         assert_eq!(result.attempts[0].outcome, "connect_error");
         assert_eq!(result.attempts[1].outcome, "success");
+    }
+
+    fn encode_b64_for_test(input: &[u8]) -> String {
+        const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+        for chunk in input.chunks(3) {
+            let b0 = chunk[0] as u32;
+            let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+            let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+            let n = (b0 << 16) | (b1 << 8) | b2;
+            out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+            out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+            if chunk.len() > 1 {
+                out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
+            } else {
+                out.push('=');
+            }
+            if chunk.len() > 2 {
+                out.push(TABLE[(n & 0x3f) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn preview_parses_clash_yaml_with_counts_and_sample_limit() {
+        let mut yaml = String::from("proxies:\n");
+        for i in 1..=10 {
+            let proto = if i % 2 == 0 { "trojan" } else { "vmess" };
+            yaml.push_str(&format!(
+                "  - name: Node-{i}\n    type: {proto}\n    server: secret-{i}.example.com\n    port: 443\n    password: super-secret-{i}\n    uuid: 11111111-1111-1111-1111-11111111111{i}\n"
+            ));
+        }
+        yaml.push_str(
+            "proxy-groups:\n  - name: Proxy\n    type: select\n    proxies: [Node-1]\n  - name: Auto\n    type: url-test\n    proxies: [Node-1]\nrules:\n  - DOMAIN-SUFFIX,google.com,Proxy\n  - GEOIP,CN,DIRECT\n  - MATCH,Proxy\n",
+        );
+
+        let res = super::analyze_preview_response(
+            200,
+            true,
+            Some(200),
+            &[("content-type".into(), "text/yaml; charset=utf-8".into())],
+            yaml.as_bytes(),
+            "clash",
+            42,
+        );
+        assert!(res.ok);
+        assert_eq!(res.format, "clash_yaml");
+        assert_eq!(res.status, 200);
+        assert_eq!(res.bytes, yaml.len());
+        assert_eq!(res.elapsed_ms, 42);
+        assert_eq!(res.node_count, Some(10));
+        assert_eq!(res.group_count, Some(2));
+        assert_eq!(res.rule_count, Some(3));
+        assert_eq!(res.protocol_counts.get("vmess"), Some(&5));
+        assert_eq!(res.protocol_counts.get("trojan"), Some(&5));
+        assert_eq!(res.sample.len(), super::PREVIEW_SAMPLE_LIMIT);
+        assert_eq!(res.sample[0].name, "Node-1");
+        assert_eq!(res.sample[0].protocol, "vmess");
+        assert!(res.warnings.is_empty());
+        let json = serde_json::to_string(&res).unwrap();
+        assert!(!json.contains("secret-1.example.com"));
+        assert!(!json.contains("super-secret"));
+        assert!(!json.contains("11111111-1111"));
+    }
+
+    #[test]
+    fn preview_parses_base64_uri_list_without_leaking_credentials() {
+        let vmess_json = r#"{"v":"2","ps":"HK-VMess","add":"secret.vmess.host","port":"443","id":"deadbeef-uuid"}"#;
+        let vmess_uri = format!("vmess://{}", encode_b64_for_test(vmess_json.as_bytes()));
+        let lines = format!(
+            "{vmess_uri}\nvless://secret-uuid@secret.vless.host:443?security=tls#JP%20VLESS\ntrojan://secret-pass@secret.trojan.host:443#US-Trojan\nhy2://secret-pw@secret.hy2.host:443#SG-Hy2\n"
+        );
+        let b64 = encode_b64_for_test(lines.as_bytes());
+
+        let res = super::analyze_preview_response(
+            200,
+            true,
+            Some(200),
+            &[("content-type".into(), "text/plain; charset=utf-8".into())],
+            b64.as_bytes(),
+            "v2ray",
+            18,
+        );
+        assert!(res.ok);
+        assert_eq!(res.format, "base64_uri");
+        assert_eq!(res.node_count, Some(4));
+        assert_eq!(res.group_count, None);
+        assert_eq!(res.rule_count, None);
+        assert_eq!(res.protocol_counts.get("vmess"), Some(&1));
+        assert_eq!(res.protocol_counts.get("vless"), Some(&1));
+        assert_eq!(res.protocol_counts.get("trojan"), Some(&1));
+        assert_eq!(res.protocol_counts.get("hysteria2"), Some(&1));
+        assert_eq!(res.sample[0].name, "HK-VMess");
+        assert_eq!(res.sample[1].name, "JP VLESS");
+        assert_eq!(res.sample[2].name, "US-Trojan");
+        assert_eq!(res.sample[3].name, "SG-Hy2");
+        let json = serde_json::to_string(&res).unwrap();
+        assert!(!json.contains("secret.vmess.host"));
+        assert!(!json.contains("deadbeef-uuid"));
+        assert!(!json.contains("secret-pass"));
+    }
+
+    #[test]
+    fn preview_detects_html_response() {
+        let html = b"<!DOCTYPE html><html><body>Login Required</body></html>";
+        let res = super::analyze_preview_response(
+            200,
+            true,
+            Some(200),
+            &[("content-type".into(), "text/html; charset=utf-8".into())],
+            html,
+            "clash",
+            25,
+        );
+        assert!(!res.ok);
+        assert_eq!(res.format, "html");
+        assert_eq!(res.node_count, None);
+        assert!(res.warnings.iter().any(|w| w.code == "html_response"));
+    }
+
+    #[test]
+    fn preview_detects_zero_nodes_in_clash_yaml_and_empty_body() {
+        let yaml = b"proxies: []\nproxy-groups:\n  - name: Proxy\n    type: select\nrules:\n  - MATCH,DIRECT\n";
+        let res = super::analyze_preview_response(
+            200,
+            true,
+            Some(200),
+            &[],
+            yaml,
+            "clash",
+            12,
+        );
+        assert!(!res.ok);
+        assert_eq!(res.format, "clash_yaml");
+        assert_eq!(res.node_count, Some(0));
+        assert_eq!(res.group_count, Some(1));
+        assert_eq!(res.rule_count, Some(1));
+        assert!(res.warnings.iter().any(|w| w.code == "empty_nodes"));
+
+        let empty = super::analyze_preview_response(200, true, Some(200), &[], b"   ", "clash", 5);
+        assert!(!empty.ok);
+        assert_eq!(empty.node_count, Some(0));
+        assert!(empty.warnings.iter().any(|w| w.code == "empty_nodes"));
+    }
+
+    #[test]
+    fn preview_rejects_oversized_response_over_4mb() {
+        let body = vec![b'a'; super::PREVIEW_MAX_BODY_BYTES + 1];
+        let res = super::analyze_preview_response(
+            200,
+            true,
+            Some(200),
+            &[],
+            &body,
+            "clash",
+            99,
+        );
+        assert!(!res.ok);
+        assert_eq!(res.format, "oversized");
+        assert_eq!(res.bytes, super::PREVIEW_MAX_BODY_BYTES + 1);
+        assert!(res.warnings.iter().any(|w| w.code == "response_too_large"));
+    }
+
+    #[test]
+    fn preview_maps_unreachable_http_error_and_unsupported_target() {
+        let unreachable = super::analyze_preview_response(502, false, None, &[], b"", "clash", 100);
+        assert!(!unreachable.ok);
+        assert!(unreachable.warnings.iter().any(|w| w.code == "upstream_unreachable"));
+
+        let http_err = super::analyze_preview_response(403, true, Some(403), &[], b"forbidden", "clash", 30);
+        assert!(!http_err.ok);
+        assert_eq!(http_err.status, 403);
+        assert!(http_err.warnings.iter().any(|w| w.code == "upstream_http_error"));
+
+        let surge = super::analyze_preview_response(
+            200,
+            true,
+            Some(200),
+            &[],
+            b"[General]\nloglevel = notify\n",
+            "surge",
+            22,
+        );
+        assert!(surge.ok);
+        assert_eq!(surge.format, "surge");
+        assert_eq!(surge.status, 200);
+        assert_eq!(surge.bytes, 28);
+        assert_eq!(surge.node_count, None);
+        assert!(surge.warnings.iter().any(|w| w.code == "unsupported_format"));
+    }
+
+    #[test]
+    fn preview_path_validation_enforces_whitelist() {
+        assert_eq!(super::validate_public_preview_path("/sub"), Ok("/sub"));
+        assert_eq!(super::validate_public_preview_path("/sub2clashr"), Ok("/sub2clashr"));
+        assert!(super::validate_public_preview_path("https://example.com/sub").is_err());
+        assert!(super::validate_public_preview_path("//example.com/sub").is_err());
+        assert!(super::validate_public_preview_path("/sub?target=clash").is_err());
+        assert!(super::validate_public_preview_path("/readconf").is_err());
+        assert!(super::validate_public_preview_path("/api/admin/settings").is_err());
     }
 }
 

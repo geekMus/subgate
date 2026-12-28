@@ -169,6 +169,28 @@ pub struct NewRequestLog {
     pub resolved_url: Option<String>,
 }
 
+pub const MAX_ACCESS_COUNT_LIMIT: i64 = 1_000_000;
+
+pub fn normalize_max_access_count(value: Option<i64>) -> Result<Option<i64>, String> {
+    match value {
+        None => Ok(None),
+        Some(v) if (1..=MAX_ACCESS_COUNT_LIMIT).contains(&v) => Ok(Some(v)),
+        Some(_) => Err("最大访问次数需在 1 到 1000000 之间".to_string()),
+    }
+}
+
+/// Deserialize an optional nullable JSON field so omitted (`None`) can be
+/// distinguished from explicit `null` (`Some(None)`).
+pub fn deserialize_double_option<'de, T, D>(
+    deserializer: D,
+) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Deserialize::deserialize(deserializer).map(Some)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShortLinkRecord {
@@ -183,6 +205,7 @@ pub struct ShortLinkRecord {
     pub updated_at: i64,
     pub last_accessed_at: Option<i64>,
     pub access_count: i64,
+    pub max_access_count: Option<i64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -195,6 +218,8 @@ pub struct ShortLinkCreateInput {
     pub note: Option<String>,
     #[serde(default)]
     pub ttl_days: Option<i64>,
+    #[serde(default)]
+    pub max_access_count: Option<i64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -206,6 +231,8 @@ pub struct ShortLinkPatch {
     pub enabled: Option<bool>,
     #[serde(default)]
     pub ttl_days: Option<i64>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub max_access_count: Option<Option<i64>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -261,13 +288,6 @@ pub struct BlacklistPatch {
     pub enabled: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
     pub expires_at: Option<Option<i64>>,
-}
-
-fn deserialize_double_option<'de, D>(deserializer: D) -> Result<Option<Option<i64>>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    Ok(Some(Option::deserialize(deserializer)?))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

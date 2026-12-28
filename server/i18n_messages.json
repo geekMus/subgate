@@ -124,6 +124,30 @@
     "en": "Rule not found"
   },
   {
+    "zh": "规则快照不存在",
+    "en": "Rule revision not found"
+  },
+  {
+    "zh": "规则快照过大，无法保存历史版本",
+    "en": "Rule snapshot is too large to save as a revision"
+  },
+  {
+    "zh": "序列化规则快照失败: {error}",
+    "en": "Failed to serialize rule snapshot: {error}"
+  },
+  {
+    "zh": "保存规则快照失败: {error}",
+    "en": "Failed to save rule snapshot: {error}"
+  },
+  {
+    "zh": "清理历史规则快照失败: {error}",
+    "en": "Failed to prune rule revisions: {error}"
+  },
+  {
+    "zh": "解析规则快照失败: {error}",
+    "en": "Failed to parse rule snapshot: {error}"
+  },
+  {
     "zh": "没有需要更新的字段",
     "en": "No fields need updating"
   },
@@ -3750,5 +3774,713 @@
   {
     "zh": "保存回滚实例状态失败，正在恢复原容器与托管后端",
     "en": "Failed to persist rollback instance state; restoring original container and managed backend"
+  },
+  {
+    "zh": "最大访问次数需在 1 到 1000000 之间",
+    "en": "Max access count must be between 1 and 1,000,000"
+  },
+  {
+    "zh": "链接已达访问上限",
+    "en": "Link access limit reached"
+  },
+  {
+    "zh": "该链接已达到最大访问次数限制，无法继续访问。",
+    "en": "This link has reached its maximum access count and is no longer available."
+  },
+  {
+    "zh": "缺少转换路径",
+    "en": "Missing conversion path"
+  },
+  {
+    "zh": "仅支持本站公开转换路径，不允许绝对 URL 或非法字符",
+    "en": "Only local public conversion paths are allowed; absolute URLs and invalid characters are rejected"
+  },
+  {
+    "zh": "不支持的预览转换路径",
+    "en": "Unsupported preview conversion path"
+  },
+  {
+    "zh": "缺少转换查询参数",
+    "en": "Missing conversion query parameters"
+  },
+  {
+    "zh": "转换查询参数无效或过长",
+    "en": "Invalid or overly long conversion query parameters"
+  },
+  {
+    "zh": "预览检查过于频繁，请稍后再试",
+    "en": "Too many preview checks, please try again shortly"
+  },
+  {
+    "zh": "未命名节点",
+    "en": "Unnamed node"
+  },
+  {
+    "zh": "上游订阅或转换后端不可达，请检查订阅链接是否有效或稍后重试",
+    "en": "Upstream subscription or converter backend is unreachable; check the subscription URL or try again later"
+  },
+  {
+    "zh": "上游服务返回 5xx 错误，请稍后重试或检查订阅源状态",
+    "en": "Upstream returned a 5xx error; try again later or check the subscription source"
+  },
+  {
+    "zh": "上游返回 4xx 错误，请检查订阅链接、参数或访问权限",
+    "en": "Upstream returned a 4xx error; check the subscription URL, parameters, or access permissions"
+  },
+  {
+    "zh": "转换结果超过 4 MB 预览上限，已跳过正文解析",
+    "en": "Conversion output exceeds the 4 MB preview limit; body parsing was skipped"
+  },
+  {
+    "zh": "上游返回了 HTML 网页而非订阅配置，订阅链接可能已失效、需要登录或被拦截",
+    "en": "Upstream returned an HTML page instead of a subscription config; the link may be expired, require login, or be blocked"
+  },
+  {
+    "zh": "转换结果为空，未解析到可用节点，请检查原订阅或过滤条件",
+    "en": "Conversion output is empty with no usable nodes; check the source subscription or filter options"
+  },
+  {
+    "zh": "转换结果中未包含任何节点，请检查原订阅是否有效或过滤条件是否过严",
+    "en": "No nodes found in the conversion result; check if the source subscription is valid or filters are too strict"
+  },
+  {
+    "zh": "当前目标格式暂不支持解析节点明细，仅返回响应状态与大小",
+    "en": "Node detail parsing is not supported for this target format; showing response status and size only"
+  },
+  {
+    "zh": "单项检测超时（超过 3 秒）",
+    "en": "Check timed out (over 3s)"
+  },
+  {
+    "zh": "请检查对应依赖服务响应速度或网络连接",
+    "en": "Check the dependent service responsiveness or network connectivity"
+  },
+  {
+    "zh": "数据库与密钥",
+    "en": "Database & Key"
+  },
+  {
+    "zh": "PRAGMA quick_check 执行失败",
+    "en": "PRAGMA quick_check failed"
+  },
+  {
+    "zh": "请检查数据库文件权限、磁盘空间或从备份恢复",
+    "en": "Check database file permissions, disk space, or restore from backup"
+  },
+  {
+    "zh": "数据库完整性校验未通过",
+    "en": "Database integrity check failed"
+  },
+  {
+    "zh": "建议立即备份数据并执行数据库修复或恢复",
+    "en": "Back up your data immediately and repair or restore the database"
+  },
+  {
+    "zh": "PRAGMA quick_check 通过，设置可读（内存数据库模式）",
+    "en": "PRAGMA quick_check passed; settings readable (in-memory mode)"
+  },
+  {
+    "zh": "PRAGMA quick_check 通过，运行设置与 db.key 均可读",
+    "en": "PRAGMA quick_check passed; settings and db.key are readable"
+  },
+  {
+    "zh": "db.key 文件格式无效",
+    "en": "Invalid db.key format"
+  },
+  {
+    "zh": "请检查 db.key 是否被截断或损坏，必要时从备份恢复",
+    "en": "Check whether db.key is truncated or corrupted, and restore from backup if needed"
+  },
+  {
+    "zh": "无法读取 db.key 文件",
+    "en": "Unable to read db.key"
+  },
+  {
+    "zh": "请检查数据目录挂载与文件读写权限，确保 db.key 存在",
+    "en": "Check data directory mount and permissions to ensure db.key exists"
+  },
+  {
+    "zh": "数据库自检任务异常中断",
+    "en": "Database self-check task aborted unexpectedly"
+  },
+  {
+    "zh": "请检查服务运行日志",
+    "en": "Check server runtime logs"
+  },
+  {
+    "zh": "存储与日志容量",
+    "en": "Storage & Log Capacity"
+  },
+  {
+    "zh": "无法读取存储概览统计",
+    "en": "Unable to read storage overview statistics"
+  },
+  {
+    "zh": "请检查数据库可用性与磁盘状态",
+    "en": "Check database availability and disk health"
+  },
+  {
+    "zh": "数据库体积超过 512 MB",
+    "en": "Database size exceeds 512 MB"
+  },
+  {
+    "zh": "存在待清理的过期或超限日志",
+    "en": "Expired or over-limit logs pending cleanup"
+  },
+  {
+    "zh": "日志行数接近上限",
+    "en": "Log row count is approaching the limit"
+  },
+  {
+    "zh": "DB {size_text} · 日志 {total_logs} 条（{reason_text}）",
+    "en": "DB {size_text} · {total_logs} logs ({reason_text})"
+  },
+  {
+    "zh": "建议在存储管理中清理历史日志或调低保留天数",
+    "en": "Clean up old logs in Storage Management or reduce log retention days"
+  },
+  {
+    "zh": "DB {size_text} · 日志 {total_logs} 条",
+    "en": "DB {size_text} · {total_logs} logs"
+  },
+  {
+    "zh": "后端池健康",
+    "en": "Backend Pool Health"
+  },
+  {
+    "zh": "未启用任何可用后端",
+    "en": "No enabled backends available"
+  },
+  {
+    "zh": "请前往后端池添加或启用至少一个转换后端",
+    "en": "Add or enable at least one conversion backend in Backend Pool"
+  },
+  {
+    "zh": "已启用 {enabled_count} 个后端，探测前 {probed_count} 个均不可用",
+    "en": "{enabled_count} enabled; all {probed_count} probed backends failed"
+  },
+  {
+    "zh": "请检查转换后端服务状态、网络连通性或前往后端池执行手动探测",
+    "en": "Check backend service status and connectivity, or probe manually in Backend Pool"
+  },
+  {
+    "zh": "已启用 {enabled_count} 个后端，探测 {probed_count} 个中 {healthy} 个健康",
+    "en": "{enabled_count} enabled; probed {probed_count} ({healthy} healthy)"
+  },
+  {
+    "zh": "部分后端异常，建议在后端池查看失败节点并修复或降权",
+    "en": "Some backends are unhealthy; inspect and fix or lower their weight in Backend Pool"
+  },
+  {
+    "zh": "已启用 {enabled_count} 个后端，探测 {probed_count} 个全部健康",
+    "en": "{enabled_count} enabled; all {probed_count} probed healthy"
+  },
+  {
+    "zh": "托管转换器",
+    "en": "Managed Converters"
+  },
+  {
+    "zh": "未配置或未检测到 Docker 守护进程，已跳过",
+    "en": "Docker daemon not configured or detected, skipped"
+  },
+  {
+    "zh": "Docker 不可用且无托管实例，已跳过",
+    "en": "Docker unavailable and no managed instances, skipped"
+  },
+  {
+    "zh": "Docker 守护进程不可达，数据库记录有 {total} 个托管实例",
+    "en": "Docker daemon unreachable; {total} managed instances recorded"
+  },
+  {
+    "zh": "请检查 Docker 服务状态或宿主机套接字挂载",
+    "en": "Check Docker service status or host socket mount"
+  },
+  {
+    "zh": "Docker 连接正常，当前无托管转换器实例",
+    "en": "Docker connected; no managed converter instances"
+  },
+  {
+    "zh": "Docker 连接正常，运行中 {running}/{total} 个实例",
+    "en": "Docker connected; {running}/{total} instances running"
+  },
+  {
+    "zh": "存在未运行的托管转换器实例，可前往托管转换器页检查日志或启动",
+    "en": "Some managed converter instances are stopped; check logs or start them in Managed Converters"
+  },
+  {
+    "zh": "出站代理",
+    "en": "Outbound Proxy"
+  },
+  {
+    "zh": "当前未配置出站代理（直连模式），已跳过",
+    "en": "No outbound proxy configured (direct mode), skipped"
+  },
+  {
+    "zh": "当前未检测到生效的出站代理，已跳过",
+    "en": "No active outbound proxy detected, skipped"
+  },
+  {
+    "zh": "出站代理配置格式无效",
+    "en": "Invalid outbound proxy configuration"
+  },
+  {
+    "zh": "请前往网络设置检查代理模式与代理地址配置",
+    "en": "Check proxy mode and proxy URL in Network Settings"
+  },
+  {
+    "zh": "无法基于当前出站代理配置创建 HTTP 客户端",
+    "en": "Failed to build HTTP client from current proxy configuration"
+  },
+  {
+    "zh": "请检查代理协议与端口设置",
+    "en": "Check proxy protocol and port settings"
+  },
+  {
+    "zh": "出站代理连通正常（{ms} ms）",
+    "en": "Outbound proxy reachable ({ms} ms)"
+  },
+  {
+    "zh": "出站代理鉴权失败（HTTP 407）",
+    "en": "Outbound proxy authentication failed (HTTP 407)"
+  },
+  {
+    "zh": "请检查出站代理的用户名与密码配置",
+    "en": "Check outbound proxy username and password"
+  },
+  {
+    "zh": "出站代理连通性检测未通过",
+    "en": "Outbound proxy connectivity check failed"
+  },
+  {
+    "zh": "请确认代理服务运行正常且可访问外部网络",
+    "en": "Verify the proxy service is running and can reach external networks"
+  },
+  {
+    "zh": "聚合订阅",
+    "en": "Aggregation"
+  },
+  {
+    "zh": "无法读取聚合分组与订阅源数据",
+    "en": "Unable to read aggregation profiles and sources"
+  },
+  {
+    "zh": "请检查数据库表完整性",
+    "en": "Check database table integrity"
+  },
+  {
+    "zh": "尚未配置聚合分组，已跳过",
+    "en": "No aggregation profiles configured, skipped"
+  },
+  {
+    "zh": "有 {missing_token} 个启用分组缺少访问令牌",
+    "en": "{missing_token} enabled profile(s) missing an access token"
+  },
+  {
+    "zh": "请前往聚合分组页重新生成缺失的访问令牌",
+    "en": "Regenerate missing tokens in Aggregation Profiles"
+  },
+  {
+    "zh": "共 {total_profiles} 个分组，当前均未启用",
+    "en": "{total_profiles} profile(s) total, none enabled"
+  },
+  {
+    "zh": "已启用 {enabled_count} 个分组，其中 {empty_sources} 个未关联有效订阅源",
+    "en": "{enabled_count} enabled; {empty_sources} have no valid linked sources"
+  },
+  {
+    "zh": "请前往聚合分组页为对应分组绑定可用订阅源",
+    "en": "Bind valid subscription sources to those profiles in Aggregation Profiles"
+  },
+  {
+    "zh": "已启用 {enabled_count} 个分组，令牌与关联源配置完整",
+    "en": "{enabled_count} enabled profile(s); tokens and linked sources look good"
+  },
+  {
+    "zh": "短链服务",
+    "en": "Short Links"
+  },
+  {
+    "zh": "无法读取短链数据表",
+    "en": "Unable to read short links table"
+  },
+  {
+    "zh": "请检查数据库完整性",
+    "en": "Check database integrity"
+  },
+  {
+    "zh": "短链表可读，共 {total} 条记录，其中 {expired} 条已过期",
+    "en": "Short links table readable; {total} total, {expired} expired"
+  },
+  {
+    "zh": "可在短链管理页按需清理过期短链",
+    "en": "Clean up expired short links as needed in Short Links"
+  },
+  {
+    "zh": "短链表可读，共 {total} 条记录，无过期短链",
+    "en": "Short links table readable; {total} total, none expired"
+  },
+  {
+    "zh": "规则配置",
+    "en": "Rules"
+  },
+  {
+    "zh": "内置规则预设缺失或不完整",
+    "en": "Built-in rule presets are missing or incomplete"
+  },
+  {
+    "zh": "请重新构建或部署完整发行包",
+    "en": "Rebuild or deploy the complete release package"
+  },
+  {
+    "zh": "内置预设完整（{builtin_count} 项），暂无已发布的自定义规则",
+    "en": "Built-in presets complete ({builtin_count}); no published custom rules yet"
+  },
+  {
+    "zh": "如需使用自定义分流规则，请在规则管理页发布规则",
+    "en": "Publish a custom rule in Rules if you need custom routing"
+  },
+  {
+    "zh": "内置预设完整（{builtin_count} 项），已发布 {published_dynamic}/{total_dynamic} 条自定义规则",
+    "en": "Built-in presets complete ({builtin_count}); {published_dynamic}/{total_dynamic} custom rules published"
+  },
+  {
+    "zh": "公网端点",
+    "en": "Public Endpoint"
+  },
+  {
+    "zh": "未配置公开访问地址，已跳过公网 /healthz 探测",
+    "en": "Public base URL not configured; skipped /healthz probe"
+  },
+  {
+    "zh": "如需检测公网可达性，请在公开页设置中填写公开访问地址",
+    "en": "Set the public base URL in Public Page settings to enable reachability checks"
+  },
+  {
+    "zh": "公开访问地址格式无效",
+    "en": "Invalid public base URL format"
+  },
+  {
+    "zh": "请检查公开页设置中的公开访问地址是否为有效 http(s) 地址",
+    "en": "Check that the public base URL is a valid http(s) URL"
+  },
+  {
+    "zh": "公网 /healthz 响应正常（HTTP {status}，{ms} ms）",
+    "en": "Public /healthz healthy (HTTP {status}, {ms} ms)"
+  },
+  {
+    "zh": "公网 /healthz 返回异常状态（HTTP {status}）",
+    "en": "Public /healthz returned HTTP {status}"
+  },
+  {
+    "zh": "请检查反向代理转发规则与公开监听端口状态",
+    "en": "Check reverse proxy forwarding rules and public listener port"
+  },
+  {
+    "zh": "公网 /healthz 端点无法连通",
+    "en": "Unable to reach public /healthz endpoint"
+  },
+  {
+    "zh": "请检查域名解析、防火墙、TLS 证书或容器网络回环配置",
+    "en": "Check DNS, firewall, TLS certificate, or container loopback networking"
+  },
+  {
+    "zh": "整体自检",
+    "en": "Overall Self-Check"
+  },
+  {
+    "zh": "自检总耗时超过 15 秒上限",
+    "en": "Self-check exceeded the 15s total timeout"
+  },
+  {
+    "zh": "请检查后端池、出站代理或公网端点是否长时间阻塞",
+    "en": "Check whether backends, outbound proxy, or public endpoint are hanging"
+  },
+  {
+    "zh": "无法读取当前容器镜像名称，请手动更新",
+    "en": "Unable to read current container image name. Please update manually."
+  },
+  {
+    "zh": "当前容器固定了镜像摘要或镜像 ID，不支持一键更新，请手动切换标签后更新",
+    "en": "Container is pinned to an image digest or ID. Switch to a tag and update manually."
+  },
+  {
+    "zh": "仅支持官方镜像 ghcr.io/geekmus/subgate 的标签更新，自定义或第三方镜像请手动更新",
+    "en": "Only official ghcr.io/geekmus/subgate tagged images support self-update. Please update custom images manually."
+  },
+  {
+    "zh": "当前容器镜像标签格式无效，请手动更新",
+    "en": "Current container image tag format is invalid. Please update manually."
+  },
+  {
+    "zh": "容器主机名与旧容器 ID 一致，重建时将自动使用新容器 ID",
+    "en": "Container hostname matches the old container ID and will automatically use the new container ID after recreation."
+  },
+  {
+    "zh": "未检测到可用的 Docker 连接，无法自动重建容器，请挂载 Docker socket 或手动更新",
+    "en": "No Docker connection detected. Mount the Docker socket or update the container manually."
+  },
+  {
+    "zh": "未检测到可用的 Docker 连接，请挂载 Docker socket 或使用下方命令手动更新",
+    "en": "No Docker connection detected. Mount the Docker socket or use the manual commands below."
+  },
+  {
+    "zh": "无法识别当前 Subgate 容器（非容器运行或无权读取自身信息），请手动更新",
+    "en": "Unable to identify the current Subgate container (not running in Docker or lacking inspect permission). Please update manually."
+  },
+  {
+    "zh": "检测到当前运行在 Docker Swarm 集群中，请使用 Swarm 服务命令滚动更新",
+    "en": "Running inside Docker Swarm. Please roll out updates using Swarm service commands."
+  },
+  {
+    "zh": "检测到当前运行在 Kubernetes 集群中，请通过部署清单或 Helm 更新",
+    "en": "Running inside Kubernetes. Please update via manifests or Helm."
+  },
+  {
+    "zh": "检测到同 Compose 服务存在多个副本，不支持一键更新，请使用 docker compose 更新",
+    "en": "Multiple replicas detected for this Compose service. Please update with docker compose."
+  },
+  {
+    "zh": "当前容器启用了 --rm 自动删除模式，无法安全回滚，请移除 --rm 后手动重建",
+    "en": "Container has --rm (AutoRemove) enabled and cannot roll back safely. Remove --rm and recreate manually."
+  },
+  {
+    "zh": "数据目录未作为独立卷或宿主机目录挂载，重建容器会导致数据丢失，已禁止一键更新",
+    "en": "Data directory is not mounted as a volume or bind mount. Self-update is disabled to prevent data loss."
+  },
+  {
+    "zh": "数据目录不可写，无法保存更新状态与数据库备份，请检查目录权限",
+    "en": "Data directory is not writable and cannot store update state or database backups. Check permissions."
+  },
+  {
+    "zh": "检测到单副本 Docker Compose 部署：一键更新会临时重建容器，建议事后同步更新 compose 文件中的镜像标签",
+    "en": "Single-replica Docker Compose deployment detected: self-update recreates the container; sync your compose image tag afterward."
+  },
+  {
+    "zh": "当前容器满足自动更新条件，支持拉取新镜像并在失败时自动回滚",
+    "en": "This container meets all self-update requirements and supports pulling new images with automatic rollback on failure."
+  },
+  {
+    "zh": "未配置或未检测到 Docker 守护进程（不影响核心订阅转换功能）",
+    "en": "Docker daemon not configured or detected (core subscription conversion is unaffected)"
+  },
+  {
+    "zh": "如需使用托管转换器或容器一键更新，请挂载 /var/run/docker.sock 或在转换器设置中配置 Docker API 地址",
+    "en": "To use managed converters or container self-update, mount /var/run/docker.sock or configure Docker API URL in converter settings"
+  },
+  {
+    "zh": "Docker 守护进程不可达，当前无托管实例（不影响核心订阅转换功能）",
+    "en": "Docker daemon unreachable with no managed instances (core subscription conversion is unaffected)"
+  },
+  {
+    "zh": "如需使用托管转换器或容器一键更新，请检查 Docker 服务状态或宿主机套接字挂载",
+    "en": "To use managed converters or container self-update, check Docker daemon status or host socket mount"
+  },
+  {
+    "zh": "创建容器成功但未返回容器 ID",
+    "en": "Container created but no container ID was returned"
+  },
+  {
+    "zh": "创建容器 exec 任务失败：未返回 exec ID",
+    "en": "Failed to create container exec: no exec ID returned"
+  },
+  {
+    "zh": "执行容器 exec 失败：{}",
+    "en": "Failed to run container exec: {}"
+  },
+  {
+    "zh": "执行容器 exec 失败：HTTP {} {}",
+    "en": "Failed to run container exec: HTTP {} {}"
+  },
+  {
+    "zh": "创建状态文件目录失败：{err}",
+    "en": "Failed to create state file directory: {err}"
+  },
+  {
+    "zh": "序列化更新状态失败：{err}",
+    "en": "Failed to serialize self-update state: {err}"
+  },
+  {
+    "zh": "创建临时状态文件失败：{err}",
+    "en": "Failed to create temporary state file: {err}"
+  },
+  {
+    "zh": "写入临时状态文件失败：{err}",
+    "en": "Failed to write temporary state file: {err}"
+  },
+  {
+    "zh": "刷新临时状态文件失败：{err}",
+    "en": "Failed to flush temporary state file: {err}"
+  },
+  {
+    "zh": "原子替换状态文件失败：{err}",
+    "en": "Failed to atomically replace state file: {err}"
+  },
+  {
+    "zh": "无法从当前容器挂载信息中定位数据目录，已拒绝启动更新助手",
+    "en": "Unable to locate data directory mount from current container; refused to start helper"
+  },
+  {
+    "zh": "无法从当前容器挂载信息中定位 Docker socket，请检查宿主机 socket 挂载",
+    "en": "Unable to locate Docker socket mount from current container; check host socket mount"
+  },
+  {
+    "zh": "数据库备份文件不存在，无法恢复：{}",
+    "en": "Database backup file does not exist and cannot be restored: {}"
+  },
+  {
+    "zh": "清理 SQLite 临时文件失败：{err}",
+    "en": "Failed to remove SQLite sidecar files: {err}"
+  },
+  {
+    "zh": "复制数据库备份失败：{err}",
+    "en": "Failed to copy database backup: {err}"
+  },
+  {
+    "zh": "恢复数据库文件失败：{err}",
+    "en": "Failed to restore database file: {err}"
+  },
+  {
+    "zh": "健康检查未通过",
+    "en": "Health check failed"
+  },
+  {
+    "zh": "容器未能保持运行状态（当前：{status_text}）",
+    "en": "Container did not remain running (status: {status_text})"
+  },
+  {
+    "zh": "健康检查 {url} 返回退出码 {code}",
+    "en": "Health check {url} exited with code {code}"
+  },
+  {
+    "zh": "数据库备份恢复失败",
+    "en": "Database backup restore failed"
+  },
+  {
+    "zh": "旧容器恢复原名失败",
+    "en": "Failed to rename backup container back to original name"
+  },
+  {
+    "zh": "旧容器重启失败",
+    "en": "Failed to restart old container"
+  },
+  {
+    "zh": "旧容器健康检查未通过",
+    "en": "Old container health check failed"
+  },
+  {
+    "zh": "更新失败，开始回滚：{original_error}",
+    "en": "Update failed; starting rollback: {original_error}"
+  },
+  {
+    "zh": "已从备份恢复数据库（保留备份文件与 db.key）",
+    "en": "Restored database from backup (backup file and db.key preserved)"
+  },
+  {
+    "zh": "已回滚并恢复旧容器正常运行",
+    "en": "Rolled back and restored old container to healthy state"
+  },
+  {
+    "zh": "{original_error}；回滚未完全恢复：{reason}",
+    "en": "{original_error}; rollback incomplete: {reason}"
+  },
+  {
+    "zh": "回滚未完全恢复，已保留现场：{reason}",
+    "en": "Rollback incomplete; preserved current state for manual recovery: {reason}"
+  },
+  {
+    "zh": "更新助手第 {attempts} 次启动，正在检查容器状态",
+    "en": "Self-update helper attempt {attempts}: inspecting container state"
+  },
+  {
+    "zh": "更新助手连接 Docker 失败：{err}",
+    "en": "Self-update helper failed to connect to Docker: {err}"
+  },
+  {
+    "zh": "更新状态文件缺少必要字段，无法继续",
+    "en": "Self-update state file is missing required fields"
+  },
+  {
+    "zh": "更新状态文件缺少必要字段，已中止",
+    "en": "Self-update state file is missing required fields; aborted"
+  },
+  {
+    "zh": "读取旧容器配置失败：{err}",
+    "en": "Failed to inspect old container config: {err}"
+  },
+  {
+    "zh": "正在停止旧容器 {old_name}",
+    "en": "Stopping old container {old_name}"
+  },
+  {
+    "zh": "Docker 代理拒绝停止容器：{err}",
+    "en": "Docker proxy denied stopping container: {err}"
+  },
+  {
+    "zh": "Docker 代理权限不足（HTTP 403），未改动旧容器",
+    "en": "Docker proxy permission denied (HTTP 403); old container untouched"
+  },
+  {
+    "zh": "正在将旧容器重命名为 {backup_name}",
+    "en": "Renaming old container to {backup_name}"
+  },
+  {
+    "zh": "正在使用 {target_image} 创建新容器 {old_name}",
+    "en": "Using {target_image} to create new container {old_name}"
+  },
+  {
+    "zh": "正在启动新容器",
+    "en": "Starting new container"
+  },
+  {
+    "zh": "正在验证新容器公网与管理端口健康状态",
+    "en": "Verifying public and admin health endpoints on new container"
+  },
+  {
+    "zh": "新容器已就绪并完成更新（{target_image}）",
+    "en": "New container is healthy and update committed ({target_image})"
+  },
+  {
+    "zh": "更新助手容器已退出或不存在，更新未完成，请检查容器与备份文件",
+    "en": "Self-update helper exited or is missing before completion; inspect containers and backup files"
+  },
+  {
+    "zh": "启动巡检发现残留未完成更新且助手已退出，已标记为失败",
+    "en": "Startup reconcile detected incomplete update with stopped helper; marked as failed"
+  },
+  {
+    "zh": "已有自更新任务正在启动中，请稍后再试",
+    "en": "A self-update start request is already in progress"
+  },
+  {
+    "zh": "已有自更新任务正在进行中，请等待完成或检查状态",
+    "en": "A self-update task is already in progress; wait for completion or check status"
+  },
+  {
+    "zh": "无法读取当前容器信息，无法启动自更新",
+    "en": "Unable to inspect current container; cannot start self-update"
+  },
+  {
+    "zh": "拉取目标镜像成功但未返回镜像 ID",
+    "en": "Target image pulled but no image ID was returned"
+  },
+  {
+    "zh": "本地拉取镜像摘要与远端 distribution digest 不一致，已中止更新",
+    "en": "Pulled image digest does not match remote distribution digest; aborted"
+  },
+  {
+    "zh": "数据库在线备份失败，已阻止更新：{err}",
+    "en": "Online database backup failed; update blocked: {err}"
+  },
+  {
+    "zh": "已完成镜像拉取与数据库备份，准备启动更新助手（{}）",
+    "en": "Image pulled and database backed up; starting helper ({})"
+  },
+  {
+    "zh": "创建更新助手容器失败：{err}",
+    "en": "Failed to create self-update helper container: {err}"
+  },
+  {
+    "zh": "启动更新助手容器失败：{err}",
+    "en": "Failed to start self-update helper container: {err}"
   }
 ]

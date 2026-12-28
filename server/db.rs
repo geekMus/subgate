@@ -6,6 +6,7 @@ use std::sync::Mutex;
 
 use chrono::{Local, TimeZone};
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Row, ToSql};
+use serde::Serialize;
 
 use crate::models::{
     AuditLogRecord, BackendRecord, BlacklistEntry, BlacklistInput,
@@ -45,6 +46,26 @@ pub struct DatabaseUsage {
     pub shm_bytes: i64,
     pub disk_bytes: i64,
     pub in_memory: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuleRevisionMeta {
+    pub id: i64,
+    pub rule_id: String,
+    pub source: String,
+    pub created_at: i64,
+    pub size: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuleRevisionRecord {
+    pub id: i64,
+    pub rule_id: String,
+    pub source: String,
+    pub created_at: i64,
+    pub snapshot_json: String,
 }
 
 const STORAGE_TABLES: [&str; 8] = [
@@ -453,7 +474,15 @@ fn map_short_link_row(
         updated_at: row.get("updated_at")?,
         last_accessed_at: row.get("last_accessed_at")?,
         access_count: row.get("access_count")?,
+        max_access_count: row.get("max_access_count")?,
     })
+}
+
+#[derive(Debug, Clone)]
+pub enum ShortLinkTouchOutcome {
+    Allowed(ShortLinkRecord),
+    NotFound,
+    LimitReached,
 }
 
 fn map_blacklist_row(row: &Row<'_>) -> rusqlite::Result<BlacklistEntry> {
@@ -682,6 +711,24 @@ impl GuardDatabase {
     /// 进程内唯一实例标识，用于将内存缓存与具体数据库实例隔离。
     pub fn instance_id(&self) -> u64 {
         self.instance_id
+    }
+
+    /// 使用 SQLite `VACUUM INTO` 生成一致性在线备份文件。
+    pub fn backup_to(&self, dest: &Path) -> rusqlite::Result<()> {
+        if let Some(parent) = dest.parent().filter(|p| !p.as_os_str().is_empty())
+            && let Err(err) = fs::create_dir_all(parent)
+        {
+            return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(err)));
+        }
+        if dest.exists()
+            && let Err(err) = fs::remove_file(dest)
+        {
+            return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(err)));
+        }
+        let dest_str = dest.to_string_lossy().into_owned();
+        let conn = self.conn.lock().unwrap();
+        conn.execute("VACUUM INTO ?1", params![dest_str])?;
+        Ok(())
     }
 
     /// 写入或更新 Star 验证会话（令牌加密存储）。
@@ -1644,6 +1691,17 @@ impl GuardDatabase {
             CREATE INDEX IF NOT EXISTS idx_agg_access_logs_ts
               ON agg_access_logs (ts DESC);
 
+            CREATE TABLE IF NOT EXISTS rule_revisions (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              rule_id TEXT NOT NULL,
+              snapshot_json TEXT NOT NULL,
+              source TEXT NOT NULL DEFAULT 'publish',
+              created_at INTEGER NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_rule_revisions_rule_created
+              ON rule_revisions (rule_id, created_at DESC, id DESC);
+
             DROP TABLE IF EXISTS rule_profiles;
             ",
         )?;
@@ -1788,6 +1846,8 @@ impl GuardDatabase {
             "INTEGER NOT NULL DEFAULT 1",
         )?;
         ensure_column(&conn, "short_links", "agg_profile_id", "INTEGER")?;
+        ensure_column(&conn, "short_links", "max_access_count", "INTEGER")?;
+        ensure_column(&conn, "agg_profiles", "max_access_count", "INTEGER")?;
         conn.execute_batch(
             "CREATE INDEX IF NOT EXISTS idx_short_links_agg_profile
                  ON short_links (agg_profile_id, created_at DESC);
@@ -2270,7 +2330,16 @@ impl GuardDatabase {
         expires_at: i64,
         now: i64,
     ) -> rusqlite::Result<ShortLinkRecord> {
-        self.insert_short_link_with_profile(code, target_path, note, ttl_days, expires_at, now, None)
+        self.insert_short_link_with_profile(
+            code,
+            target_path,
+            note,
+            ttl_days,
+            expires_at,
+            now,
+            None,
+            None,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2283,11 +2352,12 @@ impl GuardDatabase {
         expires_at: i64,
         now: i64,
         agg_profile_id: Option<i64>,
+        max_access_count: Option<i64>,
     ) -> rusqlite::Result<ShortLinkRecord> {
         let conn = self.conn.lock().expect("db mutex poisoned");
         conn.execute(
-            "INSERT INTO short_links (code, target_path, target_hash, note, ttl_days, enabled, expires_at, created_at, updated_at, agg_profile_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6, ?7, ?7, ?8)",
+            "INSERT INTO short_links (code, target_path, target_hash, note, ttl_days, enabled, expires_at, created_at, updated_at, agg_profile_id, max_access_count)
+             VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6, ?7, ?7, ?8, ?9)",
             params![
                 code,
                 self.store.encrypt(target_path),
@@ -2296,7 +2366,8 @@ impl GuardDatabase {
                 ttl_days,
                 expires_at,
                 now,
-                agg_profile_id
+                agg_profile_id,
+                max_access_count
             ],
         )?;
         let id = conn.last_insert_rowid();
@@ -2312,6 +2383,7 @@ impl GuardDatabase {
             updated_at: now,
             last_accessed_at: None,
             access_count: 0,
+            max_access_count,
         })
     }
 
@@ -2334,7 +2406,7 @@ impl GuardDatabase {
         let conn = self.conn.lock().expect("db mutex poisoned");
         let mut stmt = conn.prepare(
             "SELECT agg_profile_id,
-                    SUM(CASE WHEN enabled = 1 AND expires_at > ?1 THEN 1 ELSE 0 END),
+                    SUM(CASE WHEN enabled = 1 AND expires_at > ?1 AND (max_access_count IS NULL OR access_count < max_access_count) THEN 1 ELSE 0 END),
                     COUNT(*)
              FROM short_links
              WHERE agg_profile_id IS NOT NULL
@@ -2383,7 +2455,7 @@ impl GuardDatabase {
         let existing = conn
             .query_row(
                 "SELECT * FROM short_links
-                 WHERE target_hash = ?1 AND enabled = 1 AND expires_at > ?2
+                 WHERE target_hash = ?1 AND enabled = 1 AND expires_at > ?2 AND max_access_count IS NULL
                  ORDER BY created_at ASC, id ASC
                  LIMIT 1",
                 params![crate::secure_store::match_hash(target_path), now],
@@ -2427,62 +2499,75 @@ impl GuardDatabase {
                 updated_at: now,
                 last_accessed_at: None,
                 access_count: 0,
+                max_access_count: None,
             },
             false,
         )))
     }
 
-    /// Record a valid public hit and, when sliding renewal is enabled, extend
-    /// expiry to now + ttl. Expiry writes are throttled by 60 seconds so busy
-    /// short links don't cause an extra write on every single request.
+    /// Atomically record a valid public hit when the link is enabled, unexpired,
+    /// and below its optional `max_access_count`. When sliding renewal is enabled,
+    /// expiry writes are throttled by 60 seconds so busy short links don't cause an
+    /// extra expiry update on every single request.
     pub fn touch_short_link_access(
         &self,
         code: &str,
         now: i64,
         renew: bool,
-    ) -> rusqlite::Result<Option<ShortLinkRecord>> {
+    ) -> rusqlite::Result<ShortLinkTouchOutcome> {
         let conn = self.conn.lock().expect("db mutex poisoned");
-        let Some(mut record) = conn
-            .prepare_cached("SELECT * FROM short_links WHERE code = ?1")?
-            .query_row([code], |row| map_short_link_row(row, &self.store))
-            .optional()?
-        else {
-            return Ok(None);
-        };
-        if !record.enabled || record.expires_at <= now {
-            return Ok(None);
+        let changed = conn
+            .prepare_cached(
+                "UPDATE short_links
+                 SET access_count = access_count + 1,
+                     last_accessed_at = ?1,
+                     expires_at = CASE
+                         WHEN ?2 = 1 AND (?1 + MIN(MAX(ttl_days, 1), 3650) * 86400000) > (expires_at + 60000)
+                         THEN (?1 + MIN(MAX(ttl_days, 1), 3650) * 86400000)
+                         ELSE expires_at
+                     END,
+                     updated_at = CASE
+                         WHEN ?2 = 1 AND (?1 + MIN(MAX(ttl_days, 1), 3650) * 86400000) > (expires_at + 60000)
+                         THEN ?1
+                         ELSE updated_at
+                     END
+                 WHERE code = ?3
+                   AND enabled = 1
+                   AND expires_at > ?1
+                   AND (max_access_count IS NULL OR access_count < max_access_count)",
+            )?
+            .execute(params![now, if renew { 1i64 } else { 0i64 }, code])?;
+        if changed > 0 {
+            let record = conn
+                .prepare_cached("SELECT * FROM short_links WHERE code = ?1")?
+                .query_row([code], |row| map_short_link_row(row, &self.store))
+                .optional()?;
+            return Ok(match record {
+                Some(rec) => ShortLinkTouchOutcome::Allowed(rec),
+                None => ShortLinkTouchOutcome::NotFound,
+            });
         }
-
-        let ttl_days = record.ttl_days.clamp(1, 3650);
-        let candidate_expiry = now.saturating_add(ttl_days.saturating_mul(86_400_000));
-        let persist_expiry =
-            renew && candidate_expiry > record.expires_at.saturating_add(60_000);
-        let next_expiry = if persist_expiry {
-            candidate_expiry
-        } else {
-            record.expires_at
-        };
-        let next_updated_at = if persist_expiry {
-            now
-        } else {
-            record.updated_at
-        };
-        conn.prepare_cached(
-            "UPDATE short_links
-             SET access_count = access_count + 1,
-                 last_accessed_at = ?1,
-                 expires_at = ?2,
-                 updated_at = ?3
-             WHERE id = ?4",
-        )?
-        .execute(params![now, next_expiry, next_updated_at, record.id])?;
-        record.access_count = record.access_count.saturating_add(1);
-        record.last_accessed_at = Some(now);
-        record.expires_at = next_expiry;
-        record.updated_at = next_updated_at;
-        Ok(Some(record))
+        let state_row: Option<(i64, i64, Option<i64>, i64)> = conn
+            .prepare_cached(
+                "SELECT enabled, expires_at, max_access_count, access_count
+                 FROM short_links
+                 WHERE code = ?1",
+            )?
+            .query_row([code], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+            .optional()?;
+        if let Some((enabled, expires_at, max_access_count, access_count)) = state_row
+            && enabled != 0
+            && expires_at > now
+            && max_access_count.is_some_and(|limit| access_count >= limit)
+        {
+            return Ok(ShortLinkTouchOutcome::LimitReached);
+        }
+        Ok(ShortLinkTouchOutcome::NotFound)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn update_short_link(
         &self,
         id: i64,
@@ -2490,14 +2575,23 @@ impl GuardDatabase {
         enabled: bool,
         ttl_days: i64,
         expires_at: i64,
+        max_access_count: Option<i64>,
         now: i64,
     ) -> rusqlite::Result<Option<ShortLinkRecord>> {
         let conn = self.conn.lock().expect("db mutex poisoned");
         let changed = conn.execute(
             "UPDATE short_links
-             SET note = ?1, enabled = ?2, ttl_days = ?3, expires_at = ?4, updated_at = ?5
-             WHERE id = ?6",
-            params![note, enabled as i64, ttl_days, expires_at, now, id],
+             SET note = ?1, enabled = ?2, ttl_days = ?3, expires_at = ?4, max_access_count = ?5, updated_at = ?6
+             WHERE id = ?7",
+            params![
+                note,
+                enabled as i64,
+                ttl_days,
+                expires_at,
+                max_access_count,
+                now,
+                id
+            ],
         )?;
         if changed == 0 {
             return Ok(None);
@@ -4044,6 +4138,93 @@ impl GuardDatabase {
         let affected = conn.execute("DELETE FROM converter_instances WHERE id = ?1", [id])?;
         Ok(affected > 0)
     }
+
+    pub fn insert_rule_revision(
+        &self,
+        rule_id: &str,
+        snapshot_json: &str,
+        source: &str,
+        now: i64,
+    ) -> rusqlite::Result<i64> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        conn.execute(
+            "INSERT INTO rule_revisions (rule_id, snapshot_json, source, created_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![rule_id, snapshot_json, source, now],
+        )?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    pub fn list_rule_revisions(
+        &self,
+        rule_id: &str,
+        limit: usize,
+    ) -> rusqlite::Result<Vec<RuleRevisionMeta>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let mut stmt = conn.prepare(
+            "SELECT id, rule_id, source, created_at, LENGTH(CAST(snapshot_json AS BLOB))
+             FROM rule_revisions
+             WHERE rule_id = ?1
+             ORDER BY created_at DESC, id DESC
+             LIMIT ?2",
+        )?;
+        let limit_i64 = limit.min(i64::MAX as usize) as i64;
+        let rows = stmt.query_map(params![rule_id, limit_i64], |row| {
+            Ok(RuleRevisionMeta {
+                id: row.get(0)?,
+                rule_id: row.get(1)?,
+                source: row.get(2)?,
+                created_at: row.get(3)?,
+                size: row.get(4)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    pub fn get_rule_revision(&self, id: i64) -> rusqlite::Result<Option<RuleRevisionRecord>> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        conn.query_row(
+            "SELECT id, rule_id, source, created_at, snapshot_json
+             FROM rule_revisions
+             WHERE id = ?1",
+            params![id],
+            |row| {
+                Ok(RuleRevisionRecord {
+                    id: row.get(0)?,
+                    rule_id: row.get(1)?,
+                    source: row.get(2)?,
+                    created_at: row.get(3)?,
+                    snapshot_json: row.get(4)?,
+                })
+            },
+        )
+        .optional()
+    }
+
+    pub fn prune_rule_revisions(&self, rule_id: &str, keep: usize) -> rusqlite::Result<usize> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        if keep == 0 {
+            return conn.execute(
+                "DELETE FROM rule_revisions WHERE rule_id = ?1",
+                params![rule_id],
+            );
+        }
+        let keep_i64 = keep.min(i64::MAX as usize) as i64;
+        conn.execute(
+            "DELETE FROM rule_revisions
+             WHERE rule_id = ?1
+               AND id NOT IN (
+                 SELECT id FROM rule_revisions
+                 WHERE rule_id = ?1
+                 ORDER BY created_at DESC, id DESC
+                 LIMIT ?2
+               )",
+            params![rule_id, keep_i64],
+        )
+    }
 }
 
 #[cfg(test)]
@@ -4741,39 +4922,59 @@ mod tests {
                 t0,
             )
             .unwrap();
-        let touched = db
+        let ShortLinkTouchOutcome::Allowed(touched) = db
             .touch_short_link_access("renew234", t0 + day / 2, true)
             .unwrap()
-            .unwrap();
+        else {
+            panic!("expected allowed hit");
+        };
         assert_eq!(touched.access_count, 1);
         assert_eq!(touched.last_accessed_at, Some(t0 + day / 2));
         assert_eq!(touched.expires_at, near_expiry.expires_at.max(t0 + day / 2 + 90 * day));
         // Within 60 seconds the expiry write is throttled, but the hit is counted.
-        let touched_again = db
+        let ShortLinkTouchOutcome::Allowed(touched_again) = db
             .touch_short_link_access("renew234", t0 + day / 2 + 1_000, true)
             .unwrap()
-            .unwrap();
+        else {
+            panic!("expected allowed second hit");
+        };
         assert_eq!(touched_again.access_count, 2);
         assert_eq!(touched_again.expires_at, touched.expires_at);
         // Renewal disabled keeps expiry unchanged.
-        let no_renew = db
+        let ShortLinkTouchOutcome::Allowed(no_renew) = db
             .touch_short_link_access("abc23456", t0 + day, false)
             .unwrap()
-            .unwrap();
+        else {
+            panic!("expected allowed no-renew hit");
+        };
         assert_eq!(no_renew.expires_at, active.expires_at);
         assert_eq!(no_renew.access_count, 1);
         // Expired links cannot be revived through public hits.
-        assert!(db.touch_short_link_access("expired2", t0, true).unwrap().is_none());
+        assert!(matches!(
+            db.touch_short_link_access("expired2", t0, true).unwrap(),
+            ShortLinkTouchOutcome::NotFound
+        ));
 
         let updated = db
-            .update_short_link(active.id, "renamed", false, 45, t0 + 45 * day, t0 + 2 * day)
+            .update_short_link(
+                active.id,
+                "renamed",
+                false,
+                45,
+                t0 + 45 * day,
+                None,
+                t0 + 2 * day,
+            )
             .unwrap()
             .unwrap();
         assert_eq!(updated.note, "renamed");
         assert!(!updated.enabled);
         assert_eq!(updated.ttl_days, 45);
         assert_eq!(updated.expires_at, t0 + 45 * day);
-        assert!(db.touch_short_link_access("abc23456", t0 + 3 * day, true).unwrap().is_none());
+        assert!(matches!(
+            db.touch_short_link_access("abc23456", t0 + 3 * day, true).unwrap(),
+            ShortLinkTouchOutcome::NotFound
+        ));
         let disabled = db.list_short_links("", "disabled", 1, 20, t0 + 3 * day).unwrap();
         assert_eq!(disabled.total, 1);
         assert_eq!(disabled.items[0].id, active.id);
@@ -5229,7 +5430,7 @@ mod tests {
 
         // Disabled links are ignored even while unexpired.
         let active = db.get_short_link_by_code("fresh123").unwrap().unwrap();
-        db.update_short_link(active.id, "", false, 90, t0 + 90 * day, t0 + day)
+        db.update_short_link(active.id, "", false, 90, t0 + 90 * day, None, t0 + day)
             .unwrap();
         let after_disable = db
             .reuse_or_insert_public_short_link("afterdis", target, 90, t0 + 90 * day, t0 + 2 * day)
@@ -5294,6 +5495,148 @@ mod tests {
     }
 
     #[test]
+    fn short_link_max_access_count_enforces_limit_priority_and_unlimited() {
+        let db = GuardDatabase::open(":memory:").unwrap();
+        let t0 = 1_770_000_000_000i64;
+        let day = 86_400_000i64;
+
+        let limited = db
+            .insert_short_link_with_profile(
+                "cap00001",
+                "/sub?target=clash&url=https%3A%2F%2Fexample.com%2Fcap",
+                "capped",
+                30,
+                t0 + 30 * day,
+                t0,
+                None,
+                Some(2),
+            )
+            .unwrap();
+        assert_eq!(limited.max_access_count, Some(2));
+
+        assert!(matches!(
+            db.touch_short_link_access("cap00001", t0 + 10, false).unwrap(),
+            ShortLinkTouchOutcome::Allowed(r) if r.access_count == 1
+        ));
+        assert!(matches!(
+            db.touch_short_link_access("cap00001", t0 + 20, false).unwrap(),
+            ShortLinkTouchOutcome::Allowed(r) if r.access_count == 2
+        ));
+        assert!(matches!(
+            db.touch_short_link_access("cap00001", t0 + 30, false).unwrap(),
+            ShortLinkTouchOutcome::LimitReached
+        ));
+        assert_eq!(
+            db.get_short_link_by_code("cap00001").unwrap().unwrap().access_count,
+            2
+        );
+
+        // Expired takes priority over limit reached.
+        assert!(matches!(
+            db.touch_short_link_access("cap00001", t0 + 31 * day, false).unwrap(),
+            ShortLinkTouchOutcome::NotFound
+        ));
+
+        // Disabled takes priority over limit reached.
+        db.update_short_link(
+            limited.id,
+            "capped",
+            false,
+            30,
+            t0 + 30 * day,
+            Some(2),
+            t0 + 40,
+        )
+        .unwrap();
+        assert!(matches!(
+            db.touch_short_link_access("cap00001", t0 + 50, false).unwrap(),
+            ShortLinkTouchOutcome::NotFound
+        ));
+
+        // Re-enabling and clearing the cap (None) makes it unlimited again.
+        db.update_short_link(
+            limited.id,
+            "capped",
+            true,
+            30,
+            t0 + 30 * day,
+            None,
+            t0 + 60,
+        )
+        .unwrap();
+        assert!(matches!(
+            db.touch_short_link_access("cap00001", t0 + 70, false).unwrap(),
+            ShortLinkTouchOutcome::Allowed(r) if r.access_count == 3 && r.max_access_count.is_none()
+        ));
+
+        // Public short link reuse skips capped links and creates an uncapped link.
+        let capped_target = "/sub?target=clash&url=https%3A%2F%2Fexample.com%2Fpubcap";
+        db.insert_short_link_with_profile(
+            "cap00002",
+            capped_target,
+            "",
+            30,
+            t0 + 30 * day,
+            t0,
+            None,
+            Some(5),
+        )
+        .unwrap();
+        let (public_link, reused) = db
+            .reuse_or_insert_public_short_link("pub00001", capped_target, 30, t0 + 30 * day, t0)
+            .unwrap()
+            .unwrap();
+        assert!(!reused);
+        assert_eq!(public_link.code, "pub00001");
+        assert!(public_link.max_access_count.is_none());
+    }
+
+    #[test]
+    fn short_link_max_access_count_concurrent_never_exceeds_limit() {
+        let db = std::sync::Arc::new(GuardDatabase::open(":memory:").unwrap());
+        let t0 = 1_770_000_000_000i64;
+        let day = 86_400_000i64;
+        db.insert_short_link_with_profile(
+            "conc0001",
+            "/sub?target=clash&url=https%3A%2F%2Fexample.com%2Fconc",
+            "",
+            30,
+            t0 + 30 * day,
+            t0,
+            None,
+            Some(5),
+        )
+        .unwrap();
+
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(16));
+        let mut handles = Vec::with_capacity(16);
+        for idx in 0..16i64 {
+            let db_clone = std::sync::Arc::clone(&db);
+            let barrier_clone = std::sync::Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                barrier_clone.wait();
+                db_clone
+                    .touch_short_link_access("conc0001", t0 + 100 + idx, false)
+                    .unwrap()
+            }));
+        }
+
+        let mut allowed = 0usize;
+        let mut limited = 0usize;
+        for handle in handles {
+            match handle.join().unwrap() {
+                ShortLinkTouchOutcome::Allowed(_) => allowed += 1,
+                ShortLinkTouchOutcome::LimitReached => limited += 1,
+                ShortLinkTouchOutcome::NotFound => panic!("unexpected NotFound"),
+            }
+        }
+        assert_eq!(allowed, 5);
+        assert_eq!(limited, 11);
+        let final_rec = db.get_short_link_by_code("conc0001").unwrap().unwrap();
+        assert_eq!(final_rec.access_count, 5);
+    }
+
+    #[test]
     fn prune_ip_geo_removes_expired_and_excess_rows() {
         let db = GuardDatabase::open(":memory:").unwrap();
         let now = now_ms();
@@ -5325,4 +5668,89 @@ mod tests {
         assert_eq!(remaining, vec!["3.3.3.3".to_string()]);
     }
 
+    #[test]
+    fn rule_revisions_insert_list_get_and_prune() {
+        let db = GuardDatabase::open(":memory:").unwrap();
+        let mut ids = Vec::new();
+        for i in 0..25_i64 {
+            let payload = format!(r#"{{"id":"rule-a","v":{i}}}"#);
+            let id = db
+                .insert_rule_revision("rule-a", &payload, "publish", 1_000 + i)
+                .unwrap();
+            ids.push(id);
+        }
+        let other_id = db
+            .insert_rule_revision("rule-b", r#"{"id":"rule-b"}"#, "publish", 2_000)
+            .unwrap();
+
+        let all_before = db.list_rule_revisions("rule-a", 100).unwrap();
+        assert_eq!(all_before.len(), 25);
+        assert_eq!(all_before[0].id, *ids.last().unwrap());
+        assert_eq!(all_before[0].created_at, 1_024);
+        assert_eq!(
+            all_before[0].size,
+            r#"{"id":"rule-a","v":24}"#.len() as i64
+        );
+
+        let removed = db.prune_rule_revisions("rule-a", 20).unwrap();
+        assert_eq!(removed, 5);
+
+        let after_prune = db.list_rule_revisions("rule-a", 100).unwrap();
+        assert_eq!(after_prune.len(), 20);
+        assert_eq!(after_prune[0].id, ids[24]);
+        assert_eq!(after_prune[19].id, ids[5]);
+
+        // Oldest 5 were pruned while the latest and other rule remain intact.
+        assert!(db.get_rule_revision(ids[0]).unwrap().is_none());
+        let latest = db.get_rule_revision(ids[24]).unwrap().unwrap();
+        assert_eq!(latest.rule_id, "rule-a");
+        assert_eq!(latest.source, "publish");
+        assert_eq!(latest.snapshot_json, r#"{"id":"rule-a","v":24}"#);
+
+        let other_list = db.list_rule_revisions("rule-b", 20).unwrap();
+        assert_eq!(other_list.len(), 1);
+        assert_eq!(other_list[0].id, other_id);
+    }
+
+    #[test]
+    fn backup_to_creates_consistent_copy_for_memory_and_file_db() {
+        let base_dir = std::env::temp_dir().join(format!(
+            "subgate-db-backup-test-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        fs::create_dir_all(&base_dir).unwrap();
+
+        // 1. In-memory DB backup
+        let mem_db = GuardDatabase::open(":memory:").unwrap();
+        mem_db.set_app_setting("backupTestKey", "from-memory").unwrap();
+        mem_db
+            .insert_audit("admin", "127.0.0.1", "self_update.test", "mem", "ok")
+            .unwrap();
+        let mem_backup = base_dir.join("mem-backup.db");
+        mem_db.backup_to(&mem_backup).unwrap();
+        let reopened_mem = GuardDatabase::open(mem_backup.to_str().unwrap()).unwrap();
+        assert_eq!(
+            reopened_mem.get_app_setting("backupTestKey").as_deref(),
+            Some("from-memory")
+        );
+        assert_eq!(reopened_mem.list_audit(1, 10).unwrap().items.len(), 1);
+
+        // 2. File-backed DB backup (including overwriting an existing target file)
+        let file_path = base_dir.join("source.db");
+        let file_db = GuardDatabase::open(file_path.to_str().unwrap()).unwrap();
+        file_db.set_app_setting("backupTestKey", "from-file-v1").unwrap();
+        let file_backup = base_dir.join("file-backup.db");
+        file_db.backup_to(&file_backup).unwrap();
+        file_db.set_app_setting("backupTestKey", "from-file-v2").unwrap();
+        file_db.backup_to(&file_backup).unwrap();
+
+        let reopened_file = GuardDatabase::open(file_backup.to_str().unwrap()).unwrap();
+        assert_eq!(
+            reopened_file.get_app_setting("backupTestKey").as_deref(),
+            Some("from-file-v2")
+        );
+
+        let _ = fs::remove_dir_all(&base_dir);
+    }
 }

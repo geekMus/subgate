@@ -52,6 +52,8 @@ import type {
   RuleParseResponse,
   RulePostprocessProfile,
   RulePreview,
+  RuleRevisionDetail,
+  RuleRevisionMeta,
   RuleSourceOption,
   RuleSpec,
   RuleSummary,
@@ -63,6 +65,7 @@ import type {
   ProxyCheckRequest,
   ProxyCheckResult,
   RuntimeSettings,
+  SelfCheckResponse,
   StorageCleanupResult,
   TotpSetup,
   TotpStatus,
@@ -72,6 +75,8 @@ import type {
   StarGateStatus,
   StarPollResult,
   SubscriptionInsight,
+  SelfUpdateCapability,
+  SelfUpdateStatus,
   VersionCheckResponse,
   WeightSuggestionsResponse,
 } from "@shared/types";
@@ -189,6 +194,10 @@ export const api = {
     request<StorageCleanupResult>("/api/admin/storage/cleanup", {
       method: "POST",
       body: JSON.stringify({ targets }),
+    }),
+  selfCheck: () =>
+    request<SelfCheckResponse>("/api/admin/self-check", {
+      method: "POST",
     }),
 
   blacklist: (type?: string) =>
@@ -330,6 +339,21 @@ export const api = {
       method: "POST",
       body: JSON.stringify(input),
     }),
+  ruleRevisions: (id: string, limit?: number) => {
+    const query = typeof limit === "number" ? `?limit=${encodeURIComponent(String(limit))}` : "";
+    return request<{ items: RuleRevisionMeta[] }>(
+      `/api/admin/rules/${encodeURIComponent(id)}/revisions${query}`,
+    );
+  },
+  ruleRevision: (id: string, revId: number) =>
+    request<RuleRevisionDetail>(
+      `/api/admin/rules/${encodeURIComponent(id)}/revisions/${encodeURIComponent(String(revId))}`,
+    ),
+  restoreRuleRevision: (id: string, revId: number) =>
+    request<RuleDetail>(
+      `/api/admin/rules/${encodeURIComponent(id)}/revisions/${encodeURIComponent(String(revId))}/restore`,
+      { method: "POST" },
+    ),
   addRulePublicConfig: (id: string, input: { group?: string; label?: string }) =>
     request<RuleDetail>(`/api/admin/rules/${encodeURIComponent(id)}/public-config`, {
       method: "POST",
@@ -445,6 +469,15 @@ export const api = {
 
   // Managed converters (Docker only) and Docker settings.
   checkVersion: () => request<VersionCheckResponse>("/api/admin/version/check"),
+  selfUpdateCapability: (targetVersion?: string) => {
+    const query = targetVersion?.trim()
+      ? `?targetVersion=${encodeURIComponent(targetVersion.trim())}`
+      : "";
+    return request<SelfUpdateCapability>(`/api/admin/version/self-update/capability${query}`);
+  },
+  selfUpdateStatus: () => request<SelfUpdateStatus>("/api/admin/version/self-update/status"),
+  startSelfUpdate: () =>
+    request<SelfUpdateStatus>("/api/admin/version/self-update/start", { method: "POST" }),
   converterCatalog: () => request<ConverterCatalogResponse>("/api/admin/converters/catalog"),
   converters: () => request<ConverterListResponse>("/api/admin/converters"),
   converterSettings: () => request<ConverterSettingsView>("/api/admin/converters/settings"),

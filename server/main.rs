@@ -10,6 +10,7 @@ mod cache;
 mod config;
 mod converters;
 mod db;
+mod docker;
 mod geo;
 mod guard;
 #[cfg(test)]
@@ -30,6 +31,8 @@ mod region_policy;
 mod regions;
 mod rule_center;
 mod secure_store;
+mod self_check;
+mod self_update;
 mod short_links;
 mod star_gate;
 mod upstream;
@@ -54,6 +57,9 @@ async fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some(SET_ADMIN_PASSWORD_COMMAND) {
         std::process::exit(run_set_admin_password(&args[1..]));
+    }
+    if args.first().map(String::as_str) == Some(crate::self_update::SELF_UPDATE_HELPER_COMMAND) {
+        std::process::exit(crate::self_update::run_self_update_helper(&args[1..]).await);
     }
     if let Some(arg) = args.first() {
         eprintln!("[subgate] unknown argument: {arg}");
@@ -90,6 +96,7 @@ async fn main() {
     let _probe_handle = state.spawn_probe_task();
     let _converter_handle = state.spawn_converter_task();
     let _aggregation_handle = crate::aggregation::spawn_refresh_task(state.clone());
+    let _self_update_reconcile_handle = crate::self_update::spawn_reconcile_task(state.clone());
 
     let public_app = build_public_router(state.clone());
     let admin_app = build_admin_router(state);

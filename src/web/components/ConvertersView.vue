@@ -1142,7 +1142,7 @@ onBeforeUnmount(() => {
                 </el-tag>
               </div>
               <p class="st-card-meta">
-                {{ t("托管转换器依赖 Docker Engine，挂载 socket 后 {name} 会自动连接。", { name: branding.name }) }}
+                {{ t("托管转换器为可选能力，未连接 Docker 不影响核心订阅转换；挂载 socket 后 {name} 会自动连接。", { name: branding.name }) }}
               </p>
             </div>
           </div>
@@ -1191,7 +1191,11 @@ onBeforeUnmount(() => {
 
           <DockerSocketGuide embedded />
 
-          <div v-if="dockerNetworksError" class="st-docker-result st-docker-result--error" role="alert">
+          <div
+            v-if="dockerNetworksError && (converterSettings?.dockerConfigured || Boolean(detectedDockerApiUrl))"
+            class="st-docker-result st-docker-result--error"
+            role="alert"
+          >
             <CircleX class="h-4 w-4 shrink-0" />
             <div class="min-w-0">
               <p class="st-docker-result-title">{{ t("Docker 连接失败") }}</p>

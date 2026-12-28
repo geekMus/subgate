@@ -1471,6 +1471,11 @@ fn render_public_error_page_with_brand(
             "Not Found",
             "你访问的地址不存在，可能已被移除、更名，或链接本身有误。",
         ),
+        StatusCode::GONE => (
+            "链接已达访问上限",
+            "Gone",
+            "该链接已达到最大访问次数限制，无法继续访问。",
+        ),
         StatusCode::METHOD_NOT_ALLOWED => (
             "请求不受支持",
             "Method Not Allowed",
@@ -1579,6 +1584,7 @@ fn public_error_response(
     let text = match status {
         StatusCode::FORBIDDEN => "Forbidden",
         StatusCode::NOT_FOUND => "Not Found",
+        StatusCode::GONE => "Gone",
         StatusCode::METHOD_NOT_ALLOWED => "Method Not Allowed",
         _ => "Request Failed",
     };
@@ -1858,6 +1864,69 @@ async fn create_public_short_link(
     }
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PublicPreviewInput {
+    path: String,
+    #[serde(default)]
+    query: String,
+}
+
+const MAX_PUBLIC_PREVIEW_QUERY_BYTES: usize = 16 * 1024;
+
+/// 公开页订阅快检与转换结果预览：与 /sub 同口，受 public_service_gate、每 IP 限流（默认 6 次/分钟）
+/// 及 guard / SSRF / 黑名单约束，不写缓存、不记录响应正文。
+async fn public_preview_handler(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(input): Json<PublicPreviewInput>,
+) -> Response {
+    let settings = state.get_settings();
+    if !settings.public_page_enabled || !settings.public_convert_enabled {
+        return public_error_response(&Method::POST, &headers, StatusCode::NOT_FOUND, &state);
+    }
+    let path = match crate::proxy::validate_public_preview_path(&input.path) {
+        Ok(path) => path,
+        Err(message) => return json_error_response(StatusCode::BAD_REQUEST, message),
+    };
+    let query = input.query.trim().trim_start_matches('?');
+    if query.is_empty() {
+        return json_error_response(StatusCode::BAD_REQUEST, "缺少转换查询参数");
+    }
+    if query.len() > MAX_PUBLIC_PREVIEW_QUERY_BYTES
+        || query.bytes().any(|b| b.is_ascii_control())
+    {
+        return json_error_response(StatusCode::BAD_REQUEST, "转换查询参数无效或过长");
+    }
+
+    let client_ip = public_client_ip(&state, &settings, &headers, addr);
+    if !state.guard.allow_public_preview(&client_ip) {
+        return json_error_response(StatusCode::TOO_MANY_REQUESTS, "预览检查过于频繁，请稍后再试");
+    }
+    let peer_trusted_proxy =
+        settings.trust_proxy && state.get_trusted_proxies().contains(addr.ip());
+
+    match crate::proxy::handle_guarded_preview(
+        &state,
+        path,
+        query,
+        &headers,
+        client_ip,
+        peer_trusted_proxy,
+    )
+    .await
+    {
+        Ok(preview) => {
+            let mut res = (StatusCode::OK, Json(preview)).into_response();
+            res.headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            res
+        }
+        Err(err) => json_error_response(err.status, &err.message),
+    }
+}
+
 /// Public listener fallback: embedded converter page, /d short links, original
 /// subconverter endpoints (including /version), and /ui/ assets. Admin routes,
 /// management APIs, metrics, the web console and upstream admin endpoints are
@@ -2089,8 +2158,13 @@ async fn public_fallback_handler(
             now,
             settings.short_link_sliding_renewal,
         ) {
-            Ok(Some(link)) => link,
-            Ok(None) => return public_error_response(&method, &headers, StatusCode::NOT_FOUND, &state),
+            Ok(crate::db::ShortLinkTouchOutcome::Allowed(link)) => link,
+            Ok(crate::db::ShortLinkTouchOutcome::LimitReached) => {
+                return public_error_response(&method, &headers, StatusCode::GONE, &state);
+            }
+            Ok(crate::db::ShortLinkTouchOutcome::NotFound) => {
+                return public_error_response(&method, &headers, StatusCode::NOT_FOUND, &state);
+            }
             Err(_) => {
                 return public_error_response(
                     &method,
@@ -2281,6 +2355,9 @@ fn public_service_disabled(path: &str, settings: &RuntimeSettings) -> bool {
             || !settings.short_link_enabled
             || !settings.public_convert_enabled;
     }
+    if path == "/api/public/preview" {
+        return !settings.public_page_enabled || !settings.public_convert_enabled;
+    }
     if path.starts_with("/api/public/rules/inspect") {
         return !settings.public_page_enabled;
     }
@@ -2422,8 +2499,15 @@ async fn handle_agg_public_request(
         &state.db,
         raw_token,
     ) {
-        Ok(Some(meta)) => meta,
-        Ok(None) => return public_error_response(&method, headers, StatusCode::NOT_FOUND, state),
+        Ok(crate::aggregation::ProfileLookupOutcome::Found(id, rule_url, block_browser)) => {
+            (id, rule_url, block_browser)
+        }
+        Ok(crate::aggregation::ProfileLookupOutcome::LimitReached) => {
+            return public_error_response(&method, headers, StatusCode::GONE, state);
+        }
+        Ok(crate::aggregation::ProfileLookupOutcome::NotFound) => {
+            return public_error_response(&method, headers, StatusCode::NOT_FOUND, state);
+        }
         Err(_) => {
             return public_error_response(
                 &method,
@@ -2555,8 +2639,15 @@ async fn handle_agg_public_request(
         short_code.unwrap_or(""),
         "",
     ) {
-        Ok(Some(output)) => build_agg_public_response(output, method == Method::HEAD, browser_request),
-        Ok(None) => public_error_response(&method, headers, StatusCode::NOT_FOUND, state),
+        Ok(crate::aggregation::ServeProfileOutcome::Served(output)) => {
+            build_agg_public_response(output, method == Method::HEAD, browser_request)
+        }
+        Ok(crate::aggregation::ServeProfileOutcome::LimitReached) => {
+            public_error_response(&method, headers, StatusCode::GONE, state)
+        }
+        Ok(crate::aggregation::ServeProfileOutcome::NotFound) => {
+            public_error_response(&method, headers, StatusCode::NOT_FOUND, state)
+        }
         Err(_) => public_error_response(
             &method,
             headers,
@@ -2573,6 +2664,7 @@ pub fn build_public_router(state: AppState) -> Router {
         .route("/healthz", get(healthz))
         .route("/api/public/config", get(public_converter_config))
         .route("/api/public/short-links", post(create_public_short_link))
+        .route("/api/public/preview", post(public_preview_handler))
         .route(
             "/api/public/rules/inspect/sources",
             get(crate::rule_center::list_public_inspect_sources_handler),
@@ -2610,6 +2702,7 @@ pub fn build_admin_router(state: AppState) -> Router {
         .route("/api/admin/logs/storage", get(admin::log_storage))
         .route("/api/admin/storage", get(admin::storage_overview))
         .route("/api/admin/storage/cleanup", post(admin::cleanup_storage))
+        .route("/api/admin/self-check", post(crate::self_check::self_check_handler))
         .route("/api/admin/logs/{id}", get(admin::get_log_detail))
         .route(
             "/api/admin/blacklist",
@@ -2706,6 +2799,18 @@ pub fn build_admin_router(state: AppState) -> Router {
         .route(
             "/api/admin/version/check",
             get(crate::version_check::check_version_handler),
+        )
+        .route(
+            "/api/admin/version/self-update/capability",
+            get(crate::self_update::capability_handler),
+        )
+        .route(
+            "/api/admin/version/self-update/status",
+            get(crate::self_update::status_handler),
+        )
+        .route(
+            "/api/admin/version/self-update/start",
+            post(crate::self_update::start_handler),
         )
         .route(
             "/api/admin/converters/catalog",
@@ -2834,6 +2939,18 @@ pub fn build_admin_router(state: AppState) -> Router {
         .route(
             "/api/admin/rules/{id}/publish",
             post(crate::rule_center::publish_rule_handler),
+        )
+        .route(
+            "/api/admin/rules/{id}/revisions",
+            get(crate::rule_center::list_rule_revisions_handler),
+        )
+        .route(
+            "/api/admin/rules/{id}/revisions/{rev_id}",
+            get(crate::rule_center::get_rule_revision_handler),
+        )
+        .route(
+            "/api/admin/rules/{id}/revisions/{rev_id}/restore",
+            post(crate::rule_center::restore_rule_revision_handler),
         )
         .route(
             "/api/admin/rules/{id}/public-config",
@@ -11200,6 +11317,188 @@ custom_proxy_group=Proxy`select`.*
     }
 
     #[tokio::test]
+    async fn short_link_and_agg_profile_max_access_count_api_and_410() {
+        let (_state, public_base, admin_base, client) = test_admin_state().await;
+        let auth = "Bearer test-admin-secret";
+
+        // 1. Invalid maxAccessCount on short link create -> 400
+        let bad_short = client
+            .post(format!("{admin_base}/api/admin/short-links"))
+            .header("authorization", auth)
+            .json(&serde_json::json!({
+                "targetPath": "/sub?target=clash&url=https%3A%2F%2Fexample.com%2Fa",
+                "maxAccessCount": 0
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_short.status(), StatusCode::BAD_REQUEST);
+
+        let over_short = client
+            .post(format!("{admin_base}/api/admin/short-links"))
+            .header("authorization", auth)
+            .json(&serde_json::json!({
+                "targetPath": "/sub?target=clash&url=https%3A%2F%2Fexample.com%2Fa",
+                "maxAccessCount": 1_000_001
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(over_short.status(), StatusCode::BAD_REQUEST);
+
+        // 2. Invalid maxAccessCount on agg profile create -> 400
+        let bad_profile = client
+            .post(format!("{admin_base}/api/admin/aggregation/profiles"))
+            .header("authorization", auth)
+            .json(&serde_json::json!({
+                "name": "非法上限分组",
+                "maxAccessCount": 0
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_profile.status(), StatusCode::BAD_REQUEST);
+
+        // 3. Create agg profile with maxAccessCount = 1 (blockBrowser = false for direct test)
+        let create_profile = client
+            .post(format!("{admin_base}/api/admin/aggregation/profiles"))
+            .header("authorization", auth)
+            .json(&serde_json::json!({
+                "name": "限次聚合测试",
+                "blockBrowser": false,
+                "maxAccessCount": 1
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(create_profile.status(), StatusCode::CREATED);
+        let profile_body: serde_json::Value = create_profile.json().await.unwrap();
+        let profile_id = profile_body["id"].as_i64().unwrap();
+        let profile_token = profile_body["token"].as_str().unwrap().to_string();
+        assert_eq!(profile_body["maxAccessCount"], serde_json::json!(1));
+
+        // First direct hit -> 200; second hit -> 410 Gone
+        let hit1 = client
+            .get(format!("{public_base}/agg/{profile_token}?target=clash"))
+            .header("user-agent", "ClashVerge/1.0")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(hit1.status(), StatusCode::OK);
+
+        let hit2 = client
+            .get(format!("{public_base}/agg/{profile_token}?target=clash"))
+            .header("user-agent", "ClashVerge/1.0")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(hit2.status(), StatusCode::GONE);
+        assert_eq!(hit2.text().await.unwrap(), "Gone");
+
+        // HTML browser accept header gets friendly 410 page
+        let hit2_html = client
+            .get(format!("{public_base}/agg/{profile_token}?target=clash"))
+            .header("accept", "text/html")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(hit2_html.status(), StatusCode::GONE);
+        let html_body = hit2_html.text().await.unwrap();
+        assert!(html_body.contains("410"), "{html_body}");
+
+        // Disabling profile takes priority over 410 -> returns 404
+        let disable_res = client
+            .patch(format!("{admin_base}/api/admin/aggregation/profiles/{profile_id}"))
+            .header("authorization", auth)
+            .json(&serde_json::json!({ "enabled": false }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(disable_res.status(), StatusCode::OK);
+
+        let hit_disabled = client
+            .get(format!("{public_base}/agg/{profile_token}?target=clash"))
+            .header("user-agent", "ClashVerge/1.0")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(hit_disabled.status(), StatusCode::NOT_FOUND);
+
+        // Re-enable and clear maxAccessCount (null) -> 200 again
+        let uncap_res = client
+            .patch(format!("{admin_base}/api/admin/aggregation/profiles/{profile_id}"))
+            .header("authorization", auth)
+            .json(&serde_json::json!({ "enabled": true, "maxAccessCount": null }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(uncap_res.status(), StatusCode::OK);
+        let uncap_body: serde_json::Value = uncap_res.json().await.unwrap();
+        assert!(uncap_body["maxAccessCount"].is_null());
+
+        let hit_uncapped = client
+            .get(format!("{public_base}/agg/{profile_token}?target=clash"))
+            .header("user-agent", "ClashVerge/1.0")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(hit_uncapped.status(), StatusCode::OK);
+
+        // 4. Short link pointing to this uncapped agg profile with maxAccessCount = 1
+        let create_short = client
+            .post(format!("{admin_base}/api/admin/short-links"))
+            .header("authorization", auth)
+            .json(&serde_json::json!({
+                "targetPath": format!("/agg/{profile_token}?target=clash"),
+                "code": "caplink1",
+                "maxAccessCount": 1
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(create_short.status(), StatusCode::CREATED);
+        let short_body: serde_json::Value = create_short.json().await.unwrap();
+        let short_id = short_body["id"].as_i64().unwrap();
+        assert_eq!(short_body["maxAccessCount"], serde_json::json!(1));
+
+        let short_hit1 = client
+            .get(format!("{public_base}/d/caplink1"))
+            .header("user-agent", "ClashVerge/1.0")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(short_hit1.status(), StatusCode::OK);
+
+        let short_hit2 = client
+            .get(format!("{public_base}/d/caplink1"))
+            .header("user-agent", "ClashVerge/1.0")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(short_hit2.status(), StatusCode::GONE);
+
+        // Clearing short link maxAccessCount via PATCH null -> 200 again
+        let patch_clear = client
+            .patch(format!("{admin_base}/api/admin/short-links/{short_id}"))
+            .header("authorization", auth)
+            .json(&serde_json::json!({ "maxAccessCount": null }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(patch_clear.status(), StatusCode::OK);
+        let patched: serde_json::Value = patch_clear.json().await.unwrap();
+        assert!(patched["maxAccessCount"].is_null());
+
+        let short_hit3 = client
+            .get(format!("{public_base}/d/caplink1"))
+            .header("user-agent", "ClashVerge/1.0")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(short_hit3.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
     async fn settings_revision_conflict_rejects_stale_put() {
         let (_state, _public_base, admin_base, client) = test_admin_state().await;
         let get_res = client
@@ -11246,6 +11545,215 @@ custom_proxy_group=Proxy`select`.*
             .await
             .unwrap();
         assert_eq!(conflict_res.status(), StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn rule_revisions_publish_list_get_restore_and_isolation() {
+        let (_state, _public_base, admin_base, client) = test_admin_state().await;
+        let auth = |req: reqwest::RequestBuilder| req.bearer_auth("test-admin-secret");
+        let spec = crate::rule_center::parse_ini_content(
+            "[custom]
+ruleset=Proxy,[]FINAL
+custom_proxy_group=Proxy`select`.*
+",
+        )
+        .unwrap();
+
+        let created_a: serde_json::Value = auth(
+            client
+                .post(format!("{admin_base}/api/admin/rules"))
+                .json(&serde_json::json!({
+                    "name": "规则A-草稿",
+                    "description": "v0",
+                    "source": { "kind": "custom", "label": "", "group": "", "url": "" },
+                    "spec": spec,
+                    "profile": crate::region_policy::RulePostprocessProfile::default()
+                })),
+        )
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+        let rule_a = created_a["id"].as_str().unwrap().to_string();
+
+        let created_b: serde_json::Value = auth(
+            client
+                .post(format!("{admin_base}/api/admin/rules"))
+                .json(&serde_json::json!({
+                    "name": "规则B-草稿",
+                    "description": "other",
+                    "source": { "kind": "custom", "label": "", "group": "", "url": "" },
+                    "spec": spec,
+                    "profile": crate::region_policy::RulePostprocessProfile::default()
+                })),
+        )
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+        let rule_b = created_b["id"].as_str().unwrap().to_string();
+
+        // First publish (draft -> published) + add to public config
+        let pub1 = auth(
+            client
+                .post(format!("{admin_base}/api/admin/rules/{rule_a}/publish"))
+                .json(&serde_json::json!({
+                    "name": "规则A-v1",
+                    "description": "v1",
+                    "group": "测试分组",
+                    "addToPublicConfig": true
+                })),
+        )
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(pub1.status(), StatusCode::OK);
+
+        // Second publish (v1 -> v2)
+        let pub2 = auth(
+            client
+                .post(format!("{admin_base}/api/admin/rules/{rule_a}/publish"))
+                .json(&serde_json::json!({
+                    "name": "规则A-v2",
+                    "description": "v2",
+                    "addToPublicConfig": false
+                })),
+        )
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(pub2.status(), StatusCode::OK);
+
+        // Publish rule B once to create a revision belonging to another rule
+        let pub_b = auth(
+            client
+                .post(format!("{admin_base}/api/admin/rules/{rule_b}/publish"))
+                .json(&serde_json::json!({
+                    "name": "规则B-v1",
+                    "addToPublicConfig": false
+                })),
+        )
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(pub_b.status(), StatusCode::OK);
+
+        // List revisions for rule A: 2 items in reverse order
+        let list_a: serde_json::Value = auth(client.get(format!(
+            "{admin_base}/api/admin/rules/{rule_a}/revisions?limit=20"
+        )))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+        let items_a = list_a["items"].as_array().unwrap();
+        assert_eq!(items_a.len(), 2);
+        let rev_latest = items_a[0]["id"].as_i64().unwrap();
+        let rev_first = items_a[1]["id"].as_i64().unwrap();
+        assert!(rev_latest > rev_first);
+        assert_eq!(items_a[0]["source"], "publish");
+        assert_eq!(items_a[1]["source"], "publish");
+        assert_eq!(items_a[0]["ruleId"], rule_a);
+
+        // First snapshot recorded the pre-publish draft
+        let detail_first: serde_json::Value = auth(client.get(format!(
+            "{admin_base}/api/admin/rules/{rule_a}/revisions/{rev_first}"
+        )))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+        assert_eq!(detail_first["snapshot"]["status"], "draft");
+        assert_eq!(detail_first["snapshot"]["name"], "规则A-草稿");
+
+        // Second snapshot recorded v1 before v2 publish
+        let detail_latest: serde_json::Value = auth(client.get(format!(
+            "{admin_base}/api/admin/rules/{rule_a}/revisions/{rev_latest}"
+        )))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+        assert_eq!(detail_latest["snapshot"]["status"], "published");
+        assert_eq!(detail_latest["snapshot"]["name"], "规则A-v1");
+
+        // Cross-rule revision access & restore must return 404
+        let list_b: serde_json::Value = auth(client.get(format!(
+            "{admin_base}/api/admin/rules/{rule_b}/revisions?limit=20"
+        )))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+        let rev_b = list_b["items"][0]["id"].as_i64().unwrap();
+
+        let cross_get = auth(client.get(format!(
+            "{admin_base}/api/admin/rules/{rule_a}/revisions/{rev_b}"
+        )))
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(cross_get.status(), StatusCode::NOT_FOUND);
+
+        let cross_restore = auth(client.post(format!(
+            "{admin_base}/api/admin/rules/{rule_a}/revisions/{rev_b}/restore"
+        )))
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(cross_restore.status(), StatusCode::NOT_FOUND);
+
+        // Restore rule A to rev_latest (v1): becomes draft, publishedAt=null, and appends a restore snapshot
+        let restore_res = auth(client.post(format!(
+            "{admin_base}/api/admin/rules/{rule_a}/revisions/{rev_latest}/restore"
+        )))
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(restore_res.status(), StatusCode::OK);
+        let restored: serde_json::Value = restore_res.json().await.unwrap();
+        assert_eq!(restored["id"], rule_a);
+        assert_eq!(restored["name"], "规则A-v1");
+        assert_eq!(restored["status"], "draft");
+        assert!(restored["publishedAt"].is_null());
+        assert_eq!(restored["publicGroups"], serde_json::json!([]));
+
+        let list_after: serde_json::Value = auth(client.get(format!(
+            "{admin_base}/api/admin/rules/{rule_a}/revisions?limit=20"
+        )))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+        let items_after = list_after["items"].as_array().unwrap();
+        assert_eq!(items_after.len(), 3);
+        assert_eq!(items_after[0]["source"], "restore");
+        let restore_rev_id = items_after[0]["id"].as_i64().unwrap();
+        let restore_snap: serde_json::Value = auth(client.get(format!(
+            "{admin_base}/api/admin/rules/{rule_a}/revisions/{restore_rev_id}"
+        )))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+        assert_eq!(restore_snap["snapshot"]["name"], "规则A-v2");
+        assert_eq!(restore_snap["snapshot"]["status"], "published");
     }
 
 }

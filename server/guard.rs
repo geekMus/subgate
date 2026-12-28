@@ -152,12 +152,15 @@ fn push_bucket(
     1
 }
 
+pub const PUBLIC_PREVIEW_PER_MINUTE: usize = 6;
+
 pub struct GuardEngine {
     db: Arc<GuardDatabase>,
     rules: RwLock<RuleSet>,
     rate_buckets: Mutex<HashMap<String, Vec<i64>>>,
     sub_id_buckets: Mutex<HashMap<String, Vec<i64>>>,
     short_link_buckets: Mutex<HashMap<String, Vec<i64>>>,
+    preview_buckets: Mutex<HashMap<String, Vec<i64>>>,
     auto_ban_strikes: Mutex<HashMap<String, Vec<i64>>>,
 }
 
@@ -178,6 +181,7 @@ impl GuardEngine {
             rate_buckets: Mutex::new(HashMap::new()),
             sub_id_buckets: Mutex::new(HashMap::new()),
             short_link_buckets: Mutex::new(HashMap::new()),
+            preview_buckets: Mutex::new(HashMap::new()),
             auto_ban_strikes: Mutex::new(HashMap::new()),
         }
     }
@@ -340,6 +344,23 @@ impl GuardEngine {
         push_bucket(&mut map, key, cutoff, now) <= limit
     }
 
+    /// Dedicated per-IP rate limit for public subscription preview (default 6/min).
+    pub fn allow_public_preview(&self, client_ip: &str) -> bool {
+        let norm_ip = normalize_ip(client_ip);
+        let key = if norm_ip.is_empty() || norm_ip == "unknown" {
+            "unknown"
+        } else {
+            norm_ip.as_str()
+        };
+        let now = now_ms();
+        let cutoff = now.saturating_sub(60_000);
+        let mut map = self
+            .preview_buckets
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        push_bucket(&mut map, key, cutoff, now) <= PUBLIC_PREVIEW_PER_MINUTE
+    }
+
     fn record_auto_ban_strike(
         &self,
         norm_ip: &str,
@@ -394,6 +415,12 @@ impl GuardEngine {
             });
         }
         if let Ok(mut map) = self.short_link_buckets.lock() {
+            map.retain(|_, hits| {
+                hits.retain(|&t| t > now.saturating_sub(60_000));
+                !hits.is_empty()
+            });
+        }
+        if let Ok(mut map) = self.preview_buckets.lock() {
             map.retain(|_, hits| {
                 hits.retain(|&t| t > now.saturating_sub(60_000));
                 !hits.is_empty()
