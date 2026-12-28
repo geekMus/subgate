@@ -4248,6 +4248,10 @@
     "en": "Container uses a shared network namespace (container:/service:) and does not support one-click self-update. Please update manually."
   },
   {
+    "zh": "更新状态缺少已校验的不可变目标镜像 ID，已中止重建",
+    "en": "Update state is missing the verified immutable target image ID; container recreation aborted."
+  },
+  {
     "zh": "数据目录未作为独立卷或宿主机目录挂载，重建容器会导致数据丢失，已禁止一键更新",
     "en": "Data directory is not mounted as a volume or bind mount. Self-update is disabled to prevent data loss."
   },

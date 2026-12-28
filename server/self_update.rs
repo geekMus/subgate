@@ -21,6 +21,7 @@ pub const SELF_UPDATE_STATE_FILENAME: &str = "self-update.json";
 pub const SELF_UPDATE_HELPER_COMMAND: &str = "self-update-helper";
 pub const HELPER_ROLE_LABEL: &str = "subgate.role";
 pub const HELPER_ROLE_VALUE: &str = "self-update-helper";
+const SELF_UPDATE_IMAGE_CHANNEL_LABEL: &str = "subgate.self_update.image_channel";
 pub const HELPER_MAX_RETRY_COUNT: u32 = 3;
 pub const HELPER_MAX_ATTEMPTS: u32 = HELPER_MAX_RETRY_COUNT + 1;
 
@@ -1229,6 +1230,16 @@ pub fn extract_recreate_networks(old_inspect: &Value) -> NetworkEndpointPlan {
     (primary, extras)
 }
 
+/// Resolves the immutable image reference (`target_image_id`, `sha256:...`) used when creating
+/// the recreated container so mutable tags cannot drift between digest verification and creation.
+pub fn resolve_recreate_image_ref(target_image_id: Option<&str>) -> Result<String, String> {
+    let trimmed = target_image_id.map(str::trim).unwrap_or_default();
+    if trimmed.is_empty() || !is_hex_image_id(trimmed) {
+        return Err("更新状态缺少已校验的不可变目标镜像 ID，已中止重建".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
 /// Reconstructs the Docker container create payload from the old container's inspect output,
 /// preserving Env, Labels, Ports, RestartPolicy, Caps/Devices, Mounts (including anonymous volumes),
 /// and the primary Network endpoint (aliases/static IPs) while dropping default container-ID hostnames.
@@ -2053,8 +2064,18 @@ async fn run_self_update_helper_inner(
         }
     };
 
+    let create_image_ref = match resolve_recreate_image_ref(status.target_image_id.as_deref()) {
+        Ok(id) => id,
+        Err(err) => {
+            status.error = Some(err.clone());
+            status.push_step("failed", err);
+            let _ = write_state_atomic(state_path, &status);
+            return 0;
+        }
+    };
+
     let health_urls = build_dual_port_health_targets(&env_vec_from_inspect(&old_inspect));
-    let new_spec = match build_recreated_container_spec(&old_inspect, &target_image) {
+    let mut new_spec = match build_recreated_container_spec(&old_inspect, &create_image_ref) {
         Ok(spec) => spec,
         Err(err) => {
             status.error = Some(err.clone());
@@ -2063,6 +2084,19 @@ async fn run_self_update_helper_inner(
             return 0;
         }
     };
+    // Record the verified official channel tag in a label so subsequent self-update probes
+    // recognize containers created by immutable image ID while still rejecting manually pinned IDs.
+    if let Some(obj) = new_spec.as_object_mut() {
+        let labels_entry = obj
+            .entry("Labels")
+            .or_insert_with(|| Value::Object(Map::new()));
+        if let Some(labels_map) = labels_entry.as_object_mut() {
+            labels_map.insert(
+                SELF_UPDATE_IMAGE_CHANNEL_LABEL.to_string(),
+                Value::String(target_image.clone()),
+            );
+        }
+    }
     let (_, extra_networks) = extract_recreate_networks(&old_inspect);
 
     // 2. Stopping old container (idempotent: inspect first)
@@ -2320,6 +2354,16 @@ async fn probe_capability_with_inspect(
             }
         }
     }
+    let current_image = if is_hex_image_id(&current_image)
+        && let Some(channel) = labels
+            .get(SELF_UPDATE_IMAGE_CHANNEL_LABEL)
+            .map(String::as_str)
+            .filter(|c| validate_official_image(c).is_ok())
+    {
+        channel.to_string()
+    } else {
+        current_image
+    };
 
     let mut compose_service_replicas = 0usize;
     if let (Some(project), Some(service)) = (
@@ -4020,5 +4064,18 @@ mod tests {
             build_http_health_targets_for_container(&none_inspect, &loopback),
             None
         );
+    }
+
+    #[test]
+    fn recreate_container_uses_immutable_target_image_id_not_mutable_tag() {
+        let image_id = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let resolved = resolve_recreate_image_ref(Some(image_id)).unwrap();
+        assert_eq!(resolved, image_id);
+        assert!(resolve_recreate_image_ref(Some("ghcr.io/geekmus/subgate:latest")).is_err());
+        assert!(resolve_recreate_image_ref(None).is_err());
+
+        let old = sample_old_inspect();
+        let spec = build_recreated_container_spec(&old, &resolved).unwrap();
+        assert_eq!(spec.get("Image").and_then(Value::as_str), Some(image_id));
     }
 }
