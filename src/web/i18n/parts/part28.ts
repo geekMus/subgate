@@ -565,4 +565,5 @@ export const part28: Record<string, string> = {
   "达到上限后返回 410，停用优先返回 404；留空表示不限次数。": "Returns 410 when reached; disabled profiles return 404 first. Leave blank for unlimited.",
   "查看最大访问次数说明": "View max access count info",
   "留空不限，1-1000000": "Blank = unlimited, 1-1000000",
+  "左右滑动查看更多": "Swipe to see more",
 };

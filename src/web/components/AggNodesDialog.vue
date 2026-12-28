@@ -7,7 +7,7 @@ import type {
   AggSourceFacetItem,
 } from "@shared/types";
 import { Check, Copy, RefreshCw, Search, Server } from "lucide-vue-next";
-import { computed, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { api } from "../api";
 import { copyToClipboard } from "../clipboard";
 import { useCopyFeedback } from "../composables/useCopyFeedback";
@@ -318,6 +318,55 @@ async function copyNode(node: AggNodeItem) {
     emit("notify", t("复制失败，请手动复制"), "err");
   }
 }
+const regionsEl = ref<HTMLElement | null>(null);
+const regionsCanScrollLeft = ref(false);
+const regionsCanScrollRight = ref(false);
+const regionsScrollable = computed(
+  () => regionsCanScrollLeft.value || regionsCanScrollRight.value,
+);
+let regionsResizeObserver: ResizeObserver | null = null;
+
+function updateRegionsScrollState() {
+  const el = regionsEl.value;
+  if (!el) {
+    regionsCanScrollLeft.value = false;
+    regionsCanScrollRight.value = false;
+    return;
+  }
+  const maxScrollLeft = el.scrollWidth - el.clientWidth;
+  if (maxScrollLeft <= 2) {
+    regionsCanScrollLeft.value = false;
+    regionsCanScrollRight.value = false;
+    return;
+  }
+  regionsCanScrollLeft.value = el.scrollLeft > 2;
+  regionsCanScrollRight.value = el.scrollLeft < maxScrollLeft - 2;
+}
+
+watch(
+  [regionsEl, () => regions.value.length, () => props.open],
+  async ([el]) => {
+    regionsResizeObserver?.disconnect();
+    regionsResizeObserver = null;
+    if (!el) {
+      regionsCanScrollLeft.value = false;
+      regionsCanScrollRight.value = false;
+      return;
+    }
+    await nextTick();
+    updateRegionsScrollState();
+    if (typeof ResizeObserver !== "undefined") {
+      regionsResizeObserver = new ResizeObserver(() => updateRegionsScrollState());
+      regionsResizeObserver.observe(el);
+    }
+  },
+  { flush: "post" },
+);
+
+onBeforeUnmount(() => {
+  regionsResizeObserver?.disconnect();
+  regionsResizeObserver = null;
+});
 </script>
 
 <template>
@@ -418,27 +467,46 @@ async function copyNode(node: AggNodeItem) {
       </div>
 
       <!-- Region chips -->
-      <div v-if="regions.length > 0" class="st-nodes-regions" role="tablist" :aria-label="t('按地区筛选')">
-        <button
-          type="button"
-          class="st-nodes-chip"
-          :class="{ 'is-active': selectedRegion === '' }"
-          @click="selectedRegion = ''"
+      <div v-if="regions.length > 0" class="st-nodes-regions-block">
+        <div
+          class="st-nodes-regions-wrap"
+          :class="{
+            'has-fade-left': regionsCanScrollLeft,
+            'has-fade-right': regionsCanScrollRight,
+          }"
         >
-          {{ t("全部地区") }}
-          <span class="mono">{{ nodes.length }}</span>
-        </button>
-        <button
-          v-for="region in regions"
-          :key="region.name"
-          type="button"
-          class="st-nodes-chip"
-          :class="{ 'is-active': selectedRegion === region.name }"
-          @click="selectedRegion = selectedRegion === region.name ? '' : region.name"
-        >
-          {{ region.name }}
-          <span class="mono">{{ region.count }}</span>
-        </button>
+          <div
+            ref="regionsEl"
+            class="st-nodes-regions"
+            role="tablist"
+            :aria-label="t('按地区筛选')"
+            @scroll.passive="updateRegionsScrollState"
+          >
+            <button
+              type="button"
+              class="st-nodes-chip"
+              :class="{ 'is-active': selectedRegion === '' }"
+              @click="selectedRegion = ''"
+            >
+              {{ t("全部地区") }}
+              <span class="mono">{{ nodes.length }}</span>
+            </button>
+            <button
+              v-for="region in regions"
+              :key="region.name"
+              type="button"
+              class="st-nodes-chip"
+              :class="{ 'is-active': selectedRegion === region.name }"
+              @click="selectedRegion = selectedRegion === region.name ? '' : region.name"
+            >
+              {{ region.name }}
+              <span class="mono">{{ region.count }}</span>
+            </button>
+          </div>
+        </div>
+        <p v-if="regionsScrollable" class="st-nodes-regions-hint">
+          {{ t("左右滑动查看更多") }}
+        </p>
       </div>
 
       <!-- Body -->
@@ -515,41 +583,39 @@ async function copyNode(node: AggNodeItem) {
             </template>
             <template #mobile="{ row }">
               <div
-                class="st-nodes-mobile-row"
+                class="st-nodes-mobile-card"
                 :class="{ 'opacity-65': row.isInfoNode || !row.clashSupported }"
               >
-                <div class="min-w-0 flex-1">
-                  <div class="flex items-center justify-between gap-2">
-                    <p class="min-w-0 flex-1 truncate text-[13px] font-medium leading-snug text-ink" :title="row.name">{{ row.name }}</p>
-                    <span class="mono shrink-0 text-[11px] text-ink-3">#{{ row.index }}</span>
-                  </div>
-                  <p class="mono mt-0.5 truncate text-[11.5px] text-ink-3" :title="endpointText(row)">{{ endpointText(row) }}</p>
-                  <div class="st-nodes-mobile-meta">
-                    <span class="text-[11px] text-ink-2 whitespace-nowrap">{{ row.region }}</span>
-                    <el-tag
-                      class="st-pill st-pill--compact mono uppercase"
-                      :class="protocolPillClass(row.protocol)"
-                      :title="row.protocol.toUpperCase()"
-                    >
-                      {{ row.protocol }}
-                    </el-tag>
-                    <el-tag v-if="row.network" class="st-pill st-pill--compact mono uppercase">{{ row.network }}</el-tag>
-                    <el-tag v-if="row.tls" class="st-pill st-pill--compact st-pill--ok">TLS</el-tag>
-                    <el-tag v-if="row.isInfoNode" class="st-pill st-pill--compact st-pill--warn">{{ t("信息") }}</el-tag>
-                    <el-tag v-if="!row.clashSupported" class="st-pill st-pill--compact st-pill--danger">{{ t("未支持") }}</el-tag>
-                    <span v-if="mode === 'profile' && row.sourceName" class="text-[11px] text-ink-3 truncate max-w-[140px]" :title="row.sourceName">· {{ row.sourceName }}</span>
-                  </div>
+                <div class="st-nodes-mobile-head">
+                  <p class="min-w-0 flex-1 truncate text-[13px] font-medium leading-snug text-ink" :title="row.name">{{ row.name }}</p>
+                  <span class="mono shrink-0 text-[11px] text-ink-3">#{{ row.index }}</span>
+                  <el-button
+                    text
+                    class="st-el-icon-btn st-nodes-mobile-copy shrink-0"
+                    :title="isCopied(`agg-node:${row.index}`) ? t('已复制') : t('复制节点信息')"
+                    :aria-label="isCopied(`agg-node:${row.index}`) ? t('已复制') : t('复制节点信息')"
+                    @click="copyNode(row)"
+                  >
+                    <Check v-if="isCopied(`agg-node:${row.index}`)" class="h-4 w-4 text-ok" />
+                    <Copy v-else class="h-4 w-4" />
+                  </el-button>
                 </div>
-                <el-button
-                  text
-                  class="st-el-icon-btn st-nodes-mobile-copy shrink-0"
-                  :title="isCopied(`agg-node:${row.index}`) ? t('已复制') : t('复制节点信息')"
-                  :aria-label="isCopied(`agg-node:${row.index}`) ? t('已复制') : t('复制节点信息')"
-                  @click="copyNode(row)"
-                >
-                  <Check v-if="isCopied(`agg-node:${row.index}`)" class="h-4 w-4 text-ok" />
-                  <Copy v-else class="h-4 w-4" />
-                </el-button>
+                <p class="st-nodes-mobile-endpoint mono truncate" :title="endpointText(row)">{{ endpointText(row) }}</p>
+                <div class="st-nodes-mobile-meta">
+                  <span class="text-[11px] text-ink-2 whitespace-nowrap">{{ row.region }}</span>
+                  <el-tag
+                    class="st-pill st-pill--compact mono uppercase"
+                    :class="protocolPillClass(row.protocol)"
+                    :title="row.protocol.toUpperCase()"
+                  >
+                    {{ row.protocol }}
+                  </el-tag>
+                  <el-tag v-if="row.network" class="st-pill st-pill--compact mono uppercase">{{ row.network }}</el-tag>
+                  <el-tag v-if="row.tls" class="st-pill st-pill--compact st-pill--ok">TLS</el-tag>
+                  <el-tag v-if="row.isInfoNode" class="st-pill st-pill--compact st-pill--warn">{{ t("信息") }}</el-tag>
+                  <el-tag v-if="!row.clashSupported" class="st-pill st-pill--compact st-pill--danger">{{ t("未支持") }}</el-tag>
+                  <span v-if="mode === 'profile' && row.sourceName" class="text-[11px] text-ink-3 truncate max-w-[140px]" :title="row.sourceName">· {{ row.sourceName }}</span>
+                </div>
               </div>
             </template>
           </DataTable>
@@ -686,11 +752,56 @@ async function copyNode(node: AggNodeItem) {
   background: var(--st-bg);
   overflow: hidden;
 }
-.st-nodes-mobile-row {
+.st-nodes-regions-block {
+  flex: none;
+  min-width: 0;
+}
+.st-nodes-regions-wrap {
+  position: relative;
+  min-width: 0;
+}
+.st-nodes-regions-hint {
+  display: none;
+}
+.st-nodes-mobile-card {
   display: flex;
-  align-items: flex-start;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px;
+  border: 1px solid var(--st-line);
+  border-radius: 12px;
+  background: var(--st-bg);
+  min-width: 0;
+  transition:
+    background-color var(--st-t-fast) var(--st-ease),
+    border-color var(--st-t-fast) var(--st-ease);
+}
+.st-nodes-mobile-card:active {
+  background: var(--st-bg-soft);
+  border-color: var(--st-line-2);
+}
+.st-nodes-mobile-head {
+  display: flex;
+  align-items: center;
   gap: 8px;
-  padding: 2px 0;
+  min-width: 0;
+}
+.st-nodes-mobile-endpoint {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--st-ink-3);
+}
+.st-nodes-mobile-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.st-nodes-mobile-copy.el-button {
+  width: 32px;
+  height: 32px;
+  padding: 0;
 }
 .st-nodes-pagination {
   flex: none;
@@ -712,31 +823,61 @@ async function copyNode(node: AggNodeItem) {
     height: clamp(240px, 58vh, 360px);
   }
 }
-.st-nodes-mobile-meta {
-  margin-top: 6px;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-.st-nodes-mobile-copy.el-button {
-  width: 32px;
-  height: 32px;
-  padding: 0;
-  margin-top: -2px;
-}
 @media (max-width: 639px) {
+  .st-nodes-stats {
+    gap: 6px 12px;
+    padding: 8px 10px;
+  }
+  .st-nodes-regions-wrap::before,
+  .st-nodes-regions-wrap::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 8px;
+    width: 24px;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity var(--st-t-fast) var(--st-ease);
+    z-index: 1;
+  }
+  .st-nodes-regions-wrap::before {
+    left: 0;
+    background: linear-gradient(to right, var(--st-bg), transparent);
+  }
+  .st-nodes-regions-wrap::after {
+    right: 0;
+    background: linear-gradient(to left, var(--st-bg), transparent);
+  }
+  .st-nodes-regions-wrap.has-fade-left::before,
+  .st-nodes-regions-wrap.has-fade-right::after {
+    opacity: 1;
+  }
   .st-nodes-regions {
     flex-wrap: nowrap;
     max-height: none;
     overflow-x: auto;
     overflow-y: hidden;
     -webkit-overflow-scrolling: touch;
-    scrollbar-width: none;
-    padding-bottom: 2px;
+    scrollbar-width: thin;
+    scrollbar-color: var(--st-line-2) transparent;
+    padding: 2px 4px 8px;
   }
   .st-nodes-regions::-webkit-scrollbar {
-    display: none;
+    height: 4px;
+  }
+  .st-nodes-regions::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  .st-nodes-regions::-webkit-scrollbar-thumb {
+    background: var(--st-line-2);
+    border-radius: 999px;
+  }
+  .st-nodes-regions-hint {
+    display: block;
+    margin: 2px 2px 0;
+    font-size: 11px;
+    line-height: 1.3;
+    color: var(--st-ink-3);
   }
   .st-nodes-chip {
     flex: none;
@@ -748,10 +889,11 @@ async function copyNode(node: AggNodeItem) {
     border-radius: 0;
     background: transparent;
   }
-  .st-nodes-mobile-row {
-    align-items: flex-start;
-    padding: 10px 0;
-    border-bottom: 1px solid var(--st-line);
+  .st-nodes-table-card :deep(.st-mobile-list-items) {
+    gap: 8px;
+  }
+  .st-nodes-table-card :deep(.st-mobile-list-item + .st-mobile-list-item) {
+    border-top: 0;
   }
 }
 </style>
