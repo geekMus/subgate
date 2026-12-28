@@ -180,6 +180,7 @@ pub struct ProbeInput {
     pub target_version: Option<String>,
     pub labels: HashMap<String, String>,
     pub auto_remove: bool,
+    pub network_mode: String,
     pub compose_service_replicas: usize,
     pub data_mounted: bool,
     pub data_writable: bool,
@@ -244,6 +245,19 @@ pub fn validate_official_image(image: &str) -> Result<String, &'static str> {
         return Err("当前容器镜像标签格式无效，请手动更新");
     }
     Ok(tag_original.to_string())
+}
+
+/// Validates that the container's `HostConfig.NetworkMode` is safe to recreate via one-click
+/// self-update. Shared network namespaces (`container:<id>` / `service:<name>`) are rejected
+/// because recreating the container cannot safely re-bind an external container/service namespace.
+pub fn validate_supported_network_mode(network_mode: &str) -> Result<(), &'static str> {
+    let lower = network_mode.trim().to_ascii_lowercase();
+    if lower.starts_with("container:") || lower.starts_with("service:") {
+        return Err(
+            "当前容器使用了共享网络命名空间（container:/service:），不支持一键自更新，请手动更新",
+        );
+    }
+    Ok(())
 }
 
 pub fn resolve_target_image(current_image: &str, target_version: Option<&str>) -> String {
@@ -340,6 +354,8 @@ pub fn evaluate_capability(input: &ProbeInput) -> SelfUpdateCapability {
             false,
             loc("当前容器启用了 --rm 自动删除模式，无法安全回滚，请移除 --rm 后手动重建"),
         )
+    } else if let Err(err) = validate_supported_network_mode(&input.network_mode) {
+        (false, loc(err))
     } else if let Err(err) = validate_official_image(&input.current_image) {
         (false, loc(err))
     } else if !input.data_mounted {
@@ -970,6 +986,12 @@ pub fn build_helper_container_spec(
     state_path: &Path,
     started_at: u64,
 ) -> Result<Value, String> {
+    let old_network_mode = old_inspect
+        .pointer("/HostConfig/NetworkMode")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    validate_supported_network_mode(old_network_mode).map_err(str::to_string)?;
+
     let old_id = old_inspect
         .get("Id")
         .and_then(Value::as_str)
@@ -1207,7 +1229,16 @@ pub fn extract_recreate_networks(old_inspect: &Value) -> NetworkEndpointPlan {
 /// Reconstructs the Docker container create payload from the old container's inspect output,
 /// preserving Env, Labels, Ports, RestartPolicy, Caps/Devices, Mounts (including anonymous volumes),
 /// and the primary Network endpoint (aliases/static IPs) while dropping default container-ID hostnames.
-pub fn build_recreated_container_spec(old_inspect: &Value, target_image: &str) -> Value {
+pub fn build_recreated_container_spec(
+    old_inspect: &Value,
+    target_image: &str,
+) -> Result<Value, String> {
+    let network_mode = old_inspect
+        .pointer("/HostConfig/NetworkMode")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    validate_supported_network_mode(network_mode).map_err(str::to_string)?;
+
     let old_id = old_inspect
         .get("Id")
         .and_then(Value::as_str)
@@ -1300,7 +1331,7 @@ pub fn build_recreated_container_spec(old_inspect: &Value, target_image: &str) -
         );
     }
 
-    Value::Object(body)
+    Ok(Value::Object(body))
 }
 
 /// Maps a bind address to ordered loopback/local probe host(s).
@@ -1867,7 +1898,15 @@ async fn run_self_update_helper_inner(
     };
 
     let health_urls = build_dual_port_health_targets(&env_vec_from_inspect(&old_inspect));
-    let new_spec = build_recreated_container_spec(&old_inspect, &target_image);
+    let new_spec = match build_recreated_container_spec(&old_inspect, &target_image) {
+        Ok(spec) => spec,
+        Err(err) => {
+            status.error = Some(err.clone());
+            status.push_step("failed", err);
+            let _ = write_state_atomic(state_path, &status);
+            return 0;
+        }
+    };
     let (_, extra_networks) = extract_recreate_networks(&old_inspect);
 
     // 2. Stopping old container (idempotent: inspect first)
@@ -2111,6 +2150,11 @@ async fn probe_capability_with_inspect(
         .pointer("/HostConfig/AutoRemove")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let network_mode = inspect
+        .pointer("/HostConfig/NetworkMode")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
 
     let mut labels = HashMap::new();
     if let Some(map) = inspect.pointer("/Config/Labels").and_then(Value::as_object) {
@@ -2153,6 +2197,7 @@ async fn probe_capability_with_inspect(
         target_version,
         labels,
         auto_remove,
+        network_mode,
         compose_service_replicas,
         data_mounted,
         data_writable,
@@ -2631,6 +2676,7 @@ mod tests {
             target_version: Some("2026.12.28".into()),
             labels: HashMap::new(),
             auto_remove: false,
+            network_mode: "bridge".into(),
             compose_service_replicas: 0,
             data_mounted: true,
             data_writable: true,
@@ -2824,7 +2870,7 @@ mod tests {
     #[test]
     fn recreate_container_spec_preserves_mounts_anonymous_volumes_network_and_drops_old_id_hostname() {
         let old = sample_old_inspect();
-        let spec = build_recreated_container_spec(&old, "ghcr.io/geekmus/subgate:2026.12.28");
+        let spec = build_recreated_container_spec(&old, "ghcr.io/geekmus/subgate:2026.12.28").unwrap();
 
         assert_eq!(
             spec.get("Image").and_then(Value::as_str),
@@ -3045,16 +3091,17 @@ mod tests {
     }
 
     #[test]
-    fn recreate_container_spec_avoids_duplicate_tmpfs_and_container_network_conflict() {
+    fn recreate_container_spec_avoids_duplicate_tmpfs() {
         let mut old = sample_old_inspect();
         old["HostConfig"]["Tmpfs"] = json!({ "/tmp": "rw,size=64m" });
         old["Mounts"]
             .as_array_mut()
             .unwrap()
             .push(json!({ "Type": "tmpfs", "Destination": "/tmp", "RW": true }));
-        old["HostConfig"]["NetworkMode"] = json!("container:other-net-ns");
+        old["HostConfig"]["NetworkMode"] = json!("host");
 
-        let spec = build_recreated_container_spec(&old, "ghcr.io/geekmus/subgate:2026.12.28");
+        let spec =
+            build_recreated_container_spec(&old, "ghcr.io/geekmus/subgate:2026.12.28").unwrap();
         assert_eq!(
             spec.pointer("/HostConfig/Tmpfs//tmp")
                 .or_else(|| spec.pointer("/HostConfig/Tmpfs").and_then(|v| v.get("/tmp")))
@@ -3069,7 +3116,134 @@ mod tests {
             m.get("Type").and_then(Value::as_str) == Some("tmpfs")
                 && m.get("Target").and_then(Value::as_str) == Some("/tmp")
         }));
+        assert_eq!(
+            spec.pointer("/HostConfig/NetworkMode").and_then(Value::as_str),
+            Some("host")
+        );
         assert!(spec.get("NetworkingConfig").is_none());
+    }
+
+    #[test]
+    fn network_mode_validation_rejects_shared_namespaces_and_preserves_valid_modes() {
+        // 1. container:<id> rejected in capability probe, recreate spec, and helper spec
+        let mut cap_container = valid_standalone_input();
+        cap_container.network_mode = "container:0123456789ab".into();
+        let cap = evaluate_capability(&cap_container);
+        assert!(!cap.available);
+        assert!(cap.reason.contains("container:/service:"));
+
+        let mut old_container_net = sample_old_inspect();
+        old_container_net["HostConfig"]["NetworkMode"] = json!("container:0123456789ab");
+        let err = build_recreated_container_spec(
+            &old_container_net,
+            "ghcr.io/geekmus/subgate:2026.12.28",
+        )
+        .unwrap_err();
+        assert!(err.contains("container:/service:"));
+        assert!(build_helper_container_spec(
+            &old_container_net,
+            "sha256:targetimgid",
+            "unix:///var/run/docker.sock",
+            None,
+            Path::new("/data"),
+            "/data/subgate.db",
+            Path::new("/data/self-update.json"),
+            1_700_000_000,
+        )
+        .is_err());
+
+        // 2. service:<name> rejected in capability probe, recreate spec, and helper spec
+        let mut cap_service = valid_standalone_input();
+        cap_service.network_mode = "service:vpn".into();
+        let cap = evaluate_capability(&cap_service);
+        assert!(!cap.available);
+        assert!(cap.reason.contains("container:/service:"));
+
+        let mut old_service_net = sample_old_inspect();
+        old_service_net["HostConfig"]["NetworkMode"] = json!("service:vpn");
+        assert!(build_recreated_container_spec(
+            &old_service_net,
+            "ghcr.io/geekmus/subgate:2026.12.28",
+        )
+        .is_err());
+        assert!(build_helper_container_spec(
+            &old_service_net,
+            "sha256:targetimgid",
+            "http://docker-proxy:2375",
+            None,
+            Path::new("/data"),
+            "/data/subgate.db",
+            Path::new("/data/self-update.json"),
+            1_700_000_000,
+        )
+        .is_err());
+
+        // 3. host and none preserved with HostConfig.NetworkMode intact and no NetworkingConfig
+        for mode in ["host", "none"] {
+            let mut cap_in = valid_standalone_input();
+            cap_in.network_mode = mode.into();
+            assert!(evaluate_capability(&cap_in).available);
+
+            let mut old = sample_old_inspect();
+            old["HostConfig"]["NetworkMode"] = json!(mode);
+            let spec =
+                build_recreated_container_spec(&old, "ghcr.io/geekmus/subgate:2026.12.28").unwrap();
+            assert_eq!(
+                spec.pointer("/HostConfig/NetworkMode").and_then(Value::as_str),
+                Some(mode)
+            );
+            assert!(spec.get("NetworkingConfig").is_none());
+        }
+
+        // 4. Custom network name preserved
+        let mut old_custom = sample_old_inspect();
+        old_custom["HostConfig"]["NetworkMode"] = json!("subgate_net");
+        let spec_custom =
+            build_recreated_container_spec(&old_custom, "ghcr.io/geekmus/subgate:2026.12.28")
+                .unwrap();
+        assert_eq!(
+            spec_custom
+                .pointer("/HostConfig/NetworkMode")
+                .and_then(Value::as_str),
+            Some("subgate_net")
+        );
+        assert!(spec_custom
+            .pointer("/NetworkingConfig/EndpointsConfig/subgate_net")
+            .is_some());
+
+        // 5. default maps to bridge as primary network while preserving HostConfig.NetworkMode
+        let mut old_default = sample_old_inspect();
+        old_default["HostConfig"]["NetworkMode"] = json!("default");
+        old_default["NetworkSettings"]["Networks"] = json!({
+            "bridge": {
+                "Aliases": ["0123456789ab", "subgate-bridge"],
+                "IPAMConfig": { "IPv4Address": "172.17.0.5" }
+            },
+            "alpha_extra": {
+                "Aliases": ["extra-alias"]
+            }
+        });
+        let spec_default =
+            build_recreated_container_spec(&old_default, "ghcr.io/geekmus/subgate:2026.12.28")
+                .unwrap();
+        assert_eq!(
+            spec_default
+                .pointer("/HostConfig/NetworkMode")
+                .and_then(Value::as_str),
+            Some("default")
+        );
+        let ep_map = spec_default
+            .pointer("/NetworkingConfig/EndpointsConfig")
+            .and_then(Value::as_object)
+            .unwrap();
+        assert_eq!(ep_map.len(), 1);
+        assert!(ep_map.contains_key("bridge"));
+        assert_eq!(
+            ep_map["bridge"]
+                .pointer("/IPAMConfig/IPv4Address")
+                .and_then(Value::as_str),
+            Some("172.17.0.5")
+        );
     }
 
     #[test]
@@ -3127,7 +3301,8 @@ mod tests {
             }
         });
 
-        let spec = build_recreated_container_spec(&old, "ghcr.io/geekmus/subgate:2026.12.28");
+        let spec =
+            build_recreated_container_spec(&old, "ghcr.io/geekmus/subgate:2026.12.28").unwrap();
         let ep_map = spec
             .pointer("/NetworkingConfig/EndpointsConfig")
             .and_then(Value::as_object)

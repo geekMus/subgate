@@ -4244,6 +4244,10 @@
     "en": "Container has --rm (AutoRemove) enabled and cannot roll back safely. Remove --rm and recreate manually."
   },
   {
+    "zh": "当前容器使用了共享网络命名空间（container:/service:），不支持一键自更新，请手动更新",
+    "en": "Container uses a shared network namespace (container:/service:) and does not support one-click self-update. Please update manually."
+  },
+  {
     "zh": "数据目录未作为独立卷或宿主机目录挂载，重建容器会导致数据丢失，已禁止一键更新",
     "en": "Data directory is not mounted as a volume or bind mount. Self-update is disabled to prevent data loss."
   },
