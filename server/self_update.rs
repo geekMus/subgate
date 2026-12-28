@@ -21,6 +21,8 @@ pub const SELF_UPDATE_STATE_FILENAME: &str = "self-update.json";
 pub const SELF_UPDATE_HELPER_COMMAND: &str = "self-update-helper";
 pub const HELPER_ROLE_LABEL: &str = "subgate.role";
 pub const HELPER_ROLE_VALUE: &str = "self-update-helper";
+pub const HELPER_MAX_RETRY_COUNT: u32 = 3;
+pub const HELPER_MAX_ATTEMPTS: u32 = HELPER_MAX_RETRY_COUNT + 1;
 
 static START_LOCK: OnceLock<AsyncMutex<()>> = OnceLock::new();
 
@@ -642,7 +644,7 @@ pub fn build_helper_container_spec(
     host_config.insert("AutoRemove".into(), Value::Bool(false));
     host_config.insert(
         "RestartPolicy".into(),
-        json!({ "Name": "on-failure", "MaximumRetryCount": 3 }),
+        json!({ "Name": "on-failure", "MaximumRetryCount": HELPER_MAX_RETRY_COUNT }),
     );
     host_config.insert("Mounts".into(), Value::Array(mounts));
 
@@ -1131,6 +1133,29 @@ async fn perform_rollback(
     }
 }
 
+/// Records a helper failure while preserving Docker `on-failure` retries:
+/// keeps a non-terminal phase (`inspecting`) and returns exit code `1` while attempts remain,
+/// and transitions to terminal `failed` with exit code `0` once retries are exhausted or non-retryable.
+pub fn record_helper_retryable_failure(
+    status: &mut SelfUpdateStatus,
+    attempts: u32,
+    err: &str,
+    step_msg: String,
+    retryable: bool,
+) -> i32 {
+    status.error = Some(err.to_string());
+    if retryable && attempts < HELPER_MAX_ATTEMPTS {
+        status.push_step(
+            "inspecting",
+            format!("{step_msg}（第 {attempts}/{HELPER_MAX_ATTEMPTS} 次，等待自动重试）"),
+        );
+        1
+    } else {
+        status.push_step("failed", step_msg);
+        0
+    }
+}
+
 /// Entrypoint for `subgate self-update-helper --state ... --data-dir ... --db-path ...`.
 pub async fn run_self_update_helper(args: &[String]) -> i32 {
     let mut state_path = PathBuf::from("/data").join(SELF_UPDATE_STATE_FILENAME);
@@ -1182,10 +1207,15 @@ pub async fn run_self_update_helper(args: &[String]) -> i32 {
     let docker = match DockerClient::connect(&docker_url, &http).await {
         Ok(client) => client,
         Err(err) => {
-            status.error = Some(err.clone());
-            status.push_step("failed", format!("更新助手连接 Docker 失败：{err}"));
+            let code = record_helper_retryable_failure(
+                &mut status,
+                attempts,
+                &err,
+                format!("更新助手连接 Docker 失败：{err}"),
+                true,
+            );
             let _ = write_state_atomic(&state_path, &status);
-            return 1;
+            return code;
         }
     };
 
@@ -1206,10 +1236,15 @@ pub async fn run_self_update_helper(args: &[String]) -> i32 {
     let old_inspect = match docker.inspect_container(&old_id).await {
         Ok(v) => v,
         Err(err) => {
-            status.error = Some(err.clone());
-            status.push_step("failed", format!("读取旧容器配置失败：{err}"));
+            let code = record_helper_retryable_failure(
+                &mut status,
+                attempts,
+                &err,
+                format!("读取旧容器配置失败：{err}"),
+                !is_forbidden_error(&err),
+            );
             let _ = write_state_atomic(&state_path, &status);
-            return if is_forbidden_error(&err) { 0 } else { 1 };
+            return code;
         }
     };
 
@@ -2141,6 +2176,46 @@ mod tests {
         ));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn helper_retryable_failure_keeps_non_terminal_until_attempts_exhausted() {
+        let mut st = SelfUpdateStatus::idle();
+        st.phase = "inspecting".into();
+
+        for attempt in 1..HELPER_MAX_ATTEMPTS {
+            let code = record_helper_retryable_failure(
+                &mut st,
+                attempt,
+                "transient error",
+                "更新助手连接 Docker 失败：transient error".into(),
+                true,
+            );
+            assert_eq!(code, 1);
+            assert!(!is_terminal_phase(&st.phase));
+        }
+
+        let final_code = record_helper_retryable_failure(
+            &mut st,
+            HELPER_MAX_ATTEMPTS,
+            "transient error",
+            "更新助手连接 Docker 失败：transient error".into(),
+            true,
+        );
+        assert_eq!(final_code, 0);
+        assert_eq!(st.phase, "failed");
+
+        let mut st_403 = SelfUpdateStatus::idle();
+        st_403.phase = "inspecting".into();
+        let forbidden_code = record_helper_retryable_failure(
+            &mut st_403,
+            1,
+            "HTTP 403",
+            "读取旧容器配置失败：HTTP 403".into(),
+            false,
+        );
+        assert_eq!(forbidden_code, 0);
+        assert_eq!(st_403.phase, "failed");
     }
 
     #[tokio::test]

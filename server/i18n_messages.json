@@ -4494,5 +4494,9 @@
   {
     "zh": "新容器尚未创建或启动，无需覆盖数据库",
     "en": "New container was not created or started; no database overwrite needed"
+  },
+  {
+    "zh": "{step_msg}（第 {attempts}/{HELPER_MAX_ATTEMPTS} 次，等待自动重试）",
+    "en": "{step_msg} (attempt {attempts}/{HELPER_MAX_ATTEMPTS}, waiting for automatic retry)"
   }
 ]
