@@ -21,6 +21,7 @@ pub const SELF_UPDATE_STATE_FILENAME: &str = "self-update.json";
 pub const SELF_UPDATE_HELPER_COMMAND: &str = "self-update-helper";
 pub const HELPER_ROLE_LABEL: &str = "subgate.role";
 pub const HELPER_ROLE_VALUE: &str = "self-update-helper";
+const SELF_UPDATE_IMAGE_CHANNEL_LABEL: &str = "subgate.self_update.image_channel";
 pub const HELPER_MAX_RETRY_COUNT: u32 = 3;
 pub const HELPER_MAX_ATTEMPTS: u32 = HELPER_MAX_RETRY_COUNT + 1;
 
@@ -184,6 +185,7 @@ pub struct ProbeInput {
     pub compose_service_replicas: usize,
     pub data_mounted: bool,
     pub data_writable: bool,
+    pub db_outside_data_dir: bool,
 }
 
 fn loc(text: &str) -> String {
@@ -258,6 +260,38 @@ pub fn validate_supported_network_mode(network_mode: &str) -> Result<(), &'stati
         );
     }
     Ok(())
+}
+
+fn normalize_lexical_path(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+/// Checks that `db_path` resides directly inside `data_dir` so the helper container (which mounts
+/// `data_dir`) can snapshot and restore `db_path` alongside `self-update-backup-*.db`.
+pub fn is_db_path_within_data_dir(db_path: &str, data_dir: &Path) -> bool {
+    let trimmed = db_path.trim();
+    if trimmed.is_empty() || trimmed == ":memory:" {
+        return true;
+    }
+    let db_p = Path::new(trimmed);
+    let Some(db_parent) = db_p.parent().filter(|p| !p.as_os_str().is_empty()) else {
+        return false;
+    };
+    let norm_data = fs::canonicalize(data_dir).unwrap_or_else(|_| normalize_lexical_path(data_dir));
+    let norm_parent =
+        fs::canonicalize(db_parent).unwrap_or_else(|_| normalize_lexical_path(db_parent));
+    norm_parent == norm_data
 }
 
 pub fn resolve_target_image(current_image: &str, target_version: Option<&str>) -> String {
@@ -367,6 +401,11 @@ pub fn evaluate_capability(input: &ProbeInput) -> SelfUpdateCapability {
         (
             false,
             loc("数据目录不可写，无法保存更新状态与数据库备份，请检查目录权限"),
+        )
+    } else if input.db_outside_data_dir {
+        (
+            false,
+            loc("数据库文件路径（DB_PATH）位于数据目录（DATA_DIR）之外，更新助手无法安全备份与回滚，请将数据库置于数据目录内或手动更新"),
         )
     } else if compose_project.is_some() {
         (
@@ -848,7 +887,7 @@ pub fn read_state_file(path: &Path) -> SelfUpdateStatus {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return SelfUpdateStatus::idle(),
         Err(err) => {
             let mut st = SelfUpdateStatus::idle();
-            st.phase = "failed".to_string();
+            st.phase = "corrupted".to_string();
             st.error = Some(format!("读取更新状态文件失败：{err}"));
             return st;
         }
@@ -857,7 +896,7 @@ pub fn read_state_file(path: &Path) -> SelfUpdateStatus {
         Ok(st) => st,
         Err(_) => {
             let mut st = SelfUpdateStatus::idle();
-            st.phase = "failed".to_string();
+            st.phase = "corrupted".to_string();
             st.error = Some("更新状态文件损坏或无法解析，请检查容器状态与数据目录".to_string());
             st
         }
@@ -1066,21 +1105,24 @@ pub fn build_helper_container_spec(
         }),
     );
 
-    // In Docker proxy/TCP/HTTP mode, join the primary network at create time (Docker Engine < 25
-    // rejects >1 endpoint in NetworkingConfig) and attach any remaining networks via /networks/{name}/connect.
-    if !is_unix_socket {
-        let (primary_net, _) = extract_helper_networks(old_inspect);
-        if let Some(net_name) = primary_net {
-            if matches!(net_name.as_str(), "host" | "none") {
+    // Join the target container's primary network at create time (Docker Engine < 25 rejects >1
+    // endpoint in NetworkingConfig) so the helper can reach both docker-socket-proxy (when in TCP
+    // mode) and the recreated container's HTTP /healthz endpoints without needing docker exec.
+    let (primary_net, _) = extract_helper_networks(old_inspect);
+    if let Some(net_name) = primary_net {
+        if net_name == "host" {
+            host_config.insert("NetworkMode".into(), Value::String(net_name));
+        } else if net_name == "none" {
+            if is_unix_socket {
                 host_config.insert("NetworkMode".into(), Value::String(net_name));
-            } else {
-                let mut endpoints = Map::new();
-                endpoints.insert(net_name, json!({}));
-                payload.insert(
-                    "NetworkingConfig".into(),
-                    json!({ "EndpointsConfig": endpoints }),
-                );
             }
+        } else {
+            let mut endpoints = Map::new();
+            endpoints.insert(net_name, json!({}));
+            payload.insert(
+                "NetworkingConfig".into(),
+                json!({ "EndpointsConfig": endpoints }),
+            );
         }
     }
 
@@ -1226,6 +1268,16 @@ pub fn extract_recreate_networks(old_inspect: &Value) -> NetworkEndpointPlan {
     (primary, extras)
 }
 
+/// Resolves the immutable image reference (`target_image_id`, `sha256:...`) used when creating
+/// the recreated container so mutable tags cannot drift between digest verification and creation.
+pub fn resolve_recreate_image_ref(target_image_id: Option<&str>) -> Result<String, String> {
+    let trimmed = target_image_id.map(str::trim).unwrap_or_default();
+    if trimmed.is_empty() || !is_hex_image_id(trimmed) {
+        return Err("更新状态缺少已校验的不可变目标镜像 ID，已中止重建".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
 /// Reconstructs the Docker container create payload from the old container's inspect output,
 /// preserving Env, Labels, Ports, RestartPolicy, Caps/Devices, Mounts (including anonymous volumes),
 /// and the primary Network endpoint (aliases/static IPs) while dropping default container-ID hostnames.
@@ -1366,6 +1418,64 @@ fn parse_health_port(raw: Option<&str>, default_port: u16) -> u16 {
 
 /// Returns two candidate URL groups (public port and admin port) for dual-port `/healthz` checks.
 /// A port is considered healthy as soon as any candidate URL in its group succeeds.
+/// Extracts TCP port numbers declared in a container's `Config.ExposedPorts`.
+pub fn extract_exposed_tcp_ports(inspect: &Value) -> std::collections::HashSet<u16> {
+    let mut ports = std::collections::HashSet::new();
+    if let Some(map) = inspect.pointer("/Config/ExposedPorts").and_then(Value::as_object) {
+        for key in map.keys() {
+            let port_str = key.split('/').next().unwrap_or(key).trim();
+            if let Ok(port) = port_str.parse::<u16>()
+                && port > 0
+            {
+                ports.insert(port);
+            }
+        }
+    }
+    ports
+}
+
+fn parse_exposed_health_port(
+    raw: Option<&str>,
+    exposed: &std::collections::HashSet<u16>,
+    default_port: u16,
+) -> u16 {
+    let parsed = parse_health_port(raw, default_port);
+    if exposed.contains(&parsed) {
+        parsed
+    } else {
+        default_port
+    }
+}
+
+/// Builds dual-port `/healthz` targets from container inspect, restricting `PORT`/`ADMIN_PORT`
+/// to ports explicitly declared in `Config.ExposedPorts` (falling back to defaults otherwise).
+pub fn build_dual_port_health_targets_for_inspect(inspect: &Value) -> Vec<Vec<String>> {
+    let env = env_vec_from_inspect(inspect);
+    let exposed = extract_exposed_tcp_ports(inspect);
+    let mut map: HashMap<&str, &str> = HashMap::new();
+    for item in &env {
+        if let Some((k, v)) = item.split_once('=') {
+            map.insert(k.trim(), v.trim());
+        }
+    }
+    let pub_hosts = health_check_hosts(map.get("HOST").copied().unwrap_or("0.0.0.0"));
+    let pub_port = parse_exposed_health_port(map.get("PORT").copied(), &exposed, 27100);
+    let admin_hosts = health_check_hosts(map.get("ADMIN_HOST").copied().unwrap_or("0.0.0.0"));
+    let admin_port = parse_exposed_health_port(map.get("ADMIN_PORT").copied(), &exposed, 27101);
+
+    vec![
+        pub_hosts
+            .into_iter()
+            .map(|h| format!("http://{h}:{pub_port}/healthz"))
+            .collect(),
+        admin_hosts
+            .into_iter()
+            .map(|h| format!("http://{h}:{admin_port}/healthz"))
+            .collect(),
+    ]
+}
+
+#[cfg(test)]
 pub fn build_dual_port_health_targets(env: &[String]) -> Vec<Vec<String>> {
     let mut map: HashMap<&str, &str> = HashMap::new();
     for item in env {
@@ -1409,6 +1519,45 @@ fn env_vec_from_inspect(inspect: &Value) -> Vec<String> {
 /// Validates that `backup_db_path` is a regular, non-symlink `self-update-backup-*.db` file
 /// located directly inside `db_path`'s parent directory, preventing state-file path traversal
 /// or accidental overwrite from unrelated files such as `db.key`.
+/// Creates a consistent SQLite snapshot via `VACUUM INTO` after the old container has stopped,
+/// capturing any writes committed between the initial pre-update backup and container stop.
+pub fn snapshot_stopped_db(db_path: &Path, dest_backup_path: &Path) -> Result<(), String> {
+    if !db_path.is_file() {
+        return Err(format!("数据库文件不存在，无法生成停机快照：{}", db_path.display()));
+    }
+    let tmp_path = dest_backup_path.with_file_name(format!(
+        ".{}.tmp.{}.{}.{}",
+        dest_backup_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("self-update-backup.db"),
+        std::process::id(),
+        crate::db::now_ms(),
+        next_temp_seq()
+    ));
+    let _ = fs::remove_file(&tmp_path);
+    let conn = rusqlite::Connection::open(db_path)
+        .map_err(|err| format!("打开已停止容器数据库失败：{err}"))?;
+    let _ = conn.busy_timeout(Duration::from_secs(5));
+    let tmp_str = tmp_path.to_string_lossy().into_owned();
+    if let Err(err) = conn.execute("VACUUM INTO ?1", rusqlite::params![tmp_str]) {
+        drop(conn);
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("停机数据库快照 VACUUM INTO 失败：{err}"));
+    }
+    drop(conn);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600));
+    }
+    fs::rename(&tmp_path, dest_backup_path).map_err(|err| {
+        let _ = fs::remove_file(&tmp_path);
+        format!("保存停机数据库快照失败：{err}")
+    })?;
+    Ok(())
+}
+
 pub fn validate_backup_db_path(backup_db_path: &Path, db_path: &Path) -> Result<PathBuf, String> {
     let meta = fs::symlink_metadata(backup_db_path).map_err(|_| {
         format!(
@@ -1499,6 +1648,132 @@ pub fn restore_db_backup(
 }
 
 
+/// Extracts ordered container IP literals (IPv4 and bracketed IPv6) from `docker inspect`
+/// for direct HTTP health probing from the helper container over the shared Docker network.
+pub fn extract_container_probe_ips(container_inspect: &Value) -> Vec<String> {
+    let mut ips: Vec<String> = Vec::new();
+    let mut push_ip = |raw: &str, ipv6: bool| {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let formatted = if ipv6 {
+            format!("[{}]", trimmed.trim_matches(['[', ']']))
+        } else {
+            trimmed.to_string()
+        };
+        if !ips.contains(&formatted) {
+            ips.push(formatted);
+        }
+    };
+
+    if let Some(networks) = container_inspect
+        .pointer("/NetworkSettings/Networks")
+        .and_then(Value::as_object)
+    {
+        let mut names: Vec<String> = networks.keys().cloned().collect();
+        names.sort();
+        if let Some(primary) = pick_primary_network_name(container_inspect, &names)
+            && let Some(pos) = names.iter().position(|n| n == &primary)
+        {
+            let p = names.remove(pos);
+            names.insert(0, p);
+        }
+        for name in names {
+            if let Some(net) = networks.get(&name) {
+                if let Some(v4) = net.get("IPAddress").and_then(Value::as_str) {
+                    push_ip(v4, false);
+                }
+                if let Some(v6) = net.get("GlobalIPv6Address").and_then(Value::as_str) {
+                    push_ip(v6, true);
+                }
+            }
+        }
+    }
+    if let Some(v4) = container_inspect
+        .pointer("/NetworkSettings/IPAddress")
+        .and_then(Value::as_str)
+    {
+        push_ip(v4, false);
+    }
+    if let Some(v6) = container_inspect
+        .pointer("/NetworkSettings/GlobalIPv6Address")
+        .and_then(Value::as_str)
+    {
+        push_ip(v6, true);
+    }
+    ips
+}
+
+fn rewrite_url_with_host(url: &str, host: &str) -> Option<String> {
+    let rest = url.strip_prefix("http://")?;
+    let (authority, path) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, ""),
+    };
+    let port = if let Some(after_bracket) = authority.strip_prefix('[') {
+        after_bracket.split_once("]:")?.1
+    } else {
+        authority.rsplit_once(':')?.1
+    };
+    Some(format!("http://{host}:{port}{path}"))
+}
+
+/// Builds direct HTTP health probe URL groups reachable from inside the helper container.
+/// - `host` network mode: probes loopback URLs directly (helper shares host network).
+/// - `none` network mode: returns `None` (no container network; must fall back to docker exec).
+/// - bridge / user-defined network: rewrites target URLs to the container's assigned network IP(s).
+pub fn build_http_health_targets_for_container(
+    container_inspect: &Value,
+    loopback_groups: &[Vec<String>],
+) -> Option<Vec<Vec<String>>> {
+    let network_mode = container_inspect
+        .pointer("/HostConfig/NetworkMode")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    if network_mode == "none" {
+        return None;
+    }
+    if network_mode == "host" {
+        return Some(loopback_groups.to_vec());
+    }
+    let ips = extract_container_probe_ips(container_inspect);
+    if ips.is_empty() {
+        return None;
+    }
+    let mut groups = Vec::with_capacity(loopback_groups.len());
+    for group in loopback_groups {
+        let mut urls = Vec::new();
+        for base in group {
+            for ip in &ips {
+                if let Some(rewritten) = rewrite_url_with_host(base, ip)
+                    && !urls.contains(&rewritten)
+                {
+                    urls.push(rewritten);
+                }
+            }
+        }
+        groups.push(urls);
+    }
+    Some(groups)
+}
+
+async fn probe_health_url_via_http(http: &reqwest::Client, url: &str) -> Result<(), String> {
+    let resp = http
+        .get(url)
+        .timeout(Duration::from_secs(3))
+        .send()
+        .await
+        .map_err(|err| format!("HTTP 健康检查 {url} 失败：{err}"))?;
+    if resp.status().is_success() {
+        Ok(())
+    } else {
+        Err(format!("HTTP 健康检查 {url} 返回状态码 {}", resp.status()))
+    }
+}
+
 async fn probe_health_url_via_exec(
     docker: &DockerClient,
     container_id: &str,
@@ -1527,6 +1802,7 @@ async fn probe_health_url_via_exec(
 
 async fn check_container_dual_health(
     docker: &DockerClient,
+    http: &reqwest::Client,
     container_id: &str,
     target_groups: &[Vec<String>],
     max_attempts: usize,
@@ -1556,23 +1832,48 @@ async fn check_container_dual_health(
             return Err(format!("容器未能保持运行状态（当前：{status_text}）"));
         }
 
+        // Prefer direct HTTP health checks over the shared container network (works with EXEC=0
+        // in docker-socket-proxy). Only fall back to docker exec when the container has no
+        // reachable network IP (e.g., network_mode=none).
+        let http_groups = build_http_health_targets_for_container(&info, target_groups);
         let mut all_ok = true;
-        for candidates in target_groups {
-            let mut port_ok = false;
-            for url in candidates {
-                match probe_health_url_via_exec(docker, container_id, url).await {
-                    Ok(()) => {
-                        port_ok = true;
-                        break;
-                    }
-                    Err(err) => {
-                        last_err = err;
+        if let Some(groups) = http_groups {
+            for candidates in &groups {
+                let mut port_ok = false;
+                for url in candidates {
+                    match probe_health_url_via_http(http, url).await {
+                        Ok(()) => {
+                            port_ok = true;
+                            break;
+                        }
+                        Err(err) => {
+                            last_err = err;
+                        }
                     }
                 }
+                if !port_ok {
+                    all_ok = false;
+                    break;
+                }
             }
-            if !port_ok {
-                all_ok = false;
-                break;
+        } else {
+            for candidates in target_groups {
+                let mut port_ok = false;
+                for url in candidates {
+                    match probe_health_url_via_exec(docker, container_id, url).await {
+                        Ok(()) => {
+                            port_ok = true;
+                            break;
+                        }
+                        Err(err) => {
+                            last_err = err;
+                        }
+                    }
+                }
+                if !port_ok {
+                    all_ok = false;
+                    break;
+                }
             }
         }
         if all_ok {
@@ -1580,6 +1881,26 @@ async fn check_container_dual_health(
         }
     }
     Err(last_err)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OldContainerRunningState {
+    Running,
+    NotRunning,
+    Unknown,
+}
+
+pub fn classify_old_container_running(
+    inspect_result: Result<Option<&Value>, &str>,
+) -> OldContainerRunningState {
+    match inspect_result {
+        Ok(Some(info)) => match info.pointer("/State/Running").and_then(Value::as_bool) {
+            Some(true) => OldContainerRunningState::Running,
+            Some(false) => OldContainerRunningState::NotRunning,
+            None => OldContainerRunningState::Unknown,
+        },
+        Ok(None) | Err(_) => OldContainerRunningState::Unknown,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1616,6 +1937,7 @@ pub fn decide_rollback_outcome(
 
 async fn perform_rollback(
     docker: &DockerClient,
+    http: &reqwest::Client,
     state_path: &Path,
     db_path: &Path,
     status: &mut SelfUpdateStatus,
@@ -1646,42 +1968,49 @@ async fn perform_rollback(
     }
 
     // 3. Restore DB backup ONLY when old container is confirmed stopped AND a new container existed.
-    // Never delete -wal/-shm or overwrite subgate.db while the old container still holds SQLite open.
-    let old_still_running = if !old_id.is_empty() {
-        docker
-            .inspect_container_optional(&old_id)
-            .await
-            .ok()
-            .flatten()
-            .and_then(|info| info.pointer("/State/Running").and_then(Value::as_bool))
-            .unwrap_or(false)
+    // Never delete -wal/-shm or overwrite subgate.db while the old container may still hold SQLite open.
+    let old_running_state = if old_id.is_empty() {
+        OldContainerRunningState::Unknown
     } else {
-        false
+        match docker.inspect_container_optional(&old_id).await {
+            Ok(ref opt) => classify_old_container_running(Ok(opt.as_ref())),
+            Err(ref err) => classify_old_container_running(Err(err.as_str())),
+        }
     };
 
-    let restore_db_ok = if old_still_running {
-        status.push_step(
-            "rolling_back",
-            "旧容器仍在运行，已跳过数据库备份覆盖以避免损坏运行中数据库",
-        );
-        let _ = write_state_atomic(state_path, status);
-        true
-    } else if !had_new_container {
-        status.push_step("rolling_back", "新容器尚未创建或启动，无需覆盖数据库");
-        let _ = write_state_atomic(state_path, status);
-        true
-    } else {
-        match status.backup_db_path.as_deref() {
+    let restore_db_ok = match old_running_state {
+        OldContainerRunningState::Running => {
+            status.push_step(
+                "rolling_back",
+                "旧容器仍在运行，已跳过数据库备份覆盖以避免损坏运行中数据库",
+            );
+            let _ = write_state_atomic(state_path, status);
+            true
+        }
+        OldContainerRunningState::Unknown => {
+            status.push_step(
+                "rolling_back",
+                "无法确认旧容器运行状态，已保守跳过数据库恢复以避免损坏运行中数据库",
+            );
+            let _ = write_state_atomic(state_path, status);
+            false
+        }
+        OldContainerRunningState::NotRunning if !had_new_container => {
+            status.push_step("rolling_back", "新容器尚未创建或启动，无需覆盖数据库");
+            let _ = write_state_atomic(state_path, status);
+            true
+        }
+        OldContainerRunningState::NotRunning => match status.backup_db_path.as_deref() {
             Some(backup) => match restore_db_backup(Path::new(backup), db_path) {
                 Ok(None) => {
-                    status.push_step("rolling_back", "已从备份恢复数据库（保留备份文件与 db.key）");
+                    status.push_step("rolling_back", "已从备份快照恢复数据库（快照之后的写入未保留，保留备份文件与 db.key）");
                     let _ = write_state_atomic(state_path, status);
                     true
                 }
                 Ok(Some(warn)) => {
                     status.push_step(
                         "rolling_back",
-                        format!("已从备份恢复数据库（同步落盘提示：{warn}，保留备份文件与 db.key）"),
+                        format!("已从备份快照恢复数据库（快照之后的写入未保留；同步落盘提示：{warn}，保留备份文件与 db.key）"),
                     );
                     let _ = write_state_atomic(state_path, status);
                     true
@@ -1693,7 +2022,7 @@ async fn perform_rollback(
                 }
             },
             None => true,
-        }
+        },
     };
 
     // 4. Rename backup container back to original name
@@ -1726,7 +2055,7 @@ async fn perform_rollback(
 
     // 6. Check old container dual-port health
     let old_health_ok = if start_old_ok {
-        check_container_dual_health(docker, &old_id, health_urls, 10, Duration::from_secs(2))
+        check_container_dual_health(docker, http, &old_id, health_urls, 10, Duration::from_secs(2))
             .await
             .is_ok()
     } else {
@@ -1816,7 +2145,7 @@ async fn run_self_update_helper_inner(
 ) -> i32 {
 
     let mut status = read_state_file(state_path);
-    if is_terminal_phase(&status.phase) {
+    if status.phase == "corrupted" || is_terminal_phase(&status.phase) {
         return 0;
     }
 
@@ -1897,8 +2226,18 @@ async fn run_self_update_helper_inner(
         }
     };
 
-    let health_urls = build_dual_port_health_targets(&env_vec_from_inspect(&old_inspect));
-    let new_spec = match build_recreated_container_spec(&old_inspect, &target_image) {
+    let create_image_ref = match resolve_recreate_image_ref(status.target_image_id.as_deref()) {
+        Ok(id) => id,
+        Err(err) => {
+            status.error = Some(err.clone());
+            status.push_step("failed", err);
+            let _ = write_state_atomic(state_path, &status);
+            return 0;
+        }
+    };
+
+    let health_urls = build_dual_port_health_targets_for_inspect(&old_inspect);
+    let mut new_spec = match build_recreated_container_spec(&old_inspect, &create_image_ref) {
         Ok(spec) => spec,
         Err(err) => {
             status.error = Some(err.clone());
@@ -1907,6 +2246,19 @@ async fn run_self_update_helper_inner(
             return 0;
         }
     };
+    // Record the verified official channel tag in a label so subsequent self-update probes
+    // recognize containers created by immutable image ID while still rejecting manually pinned IDs.
+    if let Some(obj) = new_spec.as_object_mut() {
+        let labels_entry = obj
+            .entry("Labels")
+            .or_insert_with(|| Value::Object(Map::new()));
+        if let Some(labels_map) = labels_entry.as_object_mut() {
+            labels_map.insert(
+                SELF_UPDATE_IMAGE_CHANNEL_LABEL.to_string(),
+                Value::String(target_image.clone()),
+            );
+        }
+    }
     let (_, extra_networks) = extract_recreate_networks(&old_inspect);
 
     // 2. Stopping old container (idempotent: inspect first)
@@ -1924,8 +2276,36 @@ async fn run_self_update_helper_inner(
                 let _ = write_state_atomic(state_path, &status);
                 return 0;
             }
-            perform_rollback(&docker, state_path, db_path, &mut status, &err, &health_urls).await;
+            perform_rollback(&docker, &http, state_path, db_path, &mut status, &err, &health_urls).await;
             return 0;
+        }
+    }
+
+    // 2.5 Refresh consistent DB snapshot after old container has stopped (idempotent on retry)
+    let already_post_stop_snapshot = status
+        .backup_db_path
+        .as_deref()
+        .is_some_and(|p| p.ends_with("-stopped.db"));
+    if status.new_container_id.is_none() && !already_post_stop_snapshot && db_path.is_file() {
+        let ts = status.started_at.unwrap_or_else(now_u64);
+        let post_stop_backup = db_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."))
+            .join(format!("self-update-backup-{ts}-stopped.db"));
+        match snapshot_stopped_db(db_path, &post_stop_backup) {
+            Ok(()) => {
+                status.backup_db_path = Some(post_stop_backup.to_string_lossy().into_owned());
+                status.push_step("stopping", "已刷新旧容器停机后的数据库一致性快照");
+                let _ = write_state_atomic(state_path, &status);
+            }
+            Err(err) => {
+                status.push_step(
+                    "stopping",
+                    format!("停机后刷新数据库快照失败，将保留启动前备份作为回滚基准：{err}"),
+                );
+                let _ = write_state_atomic(state_path, &status);
+            }
         }
     }
 
@@ -1943,7 +2323,7 @@ async fn run_self_update_helper_inner(
         status.push_step("renaming", format!("正在将旧容器重命名为 {backup_name}"));
         let _ = write_state_atomic(state_path, &status);
         if let Err(err) = docker.rename_container(&old_id, &backup_name).await {
-            perform_rollback(&docker, state_path, db_path, &mut status, &err, &health_urls).await;
+            perform_rollback(&docker, &http, state_path, db_path, &mut status, &err, &health_urls).await;
             return 0;
         }
     }
@@ -1976,7 +2356,7 @@ async fn run_self_update_helper_inner(
                 id
             }
             Err(err) => {
-                perform_rollback(&docker, state_path, db_path, &mut status, &err, &health_urls)
+                perform_rollback(&docker, &http, state_path, db_path, &mut status, &err, &health_urls)
                     .await;
                 return 0;
             }
@@ -2004,7 +2384,7 @@ async fn run_self_update_helper_inner(
             let _ = write_state_atomic(state_path, &status);
             if let Err(err) = docker.connect_network(net_name, &new_id, ep_cfg).await {
                 let msg = format!("挂载附加网络 {net_name} 失败：{err}");
-                perform_rollback(&docker, state_path, db_path, &mut status, &msg, &health_urls)
+                perform_rollback(&docker, &http, state_path, db_path, &mut status, &msg, &health_urls)
                     .await;
                 return 0;
             }
@@ -2023,7 +2403,7 @@ async fn run_self_update_helper_inner(
         status.push_step("starting", "正在启动新容器");
         let _ = write_state_atomic(state_path, &status);
         if let Err(err) = docker.start_container(&new_id).await {
-            perform_rollback(&docker, state_path, db_path, &mut status, &err, &health_urls).await;
+            perform_rollback(&docker, &http, state_path, db_path, &mut status, &err, &health_urls).await;
             return 0;
         }
     }
@@ -2032,10 +2412,10 @@ async fn run_self_update_helper_inner(
     status.push_step("health_checking", "正在验证新容器公网与管理端口健康状态");
     let _ = write_state_atomic(state_path, &status);
     if let Err(err) =
-        check_container_dual_health(&docker, &new_id, &health_urls, 15, Duration::from_secs(3))
+        check_container_dual_health(&docker, &http, &new_id, &health_urls, 15, Duration::from_secs(3))
             .await
     {
-        perform_rollback(&docker, state_path, db_path, &mut status, &err, &health_urls).await;
+        perform_rollback(&docker, &http, state_path, db_path, &mut status, &err, &health_urls).await;
         return 0;
     }
 
@@ -2109,6 +2489,22 @@ async fn probe_capability_with_inspect(
         fallback_from: docker_fallback_from,
     } = connected;
 
+    if !in_container {
+        return (
+            evaluate_capability(&ProbeInput {
+                docker_connected: true,
+                docker_endpoint: docker_url,
+                docker_fallback_from,
+                in_container: false,
+                current_version,
+                target_version,
+                data_writable,
+                ..ProbeInput::default()
+            }),
+            None,
+        );
+    }
+
     let Some(inspect) = inspect_self_container(&docker, &data_dir).await else {
         return (
             evaluate_capability(&ProbeInput {
@@ -2164,6 +2560,16 @@ async fn probe_capability_with_inspect(
             }
         }
     }
+    let current_image = if is_hex_image_id(&current_image)
+        && let Some(channel) = labels
+            .get(SELF_UPDATE_IMAGE_CHANNEL_LABEL)
+            .map(String::as_str)
+            .filter(|c| validate_official_image(c).is_ok())
+    {
+        channel.to_string()
+    } else {
+        current_image
+    };
 
     let mut compose_service_replicas = 0usize;
     if let (Some(project), Some(service)) = (
@@ -2176,19 +2582,22 @@ async fn probe_capability_with_inspect(
                 format!("com.docker.compose.service={service}")
             ]
         });
-        if let Ok(list) = docker.list_containers(false, Some(&filters)).await {
+        // Include all container states (all=true) so crashing/restarting/stopped replicas
+        // cannot bypass multi-replica Compose detection.
+        if let Ok(list) = docker.list_containers(true, Some(&filters)).await {
             compose_service_replicas = list.len();
         }
     }
 
     let data_mounted = check_data_mounted(&inspect, &data_dir);
+    let db_outside_data_dir = !is_db_path_within_data_dir(&state.config.db_path, &data_dir);
 
     let cap = evaluate_capability(&ProbeInput {
         docker_connected: true,
         docker_error: String::new(),
         docker_endpoint: docker_url.clone(),
         docker_fallback_from,
-        in_container: true,
+        in_container,
         container_id,
         container_name,
         container_hostname,
@@ -2201,6 +2610,7 @@ async fn probe_capability_with_inspect(
         compose_service_replicas,
         data_mounted,
         data_writable,
+        db_outside_data_dir,
     });
     (cap, Some((docker, docker_url, inspect)))
 }
@@ -2230,34 +2640,203 @@ pub fn helper_container_is_active(info: &Value) -> bool {
     running || restarting || state_status == "created"
 }
 
-pub async fn reconcile_self_update_state(state: &AppState) {
+/// Selects container IDs eligible for automatic post-update cleanup:
+/// must carry `Labels["subgate.role"] == "self-update-helper"` AND be in an inactive state
+/// (`exited`, `created`, or `dead`). Running or restarting helpers and unrelated containers are never selected.
+pub fn select_stale_helper_container_ids(containers: &[Value]) -> Vec<String> {
+    let mut ids = Vec::new();
+    for item in containers {
+        let role = item
+            .pointer(&format!("/Labels/{HELPER_ROLE_LABEL}"))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if role != HELPER_ROLE_VALUE {
+            continue;
+        }
+        let state = item
+            .get("State")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        if !matches!(state.as_str(), "exited" | "created" | "dead") {
+            continue;
+        }
+        if let Some(id) = item.get("Id").and_then(Value::as_str)
+            && !id.trim().is_empty()
+        {
+            ids.push(id.to_string());
+        }
+    }
+    ids
+}
+
+async fn cleanup_stale_helper_containers(docker: &DockerClient) {
+    let filters = json!({
+        "label": [format!("{HELPER_ROLE_LABEL}={HELPER_ROLE_VALUE}")]
+    });
+    let list = match docker.list_containers(true, Some(&filters)).await {
+        Ok(items) => items,
+        Err(err) => {
+            eprintln!("[self-update] failed to list stale helper containers: {err}");
+            return;
+        }
+    };
+    for id in select_stale_helper_container_ids(&list) {
+        if let Err(err) = docker.remove_container(&id).await {
+            eprintln!("[self-update] failed to remove stale helper container {id}: {err}");
+        }
+    }
+}
+
+const HELPER_CLEANUP_POLL_INTERVAL: Duration = Duration::from_secs(4);
+const HELPER_CLEANUP_MAX_POLLS: usize = 36; // 36 * 4s = 144s (~2.4 min)
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HelperContainerState {
+    NotFound,
+    Active,
+    Inactive,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HelperCleanupDecision {
+    AlreadyGone,
+    RemoveNow,
+    Wait,
+    GiveUp,
+}
+
+#[derive(Debug, Clone)]
+pub struct HelperCleanupTarget {
+    helper_ref: String,
+    started_at: Option<u64>,
+}
+
+pub fn classify_helper_container_state(
+    inspect_result: Result<Option<&Value>, ()>,
+) -> HelperContainerState {
+    match inspect_result {
+        Ok(None) => HelperContainerState::NotFound,
+        Err(()) => HelperContainerState::Unknown,
+        Ok(Some(info)) => {
+            let running = info
+                .pointer("/State/Running")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let restarting = info
+                .pointer("/State/Restarting")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let status = info
+                .pointer("/State/Status")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase();
+            if running || restarting || matches!(status.as_str(), "running" | "restarting") {
+                HelperContainerState::Active
+            } else if matches!(status.as_str(), "exited" | "created" | "dead") {
+                HelperContainerState::Inactive
+            } else {
+                HelperContainerState::Unknown
+            }
+        }
+    }
+}
+
+pub fn decide_helper_cleanup_step(
+    state: HelperContainerState,
+    attempt: usize,
+    max_attempts: usize,
+) -> HelperCleanupDecision {
+    match state {
+        HelperContainerState::NotFound => HelperCleanupDecision::AlreadyGone,
+        HelperContainerState::Inactive => HelperCleanupDecision::RemoveNow,
+        HelperContainerState::Active | HelperContainerState::Unknown => {
+            if attempt + 1 >= max_attempts {
+                HelperCleanupDecision::GiveUp
+            } else {
+                HelperCleanupDecision::Wait
+            }
+        }
+    }
+}
+
+pub fn should_yield_helper_cleanup_watcher(
+    fresh: &SelfUpdateStatus,
+    target_helper_ref: &str,
+    target_started_at: Option<u64>,
+) -> bool {
+    if fresh.phase == "corrupted" {
+        return true;
+    }
+    if fresh.started_at != target_started_at {
+        return true;
+    }
+    let matches_id = fresh.helper_container_id.as_deref() == Some(target_helper_ref);
+    let matches_name = fresh.helper_container_name.as_deref() == Some(target_helper_ref);
+    !(matches_id || matches_name)
+}
+
+fn inspect_has_helper_role_label(info: &Value) -> bool {
+    info.pointer(&format!("/Config/Labels/{HELPER_ROLE_LABEL}"))
+        .and_then(Value::as_str)
+        == Some(HELPER_ROLE_VALUE)
+}
+
+pub async fn reconcile_self_update_state(state: &AppState) -> Option<HelperCleanupTarget> {
     let _guard = start_lock().lock().await;
     let data_dir = resolve_data_dir(state);
     let state_path = data_dir.join(SELF_UPDATE_STATE_FILENAME);
     let mut status = read_state_file(&state_path);
-    if is_terminal_phase(&status.phase) {
-        cleanup_helper_docker_url_file(&data_dir, status.started_at);
-        return;
+    if status.phase == "corrupted" {
+        return None;
     }
 
     let http = crate::converters::direct_http();
+    if is_terminal_phase(&status.phase) {
+        cleanup_helper_docker_url_file(&data_dir, status.started_at);
+        if let Ok(connected) = connect_docker_with_fallback(state, &http).await {
+            cleanup_stale_helper_containers(&connected.client).await;
+            // If helper just wrote a terminal state right before exiting, watch until it exits.
+            if let Some(helper_ref) = status
+                .helper_container_id
+                .clone()
+                .or_else(|| status.helper_container_name.clone())
+                && let Ok(Some(info)) = connected.client.inspect_container_optional(&helper_ref).await
+                && matches!(
+                    classify_helper_container_state(Ok(Some(&info))),
+                    HelperContainerState::Active
+                )
+            {
+                return Some(HelperCleanupTarget {
+                    helper_ref,
+                    started_at: status.started_at,
+                });
+            }
+        }
+        return None;
+    }
+
     let Ok(connected) = connect_docker_with_fallback(state, &http).await else {
-        return;
+        return None;
     };
     let docker = connected.client;
 
     let helper_ref = status
         .helper_container_id
-        .as_deref()
-        .or(status.helper_container_name.as_deref());
-    let (helper_active, exit_code) = match helper_ref {
+        .clone()
+        .or_else(|| status.helper_container_name.clone());
+    let (helper_active, exit_code) = match helper_ref.as_deref() {
         Some(id) => match docker.inspect_container_optional(id).await {
             Ok(Some(info)) => (
                 helper_container_is_active(&info),
                 info.pointer("/State/ExitCode").and_then(Value::as_i64),
             ),
             Ok(None) => (false, None),
-            Err(_) => return,
+            Err(_) => return None,
         },
         None => (false, None),
     };
@@ -2267,7 +2846,8 @@ pub async fn reconcile_self_update_state(state: &AppState) {
         let fresh = read_state_file(&state_path);
         cleanup_helper_docker_url_file(&data_dir, fresh.started_at.or(status.started_at));
         if is_terminal_phase(&fresh.phase) {
-            return;
+            cleanup_stale_helper_containers(&docker).await;
+            return None;
         }
         status = fresh;
         status.phase = "failed".into();
@@ -2278,12 +2858,120 @@ pub async fn reconcile_self_update_state(state: &AppState) {
         status.error = Some("更新助手容器已退出或不存在，更新未完成，请检查容器与备份文件".to_string());
         status.push_step("failed", "启动巡检发现残留未完成更新且助手已退出，已标记为失败");
         let _ = write_state_atomic(&state_path, &status);
+        cleanup_stale_helper_containers(&docker).await;
+        return None;
+    }
+
+    // Active helper is still running health checks/commit; sweep older leftovers now and watch this helper.
+    cleanup_stale_helper_containers(&docker).await;
+    helper_ref.map(|id| HelperCleanupTarget {
+        helper_ref: id,
+        started_at: status.started_at,
+    })
+}
+
+async fn watch_and_cleanup_helper_container(state: &AppState, target: HelperCleanupTarget) {
+    let data_dir = resolve_data_dir(state);
+    let state_path = data_dir.join(SELF_UPDATE_STATE_FILENAME);
+    let http = crate::converters::direct_http();
+
+    for attempt in 0..HELPER_CLEANUP_MAX_POLLS {
+        tokio::time::sleep(HELPER_CLEANUP_POLL_INTERVAL).await;
+
+        // Never hold start_lock while sleeping; acquire non-blockingly on each tick
+        // so a newly initiated /start request is never blocked or raced.
+        let Ok(_guard) = start_lock().try_lock() else {
+            if attempt + 1 >= HELPER_CLEANUP_MAX_POLLS {
+                eprintln!(
+                    "[self-update] helper cleanup watcher timed out while start lock was busy; preserving {}",
+                    target.helper_ref
+                );
+                return;
+            }
+            continue;
+        };
+
+        let fresh = read_state_file(&state_path);
+        if should_yield_helper_cleanup_watcher(&fresh, &target.helper_ref, target.started_at) {
+            eprintln!(
+                "[self-update] helper cleanup watcher yielding because state changed or is corrupted (tracked={})",
+                target.helper_ref
+            );
+            return;
+        }
+
+        let docker = match connect_docker_with_fallback(state, &http).await {
+            Ok(connected) => connected.client,
+            Err(err) => {
+                if attempt + 1 >= HELPER_CLEANUP_MAX_POLLS {
+                    eprintln!(
+                        "[self-update] helper cleanup watcher could not reach Docker after {}s ({err}); preserving {}",
+                        HELPER_CLEANUP_POLL_INTERVAL.as_secs() * HELPER_CLEANUP_MAX_POLLS as u64,
+                        target.helper_ref
+                    );
+                    return;
+                }
+                continue;
+            }
+        };
+
+        let inspect_res = docker.inspect_container_optional(&target.helper_ref).await;
+        let container_state = match &inspect_res {
+            Ok(Some(info)) => classify_helper_container_state(Ok(Some(info))),
+            Ok(None) => classify_helper_container_state(Ok(None)),
+            Err(_) => classify_helper_container_state(Err(())),
+        };
+
+        match decide_helper_cleanup_step(container_state, attempt, HELPER_CLEANUP_MAX_POLLS) {
+            HelperCleanupDecision::AlreadyGone => {
+                if is_terminal_phase(&fresh.phase) {
+                    cleanup_helper_docker_url_file(&data_dir, target.started_at);
+                }
+                cleanup_stale_helper_containers(&docker).await;
+                return;
+            }
+            HelperCleanupDecision::RemoveNow => {
+                if let Ok(Some(info)) = &inspect_res
+                    && !inspect_has_helper_role_label(info)
+                {
+                    eprintln!(
+                        "[self-update] refusing to remove {} because helper role label is missing",
+                        target.helper_ref
+                    );
+                    return;
+                }
+                if let Err(err) = docker.remove_container(&target.helper_ref).await {
+                    eprintln!(
+                        "[self-update] failed to remove finished helper container {}: {err}",
+                        target.helper_ref
+                    );
+                }
+                if is_terminal_phase(&fresh.phase) {
+                    cleanup_helper_docker_url_file(&data_dir, target.started_at);
+                }
+                cleanup_stale_helper_containers(&docker).await;
+                return;
+            }
+            HelperCleanupDecision::Wait => {
+                // Drop _guard at end of loop iteration before sleeping.
+            }
+            HelperCleanupDecision::GiveUp => {
+                eprintln!(
+                    "[self-update] helper container {} did not exit within {}s; preserving container for inspection",
+                    target.helper_ref,
+                    HELPER_CLEANUP_POLL_INTERVAL.as_secs() * HELPER_CLEANUP_MAX_POLLS as u64
+                );
+                return;
+            }
+        }
     }
 }
 
 pub fn spawn_reconcile_task(state: AppState) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        reconcile_self_update_state(&state).await;
+        if let Some(target) = reconcile_self_update_state(&state).await {
+            watch_and_cleanup_helper_container(&state, target).await;
+        }
     })
 }
 
@@ -2414,6 +3102,12 @@ pub async fn start_handler(State(state): State<AppState>, headers: HeaderMap) ->
     let data_dir = resolve_data_dir(&state);
     let state_path = data_dir.join(SELF_UPDATE_STATE_FILENAME);
     let existing = read_state_file(&state_path);
+    if existing.phase == "corrupted" {
+        return json_error(
+            StatusCode::CONFLICT,
+            "更新状态文件已损坏或无法解析，为防止并发更新已阻止启动；请确认无更新助手容器运行后删除数据目录中的 self-update.json 再重试",
+        );
+    }
     if !is_terminal_phase(&existing.phase) {
         return json_error(StatusCode::CONFLICT, "已有自更新任务正在进行中，请等待完成或检查状态");
     }
@@ -2680,6 +3374,7 @@ mod tests {
             compose_service_replicas: 0,
             data_mounted: true,
             data_writable: true,
+            db_outside_data_dir: false,
         }
     }
 
@@ -3259,7 +3954,8 @@ mod tests {
 
         fs::write(&path, b"{truncated json").unwrap();
         let loaded = read_state_file(&path);
-        assert_eq!(loaded.phase, "failed");
+        assert_eq!(loaded.phase, "corrupted");
+        assert!(!is_terminal_phase(&loaded.phase));
         assert!(loaded.error.as_deref().is_some_and(|e| !e.is_empty()));
 
         let _ = fs::remove_dir_all(&dir);
@@ -3819,5 +4515,359 @@ mod tests {
         );
         assert_eq!(health_check_hosts("fe80::1"), vec!["127.0.0.1".to_string()]);
         assert_eq!(health_check_hosts("localhost"), vec!["127.0.0.1".to_string()]);
+    }
+
+    #[test]
+    fn http_health_targets_use_container_network_ip_host_loopback_and_none_fallback() {
+        let loopback = vec![
+            vec!["http://127.0.0.1:27100/healthz".to_string()],
+            vec!["http://127.0.0.1:27101/healthz".to_string()],
+        ];
+
+        // Bridge/custom network: probe container IP directly without docker exec
+        let bridge_inspect = json!({
+            "HostConfig": { "NetworkMode": "subgate_net" },
+            "NetworkSettings": {
+                "Networks": {
+                    "subgate_net": { "IPAddress": "172.28.0.12" }
+                }
+            }
+        });
+        assert_eq!(
+            build_http_health_targets_for_container(&bridge_inspect, &loopback),
+            Some(vec![
+                vec!["http://172.28.0.12:27100/healthz".to_string()],
+                vec!["http://172.28.0.12:27101/healthz".to_string()],
+            ])
+        );
+
+        // Host network: helper shares host network and probes loopback directly
+        let host_inspect = json!({
+            "HostConfig": { "NetworkMode": "host" },
+            "NetworkSettings": { "Networks": { "host": {} } }
+        });
+        assert_eq!(
+            build_http_health_targets_for_container(&host_inspect, &loopback),
+            Some(loopback.clone())
+        );
+
+        // None network: returns None to signal exec fallback
+        let none_inspect = json!({
+            "HostConfig": { "NetworkMode": "none" },
+            "NetworkSettings": { "Networks": { "none": {} } }
+        });
+        assert_eq!(
+            build_http_health_targets_for_container(&none_inspect, &loopback),
+            None
+        );
+    }
+
+    #[test]
+    fn recreate_container_uses_immutable_target_image_id_not_mutable_tag() {
+        let image_id = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let resolved = resolve_recreate_image_ref(Some(image_id)).unwrap();
+        assert_eq!(resolved, image_id);
+        assert!(resolve_recreate_image_ref(Some("ghcr.io/geekmus/subgate:latest")).is_err());
+        assert!(resolve_recreate_image_ref(None).is_err());
+
+        let old = sample_old_inspect();
+        let spec = build_recreated_container_spec(&old, &resolved).unwrap();
+        assert_eq!(spec.get("Image").and_then(Value::as_str), Some(image_id));
+    }
+
+    #[test]
+    fn snapshot_stopped_db_captures_writes_committed_after_initial_backup() {
+        let dir = std::env::temp_dir().join(format!(
+            "subgate-post-stop-snap-{}-{}",
+            std::process::id(),
+            now_u64()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("subgate.db");
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "PRAGMA journal_mode=WAL; CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT); INSERT INTO kv VALUES ('a', 'initial');",
+        )
+        .unwrap();
+        // Simulate write committed after initial backup, right before container stop
+        conn.execute("INSERT INTO kv VALUES ('b', 'after_initial_backup')", [])
+            .unwrap();
+        drop(conn);
+
+        let stopped_backup = dir.join("self-update-backup-1700000000-stopped.db");
+        snapshot_stopped_db(&db_path, &stopped_backup).unwrap();
+
+        // Simulate corrupted/mutated DB during failed new container run, then restore from stopped snapshot
+        let conn2 = rusqlite::Connection::open(&db_path).unwrap();
+        conn2.execute("DELETE FROM kv", []).unwrap();
+        drop(conn2);
+
+        restore_db_backup(&stopped_backup, &db_path).unwrap();
+
+        let verify = rusqlite::Connection::open(&db_path).unwrap();
+        let val: String = verify
+            .query_row("SELECT v FROM kv WHERE k = 'b'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(val, "after_initial_backup");
+        drop(verify);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn host_mode_rejects_even_when_docker_connected_and_container_id_present() {
+        let mut input = valid_standalone_input();
+        input.in_container = false;
+        let cap = evaluate_capability(&input);
+        assert!(!cap.available);
+        assert!(!cap.in_container);
+        assert_eq!(cap.mode, "host");
+    }
+
+    #[test]
+    fn classify_old_container_running_treats_inspect_error_and_missing_state_as_unknown() {
+        let running = json!({ "State": { "Running": true } });
+        let stopped = json!({ "State": { "Running": false } });
+        let malformed = json!({ "State": {} });
+
+        assert_eq!(
+            classify_old_container_running(Ok(Some(&running))),
+            OldContainerRunningState::Running
+        );
+        assert_eq!(
+            classify_old_container_running(Ok(Some(&stopped))),
+            OldContainerRunningState::NotRunning
+        );
+        assert_eq!(
+            classify_old_container_running(Ok(Some(&malformed))),
+            OldContainerRunningState::Unknown
+        );
+        assert_eq!(
+            classify_old_container_running(Ok(None)),
+            OldContainerRunningState::Unknown
+        );
+        assert_eq!(
+            classify_old_container_running(Err("docker timeout")),
+            OldContainerRunningState::Unknown
+        );
+        assert!(matches!(
+            decide_rollback_outcome(false, true, true, true),
+            RollbackOutcome::Failed(reason) if reason.contains("数据库备份恢复失败")
+        ));
+    }
+
+    #[test]
+    fn db_path_outside_data_dir_is_rejected_at_capability_probe() {
+        let data_dir = Path::new("/data");
+        assert!(is_db_path_within_data_dir("/data/subgate.db", data_dir));
+        assert!(is_db_path_within_data_dir(":memory:", data_dir));
+        assert!(!is_db_path_within_data_dir("/var/lib/subgate/subgate.db", data_dir));
+        assert!(!is_db_path_within_data_dir("/data/../tmp/subgate.db", data_dir));
+
+        let mut input = valid_standalone_input();
+        input.db_outside_data_dir = true;
+        let cap = evaluate_capability(&input);
+        assert!(!cap.available);
+        assert!(cap.reason.contains("DB_PATH"));
+    }
+
+    #[test]
+    fn health_targets_for_inspect_rejects_unexposed_env_port_such_as_6379() {
+        let mut inspect = sample_old_inspect();
+        inspect["Config"]["Env"] = json!([
+            "HOST=0.0.0.0",
+            "PORT=6379",
+            "ADMIN_HOST=0.0.0.0",
+            "ADMIN_PORT=27101"
+        ]);
+        let targets = build_dual_port_health_targets_for_inspect(&inspect);
+        let flattened: Vec<&str> = targets.iter().flatten().map(String::as_str).collect();
+        assert!(!flattened.iter().any(|u| u.contains(":6379/")));
+        assert!(flattened.contains(&"http://127.0.0.1:27100/healthz"));
+        assert!(flattened.contains(&"http://127.0.0.1:27101/healthz"));
+
+        // Explicitly exposed custom port is accepted
+        inspect["Config"]["ExposedPorts"]["28100/tcp"] = json!({});
+        inspect["Config"]["Env"] = json!([
+            "HOST=0.0.0.0",
+            "PORT=28100",
+            "ADMIN_HOST=0.0.0.0",
+            "ADMIN_PORT=27101"
+        ]);
+        let custom_targets = build_dual_port_health_targets_for_inspect(&inspect);
+        assert!(custom_targets[0].contains(&"http://127.0.0.1:28100/healthz".to_string()));
+    }
+
+    #[test]
+    fn select_stale_helper_container_ids_filters_by_role_label_and_inactive_state() {
+        let containers = vec![
+            json!({
+                "Id": "helper-exited",
+                "State": "exited",
+                "Labels": { "subgate.role": "self-update-helper" }
+            }),
+            json!({
+                "Id": "helper-created",
+                "State": "created",
+                "Labels": { "subgate.role": "self-update-helper" }
+            }),
+            json!({
+                "Id": "helper-dead",
+                "State": "dead",
+                "Labels": { "subgate.role": "self-update-helper" }
+            }),
+            json!({
+                "Id": "helper-running",
+                "State": "running",
+                "Labels": { "subgate.role": "self-update-helper" }
+            }),
+            json!({
+                "Id": "helper-restarting",
+                "State": "restarting",
+                "Labels": { "subgate.role": "self-update-helper" }
+            }),
+            json!({
+                "Id": "other-project-exited",
+                "State": "exited",
+                "Labels": { "subgate.role": "converter" }
+            }),
+            json!({
+                "Id": "unlabeled-exited",
+                "State": "exited",
+                "Labels": {}
+            }),
+        ];
+        assert_eq!(
+            select_stale_helper_container_ids(&containers),
+            vec![
+                "helper-exited".to_string(),
+                "helper-created".to_string(),
+                "helper-dead".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn helper_cleanup_watcher_decisions_cover_wait_remove_gone_and_give_up() {
+        let running = json!({ "State": { "Running": true, "Status": "running" } });
+        let restarting = json!({ "State": { "Running": false, "Restarting": true, "Status": "restarting" } });
+        let exited = json!({ "State": { "Running": false, "Status": "exited" } });
+        let created = json!({ "State": { "Running": false, "Status": "created" } });
+        let dead = json!({ "State": { "Running": false, "Status": "dead" } });
+
+        assert_eq!(
+            classify_helper_container_state(Ok(Some(&running))),
+            HelperContainerState::Active
+        );
+        assert_eq!(
+            classify_helper_container_state(Ok(Some(&restarting))),
+            HelperContainerState::Active
+        );
+        assert_eq!(
+            classify_helper_container_state(Ok(Some(&exited))),
+            HelperContainerState::Inactive
+        );
+        assert_eq!(
+            classify_helper_container_state(Ok(Some(&created))),
+            HelperContainerState::Inactive
+        );
+        assert_eq!(
+            classify_helper_container_state(Ok(Some(&dead))),
+            HelperContainerState::Inactive
+        );
+        assert_eq!(
+            classify_helper_container_state(Ok(None)),
+            HelperContainerState::NotFound
+        );
+        assert_eq!(
+            classify_helper_container_state(Err(())),
+            HelperContainerState::Unknown
+        );
+
+        // Sequence 1: active -> active -> exited => wait, wait, remove
+        let seq_remove = [
+            classify_helper_container_state(Ok(Some(&running))),
+            classify_helper_container_state(Ok(Some(&running))),
+            classify_helper_container_state(Ok(Some(&exited))),
+        ];
+        let decisions_remove: Vec<_> = seq_remove
+            .iter()
+            .enumerate()
+            .map(|(i, st)| decide_helper_cleanup_step(*st, i, 5))
+            .collect();
+        assert_eq!(
+            decisions_remove,
+            vec![
+                HelperCleanupDecision::Wait,
+                HelperCleanupDecision::Wait,
+                HelperCleanupDecision::RemoveNow,
+            ]
+        );
+
+        // Sequence 2: active -> disappeared => wait, already gone
+        let seq_gone = [
+            classify_helper_container_state(Ok(Some(&running))),
+            classify_helper_container_state(Ok(None)),
+        ];
+        let decisions_gone: Vec<_> = seq_gone
+            .iter()
+            .enumerate()
+            .map(|(i, st)| decide_helper_cleanup_step(*st, i, 5))
+            .collect();
+        assert_eq!(
+            decisions_gone,
+            vec![
+                HelperCleanupDecision::Wait,
+                HelperCleanupDecision::AlreadyGone,
+            ]
+        );
+
+        // Sequence 3: stays active/unknown until max_attempts => wait..., give up (never force-remove)
+        let seq_hang = [
+            HelperContainerState::Active,
+            HelperContainerState::Unknown,
+            HelperContainerState::Active,
+        ];
+        let decisions_hang: Vec<_> = seq_hang
+            .iter()
+            .enumerate()
+            .map(|(i, st)| decide_helper_cleanup_step(*st, i, 3))
+            .collect();
+        assert_eq!(
+            decisions_hang,
+            vec![
+                HelperCleanupDecision::Wait,
+                HelperCleanupDecision::Wait,
+                HelperCleanupDecision::GiveUp,
+            ]
+        );
+
+        // Race-prevention check: watcher yields if a newer update or corrupted state replaced tracked target
+        let mut fresh = SelfUpdateStatus::idle();
+        fresh.phase = "committed".into();
+        fresh.started_at = Some(1000);
+        fresh.helper_container_id = Some("helper-old".into());
+        assert!(!should_yield_helper_cleanup_watcher(
+            &fresh,
+            "helper-old",
+            Some(1000)
+        ));
+
+        let mut newer = fresh.clone();
+        newer.phase = "preparing".into();
+        newer.started_at = Some(2000);
+        newer.helper_container_id = Some("helper-new".into());
+        assert!(should_yield_helper_cleanup_watcher(
+            &newer,
+            "helper-old",
+            Some(1000)
+        ));
+
+        let mut corrupted = fresh.clone();
+        corrupted.phase = "corrupted".into();
+        assert!(should_yield_helper_cleanup_watcher(
+            &corrupted,
+            "helper-old",
+            Some(1000)
+        ));
     }
 }

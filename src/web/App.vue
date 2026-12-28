@@ -310,7 +310,11 @@ async function refreshVersionCheck() {
   if (versionCheckLoading.value) return;
   versionCheckLoading.value = true;
   try {
-    versionCheckInfo.value = await api.checkVersion();
+    const info = await api.checkVersion();
+    versionCheckInfo.value = info;
+    if (info?.current) {
+      applyVersion(info.current);
+    }
   } catch (err) {
     versionCheckInfo.value = {
       ok: false,
@@ -327,6 +331,34 @@ async function refreshVersionCheck() {
   } finally {
     versionCheckLoading.value = false;
   }
+}
+
+let versionRefreshInFlight: Promise<void> | null = null;
+
+async function handleVersionRefresh() {
+  if (versionRefreshInFlight) return versionRefreshInFlight;
+  versionRefreshInFlight = (async () => {
+    try {
+      const state = await api.me();
+      authenticated.value = state.authenticated;
+      authRequired.value = state.authRequired;
+      usingDefaultPassword.value = state.authenticated && Boolean(state.usingDefaultPassword);
+      applyVersion(state.version);
+      applyBranding(state);
+      if (state.authenticated) {
+        applyMaskState(
+          state.maskSubscriptionUrls ?? true,
+          state.subscriptionUrlsMasked ?? true,
+        );
+      }
+    } catch {
+      // 网络短暂抖动时继续尝试版本检查，由 checkVersion 结果兜底同步当前版本
+    }
+    await refreshVersionCheck();
+  })().finally(() => {
+    versionRefreshInFlight = null;
+  });
+  return versionRefreshInFlight;
 }
 
 function ensureVersionCheck() {
@@ -1042,7 +1074,7 @@ onBeforeUnmount(() => {
       :loading="versionCheckLoading"
       :backend-count="pool?.items.length ?? 0"
       @update:open="versionDialogOpen = $event"
-      @refresh="refreshVersionCheck"
+      @refresh="handleVersionRefresh"
       @open-star-settings="openStarSettings"
       @open-network="versionDialogOpen = false; selectTab('network')"
       @notify="notify"
