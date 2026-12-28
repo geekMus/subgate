@@ -51,7 +51,7 @@
 | | `ALERT_WEBHOOK_URL` / `ALERT_COOLDOWN_SEC` | 无 / `300` | 告警 Webhook 与冷却时间 |
 | | `GITHUB_CLIENT_ID` / `GITHUB_REPOSITORY` | 空 | 覆盖内置 Star 验证配置（详见 [STAR_GATE.md](STAR_GATE.md)） |
 | | `SSRF_ALLOW_PRIVATE_NETWORKS` | `false` | 允许服务端抓取回环/私网（元数据与链路本地始终禁止） |
-| | `DOCKER_API_URL` / `DOCKER_HOST` / `DOCKER_NETWORK` | 空 | Docker 端点与容器网络（已挂载 socket 时优先） |
+| | `DOCKER_API_URL` / `DOCKER_HOST` / `DOCKER_NETWORK` | 空 | Docker 端点与容器网络（已挂载 socket 时优先；`docker-socket-proxy` 仅走内网，勿在 URL 中嵌入明文凭据） |
 | | `CONVERTER_AUTO_UPDATE_CHECK_SEC` | `60` | 托管转换器自动更新检查间隔（秒） |
 
 ## 3. 后台功能一览

@@ -606,12 +606,49 @@ fn mount_entry_to_host_config_mount(m: &Value) -> Option<Value> {
     }
 }
 
+/// Returns true if `docker_url` embeds URL userinfo credentials (`user:pass@`).
+pub fn docker_url_has_credentials(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.starts_with("unix:") || trimmed.starts_with("npipe:") {
+        return false;
+    }
+    let candidate = if let Some(rest) = trimmed.strip_prefix("tcp://") {
+        format!("http://{rest}")
+    } else if !trimmed.contains("://") {
+        format!("http://{trimmed}")
+    } else {
+        trimmed.to_string()
+    };
+    url::Url::parse(&candidate)
+        .map(|u| !u.username().is_empty() || u.password().is_some())
+        .unwrap_or(false)
+}
+
+fn write_helper_docker_url_file(path: &Path, docker_url: &str) -> Result<(), String> {
+    let mut file = fs::File::create(path)
+        .map_err(|err| format!("创建更新助手凭据临时文件失败：{err}"))?;
+    file.write_all(docker_url.as_bytes())
+        .map_err(|err| format!("写入更新助手凭据临时文件失败：{err}"))?;
+    let _ = file.sync_all();
+    drop(file);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
 /// Builds the Docker container creation payload for the one-shot helper container.
 /// Pure function for unit testing without a live Docker daemon.
+/// When `docker_url` contains embedded `user:pass@` credentials, pass `docker_url_file`
+/// so credentials are never persisted in plaintext inside `Config.Env` (visible via `docker inspect`).
+#[allow(clippy::too_many_arguments)]
 pub fn build_helper_container_spec(
     old_inspect: &Value,
     target_image_id: &str,
     docker_url: &str,
+    docker_url_file: Option<&Path>,
     data_dir: &Path,
     db_path: &str,
     state_path: &Path,
@@ -627,10 +664,11 @@ pub fn build_helper_container_spec(
         .ok_or_else(|| "无法从当前容器挂载信息中定位数据目录，已拒绝启动更新助手".to_string())?;
 
     let mut mounts = vec![data_mount];
-    let mut env = vec![
-        format!("DATA_DIR={data_dir_str}"),
-        format!("DOCKER_API_URL={docker_url}"),
-    ];
+    let pass_url_via_file = docker_url_file.is_some() || docker_url_has_credentials(docker_url);
+    let mut env = vec![format!("DATA_DIR={data_dir_str}")];
+    if !pass_url_via_file {
+        env.push(format!("DOCKER_API_URL={docker_url}"));
+    }
 
     let is_unix_socket = docker_url.starts_with("unix://");
     if is_unix_socket {
@@ -655,7 +693,7 @@ pub fn build_helper_container_spec(
         }
     }
 
-    let cmd = vec![
+    let mut cmd = vec![
         SELF_UPDATE_HELPER_COMMAND.to_string(),
         "--state".to_string(),
         state_path.to_string_lossy().into_owned(),
@@ -664,6 +702,10 @@ pub fn build_helper_container_spec(
         "--db-path".to_string(),
         db_path.to_string(),
     ];
+    if let Some(url_file) = docker_url_file {
+        cmd.push("--docker-url-file".to_string());
+        cmd.push(url_file.to_string_lossy().into_owned());
+    }
 
     let mut host_config = Map::new();
     host_config.insert("AutoRemove".into(), Value::Bool(false));
@@ -1329,6 +1371,7 @@ pub fn record_helper_retryable_failure(
 pub async fn run_self_update_helper(args: &[String]) -> i32 {
     let mut state_path = PathBuf::from("/data").join(SELF_UPDATE_STATE_FILENAME);
     let mut db_path = PathBuf::from("/data/subgate.db");
+    let mut docker_url_file: Option<PathBuf> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -1340,6 +1383,10 @@ pub async fn run_self_update_helper(args: &[String]) -> i32 {
                 db_path = PathBuf::from(&args[i + 1]);
                 i += 2;
             }
+            "--docker-url-file" if i + 1 < args.len() => {
+                docker_url_file = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
             "--data-dir" if i + 1 < args.len() => {
                 i += 2;
             }
@@ -1348,8 +1395,25 @@ pub async fn run_self_update_helper(args: &[String]) -> i32 {
             }
         }
     }
+    let exit_code =
+        run_self_update_helper_inner(&state_path, &db_path, docker_url_file.as_deref()).await;
+    // Remove short-lived credential file once helper reaches a terminal exit (code 0);
+    // retain it across retryable exits (code 1) so Docker on-failure retries can still connect.
+    if exit_code == 0
+        && let Some(ref url_file) = docker_url_file
+    {
+        let _ = fs::remove_file(url_file);
+    }
+    exit_code
+}
 
-    let mut status = read_state_file(&state_path);
+async fn run_self_update_helper_inner(
+    state_path: &Path,
+    db_path: &Path,
+    docker_url_file: Option<&Path>,
+) -> i32 {
+
+    let mut status = read_state_file(state_path);
     if is_terminal_phase(&status.phase) {
         return 0;
     }
@@ -1357,14 +1421,20 @@ pub async fn run_self_update_helper(args: &[String]) -> i32 {
     let attempts = status.attempts.unwrap_or(0).saturating_add(1);
     status.attempts = Some(attempts);
     status.push_step("inspecting", format!("更新助手第 {attempts} 次启动，正在检查容器状态"));
-    if let Err(err) = write_state_atomic(&state_path, &status) {
+    if let Err(err) = write_state_atomic(state_path, &status) {
         eprintln!("[subgate-helper] {err}");
         return 1;
     }
 
-    let docker_url = std::env::var("DOCKER_API_URL")
-        .ok()
-        .filter(|v| !v.trim().is_empty())
+    let docker_url = docker_url_file
+        .and_then(|p| fs::read_to_string(p).ok())
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .or_else(|| {
+            std::env::var("DOCKER_API_URL")
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+        })
         .or_else(|| {
             std::env::var("DOCKER_HOST")
                 .ok()
@@ -1383,7 +1453,7 @@ pub async fn run_self_update_helper(args: &[String]) -> i32 {
                 format!("更新助手连接 Docker 失败：{err}"),
                 true,
             );
-            let _ = write_state_atomic(&state_path, &status);
+            let _ = write_state_atomic(state_path, &status);
             return code;
         }
     };
@@ -1397,7 +1467,7 @@ pub async fn run_self_update_helper(args: &[String]) -> i32 {
     {
         status.error = Some("更新状态文件缺少必要字段，无法继续".to_string());
         status.push_step("failed", "更新状态文件缺少必要字段，已中止");
-        let _ = write_state_atomic(&state_path, &status);
+        let _ = write_state_atomic(state_path, &status);
         return 0;
     }
 
@@ -1405,7 +1475,7 @@ pub async fn run_self_update_helper(args: &[String]) -> i32 {
     if let Err(err) = validate_official_image(&target_image) {
         status.error = Some(err.to_string());
         status.push_step("failed", format!("目标镜像未通过官方白名单校验，已中止：{err}"));
-        let _ = write_state_atomic(&state_path, &status);
+        let _ = write_state_atomic(state_path, &status);
         return 0;
     }
 
@@ -1420,7 +1490,7 @@ pub async fn run_self_update_helper(args: &[String]) -> i32 {
                 format!("读取旧容器配置失败：{err}"),
                 !is_forbidden_error(&err),
             );
-            let _ = write_state_atomic(&state_path, &status);
+            let _ = write_state_atomic(state_path, &status);
             return code;
         }
     };
@@ -1436,15 +1506,15 @@ pub async fn run_self_update_helper(args: &[String]) -> i32 {
         .unwrap_or(false);
     if old_running {
         status.push_step("stopping", format!("正在停止旧容器 {old_name}"));
-        let _ = write_state_atomic(&state_path, &status);
+        let _ = write_state_atomic(state_path, &status);
         if let Err(err) = docker.stop_container(&old_id).await {
             if is_forbidden_error(&err) {
                 status.error = Some(format!("Docker 代理拒绝停止容器：{err}"));
                 status.push_step("failed", "Docker 代理权限不足（HTTP 403），未改动旧容器");
-                let _ = write_state_atomic(&state_path, &status);
+                let _ = write_state_atomic(state_path, &status);
                 return 0;
             }
-            perform_rollback(&docker, &state_path, &db_path, &mut status, &err, &health_urls).await;
+            perform_rollback(&docker, state_path, db_path, &mut status, &err, &health_urls).await;
             return 0;
         }
     }
@@ -1461,9 +1531,9 @@ pub async fn run_self_update_helper(args: &[String]) -> i32 {
         .to_string();
     if current_old_name != backup_name {
         status.push_step("renaming", format!("正在将旧容器重命名为 {backup_name}"));
-        let _ = write_state_atomic(&state_path, &status);
+        let _ = write_state_atomic(state_path, &status);
         if let Err(err) = docker.rename_container(&old_id, &backup_name).await {
-            perform_rollback(&docker, &state_path, &db_path, &mut status, &err, &health_urls).await;
+            perform_rollback(&docker, state_path, db_path, &mut status, &err, &health_urls).await;
             return 0;
         }
     }
@@ -1484,19 +1554,19 @@ pub async fn run_self_update_helper(args: &[String]) -> i32 {
     {
         let id = found_id.to_string();
         status.new_container_id = Some(id.clone());
-        let _ = write_state_atomic(&state_path, &status);
+        let _ = write_state_atomic(state_path, &status);
         id
     } else {
         status.push_step("creating", format!("正在使用 {target_image} 创建新容器 {old_name}"));
-        let _ = write_state_atomic(&state_path, &status);
+        let _ = write_state_atomic(state_path, &status);
         match docker.create_container(Some(&old_name), &new_spec).await {
             Ok(id) => {
                 status.new_container_id = Some(id.clone());
-                let _ = write_state_atomic(&state_path, &status);
+                let _ = write_state_atomic(state_path, &status);
                 id
             }
             Err(err) => {
-                perform_rollback(&docker, &state_path, &db_path, &mut status, &err, &health_urls)
+                perform_rollback(&docker, state_path, db_path, &mut status, &err, &health_urls)
                     .await;
                 return 0;
             }
@@ -1521,10 +1591,10 @@ pub async fn run_self_update_helper(args: &[String]) -> i32 {
                 continue;
             }
             status.push_step("creating", format!("正在为新容器挂载附加网络 {net_name}"));
-            let _ = write_state_atomic(&state_path, &status);
+            let _ = write_state_atomic(state_path, &status);
             if let Err(err) = docker.connect_network(net_name, &new_id, ep_cfg).await {
                 let msg = format!("挂载附加网络 {net_name} 失败：{err}");
-                perform_rollback(&docker, &state_path, &db_path, &mut status, &msg, &health_urls)
+                perform_rollback(&docker, state_path, db_path, &mut status, &msg, &health_urls)
                     .await;
                 return 0;
             }
@@ -1541,28 +1611,28 @@ pub async fn run_self_update_helper(args: &[String]) -> i32 {
         .unwrap_or(false);
     if !new_running {
         status.push_step("starting", "正在启动新容器");
-        let _ = write_state_atomic(&state_path, &status);
+        let _ = write_state_atomic(state_path, &status);
         if let Err(err) = docker.start_container(&new_id).await {
-            perform_rollback(&docker, &state_path, &db_path, &mut status, &err, &health_urls).await;
+            perform_rollback(&docker, state_path, db_path, &mut status, &err, &health_urls).await;
             return 0;
         }
     }
 
     // 6. Dual-port health check via exec wget
     status.push_step("health_checking", "正在验证新容器公网与管理端口健康状态");
-    let _ = write_state_atomic(&state_path, &status);
+    let _ = write_state_atomic(state_path, &status);
     if let Err(err) =
         check_container_dual_health(&docker, &new_id, &health_urls, 15, Duration::from_secs(3))
             .await
     {
-        perform_rollback(&docker, &state_path, &db_path, &mut status, &err, &health_urls).await;
+        perform_rollback(&docker, state_path, db_path, &mut status, &err, &health_urls).await;
         return 0;
     }
 
     // 7. Committed
     status.error = None;
     status.push_step("committed", format!("新容器已就绪并完成更新（{target_image}）"));
-    let _ = write_state_atomic(&state_path, &status);
+    let _ = write_state_atomic(state_path, &status);
     // Best-effort cleanup of renamed old container after commit
     let _ = docker.remove_container(&old_id).await;
     0
@@ -1985,17 +2055,33 @@ pub async fn start_handler(State(state): State<AppState>, headers: HeaderMap) ->
     } else {
         state.config.db_path.clone()
     };
+    let docker_url_file = if docker_url_has_credentials(&docker_url) {
+        let path = data_dir.join(format!(".self-update-docker-url-{started_at}"));
+        if let Err(err) = write_helper_docker_url_file(&path, &docker_url) {
+            return json_error(StatusCode::INTERNAL_SERVER_ERROR, err);
+        }
+        Some(path)
+    } else {
+        None
+    };
+
     let helper_spec = match build_helper_container_spec(
         &old_inspect,
         &target_image_id,
         &docker_url,
+        docker_url_file.as_deref(),
         &data_dir,
         &db_path,
         &state_path,
         started_at,
     ) {
         Ok(spec) => spec,
-        Err(err) => return json_error(StatusCode::BAD_REQUEST, err),
+        Err(err) => {
+            if let Some(ref p) = docker_url_file {
+                let _ = fs::remove_file(p);
+            }
+            return json_error(StatusCode::BAD_REQUEST, err);
+        }
     };
 
     let helper_name = format!("subgate-self-update-helper-{started_at}");
@@ -2028,6 +2114,9 @@ pub async fn start_handler(State(state): State<AppState>, headers: HeaderMap) ->
         format!("已完成镜像拉取与数据库备份，准备启动更新助手（{}）", cap.target_image),
     );
     if let Err(err) = write_state_atomic(&state_path, &status) {
+        if let Some(ref p) = docker_url_file {
+            let _ = fs::remove_file(p);
+        }
         return json_error(StatusCode::INTERNAL_SERVER_ERROR, err);
     }
 
@@ -2035,6 +2124,9 @@ pub async fn start_handler(State(state): State<AppState>, headers: HeaderMap) ->
     let helper_id = match docker.create_container(Some(&helper_name), &helper_spec).await {
         Ok(id) => id,
         Err(err) => {
+            if let Some(ref p) = docker_url_file {
+                let _ = fs::remove_file(p);
+            }
             status.phase = "failed".into();
             status.error = Some(err.clone());
             status.push_step("failed", format!("创建更新助手容器失败：{err}"));
@@ -2056,6 +2148,9 @@ pub async fn start_handler(State(state): State<AppState>, headers: HeaderMap) ->
         let (_, extra_helper_nets) = extract_helper_networks(&old_inspect);
         for net_name in extra_helper_nets {
             if let Err(err) = docker.connect_network(&net_name, &helper_id, &json!({})).await {
+                if let Some(ref p) = docker_url_file {
+                    let _ = fs::remove_file(p);
+                }
                 let _ = docker.remove_container(&helper_id).await;
                 status.phase = "failed".into();
                 status.helper_running = Some(false);
@@ -2074,6 +2169,9 @@ pub async fn start_handler(State(state): State<AppState>, headers: HeaderMap) ->
     }
 
     if let Err(err) = docker.start_container(&helper_id).await {
+        if let Some(ref p) = docker_url_file {
+            let _ = fs::remove_file(p);
+        }
         let _ = docker.remove_container(&helper_id).await;
         status.phase = "failed".into();
         status.helper_running = Some(false);
@@ -2356,6 +2454,7 @@ mod tests {
             &old,
             "sha256:targetimgid",
             "unix:///var/run/docker.sock",
+            None,
             Path::new("/data"),
             "/data/subgate.db",
             state_path,
@@ -2387,6 +2486,7 @@ mod tests {
             &old,
             "sha256:targetimgid",
             "http://docker-proxy:2375",
+            None,
             Path::new("/data"),
             "/data/subgate.db",
             state_path,
@@ -2644,6 +2744,7 @@ mod tests {
             &old,
             "sha256:targetimgid",
             "http://docker-proxy:2375",
+            None,
             Path::new("/data"),
             "/data/subgate.db",
             Path::new("/data/self-update.json"),
@@ -2659,6 +2760,45 @@ mod tests {
         let (helper_primary, helper_extras) = extract_helper_networks(&old);
         assert_eq!(helper_primary.as_deref(), Some("net_b"));
         assert_eq!(helper_extras, vec!["net_a".to_string()]);
+    }
+
+    #[test]
+    fn helper_spec_never_exposes_docker_url_credentials_in_env() {
+        assert!(!docker_url_has_credentials("unix:///var/run/docker.sock"));
+        assert!(!docker_url_has_credentials("http://docker-proxy:2375"));
+        assert!(docker_url_has_credentials("http://admin:s3cr3t@docker-proxy:2375"));
+        assert!(docker_url_has_credentials("tcp://admin:s3cr3t@10.0.0.5:2375"));
+
+        let old = sample_old_inspect();
+        let url_file = Path::new("/data/.self-update-docker-url-1700000000");
+        let spec = build_helper_container_spec(
+            &old,
+            "sha256:targetimgid",
+            "http://admin:s3cr3t@docker-proxy:2375",
+            Some(url_file),
+            Path::new("/data"),
+            "/data/subgate.db",
+            Path::new("/data/self-update.json"),
+            1_700_000_000,
+        )
+        .unwrap();
+        let env_list: Vec<&str> = spec
+            .get("Env")
+            .and_then(Value::as_array)
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(!env_list.iter().any(|e| e.contains("s3cr3t") || e.starts_with("DOCKER_API_URL=")));
+        let cmd_list: Vec<&str> = spec
+            .get("Cmd")
+            .and_then(Value::as_array)
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(cmd_list.contains(&"--docker-url-file"));
+        assert!(cmd_list.contains(&"/data/.self-update-docker-url-1700000000"));
     }
 
     #[tokio::test]

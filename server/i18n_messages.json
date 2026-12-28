@@ -4530,5 +4530,13 @@
   {
     "zh": "为更新助手挂载附加网络 {net_name} 失败：{err}",
     "en": "Failed to attach additional network {net_name} to self-update helper: {err}"
+  },
+  {
+    "zh": "创建更新助手凭据临时文件失败：{err}",
+    "en": "Failed to create temporary credential file for self-update helper: {err}"
+  },
+  {
+    "zh": "写入更新助手凭据临时文件失败：{err}",
+    "en": "Failed to write temporary credential file for self-update helper: {err}"
   }
 ]

@@ -2,7 +2,7 @@
 
 本清单用于在发布前或升级运维前，端到端验证 Subgate 容器自更新（P1–P3）在正常与异常路径上的可靠性。每项均标明是否**必须使用真实 Docker 环境**。
 
-> 演练前准备：在测试机备份 `/data`（含 `subgate.db` 与 `db.key`），确认当前运行的旧版本已包含 `self-update` 能力（首次从更早版本升级需先手动 `docker compose pull && docker compose up -d`）。
+> 演练前准备：在测试机备份 `/data`（含 `subgate.db` 与 `db.key`），确认当前运行的旧版本已包含 `self-update` 能力（首次从更早版本升级需先手动 `docker compose pull && docker compose up -d`）。若使用 `docker-socket-proxy` 或 TCP 端点，请仅绑定受信任内网且不要在 `DOCKER_API_URL` 中嵌入 `user:pass@` 明文凭据。
 
 ---
 
