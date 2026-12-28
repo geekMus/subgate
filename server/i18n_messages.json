@@ -3782,5 +3782,65 @@
   {
     "zh": "该链接已达到最大访问次数限制，无法继续访问。",
     "en": "This link has reached its maximum access count and is no longer available."
+  },
+  {
+    "zh": "缺少转换路径",
+    "en": "Missing conversion path"
+  },
+  {
+    "zh": "仅支持本站公开转换路径，不允许绝对 URL 或非法字符",
+    "en": "Only local public conversion paths are allowed; absolute URLs and invalid characters are rejected"
+  },
+  {
+    "zh": "不支持的预览转换路径",
+    "en": "Unsupported preview conversion path"
+  },
+  {
+    "zh": "缺少转换查询参数",
+    "en": "Missing conversion query parameters"
+  },
+  {
+    "zh": "转换查询参数无效或过长",
+    "en": "Invalid or overly long conversion query parameters"
+  },
+  {
+    "zh": "预览检查过于频繁，请稍后再试",
+    "en": "Too many preview checks, please try again shortly"
+  },
+  {
+    "zh": "未命名节点",
+    "en": "Unnamed node"
+  },
+  {
+    "zh": "上游订阅或转换后端不可达，请检查订阅链接是否有效或稍后重试",
+    "en": "Upstream subscription or converter backend is unreachable; check the subscription URL or try again later"
+  },
+  {
+    "zh": "上游服务返回 5xx 错误，请稍后重试或检查订阅源状态",
+    "en": "Upstream returned a 5xx error; try again later or check the subscription source"
+  },
+  {
+    "zh": "上游返回 4xx 错误，请检查订阅链接、参数或访问权限",
+    "en": "Upstream returned a 4xx error; check the subscription URL, parameters, or access permissions"
+  },
+  {
+    "zh": "转换结果超过 4 MB 预览上限，已跳过正文解析",
+    "en": "Conversion output exceeds the 4 MB preview limit; body parsing was skipped"
+  },
+  {
+    "zh": "上游返回了 HTML 网页而非订阅配置，订阅链接可能已失效、需要登录或被拦截",
+    "en": "Upstream returned an HTML page instead of a subscription config; the link may be expired, require login, or be blocked"
+  },
+  {
+    "zh": "转换结果为空，未解析到可用节点，请检查原订阅或过滤条件",
+    "en": "Conversion output is empty with no usable nodes; check the source subscription or filter options"
+  },
+  {
+    "zh": "转换结果中未包含任何节点，请检查原订阅是否有效或过滤条件是否过严",
+    "en": "No nodes found in the conversion result; check if the source subscription is valid or filters are too strict"
+  },
+  {
+    "zh": "当前目标格式暂不支持解析节点明细，仅返回响应状态与大小",
+    "en": "Node detail parsing is not supported for this target format; showing response status and size only"
   }
 ]

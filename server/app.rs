@@ -1864,6 +1864,69 @@ async fn create_public_short_link(
     }
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PublicPreviewInput {
+    path: String,
+    #[serde(default)]
+    query: String,
+}
+
+const MAX_PUBLIC_PREVIEW_QUERY_BYTES: usize = 16 * 1024;
+
+/// 公开页订阅快检与转换结果预览：与 /sub 同口，受 public_service_gate、每 IP 限流（默认 6 次/分钟）
+/// 及 guard / SSRF / 黑名单约束，不写缓存、不记录响应正文。
+async fn public_preview_handler(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(input): Json<PublicPreviewInput>,
+) -> Response {
+    let settings = state.get_settings();
+    if !settings.public_page_enabled || !settings.public_convert_enabled {
+        return public_error_response(&Method::POST, &headers, StatusCode::NOT_FOUND, &state);
+    }
+    let path = match crate::proxy::validate_public_preview_path(&input.path) {
+        Ok(path) => path,
+        Err(message) => return json_error_response(StatusCode::BAD_REQUEST, message),
+    };
+    let query = input.query.trim().trim_start_matches('?');
+    if query.is_empty() {
+        return json_error_response(StatusCode::BAD_REQUEST, "缺少转换查询参数");
+    }
+    if query.len() > MAX_PUBLIC_PREVIEW_QUERY_BYTES
+        || query.bytes().any(|b| b.is_ascii_control())
+    {
+        return json_error_response(StatusCode::BAD_REQUEST, "转换查询参数无效或过长");
+    }
+
+    let client_ip = public_client_ip(&state, &settings, &headers, addr);
+    if !state.guard.allow_public_preview(&client_ip) {
+        return json_error_response(StatusCode::TOO_MANY_REQUESTS, "预览检查过于频繁，请稍后再试");
+    }
+    let peer_trusted_proxy =
+        settings.trust_proxy && state.get_trusted_proxies().contains(addr.ip());
+
+    match crate::proxy::handle_guarded_preview(
+        &state,
+        path,
+        query,
+        &headers,
+        client_ip,
+        peer_trusted_proxy,
+    )
+    .await
+    {
+        Ok(preview) => {
+            let mut res = (StatusCode::OK, Json(preview)).into_response();
+            res.headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            res
+        }
+        Err(err) => json_error_response(err.status, &err.message),
+    }
+}
+
 /// Public listener fallback: embedded converter page, /d short links, original
 /// subconverter endpoints (including /version), and /ui/ assets. Admin routes,
 /// management APIs, metrics, the web console and upstream admin endpoints are
@@ -2292,6 +2355,9 @@ fn public_service_disabled(path: &str, settings: &RuntimeSettings) -> bool {
             || !settings.short_link_enabled
             || !settings.public_convert_enabled;
     }
+    if path == "/api/public/preview" {
+        return !settings.public_page_enabled || !settings.public_convert_enabled;
+    }
     if path.starts_with("/api/public/rules/inspect") {
         return !settings.public_page_enabled;
     }
@@ -2598,6 +2664,7 @@ pub fn build_public_router(state: AppState) -> Router {
         .route("/healthz", get(healthz))
         .route("/api/public/config", get(public_converter_config))
         .route("/api/public/short-links", post(create_public_short_link))
+        .route("/api/public/preview", post(public_preview_handler))
         .route(
             "/api/public/rules/inspect/sources",
             get(crate::rule_center::list_public_inspect_sources_handler),

@@ -44,6 +44,7 @@ import type { ComponentPublicInstance } from "vue";
 import { isCustomProtocolUrl, watchClientImportFallback } from "@shared/clientImport";
 import { internalRuleId, tagStyle } from "../shared/remoteConfig";
 import type {
+  PublicPreviewResponse,
   RemoteConfigGroup,
   RemoteConfigTag,
   RuleInspection,
@@ -183,6 +184,12 @@ const shortPath = ref("");
 const shortExpiresAt = ref<number | null>(null);
 const shortTtlDays = ref<number | null>(null);
 const creatingShort = ref(false);
+const previewCardRef = ref<HTMLElement | null>(null);
+const previewLoading = ref(false);
+const previewResult = ref<PublicPreviewResponse | null>(null);
+const previewError = ref("");
+const previewPath = ref("");
+let previewAbortController: AbortController | null = null;
 const { isCopied, markCopied, clearCopyFeedback } = useCopyFeedback();
 const parseOpen = ref(false);
 const safetyNoticeOpen = ref(false);
@@ -342,6 +349,19 @@ const shortRenewalHint = computed(() => {
     : t("固定 {days} 天，不自动续期", { days });
 });
 const outputReady = computed(() => Boolean(longUrl.value || shortUrl.value));
+const previewVisible = computed(
+  () => previewLoading.value || previewResult.value !== null || Boolean(previewError.value),
+);
+const previewStale = computed(
+  () => Boolean(previewPath.value) && previewPath.value !== buildSubPath(form),
+);
+const previewProtocols = computed(() => {
+  const counts = previewResult.value?.protocolCounts;
+  if (!counts) return [];
+  return Object.entries(counts)
+    .filter(([, count]) => count > 0)
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+});
 
 function utf8ToBase64(text: string): string {
   const bytes = new TextEncoder().encode(text);
@@ -447,6 +467,7 @@ const canReset = computed(
   () =>
     !isDefaultForm.value ||
     outputReady.value ||
+    previewVisible.value ||
     Object.keys(errors).length > 0,
 );
 const shortLinkAvailable = computed(
@@ -517,7 +538,10 @@ function handleQuickImportClick(event: MouseEvent, item: QuickImportItem) {
 }
 
 watch(activeImportUrl, clearImportFallback);
-onBeforeUnmount(clearImportFallback);
+onBeforeUnmount(() => {
+  clearImportFallback();
+  cancelPreview(true);
+});
 
 function switchFeature(next: "convert" | "inspect") {
   activeFeature.value = next;
@@ -619,7 +643,141 @@ function resetResult() {
   shortPath.value = "";
   shortExpiresAt.value = null;
   shortTtlDays.value = null;
+  clearPreview();
   clearCopyFeedback();
+}
+
+function formatPreviewBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return "—";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function previewFormatLabel(format: string): string {
+  switch (format) {
+    case "clash_yaml":
+      return "Clash YAML";
+    case "base64_uri":
+      return t("Base64 节点列表");
+    case "uri_list":
+      return t("明文节点列表");
+    case "html":
+      return t("HTML 页面");
+    case "oversized":
+      return t("响应过大");
+    case "empty":
+      return t("空响应");
+    case "error":
+      return t("上游异常");
+    default:
+      return format ? format.toUpperCase() : t("其他格式");
+  }
+}
+
+function scrollPreviewIntoView() {
+  if (typeof window === "undefined") return;
+  void nextTick(() => {
+    previewCardRef.value?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  });
+}
+
+function cancelPreview(silent = false) {
+  if (previewAbortController) {
+    previewAbortController.abort();
+    previewAbortController = null;
+  }
+  const wasLoading = previewLoading.value;
+  previewLoading.value = false;
+  if (wasLoading && !silent) {
+    notify(t("已取消订阅检查"), "warn");
+  }
+}
+
+function clearPreview() {
+  cancelPreview(true);
+  previewResult.value = null;
+  previewError.value = "";
+  previewPath.value = "";
+}
+
+async function runPreview() {
+  if (previewLoading.value) return;
+  if (!config.convertEnabled) {
+    notify(convertBlockedReason.value || t("订阅转换接口已关闭，无法执行检查"), "err");
+    return;
+  }
+  if (!ensureValid()) return;
+  const subPath = buildSubPath(form);
+  const qIndex = subPath.indexOf("?");
+  const path = qIndex >= 0 ? subPath.slice(0, qIndex) : subPath;
+  const query = qIndex >= 0 ? subPath.slice(qIndex + 1) : "";
+
+  cancelPreview(true);
+  const controller = new AbortController();
+  previewAbortController = controller;
+  previewLoading.value = true;
+  previewError.value = "";
+  previewPath.value = subPath;
+  scrollPreviewIntoView();
+
+  try {
+    const res = await fetch("/api/public/preview", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        "Accept-Language": acceptLanguage(),
+      },
+      body: JSON.stringify({ path, query }),
+      signal: controller.signal,
+    });
+    const data = (await res.json().catch(() => ({}))) as Partial<PublicPreviewResponse> & {
+      error?: unknown;
+    };
+    if (!res.ok) {
+      throw new Error(
+        typeof data.error === "string"
+          ? data.error
+          : t("请求失败（状态码 {status}）", { status: res.status }),
+      );
+    }
+    if (typeof data.ok !== "boolean" || typeof data.status !== "number") {
+      throw new Error(t("预览响应格式异常，请稍后重试"));
+    }
+    previewResult.value = {
+      ok: data.ok,
+      format: typeof data.format === "string" ? data.format : "",
+      status: data.status,
+      bytes: typeof data.bytes === "number" ? data.bytes : 0,
+      elapsedMs: typeof data.elapsedMs === "number" ? data.elapsedMs : 0,
+      nodeCount: typeof data.nodeCount === "number" ? data.nodeCount : null,
+      protocolCounts:
+        data.protocolCounts && typeof data.protocolCounts === "object" ? data.protocolCounts : {},
+      sample: Array.isArray(data.sample) ? data.sample : [],
+      groupCount: typeof data.groupCount === "number" ? data.groupCount : null,
+      ruleCount: typeof data.ruleCount === "number" ? data.ruleCount : null,
+      warnings: Array.isArray(data.warnings) ? data.warnings : [],
+    };
+    previewError.value = "";
+    scrollPreviewIntoView();
+  } catch (error) {
+    if (
+      controller.signal.aborted ||
+      (error instanceof DOMException && error.name === "AbortError")
+    ) {
+      return;
+    }
+    previewResult.value = null;
+    previewError.value =
+      error instanceof Error && error.message ? error.message : t("订阅检查失败，请稍后重试");
+    scrollPreviewIntoView();
+  } finally {
+    if (previewAbortController === controller) {
+      previewAbortController = null;
+      previewLoading.value = false;
+    }
+  }
 }
 
 function applyForm(next: ConverterForm) {
@@ -1672,6 +1830,17 @@ onMounted(async () => {
                   <div class="pub-sheet-foot__btns">
                     <el-button
                       native-type="button"
+                      class="pub-main-btn pub-main-btn--secondary pub-main-btn--preview"
+                      :icon="ScanSearch"
+                      :loading="previewLoading"
+                      :disabled="previewLoading || !config.convertEnabled"
+                      :title="convertBlockedReason || undefined"
+                      @click="runPreview"
+                    >
+                      {{ previewLoading ? t("检查中…") : t("先检查") }}
+                    </el-button>
+                    <el-button
+                      native-type="button"
                       class="pub-main-btn pub-main-btn--secondary"
                       :icon="Link2"
                       :disabled="!config.convertEnabled"
@@ -1695,6 +1864,167 @@ onMounted(async () => {
                 </footer>
               </form>
             </el-card>
+
+            <Transition name="pub-result-fade">
+              <section
+                v-if="previewVisible"
+                ref="previewCardRef"
+                class="pub-result-wrap pub-preview-wrap"
+                :aria-label="t('订阅快检预览')"
+              >
+                <el-card
+                  shadow="never"
+                  class="pub-card pub-result-card pub-preview-card"
+                  :class="{
+                    'is-ready': !previewLoading && previewResult?.ok,
+                    'is-error': !previewLoading && (Boolean(previewError) || previewResult?.ok === false),
+                  }"
+                >
+                  <div class="pub-result-head pub-preview-head">
+                    <div class="pub-result-title-wrap pub-preview-title-wrap">
+                      <h2>{{ t("订阅快检预览") }}</h2>
+                      <span
+                        v-if="!previewLoading && previewResult"
+                        class="pub-preview-format-pill"
+                      >
+                        {{ previewFormatLabel(previewResult.format) }}
+                      </span>
+                    </div>
+                    <div class="pub-preview-head-actions">
+                      <span
+                        class="pub-result-state"
+                        :class="{
+                          'is-ready': !previewLoading && previewResult?.ok,
+                          'is-error': !previewLoading && (Boolean(previewError) || previewResult?.ok === false),
+                          'is-loading': previewLoading,
+                        }"
+                      >
+                        <span class="pub-result-state__dot" aria-hidden="true" />
+                        <template v-if="previewLoading">{{ t("检查中…") }}</template>
+                        <template v-else-if="previewError || previewResult?.ok === false">{{ t("检查异常") }}</template>
+                        <template v-else>{{ t("上游可用") }}</template>
+                      </span>
+                      <el-button
+                        v-if="previewLoading"
+                        native-type="button"
+                        size="small"
+                        class="pub-preview-action-btn"
+                        :icon="X"
+                        @click="cancelPreview(false)"
+                      >
+                        {{ t("取消") }}
+                      </el-button>
+                      <el-button
+                        v-else
+                        native-type="button"
+                        size="small"
+                        class="pub-preview-action-btn"
+                        :icon="X"
+                        :aria-label="t('关闭预览')"
+                        @click="clearPreview"
+                      >
+                        {{ t("关闭") }}
+                      </el-button>
+                    </div>
+                  </div>
+
+                  <div v-if="previewLoading" class="pub-preview-loading" role="status">
+                    <span class="pub-inspect-placeholder__dot" aria-hidden="true" />
+                    <span>{{ t("正在请求转换后端并解析节点概览…") }}</span>
+                  </div>
+
+                  <div v-else-if="previewError" class="pub-preview-error" role="alert">
+                    <CircleAlert class="pub-preview-error__icon" aria-hidden="true" />
+                    <div class="pub-preview-error__body">
+                      <strong>{{ t("无法完成订阅检查") }}</strong>
+                      <p>{{ previewError }}</p>
+                    </div>
+                  </div>
+
+                  <div v-else-if="previewResult" class="pub-preview-body">
+                    <el-text v-if="previewStale" type="warning" size="small" class="pub-warn">
+                      {{ t("参数已修改，预览结果仍对应上次检查的配置。") }}
+                    </el-text>
+
+                    <div class="pub-preview-metrics">
+                      <div class="pub-preview-metric">
+                        <span class="pub-preview-metric__label">{{ t("响应状态") }}</span>
+                        <strong class="pub-preview-metric__value">
+                          {{ previewResult.status ? `HTTP ${previewResult.status}` : t("不可达") }}
+                        </strong>
+                      </div>
+                      <div class="pub-preview-metric">
+                        <span class="pub-preview-metric__label">{{ t("节点数") }}</span>
+                        <strong class="pub-preview-metric__value">
+                          {{ previewResult.nodeCount !== null ? previewResult.nodeCount : "—" }}
+                        </strong>
+                      </div>
+                      <div v-if="previewResult.groupCount !== null" class="pub-preview-metric">
+                        <span class="pub-preview-metric__label">{{ t("策略组") }}</span>
+                        <strong class="pub-preview-metric__value">{{ previewResult.groupCount }}</strong>
+                      </div>
+                      <div v-if="previewResult.ruleCount !== null" class="pub-preview-metric">
+                        <span class="pub-preview-metric__label">{{ t("分流规则") }}</span>
+                        <strong class="pub-preview-metric__value">{{ previewResult.ruleCount }}</strong>
+                      </div>
+                      <div class="pub-preview-metric">
+                        <span class="pub-preview-metric__label">{{ t("响应大小") }}</span>
+                        <strong class="pub-preview-metric__value">{{ formatPreviewBytes(previewResult.bytes) }}</strong>
+                      </div>
+                      <div class="pub-preview-metric">
+                        <span class="pub-preview-metric__label">{{ t("耗时") }}</span>
+                        <strong class="pub-preview-metric__value">{{ previewResult.elapsedMs }} ms</strong>
+                      </div>
+                    </div>
+
+                    <div v-if="previewResult.warnings.length > 0" class="pub-preview-warnings" role="status">
+                      <div
+                        v-for="(warn, idx) in previewResult.warnings"
+                        :key="`${warn.code}-${idx}`"
+                        class="pub-preview-warning-item"
+                        :class="{ 'is-error': !previewResult.ok }"
+                      >
+                        <TriangleAlert class="pub-preview-warning-item__icon" aria-hidden="true" />
+                        <span>{{ warn.message }}</span>
+                      </div>
+                    </div>
+
+                    <div v-if="previewProtocols.length > 0" class="pub-preview-section">
+                      <div class="pub-preview-section__head">
+                        <span>{{ t("协议分布") }}</span>
+                      </div>
+                      <div class="pub-preview-pills">
+                        <span
+                          v-for="[proto, count] in previewProtocols"
+                          :key="proto"
+                          class="pub-preview-pill"
+                        >
+                          <span class="pub-preview-pill__name">{{ proto }}</span>
+                          <span class="pub-preview-pill__count">{{ count }}</span>
+                        </span>
+                      </div>
+                    </div>
+
+                    <div v-if="previewResult.sample.length > 0" class="pub-preview-section">
+                      <div class="pub-preview-section__head">
+                        <span>{{ t("节点样本（前 {count} 条）", { count: previewResult.sample.length }) }}</span>
+                        <span class="pub-preview-section__hint">{{ t("仅展示名称与协议，不暴露服务器与凭据") }}</span>
+                      </div>
+                      <ul class="pub-preview-samples">
+                        <li
+                          v-for="(node, idx) in previewResult.sample"
+                          :key="`${idx}-${node.name}`"
+                          class="pub-preview-sample-item"
+                        >
+                          <span class="pub-preview-sample-item__name" :title="node.name">{{ node.name }}</span>
+                          <span class="pub-preview-sample-item__proto">{{ node.protocol }}</span>
+                        </li>
+                      </ul>
+                    </div>
+                  </div>
+                </el-card>
+              </section>
+            </Transition>
 
             <Transition name="pub-result-fade">
               <section

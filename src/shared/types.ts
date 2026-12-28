@@ -1454,3 +1454,27 @@ export interface AggProfilePreviewResponse {
   nodes: AggNodeItem[];
   truncated: boolean;
 }
+
+export interface PublicPreviewSampleNode {
+  name: string;
+  protocol: string;
+}
+
+export interface PublicPreviewWarning {
+  code: string;
+  message: string;
+}
+
+export interface PublicPreviewResponse {
+  ok: boolean;
+  format: string;
+  status: number;
+  bytes: number;
+  elapsedMs: number;
+  nodeCount: number | null;
+  protocolCounts: Record<string, number>;
+  sample: PublicPreviewSampleNode[];
+  groupCount: number | null;
+  ruleCount: number | null;
+  warnings: PublicPreviewWarning[];
+}
