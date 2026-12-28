@@ -1358,16 +1358,50 @@ fn env_vec_from_inspect(inspect: &Value) -> Vec<String> {
 /// Restores SQLite database from backup: removes `-wal`/`-shm`/`-journal`, never touches `db.key`,
 /// and keeps the backup file intact by copying to a writable temp file, syncing, closing, and renaming over `db_path`.
 /// Returns an optional non-fatal sync warning so rollback is never aborted solely due to filesystem sync restrictions.
+/// Validates that `backup_db_path` is a regular, non-symlink `self-update-backup-*.db` file
+/// located directly inside `db_path`'s parent directory, preventing state-file path traversal
+/// or accidental overwrite from unrelated files such as `db.key`.
+pub fn validate_backup_db_path(backup_db_path: &Path, db_path: &Path) -> Result<PathBuf, String> {
+    let meta = fs::symlink_metadata(backup_db_path).map_err(|_| {
+        format!(
+            "数据库备份文件不存在，无法恢复：{}",
+            backup_db_path.display()
+        )
+    })?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err("数据库备份路径非法（仅允许数据目录内的普通备份文件），已拒绝恢复".to_string());
+    }
+    let db_dir = db_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let canon_dir = fs::canonicalize(db_dir)
+        .map_err(|err| format!("校验数据库目录失败：{err}"))?;
+    let canon_backup = fs::canonicalize(backup_db_path)
+        .map_err(|err| format!("校验数据库备份路径失败：{err}"))?;
+    if canon_backup.parent() != Some(canon_dir.as_path()) {
+        return Err("数据库备份路径越界，已拒绝从数据目录外部恢复".to_string());
+    }
+    let file_name = canon_backup
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
+    if !file_name.starts_with("self-update-backup-") || !file_name.ends_with(".db") {
+        return Err("数据库备份文件名不符合规范，已拒绝恢复".to_string());
+    }
+    if let Ok(canon_db) = fs::canonicalize(db_path)
+        && canon_backup == canon_db
+    {
+        return Err("数据库备份路径不能与目标数据库文件相同".to_string());
+    }
+    Ok(canon_backup)
+}
+
 pub fn restore_db_backup(
     backup_db_path: &Path,
     db_path: &Path,
 ) -> Result<Option<String>, String> {
-    if !backup_db_path.is_file() {
-        return Err(format!(
-            "数据库备份文件不存在，无法恢复：{}",
-            backup_db_path.display()
-        ));
-    }
+    let validated_backup = validate_backup_db_path(backup_db_path, db_path)?;
     let db_str = db_path.to_string_lossy();
     for suffix in ["-wal", "-shm", "-journal"] {
         let sidecar = PathBuf::from(format!("{db_str}{suffix}"));
@@ -1386,7 +1420,7 @@ pub fn restore_db_backup(
         crate::db::now_ms(),
         next_temp_seq()
     ));
-    let mut src = fs::File::open(backup_db_path)
+    let mut src = fs::File::open(&validated_backup)
         .map_err(|err| format!("复制数据库备份失败：{err}"))?;
     let mut dst = {
         let mut opts = fs::OpenOptions::new();
@@ -3509,5 +3543,45 @@ mod tests {
         assert!(!host_cap.in_container);
         assert_eq!(host_cap.mode, "host");
         assert!(host_cap.reason.contains("未在容器环境"));
+    }
+
+    #[test]
+    fn restore_db_backup_rejects_path_traversal_wrong_filename_and_symlinks() {
+        let base = std::env::temp_dir().join(format!(
+            "subgate-backup-validate-{}-{}",
+            std::process::id(),
+            crate::db::now_ms()
+        ));
+        let data_dir = base.join("data");
+        let outside_dir = base.join("outside");
+        fs::create_dir_all(&data_dir).unwrap();
+        fs::create_dir_all(&outside_dir).unwrap();
+
+        let db_path = data_dir.join("subgate.db");
+        let key_path = data_dir.join("db.key");
+        let outside_backup = outside_dir.join("self-update-backup-999.db");
+        fs::write(&db_path, b"orig-db").unwrap();
+        fs::write(&key_path, b"secret-key").unwrap();
+        fs::write(&outside_backup, b"evil-db").unwrap();
+
+        // 1. Path traversal outside data_dir is rejected
+        let traversal = data_dir.join("..").join("outside").join("self-update-backup-999.db");
+        assert!(restore_db_backup(&traversal, &db_path).is_err());
+        assert_eq!(fs::read(&db_path).unwrap(), b"orig-db");
+
+        // 2. Non-backup file in same dir (e.g. db.key) is rejected
+        assert!(restore_db_backup(&key_path, &db_path).is_err());
+        assert_eq!(fs::read(&db_path).unwrap(), b"orig-db");
+
+        // 3. Symlink inside data_dir pointing outside is rejected on Unix
+        #[cfg(unix)]
+        {
+            let link_path = data_dir.join("self-update-backup-link.db");
+            std::os::unix::fs::symlink(&outside_backup, &link_path).unwrap();
+            assert!(restore_db_backup(&link_path, &db_path).is_err());
+            assert_eq!(fs::read(&db_path).unwrap(), b"orig-db");
+        }
+
+        let _ = fs::remove_dir_all(&base);
     }
 }
