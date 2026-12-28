@@ -825,70 +825,121 @@ async fn dispatch_upstream(
         type UpstreamSendResult =
             Result<(u16, Vec<(String, String)>, Bytes), (&'static str, String)>;
         let adapter = backend.adapter();
-        let send_result: UpstreamSendResult = match adapter.build_proxy_request(
-            &backend.url,
-            path,
-            query_raw,
-            &backend.token,
-        ) {
-            Err(err) => Err(("adapter_error", err)),
-            Ok(target) => {
-                let upstream_http = if backend.source == "managed" {
-                    crate::converters::direct_http()
-                } else {
-                    state.http.current()
-                };
-                let mut req_builder = upstream_http
-                    .request(req_method.clone(), &target.url)
-                    .timeout(Duration::from_millis(attempt_timeout_ms));
-                for (name, value) in &target.headers {
-                    req_builder = req_builder.header(name, value);
-                }
-                for (name, value) in &forward_headers {
-                    req_builder = req_builder.header(name, value);
-                }
-                if let Some(user_agent) = &user_agent_header {
-                    req_builder = req_builder.header("user-agent", user_agent);
-                }
-                req_builder = req_builder
-                    .header(
-                        crate::short_links::SUBGATE_DEPTH_HEADER,
-                        forward_depth_header.as_str(),
-                    )
-                    .header("x-forwarded-for", client_ip)
-                    .header("x-real-ip", client_ip);
-                if let Some(body) = &request_body {
-                    req_builder = req_builder.body(body.clone());
-                }
-                match req_builder.send().await {
-                    Ok(upstream_res) => {
-                        let status_code = upstream_res.status().as_u16();
-                        let resp_headers = collect_response_headers(upstream_res.headers());
-                        match upstream_res.bytes().await {
-                            Ok(bytes) => Ok((status_code, resp_headers, bytes)),
-                            Err(err) => Err((
-                                "body_error",
-                                format!("response body error: {}", err.without_url()),
-                            )),
+        let candidates = backend.endpoint_candidates();
+        let cache_key = backend.endpoint_cache_key();
+        let mut internal_err: Option<String> = None;
+        let mut public_err: Option<String> = None;
+        let mut last_outcome: &'static str = "connect_error";
+        let mut send_result: UpstreamSendResult = Err(("connect_error", "未配置可用的访问地址".to_string()));
+
+        for (cand_idx, cand) in candidates.iter().enumerate() {
+            let cand_timeout_ms = if cand_idx == 0 {
+                attempt_timeout_ms
+            } else {
+                let left = deadline
+                    .saturating_duration_since(Instant::now())
+                    .as_millis()
+                    .max(100) as u64;
+                attempt_timeout_ms.min(left)
+            };
+            let res: UpstreamSendResult = match adapter.build_proxy_request(
+                &cand.url,
+                path,
+                query_raw,
+                &backend.token,
+            ) {
+                Err(err) => Err(("adapter_error", err)),
+                Ok(target) => {
+                    let use_direct = cand.kind == crate::net_guard::EndpointKind::Internal
+                        || backend.source == "managed";
+                    let upstream_http = if use_direct {
+                        crate::converters::direct_http()
+                    } else {
+                        state.http.current()
+                    };
+                    let mut req_builder = upstream_http
+                        .request(req_method.clone(), &target.url)
+                        .timeout(Duration::from_millis(cand_timeout_ms));
+                    for (name, value) in &target.headers {
+                        req_builder = req_builder.header(name, value);
+                    }
+                    for (name, value) in &forward_headers {
+                        req_builder = req_builder.header(name, value);
+                    }
+                    if let Some(user_agent) = &user_agent_header {
+                        req_builder = req_builder.header("user-agent", user_agent);
+                    }
+                    req_builder = req_builder
+                        .header(
+                            crate::short_links::SUBGATE_DEPTH_HEADER,
+                            forward_depth_header.as_str(),
+                        )
+                        .header("x-forwarded-for", client_ip)
+                        .header("x-real-ip", client_ip);
+                    if let Some(body) = &request_body {
+                        req_builder = req_builder.body(body.clone());
+                    }
+                    match req_builder.send().await {
+                        Ok(upstream_res) => {
+                            let status_code = upstream_res.status().as_u16();
+                            let resp_headers = collect_response_headers(upstream_res.headers());
+                            match upstream_res.bytes().await {
+                                Ok(bytes) => Ok((status_code, resp_headers, bytes)),
+                                Err(err) => Err((
+                                    "body_error",
+                                    format!("response body error: {}", err.without_url()),
+                                )),
+                            }
+                        }
+                        Err(err) => {
+                            let outcome = if err.is_timeout() {
+                                "timeout"
+                            } else {
+                                "connect_error"
+                            };
+                            let message = if err.is_timeout() {
+                                format!("upstream timeout after {cand_timeout_ms}ms")
+                            } else {
+                                // Never include the request URL in logs/API responses: it carries the upstream token.
+                                err.without_url().to_string()
+                            };
+                            Err((outcome, message))
                         }
                     }
-                    Err(err) => {
-                        let outcome = if err.is_timeout() {
-                            "timeout"
-                        } else {
-                            "connect_error"
-                        };
-                        let message = if err.is_timeout() {
-                            format!("upstream timeout after {attempt_timeout_ms}ms")
-                        } else {
-                            // Never include the request URL in logs/API responses: it carries the upstream token.
-                            err.without_url().to_string()
-                        };
-                        Err((outcome, message))
+                }
+            };
+            match res {
+                Ok((status_code, resp_headers, bytes)) => {
+                    if !backend.internal_url.is_empty() && !is_retryable_status(status_code) {
+                        crate::net_guard::shared_endpoint_cache()
+                            .record_success(&cache_key, cand.kind, now_ms());
+                    }
+                    send_result = Ok((status_code, resp_headers, bytes));
+                    break;
+                }
+                Err((outcome, msg)) => {
+                    last_outcome = outcome;
+                    match cand.kind {
+                        crate::net_guard::EndpointKind::Internal => internal_err = Some(msg),
+                        crate::net_guard::EndpointKind::Public => public_err = Some(msg),
                     }
                 }
             }
-        };
+        }
+        if send_result.is_err() && !backend.internal_url.is_empty() {
+            send_result = Err((
+                last_outcome,
+                crate::net_guard::format_endpoint_failure(
+                    internal_err.as_deref(),
+                    public_err.as_deref(),
+                    !backend.url.trim().is_empty(),
+                ),
+            ));
+        } else if send_result.is_err() {
+            if let Some(msg) = public_err.or(internal_err) {
+                send_result = Err((last_outcome, msg));
+            }
+        }
         match send_result {
             Ok((status_code, resp_headers, body_bytes)) => {
                 let latency_ms = attempt_start.elapsed().as_millis() as u64;

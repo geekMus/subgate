@@ -144,6 +144,20 @@ impl Backend {
     pub fn adapter(&self) -> &'static dyn BackendAdapter {
         self.adapter_kind.adapter()
     }
+
+    pub fn endpoint_cache_key(&self) -> String {
+        format!("backend:{}", self.id)
+    }
+
+    pub fn endpoint_candidates(&self) -> Vec<crate::net_guard::EndpointCandidate> {
+        let prefer_public = if self.internal_url.is_empty() {
+            false
+        } else {
+            crate::net_guard::shared_endpoint_cache()
+                .should_prefer_public(&self.endpoint_cache_key(), now_ms())
+        };
+        crate::net_guard::plan_endpoint_candidates(&self.internal_url, &self.url, prefer_public)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1111,18 +1125,23 @@ impl BackendPool {
     }
 }
 
-pub async fn probe_backend(http: &Client, backend: &Backend) -> Result<(String, u64), String> {
+async fn probe_single_endpoint(
+    http: &Client,
+    backend: &Backend,
+    base_url: &str,
+    use_direct: bool,
+) -> Result<(String, u64), String> {
     let start = Instant::now();
     let adapter = backend.adapter();
-    let target = adapter.build_probe_request(&backend.url)?;
+    let target = adapter.build_probe_request(base_url)?;
     let direct;
-    let http = if backend.source == "managed" {
+    let client = if use_direct {
         direct = crate::converters::direct_http();
         &direct
     } else {
         http
     };
-    let mut request = http.get(&target.url).timeout(Duration::from_secs(5));
+    let mut request = client.get(&target.url).timeout(Duration::from_secs(5));
     for (name, value) in &target.headers {
         request = request.header(name, value);
     }
@@ -1155,6 +1174,37 @@ pub async fn probe_backend(http: &Client, backend: &Backend) -> Result<(String, 
     let text = res.text().await.unwrap_or_default();
     let version = adapter.parse_probe_response(status, &text)?;
     Ok((version, start.elapsed().as_millis() as u64))
+}
+
+pub async fn probe_backend(http: &Client, backend: &Backend) -> Result<(String, u64), String> {
+    let candidates = backend.endpoint_candidates();
+    let mut internal_err: Option<String> = None;
+    let mut public_err: Option<String> = None;
+    let cache_key = backend.endpoint_cache_key();
+
+    for cand in &candidates {
+        let use_direct =
+            cand.kind == crate::net_guard::EndpointKind::Internal || backend.source == "managed";
+        match probe_single_endpoint(http, backend, &cand.url, use_direct).await {
+            Ok(ok) => {
+                if !backend.internal_url.is_empty() {
+                    crate::net_guard::shared_endpoint_cache()
+                        .record_success(&cache_key, cand.kind, now_ms());
+                }
+                return Ok(ok);
+            }
+            Err(err) => match cand.kind {
+                crate::net_guard::EndpointKind::Internal => internal_err = Some(err),
+                crate::net_guard::EndpointKind::Public => public_err = Some(err),
+            },
+        }
+    }
+
+    Err(crate::net_guard::format_endpoint_failure(
+        internal_err.as_deref(),
+        public_err.as_deref(),
+        !backend.url.trim().is_empty(),
+    ))
 }
 
 /// Build a backend pool handle from raw database records.
