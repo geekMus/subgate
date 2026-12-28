@@ -1787,6 +1787,26 @@ async fn check_container_dual_health(
     Err(last_err)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OldContainerRunningState {
+    Running,
+    NotRunning,
+    Unknown,
+}
+
+pub fn classify_old_container_running(
+    inspect_result: Result<Option<&Value>, &str>,
+) -> OldContainerRunningState {
+    match inspect_result {
+        Ok(Some(info)) => match info.pointer("/State/Running").and_then(Value::as_bool) {
+            Some(true) => OldContainerRunningState::Running,
+            Some(false) => OldContainerRunningState::NotRunning,
+            None => OldContainerRunningState::Unknown,
+        },
+        Ok(None) | Err(_) => OldContainerRunningState::Unknown,
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RollbackOutcome {
     RolledBack,
@@ -1852,32 +1872,39 @@ async fn perform_rollback(
     }
 
     // 3. Restore DB backup ONLY when old container is confirmed stopped AND a new container existed.
-    // Never delete -wal/-shm or overwrite subgate.db while the old container still holds SQLite open.
-    let old_still_running = if !old_id.is_empty() {
-        docker
-            .inspect_container_optional(&old_id)
-            .await
-            .ok()
-            .flatten()
-            .and_then(|info| info.pointer("/State/Running").and_then(Value::as_bool))
-            .unwrap_or(false)
+    // Never delete -wal/-shm or overwrite subgate.db while the old container may still hold SQLite open.
+    let old_running_state = if old_id.is_empty() {
+        OldContainerRunningState::Unknown
     } else {
-        false
+        match docker.inspect_container_optional(&old_id).await {
+            Ok(ref opt) => classify_old_container_running(Ok(opt.as_ref())),
+            Err(ref err) => classify_old_container_running(Err(err.as_str())),
+        }
     };
 
-    let restore_db_ok = if old_still_running {
-        status.push_step(
-            "rolling_back",
-            "旧容器仍在运行，已跳过数据库备份覆盖以避免损坏运行中数据库",
-        );
-        let _ = write_state_atomic(state_path, status);
-        true
-    } else if !had_new_container {
-        status.push_step("rolling_back", "新容器尚未创建或启动，无需覆盖数据库");
-        let _ = write_state_atomic(state_path, status);
-        true
-    } else {
-        match status.backup_db_path.as_deref() {
+    let restore_db_ok = match old_running_state {
+        OldContainerRunningState::Running => {
+            status.push_step(
+                "rolling_back",
+                "旧容器仍在运行，已跳过数据库备份覆盖以避免损坏运行中数据库",
+            );
+            let _ = write_state_atomic(state_path, status);
+            true
+        }
+        OldContainerRunningState::Unknown => {
+            status.push_step(
+                "rolling_back",
+                "无法确认旧容器运行状态，已保守跳过数据库恢复以避免损坏运行中数据库",
+            );
+            let _ = write_state_atomic(state_path, status);
+            false
+        }
+        OldContainerRunningState::NotRunning if !had_new_container => {
+            status.push_step("rolling_back", "新容器尚未创建或启动，无需覆盖数据库");
+            let _ = write_state_atomic(state_path, status);
+            true
+        }
+        OldContainerRunningState::NotRunning => match status.backup_db_path.as_deref() {
             Some(backup) => match restore_db_backup(Path::new(backup), db_path) {
                 Ok(None) => {
                     status.push_step("rolling_back", "已从备份快照恢复数据库（快照之后的写入未保留，保留备份文件与 db.key）");
@@ -1899,7 +1926,7 @@ async fn perform_rollback(
                 }
             },
             None => true,
-        }
+        },
     };
 
     // 4. Rename backup container back to original name
@@ -4210,5 +4237,37 @@ mod tests {
         assert!(!cap.available);
         assert!(!cap.in_container);
         assert_eq!(cap.mode, "host");
+    }
+
+    #[test]
+    fn classify_old_container_running_treats_inspect_error_and_missing_state_as_unknown() {
+        let running = json!({ "State": { "Running": true } });
+        let stopped = json!({ "State": { "Running": false } });
+        let malformed = json!({ "State": {} });
+
+        assert_eq!(
+            classify_old_container_running(Ok(Some(&running))),
+            OldContainerRunningState::Running
+        );
+        assert_eq!(
+            classify_old_container_running(Ok(Some(&stopped))),
+            OldContainerRunningState::NotRunning
+        );
+        assert_eq!(
+            classify_old_container_running(Ok(Some(&malformed))),
+            OldContainerRunningState::Unknown
+        );
+        assert_eq!(
+            classify_old_container_running(Ok(None)),
+            OldContainerRunningState::Unknown
+        );
+        assert_eq!(
+            classify_old_container_running(Err("docker timeout")),
+            OldContainerRunningState::Unknown
+        );
+        assert!(matches!(
+            decide_rollback_outcome(false, true, true, true),
+            RollbackOutcome::Failed(reason) if reason.contains("数据库备份恢复失败")
+        ));
     }
 }

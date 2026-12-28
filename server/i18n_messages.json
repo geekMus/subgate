@@ -4260,6 +4260,10 @@
     "en": "Restored database from backup snapshot (writes after snapshot were not retained; backup and db.key preserved)"
   },
   {
+    "zh": "无法确认旧容器运行状态，已保守跳过数据库恢复以避免损坏运行中数据库",
+    "en": "Unable to confirm old container running state; skipped database restore conservatively to avoid corrupting a live database"
+  },
+  {
     "zh": "数据目录未作为独立卷或宿主机目录挂载，重建容器会导致数据丢失，已禁止一键更新",
     "en": "Data directory is not mounted as a volume or bind mount. Self-update is disabled to prevent data loss."
   },
