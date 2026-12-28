@@ -686,27 +686,21 @@ pub fn build_helper_container_spec(
         }),
     );
 
-    // In Docker proxy/TCP/HTTP mode, join the same networks as the current container instead of mounting docker.sock.
-    if !is_unix_socket
-        && let Some(networks) = old_inspect
-            .pointer("/NetworkSettings/Networks")
-            .and_then(Value::as_object)
-    {
-        let mut endpoints = Map::new();
-        for net_name in networks.keys() {
+    // In Docker proxy/TCP/HTTP mode, join the primary network at create time (Docker Engine < 25
+    // rejects >1 endpoint in NetworkingConfig) and attach any remaining networks via /networks/{name}/connect.
+    if !is_unix_socket {
+        let (primary_net, _) = extract_helper_networks(old_inspect);
+        if let Some(net_name) = primary_net {
             if matches!(net_name.as_str(), "host" | "none") {
-                if networks.len() == 1 {
-                    host_config.insert("NetworkMode".into(), Value::String(net_name.clone()));
-                }
-                continue;
+                host_config.insert("NetworkMode".into(), Value::String(net_name));
+            } else {
+                let mut endpoints = Map::new();
+                endpoints.insert(net_name, json!({}));
+                payload.insert(
+                    "NetworkingConfig".into(),
+                    json!({ "EndpointsConfig": endpoints }),
+                );
             }
-            endpoints.insert(net_name.clone(), json!({}));
-        }
-        if !endpoints.is_empty() {
-            payload.insert(
-                "NetworkingConfig".into(),
-                json!({ "EndpointsConfig": endpoints }),
-            );
         }
     }
 
@@ -714,9 +708,143 @@ pub fn build_helper_container_spec(
     Ok(Value::Object(payload))
 }
 
+fn pick_primary_network_name(old_inspect: &Value, available: &[String]) -> Option<String> {
+    if available.is_empty() {
+        return None;
+    }
+    let network_mode = old_inspect
+        .pointer("/HostConfig/NetworkMode")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let mode_target = if network_mode == "default" {
+        "bridge"
+    } else {
+        network_mode
+    };
+    if let Some(matched) = available.iter().find(|n| n.as_str() == mode_target) {
+        return Some(matched.clone());
+    }
+    let mut sorted = available.to_vec();
+    sorted.sort();
+    sorted.into_iter().next()
+}
+
+/// Extracts `(primary_network, extra_networks)` for the helper container in TCP/HTTP proxy mode.
+pub fn extract_helper_networks(old_inspect: &Value) -> (Option<String>, Vec<String>) {
+    let Some(networks) = old_inspect
+        .pointer("/NetworkSettings/Networks")
+        .and_then(Value::as_object)
+    else {
+        return (None, Vec::new());
+    };
+    let mut user_nets: Vec<String> = Vec::new();
+    let mut special_net: Option<String> = None;
+    for net_name in networks.keys() {
+        if matches!(net_name.as_str(), "host" | "none") {
+            if networks.len() == 1 {
+                special_net = Some(net_name.clone());
+            }
+            continue;
+        }
+        user_nets.push(net_name.clone());
+    }
+    if let Some(special) = special_net {
+        return (Some(special), Vec::new());
+    }
+    let primary = pick_primary_network_name(old_inspect, &user_nets);
+    let mut extras: Vec<String> = user_nets
+        .into_iter()
+        .filter(|n| primary.as_deref() != Some(n.as_str()))
+        .collect();
+    extras.sort();
+    (primary, extras)
+}
+
+/// Extracts `(primary_endpoint, extra_endpoints)` for recreating the target container.
+/// Docker Engine < 25 (API < 1.44) allows at most 1 network in `POST /containers/create`
+/// `NetworkingConfig.EndpointsConfig`; additional networks must be attached via
+/// `POST /networks/{name}/connect` after creation.
+pub fn extract_recreate_networks(
+    old_inspect: &Value,
+) -> (Option<(String, Value)>, Vec<(String, Value)>) {
+    let network_mode = old_inspect
+        .pointer("/HostConfig/NetworkMode")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if matches!(network_mode, "host" | "none")
+        || network_mode.starts_with("container:")
+        || network_mode.starts_with("service:")
+    {
+        return (None, Vec::new());
+    }
+    let Some(networks) = old_inspect
+        .pointer("/NetworkSettings/Networks")
+        .and_then(Value::as_object)
+    else {
+        return (None, Vec::new());
+    };
+    let old_id = old_inspect
+        .get("Id")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let old_short_id = if old_id.len() >= 12 {
+        &old_id[..12]
+    } else {
+        old_id
+    };
+
+    let mut all_entries: Vec<(String, Value)> = Vec::new();
+    for (net_name, net_val) in networks {
+        if matches!(net_name.as_str(), "host" | "none") {
+            continue;
+        }
+        let mut ep = Map::new();
+        if let Some(aliases) = net_val.get("Aliases").and_then(Value::as_array) {
+            let filtered: Vec<Value> = aliases
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|a| !a.is_empty() && *a != old_short_id && *a != old_id)
+                .map(|a| Value::String(a.to_string()))
+                .collect();
+            if !filtered.is_empty() {
+                ep.insert("Aliases".into(), Value::Array(filtered));
+            }
+        }
+        if let Some(ipam) = net_val.get("IPAMConfig").and_then(Value::as_object) {
+            let mut ipam_out = Map::new();
+            for k in ["IPv4Address", "IPv6Address", "LinkLocalIPs"] {
+                if let Some(v) = ipam.get(k)
+                    && !v.is_null()
+                    && v.as_str().is_none_or(|s| !s.is_empty())
+                {
+                    ipam_out.insert(k.into(), v.clone());
+                }
+            }
+            if !ipam_out.is_empty() {
+                ep.insert("IPAMConfig".into(), Value::Object(ipam_out));
+            }
+        }
+        all_entries.push((net_name.clone(), Value::Object(ep)));
+    }
+    all_entries.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let names: Vec<String> = all_entries.iter().map(|(n, _)| n.clone()).collect();
+    let primary_name = pick_primary_network_name(old_inspect, &names);
+    let mut primary = None;
+    let mut extras = Vec::new();
+    for (name, ep) in all_entries {
+        if primary.is_none() && primary_name.as_deref() == Some(name.as_str()) {
+            primary = Some((name, ep));
+        } else {
+            extras.push((name, ep));
+        }
+    }
+    (primary, extras)
+}
+
 /// Reconstructs the Docker container create payload from the old container's inspect output,
 /// preserving Env, Labels, Ports, RestartPolicy, Caps/Devices, Mounts (including anonymous volumes),
-/// and Network aliases/static IPs while dropping default container-ID hostnames.
+/// and the primary Network endpoint (aliases/static IPs) while dropping default container-ID hostnames.
 pub fn build_recreated_container_spec(old_inspect: &Value, target_image: &str) -> Value {
     let old_id = old_inspect
         .get("Id")
@@ -797,67 +925,17 @@ pub fn build_recreated_container_spec(old_inspect: &Value, target_image: &str) -
             host_config.insert("Mounts".into(), Value::Array(converted));
         }
     }
-    let network_mode = host_config
-        .get("NetworkMode")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string();
     body.insert("HostConfig".into(), Value::Object(host_config));
 
-    // Reconstruct NetworkingConfig (aliases excluding old short ID + static IPv4/IPv6 IPAMConfig).
-    // Skip when NetworkMode forbids user-defined endpoint attachments (host/none/container:/service:).
-    let skip_networking_config = matches!(network_mode.as_str(), "host" | "none")
-        || network_mode.starts_with("container:")
-        || network_mode.starts_with("service:");
-    let old_short_id = if old_id.len() >= 12 {
-        &old_id[..12]
-    } else {
-        old_id
-    };
-    if !skip_networking_config
-        && let Some(networks) = old_inspect
-            .pointer("/NetworkSettings/Networks")
-            .and_then(Value::as_object)
-    {
+    // Attach only the primary network at container creation time for Docker Engine < 25 compatibility.
+    // Remaining networks are attached via POST /networks/{name}/connect after create_container succeeds.
+    if let (Some((primary_net, primary_ep)), _) = extract_recreate_networks(old_inspect) {
         let mut endpoints = Map::new();
-        for (net_name, net_val) in networks {
-            if matches!(net_name.as_str(), "host" | "none") {
-                continue;
-            }
-            let mut ep = Map::new();
-            if let Some(aliases) = net_val.get("Aliases").and_then(Value::as_array) {
-                let filtered: Vec<Value> = aliases
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .filter(|a| !a.is_empty() && *a != old_short_id && *a != old_id)
-                    .map(|a| Value::String(a.to_string()))
-                    .collect();
-                if !filtered.is_empty() {
-                    ep.insert("Aliases".into(), Value::Array(filtered));
-                }
-            }
-            if let Some(ipam) = net_val.get("IPAMConfig").and_then(Value::as_object) {
-                let mut ipam_out = Map::new();
-                for k in ["IPv4Address", "IPv6Address", "LinkLocalIPs"] {
-                    if let Some(v) = ipam.get(k)
-                        && !v.is_null()
-                        && v.as_str().is_none_or(|s| !s.is_empty())
-                    {
-                        ipam_out.insert(k.into(), v.clone());
-                    }
-                }
-                if !ipam_out.is_empty() {
-                    ep.insert("IPAMConfig".into(), Value::Object(ipam_out));
-                }
-            }
-            endpoints.insert(net_name.clone(), Value::Object(ep));
-        }
-        if !endpoints.is_empty() {
-            body.insert(
-                "NetworkingConfig".into(),
-                json!({ "EndpointsConfig": endpoints }),
-            );
-        }
+        endpoints.insert(primary_net, primary_ep);
+        body.insert(
+            "NetworkingConfig".into(),
+            json!({ "EndpointsConfig": endpoints }),
+        );
     }
 
     Value::Object(body)
@@ -1332,6 +1410,7 @@ pub async fn run_self_update_helper(args: &[String]) -> i32 {
 
     let health_urls = build_dual_port_health_urls(&env_vec_from_inspect(&old_inspect));
     let new_spec = build_recreated_container_spec(&old_inspect, &target_image);
+    let (_, extra_networks) = extract_recreate_networks(&old_inspect);
 
     // 2. Stopping old container (idempotent: inspect first)
     let old_running = old_inspect
@@ -1406,6 +1485,34 @@ pub async fn run_self_update_helper(args: &[String]) -> i32 {
             }
         }
     };
+
+    // 4.5 Attach additional networks for multi-network containers (idempotent on helper retry)
+    if !extra_networks.is_empty() {
+        let attached_nets: std::collections::HashSet<String> = docker
+            .inspect_container_optional(&new_id)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|v| {
+                v.pointer("/NetworkSettings/Networks")
+                    .and_then(Value::as_object)
+                    .map(|m| m.keys().cloned().collect())
+            })
+            .unwrap_or_default();
+        for (net_name, ep_cfg) in &extra_networks {
+            if attached_nets.contains(net_name) {
+                continue;
+            }
+            status.push_step("creating", format!("正在为新容器挂载附加网络 {net_name}"));
+            let _ = write_state_atomic(&state_path, &status);
+            if let Err(err) = docker.connect_network(net_name, &new_id, ep_cfg).await {
+                let msg = format!("挂载附加网络 {net_name} 失败：{err}");
+                perform_rollback(&docker, &state_path, &db_path, &mut status, &msg, &health_urls)
+                    .await;
+                return 0;
+            }
+        }
+    }
 
     // 5. Starting new container (idempotent: inspect first)
     let new_running = docker
@@ -1928,6 +2035,27 @@ pub async fn start_handler(State(state): State<AppState>, headers: HeaderMap) ->
     status.helper_running = Some(true);
     let _ = write_state_atomic(&state_path, &status);
 
+    if !docker_url.starts_with("unix://") {
+        let (_, extra_helper_nets) = extract_helper_networks(&old_inspect);
+        for net_name in extra_helper_nets {
+            if let Err(err) = docker.connect_network(&net_name, &helper_id, &json!({})).await {
+                let _ = docker.remove_container(&helper_id).await;
+                status.phase = "failed".into();
+                status.helper_running = Some(false);
+                let msg = format!("为更新助手挂载附加网络 {net_name} 失败：{err}");
+                status.error = Some(msg.clone());
+                status.push_step("failed", msg.clone());
+                let _ = write_state_atomic(&state_path, &status);
+                let code = if is_forbidden_error(&err) {
+                    StatusCode::FORBIDDEN
+                } else {
+                    StatusCode::BAD_GATEWAY
+                };
+                return json_error(code, msg);
+            }
+        }
+    }
+
     if let Err(err) = docker.start_container(&helper_id).await {
         let _ = docker.remove_container(&helper_id).await;
         status.phase = "failed".into();
@@ -2447,6 +2575,68 @@ mod tests {
             "probe files should be removed after closing handle"
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn multi_network_containers_split_primary_and_extra_networks() {
+        let mut old = sample_old_inspect();
+        old["HostConfig"]["NetworkMode"] = json!("net_b");
+        old["NetworkSettings"]["Networks"] = json!({
+            "net_a": {
+                "Aliases": ["0123456789ab", "alias-a"],
+                "IPAMConfig": { "IPv4Address": "172.28.1.10" }
+            },
+            "net_b": {
+                "Aliases": ["0123456789ab", "alias-b"],
+                "IPAMConfig": { "IPv4Address": "172.28.2.20" }
+            }
+        });
+
+        let spec = build_recreated_container_spec(&old, "ghcr.io/geekmus/subgate:2026.12.28");
+        let ep_map = spec
+            .pointer("/NetworkingConfig/EndpointsConfig")
+            .and_then(Value::as_object)
+            .unwrap();
+        assert_eq!(ep_map.len(), 1);
+        assert!(ep_map.contains_key("net_b"));
+        assert_eq!(
+            ep_map["net_b"]
+                .pointer("/IPAMConfig/IPv4Address")
+                .and_then(Value::as_str),
+            Some("172.28.2.20")
+        );
+
+        let (primary, extras) = extract_recreate_networks(&old);
+        assert_eq!(primary.as_ref().map(|(n, _)| n.as_str()), Some("net_b"));
+        assert_eq!(extras.len(), 1);
+        assert_eq!(extras[0].0, "net_a");
+        assert_eq!(
+            extras[0]
+                .1
+                .pointer("/IPAMConfig/IPv4Address")
+                .and_then(Value::as_str),
+            Some("172.28.1.10")
+        );
+
+        let helper_spec = build_helper_container_spec(
+            &old,
+            "sha256:targetimgid",
+            "http://docker-proxy:2375",
+            Path::new("/data"),
+            "/data/subgate.db",
+            Path::new("/data/self-update.json"),
+            1_700_000_000,
+        )
+        .unwrap();
+        let helper_eps = helper_spec
+            .pointer("/NetworkingConfig/EndpointsConfig")
+            .and_then(Value::as_object)
+            .unwrap();
+        assert_eq!(helper_eps.len(), 1);
+        assert!(helper_eps.contains_key("net_b"));
+        let (helper_primary, helper_extras) = extract_helper_networks(&old);
+        assert_eq!(helper_primary.as_deref(), Some("net_b"));
+        assert_eq!(helper_extras, vec!["net_a".to_string()]);
     }
 
     #[tokio::test]

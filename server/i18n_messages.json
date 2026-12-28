@@ -4518,5 +4518,17 @@
   {
     "zh": "已从备份恢复数据库（同步落盘提示：{warn}，保留备份文件与 db.key）",
     "en": "Restored database from backup (sync notice: {warn}; backup file and db.key preserved)"
+  },
+  {
+    "zh": "正在为新容器挂载附加网络 {net_name}",
+    "en": "Attaching additional network {net_name} to new container"
+  },
+  {
+    "zh": "挂载附加网络 {net_name} 失败：{err}",
+    "en": "Failed to attach additional network {net_name}: {err}"
+  },
+  {
+    "zh": "为更新助手挂载附加网络 {net_name} 失败：{err}",
+    "en": "Failed to attach additional network {net_name} to self-update helper: {err}"
   }
 ]
