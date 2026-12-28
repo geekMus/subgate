@@ -4502,5 +4502,17 @@
   {
     "zh": "更新助手容器已异常退出（退出码 {code}），更新未完成，请检查容器与备份文件",
     "en": "Self-update helper exited unexpectedly (exit code {code}); inspect containers and backup files"
+  },
+  {
+    "zh": "读取更新状态文件失败：{err}",
+    "en": "Failed to read self-update state file: {err}"
+  },
+  {
+    "zh": "更新状态文件损坏或无法解析，请检查容器状态与数据目录",
+    "en": "Self-update state file is corrupted or unreadable; inspect container status and data directory"
+  },
+  {
+    "zh": "目标镜像未通过官方白名单校验，已中止：{err}",
+    "en": "Target image failed official whitelist validation; aborted: {err}"
   }
 ]

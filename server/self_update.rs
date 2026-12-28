@@ -520,10 +520,25 @@ pub fn write_state_atomic(path: &Path, status: &SelfUpdateStatus) -> Result<(), 
 }
 
 pub fn read_state_file(path: &Path) -> SelfUpdateStatus {
-    let Ok(raw) = fs::read_to_string(path) else {
-        return SelfUpdateStatus::idle();
+    let raw = match fs::read_to_string(path) {
+        Ok(content) => content,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return SelfUpdateStatus::idle(),
+        Err(err) => {
+            let mut st = SelfUpdateStatus::idle();
+            st.phase = "failed".to_string();
+            st.error = Some(format!("读取更新状态文件失败：{err}"));
+            return st;
+        }
     };
-    serde_json::from_str::<SelfUpdateStatus>(&raw).unwrap_or_else(|_| SelfUpdateStatus::idle())
+    match serde_json::from_str::<SelfUpdateStatus>(&raw) {
+        Ok(st) => st,
+        Err(_) => {
+            let mut st = SelfUpdateStatus::idle();
+            st.phase = "failed".to_string();
+            st.error = Some("更新状态文件损坏或无法解析，请检查容器状态与数据目录".to_string());
+            st
+        }
+    }
 }
 
 pub fn read_self_update_status(state: &AppState) -> SelfUpdateStatus {
@@ -1257,6 +1272,14 @@ pub async fn run_self_update_helper(args: &[String]) -> i32 {
     {
         status.error = Some("更新状态文件缺少必要字段，无法继续".to_string());
         status.push_step("failed", "更新状态文件缺少必要字段，已中止");
+        let _ = write_state_atomic(&state_path, &status);
+        return 0;
+    }
+
+    // Re-validate official image channel whitelist inside helper to guard against state-file tampering.
+    if let Err(err) = validate_official_image(&target_image) {
+        status.error = Some(err.to_string());
+        status.push_step("failed", format!("目标镜像未通过官方白名单校验，已中止：{err}"));
         let _ = write_state_atomic(&state_path, &status);
         return 0;
     }
@@ -2351,6 +2374,25 @@ mod tests {
                 && m.get("Target").and_then(Value::as_str) == Some("/tmp")
         }));
         assert!(spec.get("NetworkingConfig").is_none());
+    }
+
+    #[test]
+    fn read_state_file_reports_failed_when_corrupted() {
+        let dir = std::env::temp_dir().join(format!(
+            "subgate-corrupt-state-{}-{}",
+            std::process::id(),
+            now_u64()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(SELF_UPDATE_STATE_FILENAME);
+        assert_eq!(read_state_file(&path).phase, "idle");
+
+        fs::write(&path, b"{truncated json").unwrap();
+        let loaded = read_state_file(&path);
+        assert_eq!(loaded.phase, "failed");
+        assert!(loaded.error.as_deref().is_some_and(|e| !e.is_empty()));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
