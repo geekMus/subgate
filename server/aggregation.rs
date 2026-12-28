@@ -1189,6 +1189,78 @@ fn source_host_label(url: &str) -> String {
         .unwrap_or_default()
 }
 
+const SOURCE_FETCH_MAX_ATTEMPTS: u8 = 3;
+const SOURCE_FETCH_BACKOFF_MS: [u64; 2] = [300, 900];
+const SOURCE_FETCH_TOTAL_TIMEOUT_SECS: u64 = 45;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FetchErrorKind {
+    Network,
+    Timeout,
+    Decode,
+    HttpStatus(u16),
+    TooLarge,
+    Parse,
+    Blocked,
+}
+
+impl FetchErrorKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Network => "network",
+            Self::Timeout => "timeout",
+            Self::Decode => "decode",
+            Self::HttpStatus(_) => "http_status",
+            Self::TooLarge => "too_large",
+            Self::Parse => "parse",
+            Self::Blocked => "blocked",
+        }
+    }
+
+    fn is_retryable(self) -> bool {
+        match self {
+            Self::Network | Self::Timeout | Self::Decode => true,
+            Self::HttpStatus(code) => code == 429 || (500..=599).contains(&code),
+            Self::TooLarge | Self::Parse | Self::Blocked => false,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct FetchRetryConfig {
+    max_attempts: u8,
+    backoff_ms: [u64; 2],
+    per_attempt_timeout: Duration,
+    total_timeout: Duration,
+}
+
+impl Default for FetchRetryConfig {
+    fn default() -> Self {
+        Self {
+            max_attempts: SOURCE_FETCH_MAX_ATTEMPTS,
+            backoff_ms: SOURCE_FETCH_BACKOFF_MS,
+            per_attempt_timeout: Duration::from_secs(FETCH_TIMEOUT_SECS),
+            total_timeout: Duration::from_secs(SOURCE_FETCH_TOTAL_TIMEOUT_SECS),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+struct FetchAttemptRecord {
+    ts: i64,
+    attempt: u8,
+    endpoint_kind: &'static str,
+    raw_url: String,
+    http_status: Option<u16>,
+    duration_ms: u64,
+    response_bytes: usize,
+    node_count: usize,
+    ok: bool,
+    error_kind: &'static str,
+    error_detail: String,
+}
+
 #[derive(Debug)]
 struct FetchedSource {
     format: String,
@@ -1196,41 +1268,105 @@ struct FetchedSource {
     userinfo: Option<SubscriptionUserInfo>,
 }
 
-async fn fetch_single_source_url(
+#[derive(Debug)]
+struct SingleAttemptError {
+    kind: FetchErrorKind,
+    message: String,
+    http_status: Option<u16>,
+    response_bytes: usize,
+}
+
+#[derive(Debug)]
+#[allow(dead_code)]
+struct FetchSourceDetailed {
+    result: Result<FetchedSource, String>,
+    attempts: Vec<FetchAttemptRecord>,
+}
+
+fn is_decode_transport_error(err: &reqwest::Error) -> bool {
+    err.is_decode()
+        || err
+            .to_string()
+            .to_ascii_lowercase()
+            .contains("error decoding response body")
+}
+
+async fn fetch_single_source_url_once(
     raw_url: &str,
     user_agent: &str,
     outbound: &OutboundClient,
-) -> Result<FetchedSource, String> {
-    let url = outbound
-        .validate_target(raw_url)
-        .map_err(|err| err.message().to_string())?;
-    outbound
-        .check_resolved(&url)
-        .await
-        .map_err(|err| err.message().to_string())?;
-    let response = outbound
+    timeout: Duration,
+    force_identity: bool,
+) -> Result<(FetchedSource, u16, usize), SingleAttemptError> {
+    let url = outbound.validate_target(raw_url).map_err(|err| SingleAttemptError {
+        kind: FetchErrorKind::Blocked,
+        message: err.message().to_string(),
+        http_status: None,
+        response_bytes: 0,
+    })?;
+    outbound.check_resolved(&url).await.map_err(|err| SingleAttemptError {
+        kind: FetchErrorKind::Blocked,
+        message: err.message().to_string(),
+        http_status: None,
+        response_bytes: 0,
+    })?;
+    let mut req = outbound
         .get(&url)
-        .map_err(|err| err.message().to_string())?
-        .timeout(Duration::from_secs(FETCH_TIMEOUT_SECS))
+        .map_err(|err| SingleAttemptError {
+            kind: FetchErrorKind::Blocked,
+            message: err.message().to_string(),
+            http_status: None,
+            response_bytes: 0,
+        })?
+        .timeout(timeout)
         .header(reqwest::header::USER_AGENT, user_agent)
-        .header(reqwest::header::ACCEPT, "*/*")
-        .send()
-        .await
-        .map_err(|err| {
-            if err.is_timeout() {
-                "订阅请求超时".to_string()
-            } else {
-                format!("订阅请求失败：{err}", err = err.without_url())
+        .header(reqwest::header::ACCEPT, "*/*");
+    if force_identity {
+        req = req.header(reqwest::header::ACCEPT_ENCODING, "identity");
+    }
+    let response = req.send().await.map_err(|err| {
+        if err.is_timeout() {
+            SingleAttemptError {
+                kind: FetchErrorKind::Timeout,
+                message: "订阅请求超时".to_string(),
+                http_status: None,
+                response_bytes: 0,
             }
-        })?;
+        } else if is_decode_transport_error(&err) {
+            SingleAttemptError {
+                kind: FetchErrorKind::Decode,
+                message: format!("读取订阅响应失败：{}", err.without_url()),
+                http_status: None,
+                response_bytes: 0,
+            }
+        } else {
+            SingleAttemptError {
+                kind: FetchErrorKind::Network,
+                message: format!("订阅请求失败：{err}", err = err.without_url()),
+                http_status: None,
+                response_bytes: 0,
+            }
+        }
+    })?;
     let status = response.status();
+    let status_code = status.as_u16();
     if !status.is_success() {
-        return Err(format!("订阅返回 HTTP {}", status.as_u16()));
+        return Err(SingleAttemptError {
+            kind: FetchErrorKind::HttpStatus(status_code),
+            message: format!("订阅返回 HTTP {}", status_code),
+            http_status: Some(status_code),
+            response_bytes: 0,
+        });
     }
     if let Some(length) = response.content_length()
         && length as usize > MAX_SOURCE_BODY_BYTES
     {
-        return Err("订阅内容过大（超过 8 MB）".into());
+        return Err(SingleAttemptError {
+            kind: FetchErrorKind::TooLarge,
+            message: "订阅内容过大（超过 8 MB）".into(),
+            http_status: Some(status_code),
+            response_bytes: 0,
+        });
     }
     let content_type = response
         .headers()
@@ -1245,11 +1381,43 @@ async fn fetch_single_source_url(
     let body_vec = crate::net_guard::read_response_bytes_limited(response, MAX_SOURCE_BODY_BYTES)
         .await
         .map_err(|err| match err {
-            crate::net_guard::ReadLimitedError::TooLarge => "订阅内容过大（超过 8 MB）".to_string(),
+            crate::net_guard::ReadLimitedError::TooLarge => SingleAttemptError {
+                kind: FetchErrorKind::TooLarge,
+                message: "订阅内容过大（超过 8 MB）".to_string(),
+                http_status: Some(status_code),
+                response_bytes: 0,
+            },
             crate::net_guard::ReadLimitedError::Transport(e) => {
-                format!("读取订阅响应失败：{}", e.without_url())
+                if is_decode_transport_error(&e) {
+                    let message = if force_identity {
+                        format!("读取订阅响应失败（已禁用压缩仍解码失败）：{}", e.without_url())
+                    } else {
+                        format!("读取订阅响应失败：{}", e.without_url())
+                    };
+                    SingleAttemptError {
+                        kind: FetchErrorKind::Decode,
+                        message,
+                        http_status: Some(status_code),
+                        response_bytes: 0,
+                    }
+                } else if e.is_timeout() {
+                    SingleAttemptError {
+                        kind: FetchErrorKind::Timeout,
+                        message: "订阅请求超时".to_string(),
+                        http_status: Some(status_code),
+                        response_bytes: 0,
+                    }
+                } else {
+                    SingleAttemptError {
+                        kind: FetchErrorKind::Network,
+                        message: format!("读取订阅响应失败：{}", e.without_url()),
+                        http_status: Some(status_code),
+                        response_bytes: 0,
+                    }
+                }
             }
         })?;
+    let response_bytes = body_vec.len();
     let parse_result = tokio::task::spawn_blocking(move || {
         let outcome = parse_subscription_nodes(&body_vec, content_type.as_deref());
         if outcome.nodes.is_empty() {
@@ -1274,27 +1442,144 @@ async fn fetch_single_source_url(
         Ok((outcome.format, nodes))
     })
     .await
-    .map_err(|_| "订阅解析任务异常".to_string())??;
+    .map_err(|_| SingleAttemptError {
+        kind: FetchErrorKind::Parse,
+        message: "订阅解析任务异常".to_string(),
+        http_status: Some(status_code),
+        response_bytes,
+    })?
+    .map_err(|message| SingleAttemptError {
+        kind: FetchErrorKind::Parse,
+        message,
+        http_status: Some(status_code),
+        response_bytes,
+    })?;
     let (format, nodes) = parse_result;
     let userinfo = parse_subscription_userinfo(userinfo_header.as_deref());
-    Ok(FetchedSource {
-        format,
-        nodes,
-        userinfo,
-    })
+    Ok((
+        FetchedSource {
+            format,
+            nodes,
+            userinfo,
+        },
+        status_code,
+        response_bytes,
+    ))
 }
 
-async fn fetch_source_remote(
+async fn fetch_endpoint_with_retry(
+    raw_url: &str,
+    endpoint_kind: &'static str,
+    user_agent: &str,
+    outbound: &OutboundClient,
+    retry_cfg: &FetchRetryConfig,
+    deadline: std::time::Instant,
+    attempts: &mut Vec<FetchAttemptRecord>,
+) -> Result<FetchedSource, String> {
+    let max_attempts = retry_cfg.max_attempts.max(1);
+    let mut force_identity = false;
+    let mut last_error = "订阅请求超时".to_string();
+
+    for attempt in 1..=max_attempts {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            attempts.push(FetchAttemptRecord {
+                ts: now_ms(),
+                attempt,
+                endpoint_kind,
+                raw_url: raw_url.to_string(),
+                http_status: None,
+                duration_ms: 0,
+                response_bytes: 0,
+                node_count: 0,
+                ok: false,
+                error_kind: FetchErrorKind::Timeout.as_str(),
+                error_detail: "订阅抓取总超时".to_string(),
+            });
+            return Err("订阅抓取总超时".to_string());
+        }
+        let attempt_timeout = retry_cfg.per_attempt_timeout.min(remaining);
+        let started = std::time::Instant::now();
+        let ts = now_ms();
+        match fetch_single_source_url_once(raw_url, user_agent, outbound, attempt_timeout, force_identity).await {
+            Ok((fetched, status_code, response_bytes)) => {
+                attempts.push(FetchAttemptRecord {
+                    ts,
+                    attempt,
+                    endpoint_kind,
+                    raw_url: raw_url.to_string(),
+                    http_status: Some(status_code),
+                    duration_ms: started.elapsed().as_millis() as u64,
+                    response_bytes,
+                    node_count: fetched.nodes.len(),
+                    ok: true,
+                    error_kind: "",
+                    error_detail: String::new(),
+                });
+                return Ok(fetched);
+            }
+            Err(err) => {
+                let duration_ms = started.elapsed().as_millis() as u64;
+                attempts.push(FetchAttemptRecord {
+                    ts,
+                    attempt,
+                    endpoint_kind,
+                    raw_url: raw_url.to_string(),
+                    http_status: err.http_status,
+                    duration_ms,
+                    response_bytes: err.response_bytes,
+                    node_count: 0,
+                    ok: false,
+                    error_kind: err.kind.as_str(),
+                    error_detail: truncate_error(&err.message),
+                });
+                last_error = err.message;
+                if err.kind == FetchErrorKind::Decode {
+                    force_identity = true;
+                }
+                if !err.kind.is_retryable() || attempt >= max_attempts {
+                    break;
+                }
+                let backoff_idx = usize::from(attempt.saturating_sub(1)).min(retry_cfg.backoff_ms.len() - 1);
+                let backoff = Duration::from_millis(retry_cfg.backoff_ms[backoff_idx]);
+                let left_after = deadline.saturating_duration_since(std::time::Instant::now());
+                if left_after <= backoff + Duration::from_millis(50) {
+                    break;
+                }
+                if !backoff.is_zero() {
+                    tokio::time::sleep(backoff).await;
+                }
+            }
+        }
+    }
+    Err(last_error)
+}
+
+async fn fetch_source_remote_with_config(
     source: &AggSourceRow,
     outbound: &OutboundClient,
-) -> Result<FetchedSource, String> {
+    retry_cfg: FetchRetryConfig,
+) -> FetchSourceDetailed {
     let user_agent = if source.user_agent.trim().is_empty() {
         DEFAULT_SOURCE_UA
     } else {
         source.user_agent.trim()
     };
+    let deadline = std::time::Instant::now() + retry_cfg.total_timeout;
+    let mut attempts = Vec::new();
+
     if source.internal_url.trim().is_empty() {
-        return fetch_single_source_url(&source.url, user_agent, outbound).await;
+        let result = fetch_endpoint_with_retry(
+            &source.url,
+            "public",
+            user_agent,
+            outbound,
+            &retry_cfg,
+            deadline,
+            &mut attempts,
+        )
+        .await;
+        return FetchSourceDetailed { result, attempts };
     }
 
     let cache_key = format!("agg_source:{}", source.id);
@@ -1313,12 +1598,32 @@ async fn fetch_source_remote(
 
     for cand in &candidates {
         let result = match cand.kind {
-            crate::net_guard::EndpointKind::Internal => {
-                let internal_client = OutboundClient::internal_direct()?;
-                fetch_single_source_url(&cand.url, user_agent, &internal_client).await
-            }
+            crate::net_guard::EndpointKind::Internal => match OutboundClient::internal_direct() {
+                Ok(internal_client) => {
+                    fetch_endpoint_with_retry(
+                        &cand.url,
+                        "internal",
+                        user_agent,
+                        &internal_client,
+                        &retry_cfg,
+                        deadline,
+                        &mut attempts,
+                    )
+                    .await
+                }
+                Err(err) => Err(err),
+            },
             crate::net_guard::EndpointKind::Public => {
-                fetch_single_source_url(&cand.url, user_agent, outbound).await
+                fetch_endpoint_with_retry(
+                    &cand.url,
+                    "public",
+                    user_agent,
+                    outbound,
+                    &retry_cfg,
+                    deadline,
+                    &mut attempts,
+                )
+                .await
             }
         };
         match result {
@@ -1327,7 +1632,10 @@ async fn fetch_source_remote(
                     crate::net_guard::shared_endpoint_cache()
                         .record_success(&cache_key, cand.kind, now_ms());
                 }
-                return Ok(fetched);
+                return FetchSourceDetailed {
+                    result: Ok(fetched),
+                    attempts,
+                };
             }
             Err(err) => match cand.kind {
                 crate::net_guard::EndpointKind::Internal => internal_err = Some(err),
@@ -1336,11 +1644,21 @@ async fn fetch_source_remote(
         }
     }
 
-    Err(crate::net_guard::format_endpoint_failure(
+    let result = Err(crate::net_guard::format_endpoint_failure(
         internal_err.as_deref(),
         public_err.as_deref(),
         !source.url.trim().is_empty(),
-    ))
+    ));
+    FetchSourceDetailed { result, attempts }
+}
+
+async fn fetch_source_remote(
+    source: &AggSourceRow,
+    outbound: &OutboundClient,
+) -> Result<FetchedSource, String> {
+    fetch_source_remote_with_config(source, outbound, FetchRetryConfig::default())
+        .await
+        .result
 }
 
 async fn refresh_source_inner(
@@ -6063,7 +6381,7 @@ Connection: close
         let outbound = OutboundClient::new(OutboundPolicy::AllowPrivate, None).unwrap();
         let fetched = fetch_source_remote(&src, &outbound).await.unwrap();
         assert_eq!(fetched.nodes[0].name, "Public-JP");
-        assert_eq!(int_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(int_hits.load(Ordering::SeqCst), usize::from(SOURCE_FETCH_MAX_ATTEMPTS));
         assert_eq!(pub_hits.load(Ordering::SeqCst), 1);
     }
 
@@ -6093,5 +6411,160 @@ Connection: close
         let fetched = fetch_source_remote(&src, &outbound).await.unwrap();
         assert_eq!(fetched.nodes[0].name, "Legacy-US");
         assert_eq!(pub_hits.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn fetch_error_retryable_classification() {
+        assert!(FetchErrorKind::Network.is_retryable());
+        assert!(FetchErrorKind::Timeout.is_retryable());
+        assert!(FetchErrorKind::Decode.is_retryable());
+        assert!(FetchErrorKind::HttpStatus(429).is_retryable());
+        assert!(FetchErrorKind::HttpStatus(500).is_retryable());
+        assert!(FetchErrorKind::HttpStatus(502).is_retryable());
+        assert!(FetchErrorKind::HttpStatus(503).is_retryable());
+
+        assert!(!FetchErrorKind::HttpStatus(400).is_retryable());
+        assert!(!FetchErrorKind::HttpStatus(401).is_retryable());
+        assert!(!FetchErrorKind::HttpStatus(403).is_retryable());
+        assert!(!FetchErrorKind::HttpStatus(404).is_retryable());
+        assert!(!FetchErrorKind::TooLarge.is_retryable());
+        assert!(!FetchErrorKind::Parse.is_retryable());
+        assert!(!FetchErrorKind::Blocked.is_retryable());
+    }
+
+    #[tokio::test]
+    async fn fetch_retry_decode_error_switches_to_identity_on_second_attempt() {
+        use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let yaml = "proxies:\n  - name: Identity-SG\n    type: ss\n    server: 4.4.4.4\n    port: 443\n    cipher: aes-128-gcm\n    password: test\n";
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_clone = hits.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            for _ in 0..2 {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 2048];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let req_text = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+                let attempt = hits_clone.fetch_add(1, Ordering::SeqCst) + 1;
+                if attempt == 1 {
+                    let bad = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\nZZZ\r\nbroken\r\n";
+                    let _ = stream.write_all(bad.as_bytes()).await;
+                } else {
+                    assert!(
+                        req_text.contains("accept-encoding: identity"),
+                        "expected Accept-Encoding: identity on retry, got: {req_text}"
+                    );
+                    let ok = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{yaml}",
+                        yaml.len()
+                    );
+                    let _ = stream.write_all(ok.as_bytes()).await;
+                }
+                let _ = stream.shutdown().await;
+            }
+        });
+
+        let mut src = source_with_nodes(0, "DecodeFix", Vec::new());
+        src.url = format!("http://{addr}/sub");
+        src.internal_url.clear();
+        let outbound = OutboundClient::new(OutboundPolicy::AllowPrivate, None).unwrap();
+        let cfg = FetchRetryConfig {
+            backoff_ms: [10, 20],
+            ..FetchRetryConfig::default()
+        };
+        let detailed = fetch_source_remote_with_config(&src, &outbound, cfg).await;
+        let fetched = detailed.result.expect("second attempt with identity should succeed");
+        assert_eq!(fetched.nodes[0].name, "Identity-SG");
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+        assert_eq!(detailed.attempts.len(), 2);
+        assert!(!detailed.attempts[0].ok);
+        assert_eq!(detailed.attempts[0].error_kind, "decode");
+        assert!(detailed.attempts[1].ok);
+        assert_eq!(detailed.attempts[1].attempt, 2);
+        assert_eq!(detailed.attempts[1].node_count, 1);
+    }
+
+    #[tokio::test]
+    async fn fetch_retry_non_retryable_4xx_stops_immediately() {
+        use std::sync::atomic::Ordering;
+        let (url, hits) = spawn_mock_sub_server("not found", 404).await;
+        let mut src = source_with_nodes(0, "NotFound", Vec::new());
+        src.url = url;
+        src.internal_url.clear();
+        let outbound = OutboundClient::new(OutboundPolicy::AllowPrivate, None).unwrap();
+        let cfg = FetchRetryConfig {
+            backoff_ms: [10, 20],
+            ..FetchRetryConfig::default()
+        };
+        let detailed = fetch_source_remote_with_config(&src, &outbound, cfg).await;
+        assert!(detailed.result.is_err());
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert_eq!(detailed.attempts.len(), 1);
+        assert_eq!(detailed.attempts[0].http_status, Some(404));
+        assert_eq!(detailed.attempts[0].error_kind, "http_status");
+    }
+
+    #[tokio::test]
+    async fn fetch_retry_5xx_recovers_and_respects_total_timeout_budget() {
+        use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+        let yaml = "proxies:
+  - name: Retry-OK
+    type: ss
+    server: 5.5.5.5
+    port: 443
+    cipher: aes-128-gcm
+    password: test
+";
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_clone = hits.clone();
+        let app = axum::Router::new().route(
+            "/flaky",
+            axum::routing::get(move || {
+                let hits = hits_clone.clone();
+                async move {
+                    let n = hits.fetch_add(1, Ordering::SeqCst) + 1;
+                    if n < 3 {
+                        (axum::http::StatusCode::SERVICE_UNAVAILABLE, "retry later")
+                    } else {
+                        (axum::http::StatusCode::OK, yaml)
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let mut src = source_with_nodes(0, "Flaky", Vec::new());
+        src.url = format!("http://{addr}/flaky");
+        src.internal_url.clear();
+        let outbound = OutboundClient::new(OutboundPolicy::AllowPrivate, None).unwrap();
+        let cfg = FetchRetryConfig {
+            backoff_ms: [10, 20],
+            ..FetchRetryConfig::default()
+        };
+        let detailed = fetch_source_remote_with_config(&src, &outbound, cfg).await;
+        assert!(detailed.result.is_ok());
+        assert_eq!(hits.load(Ordering::SeqCst), 3);
+        assert_eq!(detailed.attempts.len(), 3);
+
+        // Now verify total_timeout budget stops retries early instead of sleeping past budget
+        let (down_url, down_hits) = spawn_mock_sub_server("down", 503).await;
+        src.url = down_url;
+        let tight_cfg = FetchRetryConfig {
+            backoff_ms: [500, 900],
+            per_attempt_timeout: Duration::from_secs(2),
+            total_timeout: Duration::from_millis(200),
+            ..FetchRetryConfig::default()
+        };
+        let tight = fetch_source_remote_with_config(&src, &outbound, tight_cfg).await;
+        assert!(tight.result.is_err());
+        assert_eq!(down_hits.load(Ordering::SeqCst), 1);
     }
 }
