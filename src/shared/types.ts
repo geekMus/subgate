@@ -993,6 +993,48 @@ export interface VersionCheckResponse {
   publishedAt?: string | null;
 }
 
+export type SelfUpdateMode = "standalone" | "compose" | "swarm" | "k8s" | "host";
+
+export interface SelfUpdateManualCommands {
+  compose: string;
+  dockerRun: string;
+}
+
+export interface SelfUpdateCapability {
+  available: boolean;
+  reason: string;
+  mode: SelfUpdateMode;
+  dockerConnected: boolean;
+  inContainer: boolean;
+  containerId: string;
+  containerName: string;
+  currentImage: string;
+  currentVersion: string;
+  targetVersion: string | null;
+  targetImage: string;
+  composeProject: string | null;
+  multiReplica: boolean;
+  dataMounted: boolean;
+  dataWritable: boolean;
+  hostnameNote: string;
+  manualCommands: SelfUpdateManualCommands;
+}
+
+export interface SelfUpdateStatus {
+  phase: string;
+  startedAt?: number;
+  updatedAt?: number;
+  targetImage?: string;
+  targetDigest?: string;
+  oldContainerId?: string;
+  oldContainerName?: string;
+  backupContainerName?: string;
+  backupDbPath?: string;
+  newContainerId?: string;
+  attempts?: number;
+  error?: string;
+}
+
 export interface ConverterCatalogResponse {
   engines: CatalogEngine[];
   drivers: string[];

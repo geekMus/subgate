@@ -7,6 +7,7 @@ import { useStarStatus } from "../composables/useStarStatus";
 import { formatTime } from "../format";
 import { formatVersionLabel } from "../project";
 import { onStarAvatarError, starAvatarSrc } from "../starAvatar";
+import SelfUpdatePanel from "./SelfUpdatePanel.vue";
 import StarVerifyDialog from "./StarVerifyDialog.vue";
 import UiButton from "./ui/UiButton.vue";
 import UiDialog from "./ui/UiDialog.vue";
@@ -214,6 +215,13 @@ watch(
         <dd>{{ info?.checkedAt ? formatTime(info.checkedAt) : t("尚未检查") }}</dd>
       </div>
     </dl>
+
+    <SelfUpdatePanel
+      :open="open"
+      :latest-version="info?.latest ?? null"
+      :update-available="Boolean(info?.updateAvailable)"
+      @notify="(msg, tone) => emit('notify', msg, tone)"
+    />
 
     <div class="st-version-links">
       <a class="st-version-link" :href="repoUrl" target="_blank" rel="noopener noreferrer">

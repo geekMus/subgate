@@ -10,6 +10,7 @@ mod cache;
 mod config;
 mod converters;
 mod db;
+mod docker;
 mod geo;
 mod guard;
 #[cfg(test)]
@@ -31,6 +32,7 @@ mod regions;
 mod rule_center;
 mod secure_store;
 mod self_check;
+mod self_update;
 mod short_links;
 mod star_gate;
 mod upstream;

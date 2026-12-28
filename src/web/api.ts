@@ -75,6 +75,8 @@ import type {
   StarGateStatus,
   StarPollResult,
   SubscriptionInsight,
+  SelfUpdateCapability,
+  SelfUpdateStatus,
   VersionCheckResponse,
   WeightSuggestionsResponse,
 } from "@shared/types";
@@ -467,6 +469,13 @@ export const api = {
 
   // Managed converters (Docker only) and Docker settings.
   checkVersion: () => request<VersionCheckResponse>("/api/admin/version/check"),
+  selfUpdateCapability: (targetVersion?: string) => {
+    const query = targetVersion?.trim()
+      ? `?targetVersion=${encodeURIComponent(targetVersion.trim())}`
+      : "";
+    return request<SelfUpdateCapability>(`/api/admin/version/self-update/capability${query}`);
+  },
+  selfUpdateStatus: () => request<SelfUpdateStatus>("/api/admin/version/self-update/status"),
   converterCatalog: () => request<ConverterCatalogResponse>("/api/admin/converters/catalog"),
   converters: () => request<ConverterListResponse>("/api/admin/converters"),
   converterSettings: () => request<ConverterSettingsView>("/api/admin/converters/settings"),

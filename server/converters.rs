@@ -16,7 +16,14 @@ use tokio::sync::Mutex as AsyncMutex;
 
 use crate::app::AppState;
 use crate::db::now_ms;
+use crate::docker::{
+    DockerClient, detected_local_docker_endpoint, normalize_docker_endpoint, qs,
+    resolve_docker_endpoint,
+};
 
+
+#[cfg(test)]
+use crate::docker::parse_npipe_path;
 
 static RELEASE_COUNTER: AtomicU64 = AtomicU64::new(1);
 static DIRECT_HTTP: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
@@ -1133,31 +1140,6 @@ fn unique_suffix() -> String {
     format!("{}{}", now_ms(), n % 1000)
 }
 
-fn strip_docker_log_headers(raw: &[u8]) -> String {
-    let mut out = Vec::new();
-    let mut i = 0usize;
-    let mut framed = false;
-    while i + 8 <= raw.len() {
-        let stream = raw[i];
-        if stream <= 2 && raw[i + 1] == 0 && raw[i + 2] == 0 && raw[i + 3] == 0 {
-            let len = u32::from_be_bytes([raw[i + 4], raw[i + 5], raw[i + 6], raw[i + 7]]) as usize;
-            if i + 8 + len > raw.len() {
-                break;
-            }
-            out.extend_from_slice(&raw[i + 8..i + 8 + len]);
-            i += 8 + len;
-            framed = true;
-        } else {
-            break;
-        }
-    }
-    if framed && i >= raw.len() {
-        String::from_utf8_lossy(&out).into_owned()
-    } else {
-        String::from_utf8_lossy(raw).into_owned()
-    }
-}
-
 fn tail_text(text: &str, tail: usize) -> String {
     let lines: Vec<&str> = text.lines().collect();
     let start = lines.len().saturating_sub(tail.max(1));
@@ -1211,14 +1193,6 @@ fn parse_bearer_challenge(header: &str) -> Option<(String, Option<String>, Optio
         }
     }
     realm.map(|realm| (realm, service, scope))
-}
-
-fn qs(pairs: &[(&str, &str)]) -> String {
-    let mut ser = url::form_urlencoded::Serializer::new(String::new());
-    for (key, value) in pairs {
-        ser.append_pair(key, value);
-    }
-    ser.finish()
 }
 
 async fn resolve_registry_digest(http: &reqwest::Client, image: &str) -> Result<String, String> {
@@ -1332,398 +1306,63 @@ async fn resolve_registry_digest(http: &reqwest::Client, image: &str) -> Result<
     Ok(header_digest.unwrap_or_else(|| format!("sha256:{}", sha256_hex_bytes(&body))))
 }
 
-const DEFAULT_DOCKER_SOCKET: &str = "/var/run/docker.sock";
-
-fn normalize_docker_endpoint(raw: &str) -> Result<String, String> {
-    let value = raw.trim();
-    if value.is_empty() {
-        return Ok(String::new());
-    }
-    if value.len() > 512
-        || value
-            .chars()
-            .any(|ch| ch.is_whitespace() || ch.is_control())
-    {
-        return Err("Docker 连接地址格式无效".into());
-    }
-    if value.starts_with("unix:") {
-        let Some(path) = value.strip_prefix("unix://") else {
-            return Err("unix socket 地址格式应为 unix:///var/run/docker.sock".into());
-        };
-        let path = path.trim_end_matches('/');
-        if path.is_empty() || !path.starts_with('/') {
-            return Err("unix:// 地址必须使用绝对路径，例如 unix:///var/run/docker.sock".into());
+async fn pull_image(docker: &DockerClient, image: &str, reporter: &TaskReporter) -> Result<(), String> {
+    let (_, repo, tag) = parse_image_ref(image);
+    let full_repo = {
+        let (registry, _, _) = parse_image_ref(image);
+        if registry == "docker.io" {
+            repo.strip_prefix("library/").unwrap_or(&repo).to_string()
+        } else {
+            format!("{registry}/{repo}")
         }
-        return Ok(format!("unix://{path}"));
-    }
-    if value.starts_with("npipe:") {
-        parse_npipe_path(value)?;
-        return Ok(value.to_string());
-    }
-    let check_not_metadata = |parsed: &url::Url| -> Result<(), String> {
-        if let Err(crate::net_guard::OutboundError::BlockedMetadata) =
-            crate::net_guard::validate_url_syntax(
-                parsed,
-                crate::net_guard::OutboundPolicy::AllowPrivate,
-            )
-        {
-            return Err("Docker 连接地址不能指向云元数据服务".into());
-        }
-        Ok(())
     };
-    if let Some(rest) = value.strip_prefix("tcp://") {
-        if rest.is_empty() {
-            return Err("tcp:// 地址缺少主机端口，例如 tcp://127.0.0.1:2375".into());
-        }
-        let candidate = format!("http://{rest}");
-        let parsed = url::Url::parse(&candidate)
-            .map_err(|_| "Docker 连接地址不是有效的 URL".to_string())?;
-        if parsed.host_str().is_none() {
-            return Err("Docker 连接地址缺少主机名".into());
-        }
-        check_not_metadata(&parsed)?;
-        return Ok(candidate.trim_end_matches('/').to_string());
-    }
-    if !value.contains("://") {
-        let candidate = format!("http://{value}");
-        let parsed = url::Url::parse(&candidate)
-            .map_err(|_| "Docker 连接地址不是有效的 URL".to_string())?;
-        if parsed.host_str().is_none() {
-            return Err("Docker 连接地址缺少主机名".into());
-        }
-        check_not_metadata(&parsed)?;
-        return Ok(candidate.trim_end_matches('/').to_string());
-    }
-    let parsed = url::Url::parse(value)
-        .map_err(|_| "Docker 连接地址不是有效的 URL".to_string())?;
-    if !matches!(parsed.scheme(), "http" | "https") {
-        return Err("Docker 连接地址仅支持 unix://、npipe://、tcp://、http:// 或 https://".into());
-    }
-    check_not_metadata(&parsed)?;
-    Ok(value.trim_end_matches('/').to_string())
-}
-
-fn parse_npipe_path(value: &str) -> Result<Option<String>, String> {
-    if !value.starts_with("npipe:") {
-        return Ok(None);
-    }
-    let Some(rest) = value.strip_prefix("npipe://") else {
-        return Err("npipe 地址格式应为 npipe:////./pipe/docker_engine".into());
-    };
-    let trimmed = rest.trim_start_matches('/');
-    let cleaned = trimmed
-        .strip_prefix("./")
-        .unwrap_or(trimmed)
-        .trim_start_matches('/');
-    if cleaned.is_empty()
-        || !cleaned.chars().any(|ch| ch.is_ascii_alphanumeric())
-        || !cleaned
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.' | '/'))
-    {
-        return Err("npipe 地址格式无效，应类似 npipe:////./pipe/docker_engine".into());
-    }
-    Ok(Some(format!(r"\\.\{}", cleaned.replace('/', r"\"))))
-}
-
-fn detected_local_docker_endpoint() -> Option<String> {
-    #[cfg(all(unix, not(test)))]
-    {
-        use std::os::unix::fs::FileTypeExt;
-        for path in [DEFAULT_DOCKER_SOCKET, "/run/docker.sock"] {
-            if std::fs::metadata(path)
-                .map(|meta| meta.file_type().is_socket())
-                .unwrap_or(false)
-            {
-                return Some(format!("unix://{path}"));
-            }
-        }
-    }
-    None
-}
-
-fn resolve_docker_endpoint(configured: &str) -> String {
-    let trimmed = configured.trim();
-    if trimmed.is_empty() {
-        detected_local_docker_endpoint().unwrap_or_default()
+    let (from_image, tag_param) = if tag.starts_with("sha256:") {
+        (format!("{full_repo}@{tag}"), "")
     } else {
-        trimmed.to_string()
+        (full_repo, tag.as_str())
+    };
+    let mut params = vec![("fromImage", from_image.as_str())];
+    if !tag_param.is_empty() {
+        params.push(("tag", tag_param));
     }
-}
-
-#[cfg(unix)]
-fn docker_socket_transport(endpoint: &str) -> Result<(String, reqwest::Client), String> {
-    use std::os::unix::fs::FileTypeExt;
-    let path = endpoint.strip_prefix("unix://").unwrap_or(endpoint);
-    let meta = std::fs::metadata(path).map_err(|err| {
-        format!(
-            "无法访问 Docker socket（{path}）：{err}。请在创建 Subgate 容器时，把宿主机文件 {DEFAULT_DOCKER_SOCKET} 挂载到容器内同一路径 {DEFAULT_DOCKER_SOCKET}（DPanel 在「挂载目录」中分别填写宿主机路径与容器内路径），不要留空或使用匿名卷"
-        )
-    })?;
-    if !meta.file_type().is_socket() {
+    let url = docker.url(&format!("/images/create?{}", qs(&params)));
+    reporter.info(format!("开始拉取镜像：{image}"));
+    let mut response = docker
+        .http()
+        .post(url)
+        .timeout(Duration::from_secs(600))
+        .send()
+        .await
+        .map_err(|err| format!("拉取镜像失败：{}", err.without_url()))?;
+    let status = response.status();
+    if !status.is_success() {
+        let text = response.text().await.unwrap_or_default();
         return Err(format!(
-            "Docker socket 路径不是宿主机的 Unix socket 文件：{path}。请删除该路径上的匿名卷或目录，并把宿主机文件 {DEFAULT_DOCKER_SOCKET} 重新挂载到容器内同一路径"
+            "拉取镜像失败：HTTP {} {}",
+            status.as_u16(),
+            text.chars().take(200).collect::<String>()
         ));
     }
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .pool_max_idle_per_host(16)
-        .unix_socket(path)
-        .build()
-        .map_err(|err| format!("初始化 Docker socket 连接失败：{err}"))?;
-    Ok(("http://localhost".to_string(), client))
-}
-
-#[cfg(not(unix))]
-fn docker_socket_transport(_endpoint: &str) -> Result<(String, reqwest::Client), String> {
-    Err("当前系统不支持 unix:// Docker socket，请改用 tcp:// 或 http:// Docker API 地址".into())
-}
-
-#[cfg(windows)]
-fn docker_npipe_transport(pipe: &str) -> Result<(String, reqwest::Client), String> {
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .pool_max_idle_per_host(16)
-        .windows_named_pipe(pipe.to_string())
-        .build()
-        .map_err(|err| format!("初始化 Docker named pipe 连接失败：{err}"))?;
-    Ok(("http://localhost".to_string(), client))
-}
-
-#[cfg(not(windows))]
-fn docker_npipe_transport(_pipe: &str) -> Result<(String, reqwest::Client), String> {
-    Err("当前系统不支持 npipe://（仅 Windows 可用），请使用 unix:// 或 http:// Docker API 地址".into())
-}
-
-struct DockerClient {
-    base: String,
-    prefix: String,
-    http: reqwest::Client,
-}
-
-impl DockerClient {
-    async fn connect(raw: &str, http: &reqwest::Client) -> Result<Self, String> {
-        let raw = raw.trim();
-        if raw.is_empty() {
-            return Err(format!(
-                "未检测到可用的 Docker 连接：请把宿主机 Docker socket {DEFAULT_DOCKER_SOCKET} 挂载到容器内同一路径，或在「转换器 → Docker 设置」或环境变量 DOCKER_API_URL、DOCKER_HOST 中配置连接地址"
-            ));
-        }
-        let endpoint = normalize_docker_endpoint(raw)?;
-        let (base, client) = if endpoint.starts_with("unix://") {
-            docker_socket_transport(&endpoint)?
-        } else if endpoint.starts_with("npipe:") {
-            let pipe = parse_npipe_path(&endpoint)?
-                .ok_or_else(|| "npipe 地址格式无效".to_string())?;
-            docker_npipe_transport(&pipe)?
-        } else {
-            (endpoint.clone(), http.clone())
+    let mut buffer = String::new();
+    let mut last_progress: HashMap<String, (String, i64)> = HashMap::new();
+    let mut saw_event = false;
+    loop {
+        let chunk = response
+            .chunk()
+            .await
+            .map_err(|err| format!("读取镜像拉取进度失败：{}", err.without_url()))?;
+        let Some(chunk) = chunk else {
+            break;
         };
-        let version: Value = client
-            .get(format!("{base}/version"))
-            .timeout(Duration::from_secs(5))
-            .send()
-            .await
-            .map_err(|err| {
-                if endpoint.starts_with("unix://") {
-                    format!(
-                        "无法连接 Docker socket（{endpoint}）：{}。请确认 Subgate 容器已把宿主机文件 {DEFAULT_DOCKER_SOCKET} 挂载到容器内同一路径，且当前进程有读取权限",
-                        err.without_url()
-                    )
-                } else if endpoint.starts_with("npipe:") {
-                    format!(
-                        "无法连接 Docker named pipe（{endpoint}）：{}",
-                        err.without_url()
-                    )
-                } else {
-                    let safe_base = crate::net_proxy::redact_proxy_credentials(&base);
-                    format!(
-                        "无法连接 Docker API（{safe_base}）：{}",
-                        err.without_url()
-                    )
-                }
-            })?
-            .json()
-            .await
-            .map_err(|err| format!("Docker API /version 响应无效：{err}"))?;
-        let api_version = version
-            .get("ApiVersion")
-            .and_then(Value::as_str)
-            .filter(|value| !value.trim().is_empty())
-            .unwrap_or("1.41")
-            .to_string();
-        Ok(Self {
-            base,
-            prefix: format!("/v{api_version}"),
-            http: client,
-        })
-    }
-
-    fn url(&self, path: &str) -> String {
-        format!("{}{}{}", self.base, self.prefix, path)
-    }
-
-    async fn get_json(&self, path: &str) -> Result<Value, String> {
-        let response = self
-            .http
-            .get(self.url(path))
-            .timeout(Duration::from_secs(15))
-            .send()
-            .await
-            .map_err(|err| format!("Docker API 请求失败：{}", err.without_url()))?;
-        let status = response.status();
-        let text = response.text().await.unwrap_or_default();
-        if !status.is_success() {
-            return Err(format!(
-                "Docker API 返回 HTTP {}：{}",
-                status.as_u16(),
-                text.chars().take(200).collect::<String>()
-            ));
-        }
-        serde_json::from_str(&text).map_err(|err| format!("Docker API 响应 JSON 无效：{err}"))
-    }
-
-    async fn post_json(&self, path: &str, body: &Value, timeout_sec: u64) -> Result<Value, String> {
-        let response = self
-            .http
-            .post(self.url(path))
-            .timeout(Duration::from_secs(timeout_sec))
-            .header("Content-Type", "application/json")
-            .body(body.to_string())
-            .send()
-            .await
-            .map_err(|err| format!("Docker API 请求失败：{}", err.without_url()))?;
-        let status = response.status();
-        let text = response.text().await.unwrap_or_default();
-        if !status.is_success() {
-            return Err(format!(
-                "Docker API 返回 HTTP {}：{}",
-                status.as_u16(),
-                text.chars().take(240).collect::<String>()
-            ));
-        }
-        if text.trim().is_empty() {
-            Ok(Value::Null)
-        } else {
-            Ok(serde_json::from_str(&text).unwrap_or(Value::String(text)))
-        }
-    }
-
-    async fn post_empty(&self, path: &str, timeout_sec: u64) -> Result<(), String> {
-        let response = self
-            .http
-            .post(self.url(path))
-            .timeout(Duration::from_secs(timeout_sec))
-            .send()
-            .await
-            .map_err(|err| format!("Docker API 请求失败：{}", err.without_url()))?;
-        let status = response.status();
-        if status.is_success() {
-            return Ok(());
-        }
-        let text = response.text().await.unwrap_or_default();
-        if status.as_u16() == 304 {
-            return Ok(());
-        }
-        Err(format!(
-            "Docker API 返回 HTTP {}：{}",
-            status.as_u16(),
-            text.chars().take(200).collect::<String>()
-        ))
-    }
-
-    async fn delete(&self, path: &str) -> Result<(), String> {
-        let response = self
-            .http
-            .delete(self.url(path))
-            .timeout(Duration::from_secs(20))
-            .send()
-            .await
-            .map_err(|err| format!("Docker API 请求失败：{}", err.without_url()))?;
-        let status = response.status();
-        if status.is_success() || status.as_u16() == 404 {
-            return Ok(());
-        }
-        let text = response.text().await.unwrap_or_default();
-        Err(format!(
-            "Docker API 返回 HTTP {}：{}",
-            status.as_u16(),
-            text.chars().take(200).collect::<String>()
-        ))
-    }
-
-    async fn pull_image(&self, image: &str, reporter: &TaskReporter) -> Result<(), String> {
-        let (_, repo, tag) = parse_image_ref(image);
-        let full_repo = {
-            let (registry, _, _) = parse_image_ref(image);
-            if registry == "docker.io" {
-                repo.strip_prefix("library/").unwrap_or(&repo).to_string()
-            } else {
-                format!("{registry}/{repo}")
+        buffer.push_str(&String::from_utf8_lossy(&chunk));
+        while let Some(pos) = buffer.find('\n') {
+            let line: String = buffer[..pos].chars().filter(|ch| *ch != '\r').collect();
+            buffer.drain(..=pos);
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
             }
-        };
-        let (from_image, tag_param) = if tag.starts_with("sha256:") {
-            (format!("{full_repo}@{tag}"), "")
-        } else {
-            (full_repo, tag.as_str())
-        };
-        let mut params = vec![("fromImage", from_image.as_str())];
-        if !tag_param.is_empty() {
-            params.push(("tag", tag_param));
-        }
-        let url = self.url(&format!("/images/create?{}", qs(&params)));
-        reporter.info(format!("开始拉取镜像：{image}"));
-        let mut response = self
-            .http
-            .post(url)
-            .timeout(Duration::from_secs(600))
-            .send()
-            .await
-            .map_err(|err| format!("拉取镜像失败：{}", err.without_url()))?;
-        let status = response.status();
-        if !status.is_success() {
-            let text = response.text().await.unwrap_or_default();
-            return Err(format!(
-                "拉取镜像失败：HTTP {} {}",
-                status.as_u16(),
-                text.chars().take(200).collect::<String>()
-            ));
-        }
-        let mut buffer = String::new();
-        let mut last_progress: HashMap<String, (String, i64)> = HashMap::new();
-        let mut saw_event = false;
-        loop {
-            let chunk = response
-                .chunk()
-                .await
-                .map_err(|err| format!("读取镜像拉取进度失败：{}", err.without_url()))?;
-            let Some(chunk) = chunk else {
-                break;
-            };
-            buffer.push_str(&String::from_utf8_lossy(&chunk));
-            while let Some(pos) = buffer.find('\n') {
-                let line: String = buffer[..pos].chars().filter(|ch| *ch != '\r').collect();
-                buffer.drain(..=pos);
-                let trimmed = line.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
-                    saw_event = true;
-                    if let Some(error) = value.get("error").and_then(Value::as_str) {
-                        return Err(format!("拉取镜像失败：{error}"));
-                    }
-                    if let Some(text) = format_docker_pull_progress(&value, &mut last_progress) {
-                        reporter.info(text);
-                    }
-                } else {
-                    reporter.info(trimmed.to_string());
-                }
-            }
-        }
-        let tail = buffer.trim();
-        if !tail.is_empty() {
-            if let Ok(value) = serde_json::from_str::<Value>(tail) {
+            if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
                 saw_event = true;
                 if let Some(error) = value.get("error").and_then(Value::as_str) {
                     return Err(format!("拉取镜像失败：{error}"));
@@ -1732,186 +1371,129 @@ impl DockerClient {
                     reporter.info(text);
                 }
             } else {
-                reporter.info(tail.to_string());
+                reporter.info(trimmed.to_string());
             }
         }
-        if !saw_event {
-            reporter.info("镜像仓库未返回逐层进度，拉取请求已完成");
-        }
-        reporter.success(format!("镜像拉取完成：{image}"));
-        Ok(())
     }
-
-    async fn inspect_image(&self, image: &str) -> Result<Value, String> {
-        self.get_json(&format!("/images/{image}/json")).await
-    }
-
-    async fn ensure_image_id(
-        &self,
-        image: &str,
-        reporter: &TaskReporter,
-    ) -> Result<(String, bool), String> {
-        if let Ok(info) = self.inspect_image(image).await
-            && let Some(id) = info.get("Id").and_then(Value::as_str).filter(|v| !v.is_empty()) {
-                reporter.info(format!(
-                    "本地已存在镜像：{image}（{}），跳过拉取",
-                    short_digest(id)
-                ));
-                return Ok((id.to_string(), false));
+    let tail = buffer.trim();
+    if !tail.is_empty() {
+        if let Ok(value) = serde_json::from_str::<Value>(tail) {
+            saw_event = true;
+            if let Some(error) = value.get("error").and_then(Value::as_str) {
+                return Err(format!("拉取镜像失败：{error}"));
             }
-        reporter.info(format!("本地未找到镜像：{image}，准备从镜像仓库拉取"));
-        reporter.stage("pull", "拉取镜像", format!("正在拉取镜像：{image}"));
-        self.pull_image(image, reporter).await?;
-        let info = self.inspect_image(image).await?;
-        let id = info
-            .get("Id")
-            .and_then(Value::as_str)
-            .filter(|v| !v.is_empty())
-            .ok_or_else(|| "镜像拉取成功但无法获取镜像 ID".to_string())?;
-        reporter.info(format!("镜像就绪：{image}（{}）", short_digest(id)));
-        Ok((id.to_string(), true))
-    }
-
-    async fn distribution_digest(&self, image: &str) -> Result<Option<String>, String> {
-        let info = self
-            .get_json(&format!("/distribution/{image}/json"))
-            .await?;
-        let digest = info
-            .pointer("/Descriptor/digest")
-            .or_else(|| info.pointer("/Descriptor/Digest"))
-            .or_else(|| info.get("Digest"))
-            .and_then(Value::as_str)
-            .filter(|v| !v.is_empty())
-            .map(str::to_string);
-        Ok(digest)
-    }
-
-    async fn inspect_container(&self, id_or_name: &str) -> Result<Value, String> {
-        self.get_json(&format!("/containers/{id_or_name}/json")).await
-    }
-
-    async fn start_container(&self, id: &str) -> Result<(), String> {
-        self.post_empty(&format!("/containers/{id}/start"), 30).await
-    }
-
-    async fn stop_container(&self, id: &str) -> Result<(), String> {
-        self.post_empty(&format!("/containers/{id}/stop"), 30).await
-    }
-
-    async fn rename_container(&self, id: &str, name: &str) -> Result<(), String> {
-        self.post_empty(
-            &format!("/containers/{id}/rename?{}", qs(&[("name", name)])),
-            30,
-        )
-        .await
-    }
-
-    async fn remove_container(&self, id: &str) -> Result<(), String> {
-        self.delete(&format!("/containers/{id}?force=true")).await
-    }
-
-    async fn container_logs(&self, id: &str, tail: u32) -> Result<String, String> {
-        let url = self.url(&format!(
-            "/containers/{id}/logs?{}",
-            qs(&[
-                ("stdout", "1"),
-                ("stderr", "1"),
-                ("timestamps", "1"),
-                ("tail", &tail.to_string()),
-            ])
-        ));
-        let response = self
-            .http
-            .get(url)
-            .timeout(Duration::from_secs(15))
-            .send()
-            .await
-            .map_err(|err| format!("获取容器日志失败：{}", err.without_url()))?;
-        let status = response.status();
-        let bytes = response.bytes().await.unwrap_or_default();
-        if !status.is_success() {
-            return Err(format!("获取容器日志失败：HTTP {}", status.as_u16()));
+            if let Some(text) = format_docker_pull_progress(&value, &mut last_progress) {
+                reporter.info(text);
+            }
+        } else {
+            reporter.info(tail.to_string());
         }
-        Ok(strip_docker_log_headers(&bytes))
     }
-
-    async fn inspect_network(&self, id: &str) -> Result<Value, String> {
-        self.get_json(&format!("/networks/{id}")).await
+    if !saw_event {
+        reporter.info("镜像仓库未返回逐层进度，拉取请求已完成");
     }
+    reporter.success(format!("镜像拉取完成：{image}"));
+    Ok(())
+}
 
-    async fn list_network_details(&self) -> Result<Vec<DockerNetworkDetail>, String> {
-        let value = self.get_json("/networks").await?;
-        let mut details = Vec::new();
-        let Some(items) = value.as_array() else {
-            return Ok(details);
+async fn ensure_image_id(
+    docker: &DockerClient,
+    image: &str,
+    reporter: &TaskReporter,
+) -> Result<(String, bool), String> {
+    if let Ok(info) = docker.inspect_image(image).await
+        && let Some(id) = info.get("Id").and_then(Value::as_str).filter(|v| !v.is_empty()) {
+            reporter.info(format!(
+                "本地已存在镜像：{image}（{}），跳过拉取",
+                short_digest(id)
+            ));
+            return Ok((id.to_string(), false));
+        }
+    reporter.info(format!("本地未找到镜像：{image}，准备从镜像仓库拉取"));
+    reporter.stage("pull", "拉取镜像", format!("正在拉取镜像：{image}"));
+    pull_image(docker, image, reporter).await?;
+    let info = docker.inspect_image(image).await?;
+    let id = info
+        .get("Id")
+        .and_then(Value::as_str)
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| "镜像拉取成功但无法获取镜像 ID".to_string())?;
+    reporter.info(format!("镜像就绪：{image}（{}）", short_digest(id)));
+    Ok((id.to_string(), true))
+}
+
+async fn list_network_details(docker: &DockerClient) -> Result<Vec<DockerNetworkDetail>, String> {
+    let value = docker.get_json("/networks").await?;
+    let mut details = Vec::new();
+    let Some(items) = value.as_array() else {
+        return Ok(details);
+    };
+    for item in items {
+        let Some(name) = item.get("Name").and_then(Value::as_str) else {
+            continue;
         };
-        for item in items {
-            let Some(name) = item.get("Name").and_then(Value::as_str) else {
-                continue;
-            };
-            if matches!(name, "host" | "none") {
-                continue;
-            }
-            let driver = item
-                .get("Driver")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            let mut subnet = String::new();
-            let mut gateway = String::new();
-            if let Some(configs) = item.pointer("/IPAM/Config").and_then(Value::as_array) {
-                for config in configs {
-                    if let Some(value) = config.get("Subnet").and_then(Value::as_str) {
-                        if value.contains(':') {
-                            continue;
-                        }
-                        subnet = value.to_string();
-                        gateway = config
-                            .get("Gateway")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_string();
-                        break;
-                    }
-                }
-            }
-            // Docker 29+ omits Containers from GET /networks; inspect the network
-            // detail so occupied container IPs are available for random/static IP checks.
-            let containers = match item.get("Containers").and_then(Value::as_object) {
-                Some(map) => Some(map.clone()),
-                None => match item.get("Id").and_then(Value::as_str) {
-                    Some(id) => self
-                        .inspect_network(id)
-                        .await
-                        .ok()
-                        .and_then(|detail| detail.get("Containers").and_then(Value::as_object).cloned()),
-                    None => None,
-                },
-            };
-            let mut used_ips = Vec::new();
-            if let Some(containers) = containers {
-                for container in containers.values() {
-                    if let Some(address) = container.get("IPv4Address").and_then(Value::as_str) {
-                        let ip = address.split('/').next().unwrap_or("").trim();
-                        if !ip.is_empty() {
-                            used_ips.push(ip.to_string());
-                        }
-                    }
-                }
-            }
-            let supports_static_ip =
-                driver == "bridge" && name != "bridge" && parse_ipv4_subnet(&subnet).is_some();
-            details.push(DockerNetworkDetail {
-                name: name.to_string(),
-                driver,
-                subnet,
-                gateway,
-                used_ips,
-                supports_static_ip,
-            });
+        if matches!(name, "host" | "none") {
+            continue;
         }
-        Ok(details)
+        let driver = item
+            .get("Driver")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let mut subnet = String::new();
+        let mut gateway = String::new();
+        if let Some(configs) = item.pointer("/IPAM/Config").and_then(Value::as_array) {
+            for config in configs {
+                if let Some(value) = config.get("Subnet").and_then(Value::as_str) {
+                    if value.contains(':') {
+                        continue;
+                    }
+                    subnet = value.to_string();
+                    gateway = config
+                        .get("Gateway")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    break;
+                }
+            }
+        }
+        // Docker 29+ omits Containers from GET /networks; inspect the network
+        // detail so occupied container IPs are available for random/static IP checks.
+        let containers = match item.get("Containers").and_then(Value::as_object) {
+            Some(map) => Some(map.clone()),
+            None => match item.get("Id").and_then(Value::as_str) {
+                Some(id) => docker
+                    .inspect_network(id)
+                    .await
+                    .ok()
+                    .and_then(|detail| detail.get("Containers").and_then(Value::as_object).cloned()),
+                None => None,
+            },
+        };
+        let mut used_ips = Vec::new();
+        if let Some(containers) = containers {
+            for container in containers.values() {
+                if let Some(address) = container.get("IPv4Address").and_then(Value::as_str) {
+                    let ip = address.split('/').next().unwrap_or("").trim();
+                    if !ip.is_empty() {
+                        used_ips.push(ip.to_string());
+                    }
+                }
+            }
+        }
+        let supports_static_ip =
+            driver == "bridge" && name != "bridge" && parse_ipv4_subnet(&subnet).is_some();
+        details.push(DockerNetworkDetail {
+            name: name.to_string(),
+            driver,
+            subnet,
+            gateway,
+            used_ips,
+            supports_static_ip,
+        });
     }
+    Ok(details)
 }
 
 async fn resolve_network(docker: &DockerClient, configured: &str) -> String {
@@ -2071,7 +1653,7 @@ async fn create_container(
 ) -> Result<(String, String, String), String> {
     let cfg = inst.docker_config();
     if !cfg.ip_address.is_empty() {
-        let details = docker.list_network_details().await.unwrap_or_default();
+        let details = list_network_details(docker).await.unwrap_or_default();
         validate_static_ip(&details, network, &cfg.ip_address)?;
     }
     let container_name = inst.name.clone();
@@ -2412,7 +1994,7 @@ async fn start_container_instance(
         return Ok("容器实例已启动".into());
     }
     reporter.stage("image", "准备镜像", "检查本地镜像或从镜像仓库拉取");
-    let (image_id, _) = docker.ensure_image_id(&inst.image, reporter).await?;
+    let (image_id, _) = ensure_image_id(&docker, &inst.image, reporter).await?;
     reporter.stage("digest", "解析镜像摘要", "正在读取远端镜像摘要");
     let http = state.http.current();
     let digest = resolve_remote_digest(&docker, &http, &inst.image)
@@ -2579,7 +2161,7 @@ async fn update_instance_inner(
         });
     }
     reporter.stage("pull", "拉取镜像", "正在拉取最新镜像");
-    docker.pull_image(&inst.image, reporter).await?;
+    pull_image(&docker, &inst.image, reporter).await?;
     let image_info = docker.inspect_image(&inst.image).await?;
     let new_image_id = image_info
         .get("Id")
@@ -3321,7 +2903,7 @@ async fn reconfigure_docker_instance_locked(
         reporter.info(format!("复用当前镜像 ID：{}", short_digest(&inst.image_id)));
         inst.image_id.clone()
     } else {
-        let (id, _) = docker.ensure_image_id(&inst.image, reporter).await?;
+        let (id, _) = ensure_image_id(&docker, &inst.image, reporter).await?;
         id
     };
     let mut candidate = inst.clone();
@@ -3718,12 +3300,12 @@ pub async fn test_settings_handler(
             return Json(json!({ "ok": false, "error": err })).into_response();
         }
     };
-    let details = docker.list_network_details().await.unwrap_or_default();
+    let details = list_network_details(&docker).await.unwrap_or_default();
     let networks: Vec<String> = details.iter().map(|item| item.name.clone()).collect();
     let detected = resolve_network(&docker, &network_override).await;
     Json(json!({
         "ok": true,
-        "apiVersion": docker.prefix.trim_start_matches("/v"),
+        "apiVersion": docker.api_version(),
         "networks": networks,
         "details": details,
         "resolvedNetwork": detected,
@@ -3743,7 +3325,7 @@ pub async fn docker_networks_handler(State(state): State<AppState>, headers: Hea
                 .into_response();
         }
     };
-    match docker.list_network_details().await {
+    match list_network_details(&docker).await {
         Ok(details) => {
             let networks: Vec<String> = details.iter().map(|item| item.name.clone()).collect();
             let resolved = resolve_network(&docker, &settings.docker_network).await;
@@ -3864,7 +3446,7 @@ async fn prepare_install_record(
             docker_config.network.as_str()
         };
         let resolved_network = resolve_network(&docker, configured_network).await;
-        let details = docker.list_network_details().await.unwrap_or_default();
+        let details = list_network_details(&docker).await.unwrap_or_default();
         if let Err(err) = validate_static_ip(&details, &resolved_network, &docker_config.ip_address)
         {
             return Err((StatusCode::BAD_REQUEST, err));

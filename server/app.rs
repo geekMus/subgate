@@ -2801,6 +2801,14 @@ pub fn build_admin_router(state: AppState) -> Router {
             get(crate::version_check::check_version_handler),
         )
         .route(
+            "/api/admin/version/self-update/capability",
+            get(crate::self_update::capability_handler),
+        )
+        .route(
+            "/api/admin/version/self-update/status",
+            get(crate::self_update::status_handler),
+        )
+        .route(
             "/api/admin/converters/catalog",
             get(crate::converters::catalog_handler),
         )

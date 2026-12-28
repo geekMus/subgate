@@ -4194,5 +4194,85 @@
   {
     "zh": "请检查后端池、出站代理或公网端点是否长时间阻塞",
     "en": "Check whether backends, outbound proxy, or public endpoint are hanging"
+  },
+  {
+    "zh": "无法读取当前容器镜像名称，请手动更新",
+    "en": "Unable to read current container image name. Please update manually."
+  },
+  {
+    "zh": "当前容器固定了镜像摘要或镜像 ID，不支持一键更新，请手动切换标签后更新",
+    "en": "Container is pinned to an image digest or ID. Switch to a tag and update manually."
+  },
+  {
+    "zh": "仅支持官方镜像 ghcr.io/geekmus/subgate 的标签更新，自定义或第三方镜像请手动更新",
+    "en": "Only official ghcr.io/geekmus/subgate tagged images support self-update. Please update custom images manually."
+  },
+  {
+    "zh": "当前容器镜像标签格式无效，请手动更新",
+    "en": "Current container image tag format is invalid. Please update manually."
+  },
+  {
+    "zh": "容器主机名与旧容器 ID 一致，重建时将自动使用新容器 ID",
+    "en": "Container hostname matches the old container ID and will automatically use the new container ID after recreation."
+  },
+  {
+    "zh": "未检测到可用的 Docker 连接，无法自动重建容器，请挂载 Docker socket 或手动更新",
+    "en": "No Docker connection detected. Mount the Docker socket or update the container manually."
+  },
+  {
+    "zh": "未检测到可用的 Docker 连接，请挂载 Docker socket 或使用下方命令手动更新",
+    "en": "No Docker connection detected. Mount the Docker socket or use the manual commands below."
+  },
+  {
+    "zh": "无法识别当前 Subgate 容器（非容器运行或无权读取自身信息），请手动更新",
+    "en": "Unable to identify the current Subgate container (not running in Docker or lacking inspect permission). Please update manually."
+  },
+  {
+    "zh": "检测到当前运行在 Docker Swarm 集群中，请使用 Swarm 服务命令滚动更新",
+    "en": "Running inside Docker Swarm. Please roll out updates using Swarm service commands."
+  },
+  {
+    "zh": "检测到当前运行在 Kubernetes 集群中，请通过部署清单或 Helm 更新",
+    "en": "Running inside Kubernetes. Please update via manifests or Helm."
+  },
+  {
+    "zh": "检测到同 Compose 服务存在多个副本，不支持一键更新，请使用 docker compose 更新",
+    "en": "Multiple replicas detected for this Compose service. Please update with docker compose."
+  },
+  {
+    "zh": "当前容器启用了 --rm 自动删除模式，无法安全回滚，请移除 --rm 后手动重建",
+    "en": "Container has --rm (AutoRemove) enabled and cannot roll back safely. Remove --rm and recreate manually."
+  },
+  {
+    "zh": "数据目录未作为独立卷或宿主机目录挂载，重建容器会导致数据丢失，已禁止一键更新",
+    "en": "Data directory is not mounted as a volume or bind mount. Self-update is disabled to prevent data loss."
+  },
+  {
+    "zh": "数据目录不可写，无法保存更新状态与数据库备份，请检查目录权限",
+    "en": "Data directory is not writable and cannot store update state or database backups. Check permissions."
+  },
+  {
+    "zh": "检测到单副本 Docker Compose 部署：一键更新会临时重建容器，建议事后同步更新 compose 文件中的镜像标签",
+    "en": "Single-replica Docker Compose deployment detected: self-update recreates the container; sync your compose image tag afterward."
+  },
+  {
+    "zh": "当前容器满足自动更新条件，支持拉取新镜像并在失败时自动回滚",
+    "en": "This container meets all self-update requirements and supports pulling new images with automatic rollback on failure."
+  },
+  {
+    "zh": "未配置或未检测到 Docker 守护进程（不影响核心订阅转换功能）",
+    "en": "Docker daemon not configured or detected (core subscription conversion is unaffected)"
+  },
+  {
+    "zh": "如需使用托管转换器或容器一键更新，请挂载 /var/run/docker.sock 或在转换器设置中配置 Docker API 地址",
+    "en": "To use managed converters or container self-update, mount /var/run/docker.sock or configure Docker API URL in converter settings"
+  },
+  {
+    "zh": "Docker 守护进程不可达，当前无托管实例（不影响核心订阅转换功能）",
+    "en": "Docker daemon unreachable with no managed instances (core subscription conversion is unaffected)"
+  },
+  {
+    "zh": "如需使用托管转换器或容器一键更新，请检查 Docker 服务状态或宿主机套接字挂载",
+    "en": "To use managed converters or container self-update, check Docker daemon status or host socket mount"
   }
 ]

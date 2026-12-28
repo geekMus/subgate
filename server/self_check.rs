@@ -395,10 +395,10 @@ async fn check_converters(state: AppState) -> SelfCheckItem {
     let Some(endpoint) = resolve_docker_endpoint_for_check(&state) else {
         return make_item(
             "converters",
-            SelfCheckLevel::Skip,
+            SelfCheckLevel::Warn,
             "托管转换器",
-            "未配置或未检测到 Docker 守护进程，已跳过",
-            "",
+            "未配置或未检测到 Docker 守护进程（不影响核心订阅转换功能）",
+            "如需使用托管转换器或容器一键更新，请挂载 /var/run/docker.sock 或在转换器设置中配置 Docker API 地址",
         );
     };
 
@@ -407,10 +407,10 @@ async fn check_converters(state: AppState) -> SelfCheckItem {
         if total == 0 {
             return make_item(
                 "converters",
-                SelfCheckLevel::Skip,
+                SelfCheckLevel::Warn,
                 "托管转换器",
-                "Docker 不可用且无托管实例，已跳过",
-                "",
+                "Docker 守护进程不可达，当前无托管实例（不影响核心订阅转换功能）",
+                "如需使用托管转换器或容器一键更新，请检查 Docker 服务状态或宿主机套接字挂载",
             );
         }
         return make_item(
