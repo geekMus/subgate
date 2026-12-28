@@ -645,4 +645,9 @@ export const part28: Record<string, string> = {
   "已更新到 {version}，正在刷新版本信息": "Updated to {version}; refreshing version info",
   "查看原始日志": "Show raw log",
   "收起原始日志": "Hide raw log",
+  "内网地址（可选，优先直连）": "Internal URL (optional, preferred)",
+  "托管容器会自动推导内网地址并优先直连，内网不可达时自动回退主地址。": "Managed containers derive an internal URL automatically and fall back to the primary URL if unreachable.",
+  "填内网 IP 或容器名时优先走内网直连，不可达时自动回退上方主地址。": "Uses direct internal connection first (LAN IP or container name) and falls back to the primary URL if unreachable.",
+  "请至少填写订阅链接或内网地址": "Enter at least a subscription URL or an internal URL",
+  "若订阅源部署在同内网/容器网络，填此项将优先内网直连，不可达时自动回退公网链接。": "If the source is on the same LAN/container network, Subgate tries this internal URL first and falls back to the public URL.",
 };
