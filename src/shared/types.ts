@@ -351,6 +351,22 @@ export interface RuleDetail extends DynamicRule {
   publicUrl: string;
 }
 
+export interface RuleRevisionMeta {
+  id: number;
+  ruleId: string;
+  source: "publish" | "restore" | string;
+  createdAt: number;
+  size: number;
+}
+
+export interface RuleRevisionDetail {
+  id: number;
+  ruleId: string;
+  source: "publish" | "restore" | string;
+  createdAt: number;
+  snapshot: DynamicRule;
+}
+
 export interface RuleSummary {
   id: string;
   name: string;

@@ -26,6 +26,7 @@ import {
   Eye,
   FileText,
   Globe,
+  History,
   Lock,
   MoreHorizontal,
   PanelRightClose,
@@ -64,6 +65,7 @@ import RuleDiagnosticsPanel from "./rule-manager/RuleDiagnosticsPanel.vue";
 import RuleDynamicDrawer from "./rule-manager/RuleDynamicDrawer.vue";
 import RuleEntryTable from "./rule-manager/RuleEntryTable.vue";
 import RuleGroupSidebar, { type GroupFilterKey } from "./rule-manager/RuleGroupSidebar.vue";
+import RuleRevisionDialog from "./rule-manager/RuleRevisionDialog.vue";
 import RuleInspectReportDialog from "./rule-inspect/RuleInspectReportDialog.vue";
 import ConfirmDialog from "./ui/ConfirmDialog.vue";
 import UiConfirmPopover from "./ui/UiConfirmPopover.vue";
@@ -109,6 +111,7 @@ const view = ref<ViewMode>("library");
 const mobilePane = ref<MobilePane>("rules");
 const diagOpen = ref(true);
 const dynamicDrawerOpen = ref(false);
+const revisionDialogOpen = ref(false);
 const selectedGroupFilter = ref<GroupFilterKey>("__all__");
 const highlightedEntryId = ref("");
 const pendingFocusEntryId = ref("");
@@ -456,11 +459,34 @@ function applyBaseline() {
   workspaceDirty.value = false;
 }
 
+const currentRuleForDiff = computed<DynamicRule>(() => ({
+  id: draft.value.id,
+  name: draft.value.name,
+  description: draft.value.description,
+  status: draft.value.status,
+  source: draft.value.source,
+  spec: draft.value.spec,
+  profile: draft.value.profile,
+  createdAt: draft.value.createdAt,
+  updatedAt: draft.value.updatedAt,
+  publishedAt: draft.value.publishedAt,
+}));
+
 function setDetail(detail: RuleDetail) {
   draft.value = detailToDraft(detail);
   publicGroups.value = [...(detail.publicGroups ?? [])];
   publicUrl.value = detail.publicUrl ?? "";
   applyBaseline();
+}
+
+function handleRevisionRestored(detail: RuleDetail) {
+  setDetail(detail);
+  validation.value = null;
+  preview.value = null;
+  errorsName.value = "";
+  void runValidate();
+  void loadRules();
+  emit("notify", t("已恢复历史版本为草稿，请确认后重新发布"), "ok");
 }
 
 function enterNewDraft(response: RuleParseResponse) {
@@ -1852,6 +1878,16 @@ onBeforeUnmount(() => {
                 <PanelRightOpen v-else class="h-3.5 w-3.5" />
                 <span>{{ t("诊断面板") }}</span>
               </UiButton>
+              <UiButton
+                v-if="currentRuleId"
+                type="button"
+                variant="quiet"
+                size="sm"
+                @click="revisionDialogOpen = true"
+              >
+                <History class="h-3.5 w-3.5" />
+                <span>{{ t("历史版本") }}</span>
+              </UiButton>
             </div>
 
             <span class="sg-head-sep sg-head-sep--actions" aria-hidden="true" />
@@ -1907,6 +1943,17 @@ onBeforeUnmount(() => {
                 <RefreshCw v-if="inspectingKey === '__current__'" class="h-3.5 w-3.5 animate-spin" />
                 <ScanSearch v-else class="h-3.5 w-3.5" />
                 <span>{{ t("检验") }}</span>
+              </button>
+              <button
+                v-if="currentRuleId"
+                type="button"
+                class="sg-head-icon-btn sg-mobile-only-btn"
+                :title="t('历史版本')"
+                :aria-label="t('历史版本')"
+                @click="revisionDialogOpen = true"
+              >
+                <History class="h-3.5 w-3.5" />
+                <span>{{ t("历史") }}</span>
               </button>
               <button
                 v-if="currentRuleId"
@@ -2038,6 +2085,17 @@ onBeforeUnmount(() => {
         />
       </div>
     </template>
+
+    <!-- Revision history dialog -->
+    <RuleRevisionDialog
+      v-model:open="revisionDialogOpen"
+      :rule-id="currentRuleId"
+      :rule-name="draft.name"
+      :current-rule="currentRuleForDiff"
+      :can-restore="!readOnlyMode"
+      @restored="handleRevisionRestored"
+      @notify="(msg, tone) => emit('notify', msg, tone)"
+    />
 
     <!-- Dynamic policy dialog -->
     <UiDialog
@@ -2553,6 +2611,10 @@ onBeforeUnmount(() => {
   color: var(--st-danger);
 }
 
+.sg-mobile-only-btn {
+  display: none;
+}
+
 .sg-head-meta {
   display: flex;
   flex-direction: column;
@@ -2983,6 +3045,10 @@ onBeforeUnmount(() => {
   .sg-desktop-only-group,
   .sg-head-sep--actions {
     display: none !important;
+  }
+
+  .sg-mobile-only-btn {
+    display: inline-flex;
   }
 
   .sg-mobile-tabs {

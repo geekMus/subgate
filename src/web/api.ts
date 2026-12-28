@@ -52,6 +52,8 @@ import type {
   RuleParseResponse,
   RulePostprocessProfile,
   RulePreview,
+  RuleRevisionDetail,
+  RuleRevisionMeta,
   RuleSourceOption,
   RuleSpec,
   RuleSummary,
@@ -330,6 +332,21 @@ export const api = {
       method: "POST",
       body: JSON.stringify(input),
     }),
+  ruleRevisions: (id: string, limit?: number) => {
+    const query = typeof limit === "number" ? `?limit=${encodeURIComponent(String(limit))}` : "";
+    return request<{ items: RuleRevisionMeta[] }>(
+      `/api/admin/rules/${encodeURIComponent(id)}/revisions${query}`,
+    );
+  },
+  ruleRevision: (id: string, revId: number) =>
+    request<RuleRevisionDetail>(
+      `/api/admin/rules/${encodeURIComponent(id)}/revisions/${encodeURIComponent(String(revId))}`,
+    ),
+  restoreRuleRevision: (id: string, revId: number) =>
+    request<RuleDetail>(
+      `/api/admin/rules/${encodeURIComponent(id)}/revisions/${encodeURIComponent(String(revId))}/restore`,
+      { method: "POST" },
+    ),
   addRulePublicConfig: (id: string, input: { group?: string; label?: string }) =>
     request<RuleDetail>(`/api/admin/rules/${encodeURIComponent(id)}/public-config`, {
       method: "POST",
