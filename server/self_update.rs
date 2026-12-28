@@ -433,16 +433,26 @@ fn resolve_data_dir(state: &AppState) -> PathBuf {
 }
 
 fn check_dir_writable(dir: &Path) -> bool {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static PROBE_SEQ: AtomicU64 = AtomicU64::new(0);
+
     if !dir.is_dir() {
         return false;
     }
-    let probe = dir.join(format!(".subgate-write-probe-{}", crate::db::now_ms()));
+    let seq = PROBE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let probe = dir.join(format!(
+        ".subgate-write-probe-{}-{}-{seq}",
+        std::process::id(),
+        crate::db::now_ms()
+    ));
     match fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&probe)
     {
-        Ok(_) => {
+        Ok(file) => {
+            // Explicitly close handle before removing so Windows does not leak probe files on sharing violation.
+            drop(file);
             let _ = fs::remove_file(&probe);
             true
         }
@@ -2415,6 +2425,27 @@ mod tests {
         assert_eq!(loaded.phase, "failed");
         assert!(loaded.error.as_deref().is_some_and(|e| !e.is_empty()));
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn check_dir_writable_cleans_up_probe_files_without_leaking() {
+        let dir = std::env::temp_dir().join(format!(
+            "subgate-write-probe-test-{}-{}",
+            std::process::id(),
+            now_u64()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        assert!(check_dir_writable(&dir));
+        assert!(check_dir_writable(&dir));
+        let remaining: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .collect();
+        assert!(
+            remaining.is_empty(),
+            "probe files should be removed after closing handle"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
