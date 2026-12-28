@@ -71,4 +71,6 @@ EXPOSE 27100 27101
 
 # Zero-config defaults: no ADMIN_PASSWORD is required; release builds use the fixed default admin password
 # `password` on startup. Change it immediately after first login in System -> Admin password.
+# Subgate 入口同时提供子命令 `set-admin-password` 与一次性容器自更新助手 `self-update-helper`；
+# Alpine 运行时内置 BusyBox wget，供自更新助手执行双端口 /healthz 健康检查。
 ENTRYPOINT ["/usr/local/bin/subgate"]

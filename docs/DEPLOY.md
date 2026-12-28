@@ -63,10 +63,43 @@ services:
 
 ## 5. 升级与回滚
 
-升级前先备份 `/data`（含 `subgate.db` 与 `db.key`）：
+### 5.1 后台一键容器自更新
+
+在后台点击版本号打开「版本信息」弹窗即可检查并触发容器自更新（首次从不包含该能力的旧版本升级，需先按 5.2 手动升级一次）：
+
+- **前提与权限**：仅支持官方镜像 `ghcr.io/geekmus/subgate` 的标签通道（`:latest` 或日期标签）、单副本运行且 `/data` 已持久化挂载。直连本机需要读写挂载 `/var/run/docker.sock`（等同宿主机 root 权限）；如使用受限 `docker-socket-proxy`，需放行容器启停/重命名/创建/exec，否则会在停旧容器前以 `HTTP 403` 快速失败。未挂载 Docker 时不影响核心订阅转换，可直接按弹窗中的手动命令升级。
+- **Compose 镜像标签漂移**：单副本 Docker Compose 允许通过二次确认执行一键更新，但该操作只重建运行中的容器，不会自动改写宿主机上的 `docker-compose.yml`。如原 compose 文件固定了旧日期标签，更新后请同步修改文件，或在 `:latest` 通道下使用 `docker compose up -d --pull always`，避免后续 `docker compose up -d` 将版本回退。
+- **在线备份与助手容器**：更新前主实例会通过 SQLite `VACUUM INTO` 生成 `/data/self-update-backup-<ts>.db`（失败立即阻断更新），随后使用目标新镜像启动一次性助手容器 `subgate-self-update-helper-<ts>`（`RestartPolicy: on-failure:3`，`AutoRemove: false`，状态持久化在 `/data/self-update.json`）。更新完成且确认稳定后，可按需清理已退出的 helper 容器：
+  ```bash
+  docker rm $(docker ps -aq --filter "label=subgate.role=self-update-helper" --filter "status=exited")
+  ```
+
+### 5.2 手动升级与最坏情况手动恢复
+
+手动升级（推荐先备份 `/data`，含 `subgate.db` 与 `db.key`）：
 
 ```bash
 docker compose pull && docker compose up -d
+# 或确保拉取最新标签并重建：
+docker compose up -d --pull always
 ```
 
-回滚时将镜像标签改为具体日期版本（如 `ghcr.io/geekmus/subgate:2026.12.19`）重建容器即可。更多运维说明见 [operations.md](operations.md)。
+若自动更新失败且旧容器也未能自动恢复（状态停留在 `failed`），系统已保留备份文件与旧容器现场，可按以下顺序手动恢复：
+
+```bash
+# 1. 查看当前容器与备份容器（形如 subgate-backup-<ts>）
+docker ps -a
+
+# 2. 停止并移除启动失败的新容器（如存在）
+docker stop subgate && docker rm subgate
+
+# 3. 恢复数据库备份（清理 -wal/-shm，严禁删除 db.key，建议用 cp 保留备份文件）
+rm -f ./data/subgate.db-wal ./data/subgate.db-shm
+cp ./data/self-update-backup-<ts>.db ./data/subgate.db
+
+# 4. 将备份容器改回原名并启动
+docker rename subgate-backup-<ts> subgate
+docker start subgate
+```
+
+回滚到指定历史版本也可直接将镜像标签改为具体日期版本（如 `ghcr.io/geekmus/subgate:2026.12.19`）后重建容器。完整演练步骤见 [SELF_UPDATE_DRILL.md](SELF_UPDATE_DRILL.md)，更多运维说明见 [operations.md](operations.md)。

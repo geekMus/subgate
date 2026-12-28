@@ -74,6 +74,7 @@
 - **隐私脱敏与 Star 验证**：订阅地址默认保留域名打码，关闭脱敏需完成内置零配置 GitHub Star 验证。详见 [STAR_GATE.md](STAR_GATE.md)。
 - **内存缓存**：仅缓存成功结果，支持并发请求合并与全池失败旧缓存回退；响应头带 `x-subgate-cache` 与 `x-subgate-attempts`。
 - **托管转换器（仅 Docker）**：内置社区增强版 `asdlokj1qpi23/subconverter`，支持蓝绿更新、一键回滚与容器级网络/挂载/DNS/Hosts 配置。
+- **容器自更新（版本信息弹窗）**：点击侧边栏版本号打开「版本信息」弹窗即可探测当前容器更新能力并在发现新版本时一键更新。执行流程依次经过 `inspecting → stopping → renaming → creating → starting → health_checking → committed`，失败则进入 `rolling_back → rolled_back`（若旧容器亦无法恢复则停留在 `failed` 并保留现场）。未挂载 Docker socket 时不影响核心订阅转换，弹窗展示挂载指引与 `docker compose` / `docker run` 手动命令；Docker Swarm、Kubernetes、多副本 Compose、`--rm`、固定 `@sha256:` digest、第三方镜像或 `/data` 未挂载均会自动拒绝一键更新。最坏情况下可从 `/data/self-update-backup-<ts>.db` 手动恢复数据库（清理 `-wal`/`-shm`，**严禁删除 `db.key`**）并将 `*-backup-<ts>` 容器改回原名重启。
 
 ## 4. 管理 API
 
@@ -88,7 +89,7 @@
 | 后端与转换器 | `backends`（`/{id}/probe`、`/weight-suggestions`）、`backend/status`、`routing`、`cache`、`converters/*` |
 | 规则中心 | `rules`（`/{id}/publish`、`/{id}/public-config`、`/restore-preset`、`/sources`、`/parse`、`/validate`、`/preview`、`/inspect`） |
 | 聚合订阅 | `aggregation/sources/*`、`aggregation/profiles/*`（含 `nodes`/`stats`/`logs`/`short-links`/`reset-token`） |
-| 运维 | `config/export`、`config/import`、`alerts/settings`、`alerts/test`、`version/check`、`ip-geo`、`region-diagnostics` |
+| 运维 | `config/export`、`config/import`、`alerts/settings`、`alerts/test`、`version/check`、`version/self-update/*`（`capability`/`status`/`start`）、`ip-geo`、`region-diagnostics` |
 
 ## 5. 指标与告警
 

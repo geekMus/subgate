@@ -35,6 +35,7 @@ Subgate 位于客户端与 `subconverter` 之间，单进程双端口运行：�
 - **隐私脱敏与 Star 验证**：订阅地址等敏感字段通过 `db.key`（AES-256-GCM）加密落库；管理端默认保留域名打码，完成内置零配置 GitHub Star（Device Flow）验证后方可关闭脱敏。
 - **托管转换器（仅 Docker）**：对接 Docker API 一键安装、蓝绿更新、回滚、自动检查更新与自定义容器配置（网络/挂载/DNS/Hosts/环境变量）。
 - **运维与安全**：Argon2 密码、可选 TOTP 两步验证（开启后禁用密码 Bearer）、Prometheus `/metrics`、告警 Webhook、配置导入导出、存储清理、系统一键自检与 GHCR 版本检测。
+- **容器自更新**：在后台「版本信息」弹窗中支持官方镜像（`ghcr.io/geekmus/subgate`）一键更新：满足单副本容器、已挂载独立 `/data` 与 Docker socket（或可用代理）时，自动执行 SQLite 在线备份、拉取并校验镜像摘要、重建容器与双端口健康检查，失败自动回滚并保留备份；未挂载 Docker socket 不影响核心订阅转换，弹窗直接给出挂载指引与手动更新命令。首次从旧版升级请先手动更新至包含本功能的版本。
 
 ## 界面预览
 
@@ -100,6 +101,7 @@ bun run dev   # 开发模式默认管理密码：pw
 | [docs/RULE_ENGINE.md](docs/RULE_ENGINE.md) | 规则分层模型、静态删组与动态策略组后处理 |
 | [docs/STAR_GATE.md](docs/STAR_GATE.md) | GitHub Star 验证、订阅地址加密与打码规则 |
 | [docs/operations.md](docs/operations.md) | 镜像发布、容器更新、托管转换器运维与 GitHub Actions |
+| [docs/SELF_UPDATE_DRILL.md](docs/SELF_UPDATE_DRILL.md) | 容器自更新真实容器演练清单（成功、回滚、断连与拒绝矩阵） |
 | [docs/development.md](docs/development.md) | 本地开发、命令闸门、前端约定与目录结构 |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | 贡献流程、提交规范与 PR 要求 |
 | [SECURITY.md](SECURITY.md) | 安全边界与漏洞报告方式 |
