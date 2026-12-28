@@ -2997,6 +2997,10 @@ pub fn build_admin_router(state: AppState) -> Router {
             post(crate::aggregation::refresh_source_handler),
         )
         .route(
+            "/api/admin/aggregation/sources/{id}/logs",
+            get(crate::aggregation::source_logs_handler),
+        )
+        .route(
             "/api/admin/aggregation/profiles",
             get(crate::aggregation::list_profiles_handler)
                 .post(crate::aggregation::create_profile_handler),

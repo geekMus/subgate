@@ -846,6 +846,7 @@ fn save_source_error_conn(
 fn delete_source_conn(conn: &Connection, id: i64) -> rusqlite::Result<bool> {
     let changed = conn.execute("DELETE FROM agg_sources WHERE id = ?1", [id])?;
     if changed > 0 {
+        let _ = conn.execute("DELETE FROM agg_refresh_logs WHERE source_id = ?1", [id]);
         let profiles = list_profiles_conn(conn)?;
         for profile in profiles {
             if profile.source_ids.contains(&id) {
@@ -1246,7 +1247,6 @@ impl Default for FetchRetryConfig {
 }
 
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 struct FetchAttemptRecord {
     ts: i64,
     attempt: u8,
@@ -1277,7 +1277,6 @@ struct SingleAttemptError {
 }
 
 #[derive(Debug)]
-#[allow(dead_code)]
 struct FetchSourceDetailed {
     result: Result<FetchedSource, String>,
     attempts: Vec<FetchAttemptRecord>,
@@ -1652,6 +1651,7 @@ async fn fetch_source_remote_with_config(
     FetchSourceDetailed { result, attempts }
 }
 
+#[cfg(test)]
 async fn fetch_source_remote(
     source: &AggSourceRow,
     outbound: &OutboundClient,
@@ -1694,12 +1694,15 @@ async fn refresh_source_inner(
     };
     let expected_updated_at = source.updated_at;
     let now = now_ms();
-    let result = match fetch_source_remote(source, &state.outbound).await {
+    let detailed = fetch_source_remote_with_config(source, &state.outbound, FetchRetryConfig::default()).await;
+    let attempts = detailed.attempts;
+    let result = match detailed.result {
         Ok(mut fetched) => {
             enrich_node_regions(state, &mut fetched.nodes).await;
             state
                 .db
                 .with_conn(|conn| {
+                    let _ = insert_agg_refresh_logs_conn(conn, source.id, &attempts, now);
                     if let Some(current) = get_source_conn(conn, source.id)?
                         && current.updated_at != expected_updated_at
                     {
@@ -1719,6 +1722,7 @@ async fn refresh_source_inner(
         Err(error) => state
             .db
             .with_conn(|conn| {
+                let _ = insert_agg_refresh_logs_conn(conn, source.id, &attempts, now);
                 if let Some(current) = get_source_conn(conn, source.id)?
                     && current.updated_at != expected_updated_at
                 {
@@ -4428,6 +4432,209 @@ pub async fn refresh_source_handler(
     }
 }
 
+const MAX_AGG_REFRESH_LOGS_PER_SOURCE: i64 = 200;
+const AGG_REFRESH_LOGS_RETENTION_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+
+#[derive(Debug, Clone)]
+struct AggRefreshLogRow {
+    id: i64,
+    source_id: i64,
+    ts: i64,
+    attempt: i64,
+    endpoint_kind: String,
+    masked_url: String,
+    http_status: Option<i64>,
+    duration_ms: i64,
+    response_bytes: i64,
+    node_count: i64,
+    outcome: String,
+    error_kind: String,
+    error_detail: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SourceLogsQuery {
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
+    #[serde(default, alias = "failedOnly")]
+    pub failed_only: Option<bool>,
+}
+
+fn mask_refresh_log_url(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    truncate_chars(&crate::secure_store::mask_url(trimmed), 512)
+}
+
+fn insert_agg_refresh_logs_conn(
+    conn: &Connection,
+    source_id: i64,
+    attempts: &[FetchAttemptRecord],
+    now: i64,
+) -> rusqlite::Result<()> {
+    if source_id <= 0 || attempts.is_empty() {
+        return Ok(());
+    }
+    for rec in attempts {
+        conn.execute(
+            "INSERT INTO agg_refresh_logs (
+                source_id, ts, attempt, endpoint_kind, masked_url, http_status,
+                duration_ms, response_bytes, node_count, outcome, error_kind, error_detail
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            params![
+                source_id,
+                rec.ts,
+                i64::from(rec.attempt),
+                truncate_chars(rec.endpoint_kind, 16),
+                mask_refresh_log_url(&rec.raw_url),
+                rec.http_status.map(i64::from),
+                rec.duration_ms.min(i64::MAX as u64) as i64,
+                rec.response_bytes.min(i64::MAX as usize) as i64,
+                rec.node_count.min(i64::MAX as usize) as i64,
+                if rec.ok { "ok" } else { "error" },
+                truncate_chars(rec.error_kind, 32),
+                truncate_chars(&rec.error_detail, 500),
+            ],
+        )?;
+    }
+    let cutoff = now.saturating_sub(AGG_REFRESH_LOGS_RETENTION_MS);
+    let _ = conn.execute(
+        "DELETE FROM agg_refresh_logs WHERE source_id = ?1 AND ts < ?2",
+        params![source_id, cutoff],
+    );
+    let _ = conn.execute(
+        "DELETE FROM agg_refresh_logs
+         WHERE source_id = ?1
+           AND id NOT IN (
+             SELECT id FROM agg_refresh_logs
+             WHERE source_id = ?1
+             ORDER BY ts DESC, id DESC
+             LIMIT ?2
+           )",
+        params![source_id, MAX_AGG_REFRESH_LOGS_PER_SOURCE],
+    );
+    Ok(())
+}
+
+fn list_agg_refresh_logs_conn(
+    conn: &Connection,
+    source_id: i64,
+    failed_only: bool,
+    limit: i64,
+    offset: i64,
+) -> rusqlite::Result<(Vec<AggRefreshLogRow>, i64, i64)> {
+    let failed_total: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM agg_refresh_logs WHERE source_id = ?1 AND outcome != 'ok'",
+        [source_id],
+        |row| row.get(0),
+    )?;
+    let total: i64 = if failed_only {
+        failed_total
+    } else {
+        conn.query_row(
+            "SELECT COUNT(*) FROM agg_refresh_logs WHERE source_id = ?1",
+            [source_id],
+            |row| row.get(0),
+        )?
+    };
+    let sql = if failed_only {
+        "SELECT id, source_id, ts, attempt, endpoint_kind, masked_url, http_status,
+                duration_ms, response_bytes, node_count, outcome, error_kind, error_detail
+         FROM agg_refresh_logs
+         WHERE source_id = ?1 AND outcome != 'ok'
+         ORDER BY ts DESC, id DESC
+         LIMIT ?2 OFFSET ?3"
+    } else {
+        "SELECT id, source_id, ts, attempt, endpoint_kind, masked_url, http_status,
+                duration_ms, response_bytes, node_count, outcome, error_kind, error_detail
+         FROM agg_refresh_logs
+         WHERE source_id = ?1
+         ORDER BY ts DESC, id DESC
+         LIMIT ?2 OFFSET ?3"
+    };
+    let mut stmt = conn.prepare(sql)?;
+    let rows = stmt
+        .query_map(params![source_id, limit, offset], |row| {
+            Ok(AggRefreshLogRow {
+                id: row.get(0)?,
+                source_id: row.get(1)?,
+                ts: row.get(2)?,
+                attempt: row.get(3)?,
+                endpoint_kind: row.get(4)?,
+                masked_url: row.get(5)?,
+                http_status: row.get(6)?,
+                duration_ms: row.get(7)?,
+                response_bytes: row.get(8)?,
+                node_count: row.get(9)?,
+                outcome: row.get(10)?,
+                error_kind: row.get(11)?,
+                error_detail: row.get(12)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((rows, total, failed_total))
+}
+
+pub async fn source_logs_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+    Query(query): Query<SourceLogsQuery>,
+) -> Response {
+    if let Some(res) = crate::admin::require_auth(&headers, &state) {
+        return res;
+    }
+    let source = match get_source(&state.db, id) {
+        Ok(Some(row)) => row,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "订阅源不存在"),
+        Err(err) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+    };
+    let limit = query.limit.unwrap_or(30).clamp(1, 100);
+    let offset = query.offset.unwrap_or(0).max(0);
+    let failed_only = query.failed_only.unwrap_or(false);
+    let (rows, total, failed_total) = match state
+        .db
+        .with_conn(|conn| list_agg_refresh_logs_conn(conn, source.id, failed_only, limit, offset))
+    {
+        Ok(v) => v,
+        Err(err) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+    };
+    let items: Vec<Value> = rows
+        .into_iter()
+        .map(|row| {
+            json!({
+                "id": row.id,
+                "sourceId": row.source_id,
+                "ts": row.ts,
+                "attempt": row.attempt,
+                "endpointKind": row.endpoint_kind,
+                "maskedUrl": row.masked_url,
+                "httpStatus": row.http_status,
+                "durationMs": row.duration_ms,
+                "responseBytes": row.response_bytes,
+                "nodeCount": row.node_count,
+                "outcome": row.outcome,
+                "errorKind": row.error_kind,
+                "errorDetail": row.error_detail,
+            })
+        })
+        .collect();
+    let has_more = offset.saturating_add(items.len() as i64) < total;
+    Json(json!({
+        "sourceId": source.id,
+        "sourceName": source.name,
+        "items": items,
+        "total": total,
+        "failedTotal": failed_total,
+        "limit": limit,
+        "offset": offset,
+        "hasMore": has_more,
+    }))
+    .into_response()
+}
+
 pub async fn source_nodes_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -6566,5 +6773,140 @@ Connection: close
         let tight = fetch_source_remote_with_config(&src, &outbound, tight_cfg).await;
         assert!(tight.result.is_err());
         assert_eq!(down_hits.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn refresh_logs_write_fields_retention_and_pagination() {
+        let db = GuardDatabase::open(":memory:").unwrap();
+        let now = 1_735_400_000_000_i64;
+        let source = db
+            .with_conn(|conn| {
+                insert_source_conn(
+                    conn,
+                    "LogSrc",
+                    "https://airport.example.com/sub?token=supersecret123456",
+                    "",
+                    "",
+                    "",
+                    true,
+                    false,
+                    0,
+                    1,
+                )
+            })
+            .unwrap();
+
+        let attempts = vec![
+            FetchAttemptRecord {
+                ts: now - 2_000,
+                attempt: 1,
+                endpoint_kind: "internal",
+                raw_url: "http://172.28.0.5:8080/sub?token=supersecret123456".to_string(),
+                http_status: Some(200),
+                duration_ms: 120,
+                response_bytes: 0,
+                node_count: 0,
+                ok: false,
+                error_kind: "decode",
+                error_detail: "x".repeat(600),
+            },
+            FetchAttemptRecord {
+                ts: now - 1_000,
+                attempt: 2,
+                endpoint_kind: "public",
+                raw_url: "https://airport.example.com/sub?token=supersecret123456".to_string(),
+                http_status: Some(200),
+                duration_ms: 210,
+                response_bytes: 4096,
+                node_count: 18,
+                ok: true,
+                error_kind: "",
+                error_detail: String::new(),
+            },
+        ];
+
+        db.with_conn(|conn| insert_agg_refresh_logs_conn(conn, source.id, &attempts, now))
+            .unwrap();
+
+        // Check all fields, URL masking, truncation, and failed_only filtering
+        let (all_rows, total, failed_total) = db
+            .with_conn(|conn| list_agg_refresh_logs_conn(conn, source.id, false, 10, 0))
+            .unwrap();
+        assert_eq!(total, 2);
+        assert_eq!(failed_total, 1);
+        assert_eq!(all_rows.len(), 2);
+        assert_eq!(all_rows[0].outcome, "ok");
+        assert_eq!(all_rows[0].attempt, 2);
+        assert_eq!(all_rows[0].endpoint_kind, "public");
+        assert_eq!(all_rows[0].node_count, 18);
+        assert_eq!(all_rows[0].response_bytes, 4096);
+        assert!(!all_rows[0].masked_url.contains("supersecret123456"));
+
+        let (failed_rows, f_total, _) = db
+            .with_conn(|conn| list_agg_refresh_logs_conn(conn, source.id, true, 10, 0))
+            .unwrap();
+        assert_eq!(f_total, 1);
+        assert_eq!(failed_rows.len(), 1);
+        assert_eq!(failed_rows[0].error_kind, "decode");
+        assert_eq!(failed_rows[0].endpoint_kind, "internal");
+        assert!(failed_rows[0].error_detail.chars().count() <= 500);
+
+        // Pagination check
+        let (page1, _, _) = db
+            .with_conn(|conn| list_agg_refresh_logs_conn(conn, source.id, false, 1, 0))
+            .unwrap();
+        let (page2, _, _) = db
+            .with_conn(|conn| list_agg_refresh_logs_conn(conn, source.id, false, 1, 1))
+            .unwrap();
+        assert_eq!(page1.len(), 1);
+        assert_eq!(page2.len(), 1);
+        assert_ne!(page1[0].id, page2[0].id);
+
+        // Retention check: >7d old rows removed and >200 rows capped at 200
+        let mut bulk = Vec::new();
+        for i in 0..3 {
+            bulk.push(FetchAttemptRecord {
+                ts: now - AGG_REFRESH_LOGS_RETENTION_MS - 10_000 - i,
+                attempt: 1,
+                endpoint_kind: "public",
+                raw_url: "https://airport.example.com/sub".to_string(),
+                http_status: Some(503),
+                duration_ms: 50,
+                response_bytes: 0,
+                node_count: 0,
+                ok: false,
+                error_kind: "http_status",
+                error_detail: "old".to_string(),
+            });
+        }
+        for i in 0..205 {
+            bulk.push(FetchAttemptRecord {
+                ts: now + i,
+                attempt: 1,
+                endpoint_kind: "public",
+                raw_url: "https://airport.example.com/sub".to_string(),
+                http_status: Some(200),
+                duration_ms: 80,
+                response_bytes: 100,
+                node_count: 5,
+                ok: true,
+                error_kind: "",
+                error_detail: String::new(),
+            });
+        }
+        db.with_conn(|conn| insert_agg_refresh_logs_conn(conn, source.id, &bulk, now + 300))
+            .unwrap();
+        let (_, total_after, failed_after) = db
+            .with_conn(|conn| list_agg_refresh_logs_conn(conn, source.id, false, 10, 0))
+            .unwrap();
+        assert_eq!(total_after, MAX_AGG_REFRESH_LOGS_PER_SOURCE);
+        assert_eq!(failed_after, 0);
+
+        // Deleting source cascades refresh logs
+        db.with_conn(|conn| delete_source_conn(conn, source.id)).unwrap();
+        let (_, total_del, _) = db
+            .with_conn(|conn| list_agg_refresh_logs_conn(conn, source.id, false, 10, 0))
+            .unwrap();
+        assert_eq!(total_del, 0);
     }
 }
