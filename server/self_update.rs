@@ -849,7 +849,7 @@ pub fn read_state_file(path: &Path) -> SelfUpdateStatus {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return SelfUpdateStatus::idle(),
         Err(err) => {
             let mut st = SelfUpdateStatus::idle();
-            st.phase = "failed".to_string();
+            st.phase = "corrupted".to_string();
             st.error = Some(format!("读取更新状态文件失败：{err}"));
             return st;
         }
@@ -858,7 +858,7 @@ pub fn read_state_file(path: &Path) -> SelfUpdateStatus {
         Ok(st) => st,
         Err(_) => {
             let mut st = SelfUpdateStatus::idle();
-            st.phase = "failed".to_string();
+            st.phase = "corrupted".to_string();
             st.error = Some("更新状态文件损坏或无法解析，请检查容器状态与数据目录".to_string());
             st
         }
@@ -2049,7 +2049,7 @@ async fn run_self_update_helper_inner(
 ) -> i32 {
 
     let mut status = read_state_file(state_path);
-    if is_terminal_phase(&status.phase) {
+    if status.phase == "corrupted" || is_terminal_phase(&status.phase) {
         return 0;
     }
 
@@ -2547,6 +2547,9 @@ pub async fn reconcile_self_update_state(state: &AppState) {
     let data_dir = resolve_data_dir(state);
     let state_path = data_dir.join(SELF_UPDATE_STATE_FILENAME);
     let mut status = read_state_file(&state_path);
+    if status.phase == "corrupted" {
+        return;
+    }
     if is_terminal_phase(&status.phase) {
         cleanup_helper_docker_url_file(&data_dir, status.started_at);
         return;
@@ -2726,6 +2729,12 @@ pub async fn start_handler(State(state): State<AppState>, headers: HeaderMap) ->
     let data_dir = resolve_data_dir(&state);
     let state_path = data_dir.join(SELF_UPDATE_STATE_FILENAME);
     let existing = read_state_file(&state_path);
+    if existing.phase == "corrupted" {
+        return json_error(
+            StatusCode::CONFLICT,
+            "更新状态文件已损坏或无法解析，为防止并发更新已阻止启动；请确认无更新助手容器运行后删除数据目录中的 self-update.json 再重试",
+        );
+    }
     if !is_terminal_phase(&existing.phase) {
         return json_error(StatusCode::CONFLICT, "已有自更新任务正在进行中，请等待完成或检查状态");
     }
@@ -3571,7 +3580,8 @@ mod tests {
 
         fs::write(&path, b"{truncated json").unwrap();
         let loaded = read_state_file(&path);
-        assert_eq!(loaded.phase, "failed");
+        assert_eq!(loaded.phase, "corrupted");
+        assert!(!is_terminal_phase(&loaded.phase));
         assert!(loaded.error.as_deref().is_some_and(|e| !e.is_empty()));
 
         let _ = fs::remove_dir_all(&dir);
