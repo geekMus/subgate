@@ -479,6 +479,19 @@ export const api = {
   },
   selfUpdateStatus: () => request<SelfUpdateStatus>("/api/admin/version/self-update/status"),
   projectRules: () => request<ProjectRulesReport>("/api/admin/project-rules"),
+  publicProjectRules: () =>
+    request<{
+      items: {
+        id: string;
+        label: string;
+        description: string;
+        chapter: string;
+        channelLabel: string;
+        url: string;
+        tags: { text: string; color: string }[];
+      }[];
+      sameAsStable: boolean;
+    }>("/api/public/project-rules"),
   refreshProjectRules: () =>
     request<ProjectRulesReport>("/api/admin/project-rules/refresh", { method: "POST" }),
   applyProjectRule: (id: string, channel: string) =>
