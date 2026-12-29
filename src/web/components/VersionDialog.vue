@@ -53,7 +53,7 @@ const checkBasis = computed(() => props.info?.checkBasis ?? null);
 const checkBasisLabel = computed(() => {
   if (checkBasis.value === "digest") {
     return props.info?.imageTag
-      ? t("镜像摘要比对（:{tag}）", { tag: props.info.imageTag })
+      ? t("镜像摘要比对（{ref}）", { ref: imageRef.value })
       : t("镜像摘要比对");
   }
   if (checkBasis.value === "tag") return t("版本号比对（回退）");
@@ -99,6 +99,10 @@ const repoSlug = computed(() => starStatus.value?.repo || "geekMus/subgate");
 const repoStarUrl = computed(() => `https://github.com/${repoSlug.value}`);
 const imageUrl = computed(() => props.info?.imageUrl || IMAGE_URL);
 const imageName = computed(() => props.info?.image || IMAGE_NAME);
+// 完整镜像引用（含标签），避免只展示 ":latest" 这类片段
+const imageRef = computed(() =>
+  props.info?.imageTag ? `${imageName.value}:${props.info.imageTag}` : imageName.value,
+);
 
 // 一键生成脱敏问题反馈链接：仅携带版本、构建与统计信息，严禁包含任何订阅链接、Token、域名或密码。
 const reportIssueUrl = computed(() => {
@@ -163,13 +167,13 @@ watch(
     <div v-if="info?.updateAvailable" class="st-version-update">
       <p class="st-version-update-title">
         {{ info.checkBasis === "digest" ? t("发现镜像更新") : t("发现新版本") }}
-        <span v-if="info.checkBasis === 'digest' && info.imageTag" class="mono">:{{ info.imageTag }}</span>
+        <span v-if="info.checkBasis === 'digest'" class="mono">{{ imageRef }}</span>
         <span v-else-if="latestLabel" class="mono">{{ latestLabel }}</span>
       </p>
       <p class="st-version-update-text">
         {{
           info.checkBasis === "digest"
-            ? t("当前运行镜像摘要与远端标签 {tag} 不一致，可以拉取最新镜像并重建容器。", { tag: info.imageTag || "latest" })
+            ? t("当前运行镜像摘要与远端镜像 {ref} 不一致，可以拉取最新镜像并重建容器。", { ref: imageRef })
             : t("当前版本落后于最新发布版本，可以拉取 {image} 的最新镜像并重建容器。", { image: imageName })
         }}
       </p>
