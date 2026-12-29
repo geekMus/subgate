@@ -649,6 +649,7 @@ async function handleConfirmUpdate() {
 
   const prevTerminalKey = terminalStatusKey(status.value);
   starting.value = true;
+  reconnectAttempts.value = 0;
   expanded.value = true;
   startError.value = "";
   authExpired.value = false;
