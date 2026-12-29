@@ -136,7 +136,7 @@ export const part05: Record<string, string> = {
   "访问续期": "Renew on Access",
   "放弃未保存的修改？": "Discard unsaved changes?",
   "输入管理密码以进入控制台": "Enter the admin password to continue",
-  "镜像摘要比对（{ref}）": "Image digest comparison ({ref})",
+  "镜像摘要比对（按镜像标签）": "Image digest comparison (by image tag)",
   "镜像摘要比对": "Image digest comparison",
   "版本号比对（回退）": "Version tag comparison (fallback)",
   "无法判定": "Undetermined",

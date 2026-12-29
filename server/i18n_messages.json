@@ -4834,5 +4834,17 @@
   {
     "zh": "规则总体积过大：{total_bytes} 字节",
     "en": "Total rule size is too large: {total_bytes} bytes"
+  },
+  {
+    "zh": "项目规则自定义来源需为有效的 http(s) 地址",
+    "en": "Project rule source must be a valid http(s) URL"
+  },
+  {
+    "zh": "项目规则自定义来源不能指向本机或内网地址",
+    "en": "Project rule source cannot point to a loopback or private host"
+  },
+  {
+    "zh": "响应体过大：超过 {} 字节",
+    "en": "Response body is too large: exceeds {} bytes"
   }
 ]

@@ -1961,6 +1961,11 @@ pub async fn save_settings(
         };
     body.project_rules_ttl_secs =
         crate::project_rules::normalize_ttl(body.project_rules_ttl_secs);
+    body.project_rules_custom_base_url =
+        match crate::project_rules::normalize_custom_base_url(&body.project_rules_custom_base_url) {
+            Ok(url) => url,
+            Err(msg) => return err_response(StatusCode::BAD_REQUEST, &msg),
+        };
     body.region_policy_conflict = match body.region_policy_conflict.trim().to_ascii_lowercase().as_str() {
         "geo_first" => "geo_first".into(),
         "name_first" | "" => "name_first".into(),
@@ -2711,6 +2716,12 @@ pub async fn import_config_handler(
                     };
                 settings.project_rules_ttl_secs =
                     crate::project_rules::normalize_ttl(settings.project_rules_ttl_secs);
+                settings.project_rules_custom_base_url = match crate::project_rules::normalize_custom_base_url(
+                    &settings.project_rules_custom_base_url,
+                ) {
+                    Ok(url) => url,
+                    Err(msg) => return err_response(StatusCode::BAD_REQUEST, &msg),
+                };
                 settings.region_policy_conflict =
                     match settings.region_policy_conflict.trim().to_ascii_lowercase().as_str() {
                         "geo_first" => "geo_first".into(),
