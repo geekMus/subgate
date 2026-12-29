@@ -73,13 +73,20 @@ let preConflictTerminalKey = "";
 
 // 本页跟踪的更新轮次（内存态，刷新即复位）：
 // 进行中的更新自动接管，终态历史只有在“本页跟踪的那一轮”才展示，刷新后不再回放。
-const trackedRunKey = ref<number | null>(null);
+const trackedRunKey = ref<string | null>(null);
+
+const runKey = computed(() => {
+  const st = status.value;
+  if (!st) return null;
+  if (st.runId) return st.runId;
+  return st.startedAt ? String(st.startedAt) : null;
+});
 
 const showProgress = computed(() => {
   const st = status.value;
   if (!st || !st.phase || st.phase === "idle") return false;
   if (!TERMINAL_PHASES.has(st.phase)) return true;
-  return trackedRunKey.value !== null && trackedRunKey.value === st.startedAt;
+  return trackedRunKey.value !== null && trackedRunKey.value === runKey.value;
 });
 
 const isActivePhase = computed(() => {
@@ -162,6 +169,8 @@ const phaseLabelMap = computed<Record<string, string>>(() => ({
   idle: t("空闲"),
   preparing: t("准备更新"),
   inspecting: t("检查容器环境"),
+  backing_up: t("备份数据库"),
+  pulling: t("拉取目标镜像"),
   stopping: t("停止旧容器"),
   renaming: t("备份旧容器"),
   creating: t("创建新容器"),
@@ -227,6 +236,10 @@ const currentStageIndex = computed(() => {
     case "stopping":
     case "renaming":
       return 3;
+    case "pulling":
+      return 1;
+    case "backing_up":
+      return 2;
     case "preparing":
     case "inspecting":
       return Math.min(2, inferStageIndexFromSteps(st));
@@ -468,8 +481,8 @@ async function pollOnce() {
     reconnecting.value = false;
     status.value = st;
     // 进行中的更新自动接管；本页发起的更新在拿到 startedAt 后锁定到该轮次
-    if (st.startedAt && (!TERMINAL_PHASES.has(st.phase ?? "") || starting.value)) {
-      trackedRunKey.value = st.startedAt;
+    if (runKey.value && (!TERMINAL_PHASES.has(st.phase ?? "") || starting.value)) {
+      trackedRunKey.value = runKey.value;
     }
     nowTick.value = Date.now();
 

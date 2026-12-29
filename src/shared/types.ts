@@ -1044,6 +1044,8 @@ export interface SelfUpdateStep {
 
 export interface SelfUpdateStatus {
   phase: string;
+  /** 本轮更新唯一标识，用于页面按轮次展示进度 */
+  runId?: string;
   startedAt?: number;
   updatedAt?: number;
   targetImage?: string;

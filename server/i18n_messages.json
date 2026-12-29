@@ -4846,5 +4846,21 @@
   {
     "zh": "响应体过大：超过 {} 字节",
     "en": "Response body is too large: exceeds {} bytes"
+  },
+  {
+    "zh": "拉取目标镜像",
+    "en": "Pull target image"
+  },
+  {
+    "zh": "备份数据库",
+    "en": "Back up database"
+  },
+  {
+    "zh": "正在确认数据库备份（self-update-backup-*.db）并准备切换容器",
+    "en": "Confirming the database backup (self-update-backup-*.db) and preparing to switch containers"
+  },
+  {
+    "zh": "正在拉取目标镜像 {target_image}（已存在则复用本地缓存）",
+    "en": "Pulling target image {target_image} (reuses local cache when present)"
   }
 ]

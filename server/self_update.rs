@@ -84,6 +84,9 @@ pub struct SelfUpdateStep {
 #[serde(rename_all = "camelCase")]
 pub struct SelfUpdateStatus {
     pub phase: String,
+    /// 本轮更新的唯一标识（首次写入步骤时生成），用于前端按轮次展示进度
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -128,6 +131,7 @@ impl SelfUpdateStatus {
     pub fn idle() -> Self {
         Self {
             phase: "idle".to_string(),
+            run_id: None,
             started_at: None,
             updated_at: None,
             target_image: None,
@@ -151,6 +155,16 @@ impl SelfUpdateStatus {
     }
 
     pub fn push_step(&mut self, phase: &str, message: impl Into<String>) {
+        // 每轮更新的第一个步骤负责分配 run_id，旧状态文件反序列化为 None 也能自动补齐
+        if self.run_id.is_none() {
+            let seed = self.started_at.unwrap_or_else(|| {
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0)
+            });
+            self.run_id = Some(format!("{seed}-{:x}", std::process::id()));
+        }
         let now = now_u64();
         self.phase = phase.to_string();
         self.updated_at = Some(now);
@@ -2317,6 +2331,11 @@ async fn run_self_update_helper_inner(
         .and_then(Value::as_bool)
         .unwrap_or(false);
     if old_running {
+        status.push_step(
+            "backing_up",
+            "正在确认数据库备份（self-update-backup-*.db）并准备切换容器",
+        );
+        let _ = write_state_atomic(state_path, &status);
         status.push_step("stopping", format!("正在停止旧容器 {old_name}"));
         let _ = write_state_atomic(state_path, &status);
         if let Err(err) = docker.stop_container(&old_id).await {
@@ -2408,6 +2427,11 @@ async fn run_self_update_helper_inner(
                 .await;
             return 0;
         }
+        status.push_step(
+            "pulling",
+            format!("正在拉取目标镜像 {target_image}（已存在则复用本地缓存）"),
+        );
+        let _ = write_state_atomic(state_path, &status);
         status.push_step("creating", format!("正在使用 {target_image} 创建新容器 {old_name}"));
         let _ = write_state_atomic(state_path, &status);
         match docker.create_container(Some(&old_name), &new_spec).await {
@@ -3426,6 +3450,7 @@ pub async fn start_handler(State(state): State<AppState>, headers: HeaderMap) ->
     let backup_container_name = format!("{}-backup-{started_at}", cap.container_name);
 
     let mut status = SelfUpdateStatus {
+        run_id: None,
         phase: "inspecting".to_string(),
         started_at: Some(started_at),
         updated_at: Some(started_at),
