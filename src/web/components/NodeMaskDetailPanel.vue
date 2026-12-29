@@ -330,15 +330,15 @@ function maskedValue(item: NodeMaskTaskDetail): string {
           </button>
         </div>
         <div class="nm-diff-legend" :aria-label="t('对比说明')">
-          <span class="nm-diff-legend-item is-del"><b>-</b> {{ t("后端看到的假值") }}</span>
-          <span class="nm-diff-legend-item is-add"><b>+</b> {{ t("网关返回的脱敏预览") }}</span>
+          <span class="nm-diff-legend-item is-del"><b>-</b> {{ t("转换后端看到的假值") }}</span>
+          <span class="nm-diff-legend-item is-add"><b>+</b> {{ t("网关本地还原预览") }}</span>
         </div>
       </div>
 
       <div class="nm-diff-viewer" role="region" :aria-label="t('脱敏对比明细')" tabindex="0">
         <div class="nm-diff-columns" :aria-label="t('对比列')">
-          <div class="nm-diff-column nm-diff-column--fake"><span class="nm-diff-column-mark">−</span><span>{{ t("转换后端看到") }}</span></div>
-          <div class="nm-diff-column nm-diff-column--safe"><span class="nm-diff-column-mark">+</span><span>{{ t("网关本地还原") }}</span></div>
+          <div class="nm-diff-column nm-diff-column--fake"><span class="nm-diff-column-mark">−</span><span>{{ t("转换后端看到的假值") }}</span></div>
+          <div class="nm-diff-column nm-diff-column--safe"><span class="nm-diff-column-mark">+</span><span>{{ t("网关本地还原预览") }}</span></div>
         </div>
         <section v-for="group in groupedDetails" :key="group.key" class="nm-diff-group">
           <header class="nm-diff-hunk">
@@ -690,7 +690,7 @@ function maskedValue(item: NodeMaskTaskDetail): string {
 }
 .nm-diff-hunk {
   position: sticky;
-  top: 0;
+  top: 29px;
   z-index: 1;
   display: flex;
   flex-wrap: wrap;

@@ -113,7 +113,7 @@ const loadAlert = computed(() => {
         : t("无法读取节点脱敏设置");
   const hint =
     statusError.value && /404/.test(statusError.value)
-      ? t("后端服务可能仍在运行旧版本，请重新构建并重启 Subgate 后端后再试。")
+      ? t("后端服务可能仍为旧版本，请更新并重启 Subgate 服务后再试。")
       : "";
   return { title, message: messages.join(" | "), hint };
 });

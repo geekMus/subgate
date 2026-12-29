@@ -1,8 +1,7 @@
 <script setup lang="ts">
 import { t } from "@shared/i18n";
-import { ArrowRight, Check, Copy } from "lucide-vue-next";
-import { copyToClipboard } from "../clipboard";
-import { useCopyFeedback } from "../composables/useCopyFeedback";
+import { ArrowRight } from "lucide-vue-next";
+import CodeSnippetBar from "./ui/CodeSnippetBar.vue";
 
 withDefaults(
   defineProps<{
@@ -14,17 +13,6 @@ withDefaults(
 );
 
 const MOUNT_SNIPPET = "/var/run/docker.sock:/var/run/docker.sock:rw";
-const COPY_KEY = "docker-socket-mount-snippet";
-const { isCopied, markCopied } = useCopyFeedback();
-
-async function copySnippet() {
-  try {
-    await copyToClipboard(MOUNT_SNIPPET);
-    markCopied(COPY_KEY);
-  } catch {
-    // ignore clipboard error
-  }
-}
 </script>
 
 <template>
@@ -47,21 +35,11 @@ async function copySnippet() {
       <el-tag class="st-pill st-pill--warn st-socket-guide-rw">{{ t("读写 (rw)") }}</el-tag>
     </div>
 
-    <div class="st-socket-guide-snippet">
-      <code class="mono min-w-0 flex-1 break-all text-[11.5px] text-ink">{{ MOUNT_SNIPPET }}</code>
-      <button
-        type="button"
-        class="st-socket-guide-copy"
-        :class="{ 'is-copied': isCopied(COPY_KEY) }"
-        :title="isCopied(COPY_KEY) ? t('已复制') : t('复制')"
-        :aria-label="isCopied(COPY_KEY) ? t('已复制') : t('复制')"
-        @click="copySnippet"
-      >
-        <Check v-if="isCopied(COPY_KEY)" class="h-3.5 w-3.5" />
-        <Copy v-else class="h-3.5 w-3.5" />
-        <span>{{ isCopied(COPY_KEY) ? t("已复制") : t("复制") }}</span>
-      </button>
-    </div>
+    <CodeSnippetBar
+      :value="MOUNT_SNIPPET"
+      badge="VOLUME"
+      language="shell"
+    />
 
     <p v-if="showNote" class="st-socket-guide-note">
       {{ t("面板挂载请选「读写」；需收敛权限时改用 docker-socket-proxy（") }}<code class="mono">docker-compose.managed.yml</code>{{ t("）。") }}
@@ -122,45 +100,6 @@ async function copySnippet() {
   justify-self: end;
   white-space: nowrap;
 }
-.st-socket-guide-snippet {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 8px 6px 10px;
-  border: 1px solid var(--st-line);
-  border-radius: 8px;
-  background: var(--st-bg-soft);
-}
-.st-socket-guide-copy {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: 4px;
-  height: 28px;
-  padding: 0 9px;
-  border: 1px solid var(--st-line);
-  border-radius: 6px;
-  background: var(--st-bg);
-  color: var(--st-ink-2);
-  font-size: 11.5px;
-  font-weight: 550;
-  cursor: pointer;
-  transition:
-    color var(--st-t-fast) var(--st-ease),
-    border-color var(--st-t-fast) var(--st-ease),
-    background-color var(--st-t-fast) var(--st-ease);
-}
-@media (hover: hover) and (pointer: fine) {
-  .st-socket-guide-copy:hover {
-    border-color: var(--st-line-2);
-    color: var(--st-ink);
-  }
-}
-.st-socket-guide-copy.is-copied {
-  border-color: color-mix(in srgb, var(--st-ok) 35%, var(--st-line));
-  background: var(--st-ok-soft);
-  color: var(--st-ok);
-}
 .st-socket-guide-note {
   margin: 0;
   color: var(--st-ink-3);
@@ -196,9 +135,6 @@ async function copySnippet() {
   }
   .st-socket-guide-rw {
     justify-self: start;
-  }
-  .st-socket-guide-copy {
-    height: 32px;
   }
 }
 </style>

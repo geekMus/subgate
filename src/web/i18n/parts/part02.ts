@@ -119,7 +119,7 @@ export const part02: Record<string, string> = {
   "权重 {weight}": "Weight {weight}",
   "权重需为 1–100 的整数": "Weight must be an integer from 1 to 100",
   "权重越高，分到的请求越多": "Higher weight receives more requests",
-  "确认新密码": "Confirm New password",
+  "确认新密码": "Confirm New Password",
   "日志保留": "Log Retention",
   "日志最大保留条数": "Max Log Rows",
   "日志最长保留天数": "Log Retention Days",

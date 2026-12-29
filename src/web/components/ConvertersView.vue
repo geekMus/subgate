@@ -1119,7 +1119,7 @@ onBeforeUnmount(() => {
           <UiButton variant="quiet" size="sm" @click="openTaskCenter()">
             <RefreshCw v-if="activeTaskList.length > 0" class="h-3.5 w-3.5 animate-spin" />
             <Activity v-else class="h-3.5 w-3.5" />
-            {{ t("操作记录") }}
+            {{ t("任务记录") }}
             <span v-if="activeTaskList.length > 0" class="st-conv-task-badge">{{ activeTaskList.length }}</span>
           </UiButton>
           <UiButton :disabled="loading" @click="loadAll" variant="quiet" size="sm">
@@ -1466,7 +1466,7 @@ onBeforeUnmount(() => {
             :title="hasActiveTaskAction('install') ? t('正在安装转换器') : t('尚未安装转换器')"
             :description="
               hasActiveTaskAction('install')
-                ? t('请在「操作记录」中查看安装进度与日志。')
+                ? t('请在「任务记录」中查看安装进度与日志。')
                 : t('安装后会自动启动并同步到后端池。')
             "
           >

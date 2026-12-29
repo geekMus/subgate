@@ -110,7 +110,7 @@ export const part09: Record<string, string> = {
   "首次": "First seen",
   "首次保存 {created} · 最近出现 {lastSeen}": "First saved {created} · Last seen {lastSeen}",
   "首次部署或重建容器时使用": "Used for the initial deployment or container rebuild",
-  "首字符 {hint} · {length} 位 · 出现 ×{count}": "First char {hint} · {length} chars · ×{count} occurrences",
+  "首字符 {hint} · {length} 位 · 出现 ×{count}": "Starts with {hint} · {length} chars · ×{count}",
   "受保护数据": "Protected Data",
   "受管进程（已移除）": "Managed Process (removed)",
   "受管进程模式已停用，请卸载这个实例并改用 Docker 重新安装。": "Managed process mode is discontinued. Uninstall this instance and reinstall it with Docker.",

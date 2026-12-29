@@ -35,6 +35,7 @@ import {
   sanitizeLogUrl,
 } from "../format";
 import { ipGeoText } from "../ipGeo";
+import CodeViewer from "./ui/CodeViewer.vue";
 
 defineProps<{
   log: RequestLogRecord;
@@ -335,7 +336,7 @@ async function copyText(text: string, label = "", key = "") {
               @click="emit('quickBan', { type: 'sub_id', pattern: id, reason: t('来自日志 #{id}', { id: log.id }) })"
             >
               <ShieldBan class="h-3.5 w-3.5" />
-              <span>{{ t("拉黑") }}</span>
+              <span>{{ t("加入黑名单") }}</span>
             </button>
             <button
               v-else
@@ -505,7 +506,18 @@ async function copyText(text: string, label = "", key = "") {
         <span class="log-section-icon log-tone--rose"><CircleAlert class="h-3.5 w-3.5" /></span>
         <h3 class="log-section-title">{{ t("错误信息") }}</h3>
       </header>
-      <pre class="log-error-text">{{ log.errorMessage }}</pre>
+      <CodeViewer
+        :code="log.errorMessage"
+        language="log"
+        tone="error"
+        :title="t('错误详情')"
+        height-mode="auto"
+        :show-line-numbers="false"
+        hide-count
+        wrap-default
+        @copied="emit('notify', t('已复制错误详情'), 'ok')"
+        @copy-error="emit('notify', t('复制失败，请手动复制'), 'err')"
+      />
     </section>
   </div>
 </template>
@@ -1042,19 +1054,6 @@ async function copyText(text: string, label = "", key = "") {
   color: var(--st-ink-3);
   font-size: 11.5px;
   line-height: 1.5;
-}
-.log-error-text {
-  margin: 0;
-  padding: 12px 14px;
-  border: 1px solid color-mix(in srgb, var(--st-danger) 28%, var(--st-line));
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--st-danger-soft) 68%, var(--st-bg));
-  color: var(--st-danger);
-  font-family: var(--st-font-mono);
-  font-size: 11.5px;
-  line-height: 1.6;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
 }
 
 @media (max-width: 720px) {

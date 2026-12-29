@@ -513,7 +513,7 @@ function removeAlias(index: number) {
       >
         <div class="min-w-0">
           <div class="flex flex-wrap items-center gap-2">
-            <h4 class="st-settings-block-title">{{ t("进阶 · 策略组如何引用地区组") }}</h4>
+            <h4 class="st-settings-block-title">{{ t("高级 · 策略组如何引用地区组") }}</h4>
             <span v-if="configuredSelectorCount" class="st-pill st-pill--compact">
               {{ t("已自定义 {count} 项", { count: configuredSelectorCount }) }}
             </span>
@@ -556,7 +556,7 @@ function removeAlias(index: number) {
             <div>
               <span class="text-xs font-semibold text-ink">{{ t("指定策略组的首选地区顺序") }}</span>
               <p class="text-[11px] text-ink-3 mt-0.5">
-                {{ t("可选：例如让「🤖 OpenAi」优先排 US、JP，其余地区顺延；不填则按默认顺序。") }}
+                {{ t("可选：例如让「🤖 OpenAI」优先排 US、JP，其余地区顺延；不填则按默认顺序。") }}
               </p>
             </div>
             <div v-if="!disabled" class="flex flex-wrap gap-2">

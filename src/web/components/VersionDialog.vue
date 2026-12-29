@@ -9,6 +9,7 @@ import { formatVersionLabel } from "../project";
 import { onStarAvatarError, starAvatarSrc } from "../starAvatar";
 import SelfUpdatePanel from "./SelfUpdatePanel.vue";
 import StarVerifyDialog from "./StarVerifyDialog.vue";
+import CodeViewer from "./ui/CodeViewer.vue";
 import UiButton from "./ui/UiButton.vue";
 import UiDialog from "./ui/UiDialog.vue";
 
@@ -36,6 +37,7 @@ const emit = defineEmits<{
 
 const { starStatus, loadStarStatus } = useStarStatus();
 const verifyOpen = ref(false);
+const notesExpanded = ref(false);
 
 const currentLabel = computed(() => formatVersionLabel(props.info?.current ?? ""));
 const latestLabel = computed(() => (props.info?.latest ? formatVersionLabel(props.info.latest) : ""));
@@ -181,26 +183,42 @@ watch(
       {{ t("无法检查更新：{error}", { error: info.error }) }}
     </div>
     <div v-if="!info?.error && info?.fallbackReason" class="st-version-fallback">
-      {{ t("摘要检测已回退：{reason}", { reason: info.fallbackReason }) }}
+      {{ t("无法比对镜像摘要，已改用版本号检查：{reason}", { reason: info.fallbackReason }) }}
     </div>
 
-    <div v-if="info?.releaseNotes" class="st-version-notes">
-      <div class="st-version-notes-head">
-        <span class="st-version-notes-title">
-          {{ info.releaseTitle || t("更新说明") }}
-        </span>
-        <a
-          v-if="info.releaseUrl"
-          :href="info.releaseUrl"
-          target="_blank"
-          rel="noopener noreferrer"
-          class="st-version-notes-link"
-        >
-          {{ t("完整说明") }}
-          <ExternalLink class="h-3 w-3" />
-        </a>
-      </div>
-      <pre class="st-version-notes-body">{{ info.releaseNotes }}</pre>
+    <div v-if="info?.releaseNotes" class="st-version-notes-wrap">
+      <CodeViewer
+        :code="info.releaseNotes"
+        language="changelog"
+        :title="info.releaseTitle || t('更新说明')"
+        :show-line-numbers="false"
+        hide-count
+        wrap-default
+        height-mode="capped"
+        :max-height="notesExpanded ? '420px' : '180px'"
+        @copied="emit('notify', t('已复制到剪贴板'), 'ok')"
+        @copy-error="emit('notify', t('复制失败，请手动复制'), 'err')"
+      >
+        <template #head-actions>
+          <button
+            type="button"
+            class="st-version-notes-toggle"
+            @click="notesExpanded = !notesExpanded"
+          >
+            {{ notesExpanded ? t("收起") : t("展开") }}
+          </button>
+          <a
+            v-if="info.releaseUrl"
+            :href="info.releaseUrl"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="st-version-notes-link"
+          >
+            {{ t("完整说明") }}
+            <ExternalLink class="h-3 w-3" />
+          </a>
+        </template>
+      </CodeViewer>
     </div>
 
     <dl class="st-version-rows">
@@ -220,7 +238,7 @@ watch(
         <dt>{{ t("镜像摘要") }}</dt>
         <dd class="st-version-digests mono">
           <span :title="info.localDigest || undefined">
-            {{ t("本地") }} {{ shortDigest(info.localDigest) }}<template v-if="info.localDigestSource === 'history'"> {{ t("（历史记录）") }}</template>
+            {{ t("本地") }} {{ shortDigest(info.localDigest) }}<template v-if="info.localDigestSource === 'history'"> {{ t("（来自本地记录）") }}</template>
           </span>
           <span :title="info.remoteDigest || undefined">
             {{ t("远端") }} {{ shortDigest(info.remoteDigest) }}
@@ -255,7 +273,7 @@ watch(
               rel="noopener noreferrer"
               class="st-version-star-action"
             >
-              {{ t("去点 Star") }}
+              {{ t("去仓库点亮 Star") }}
             </a>
             <button type="button" class="st-version-star-action" @click="verifyOpen = true">
               {{ starVerified ? t("重新验证") : t("验证") }}
@@ -293,11 +311,11 @@ watch(
       </a>
       <a class="st-version-link" :href="repoStarUrl" target="_blank" rel="noopener noreferrer">
         <Star class="h-4 w-4 shrink-0" />
-        <span>{{ t("点亮 Star") }}</span>
+        <span>{{ t("去仓库点亮 Star") }}</span>
       </a>
       <a class="st-version-link" :href="reportIssueUrl" target="_blank" rel="noopener noreferrer">
         <Bug class="h-4 w-4 shrink-0" />
-        <span>{{ t("脱敏反馈问题") }}</span>
+        <span>{{ t("反馈问题（已脱敏）") }}</span>
       </a>
     </div>
 
@@ -313,7 +331,7 @@ watch(
   <UiDialog
     :open="verifyOpen"
     :title="t('GitHub Star 验证')"
-    :description="t('使用 GitHub Device Flow 零权限验证')"
+    :description="t('通过 GitHub 设备验证码进行零权限验证')"
     size="sm"
     @update:open="verifyOpen = $event"
   >
@@ -454,43 +472,39 @@ watch(
   gap: 2px;
   font-size: 11.5px;
 }
-.st-version-notes {
-  border-color: var(--st-line);
-  background: var(--st-bg-soft);
+.st-version-notes-wrap {
+  margin-top: 10px;
 }
-.st-version-notes-head {
-  display: flex;
+.st-version-notes-toggle {
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 6px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--st-line);
+  border-radius: 6px;
+  background: var(--st-bg);
+  color: var(--st-ink-2);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
 }
-.st-version-notes-title {
-  font-weight: 600;
+.st-version-notes-toggle:hover {
+  border-color: var(--st-line-2);
   color: var(--st-ink);
 }
 .st-version-notes-link {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  font-size: 11.5px;
+  gap: 3px;
+  height: 24px;
+  padding: 0 6px;
+  font-size: 11px;
   color: var(--st-brand-text);
   text-decoration: none;
   white-space: nowrap;
 }
 .st-version-notes-link:hover {
   text-decoration: underline;
-}
-.st-version-notes-body {
-  margin: 0;
-  max-height: 148px;
-  overflow-y: auto;
-  white-space: pre-wrap;
-  word-break: break-word;
-  font-family: var(--st-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
-  font-size: 11.5px;
-  line-height: 1.55;
-  color: var(--st-ink-2);
 }
 .st-version-rows {
   margin: 12px 0 0;

@@ -207,7 +207,7 @@ function onDropFile(event: DragEvent): void {
           @click="activeTab = 'preset'; errorMessage = ''"
         >
           <Sparkles class="h-3.5 w-3.5" aria-hidden="true" />
-          <span>{{ t("导入预设") }}</span>
+          <span>{{ t("项目预设") }}</span>
         </button>
         <button
           type="button"
@@ -218,7 +218,7 @@ function onDropFile(event: DragEvent): void {
           @click="activeTab = 'url'; errorMessage = ''"
         >
           <Link2 class="h-3.5 w-3.5" aria-hidden="true" />
-          <span>{{ t("输入导入地址") }}</span>
+          <span>{{ t("远程地址") }}</span>
         </button>
         <button
           type="button"
@@ -229,7 +229,7 @@ function onDropFile(event: DragEvent): void {
           @click="activeTab = 'file'; errorMessage = ''"
         >
           <FileUp class="h-3.5 w-3.5" aria-hidden="true" />
-          <span>{{ t("拖入导入文件") }}</span>
+          <span>{{ t("本地文件") }}</span>
         </button>
       </div>
 
@@ -266,7 +266,7 @@ function onDropFile(event: DragEvent): void {
           </template>
         </el-input>
         <p class="sg-imp-subhint">
-          {{ t("支持「导出规则」生成的 subgate.rule JSON 文件（不超过 2 MB），导入后生成新草稿。") }}
+          {{ t("支持本页「导出规则」生成的 JSON 规则文件（不超过 2 MB），导入后生成新草稿。") }}
         </p>
       </div>
 
@@ -291,7 +291,7 @@ function onDropFile(event: DragEvent): void {
           <p class="sg-imp-drop-title">
             {{ fileImporting ? t("正在导入…") : t("拖拽 JSON 文件到此处，或点击选择文件") }}
           </p>
-          <p class="sg-imp-subhint">{{ t("仅支持 subgate.rule JSON 格式，大小不超过 2 MB") }}</p>
+          <p class="sg-imp-subhint">{{ t("仅支持「导出规则」生成的 JSON 规则文件，大小不超过 2 MB") }}</p>
         </div>
       </div>
 

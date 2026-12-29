@@ -110,7 +110,7 @@ async function copyLogs() {
 <template>
   <UiDialog
     :open="open"
-    :title="t('操作记录')"
+    :title="t('任务记录')"
     :description="t('查看安装、更新、回滚等任务的实时日志；关闭后任务仍在后台执行')"
     size="xl"
     @update:open="emit('update:open', $event)"
@@ -125,10 +125,10 @@ async function copyLogs() {
         </div>
         <div v-if="tasks.length === 0" class="st-task-list-empty">
           <FileText class="h-5 w-5" />
-          <p>{{ t("暂无操作记录") }}</p>
+          <p>{{ t("暂无任务记录") }}</p>
           <p>{{ t("安装转换器或执行启动、更新、卸载等操作后，会在这里显示进度与日志。") }}</p>
         </div>
-        <div v-else class="st-task-list" role="listbox" :aria-label="t('操作记录列表')">
+        <div v-else class="st-task-list" role="listbox" :aria-label="t('任务记录列表')">
           <el-button
             v-for="task in tasks"
             :key="task.id"
@@ -171,7 +171,7 @@ async function copyLogs() {
         </div>
         <div v-else-if="!detail" class="st-task-detail-empty">
           <FileText class="h-5 w-5" />
-          <p>{{ t("从左侧选择一条操作记录查看进度与日志") }}</p>
+          <p>{{ t("从左侧选择一条任务记录查看进度与日志") }}</p>
         </div>
         <template v-else>
           <header class="st-task-detail-head">

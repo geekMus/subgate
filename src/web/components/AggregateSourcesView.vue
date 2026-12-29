@@ -526,8 +526,8 @@ async function submitImport() {
     emit(
       "notify",
       failed > 0
-        ? t("已导入 {created} 个订阅源（{failed} 个失败），正在并发抓取", { created: created.length, failed })
-        : t("已导入 {created} 个订阅源，正在并发抓取", { created: created.length }),
+        ? t("已导入 {created} 个订阅源（{failed} 个失败），正在后台抓取", { created: created.length, failed })
+        : t("已导入 {created} 个订阅源，正在后台抓取", { created: created.length }),
       failed > 0 && created.length === 0 ? "err" : "ok",
     );
     if (created.length > 0) {
@@ -768,7 +768,7 @@ onBeforeUnmount(() => {
             <div class="st-stat-cell">
               <p class="st-stat-label">{{ t("异常源") }}</p>
               <p class="st-stat-value" :class="summary.errors > 0 ? 'text-danger' : ''">{{ summary.errors }}</p>
-              <p class="st-stat-meta">{{ t("可并发重试") }}</p>
+              <p class="st-stat-meta">{{ summary.errors > 0 ? t("点击刷新重试") : t("全部正常") }}</p>
             </div>
           </div>
         </section>
@@ -1086,7 +1086,7 @@ onBeforeUnmount(() => {
     <UiDialog
       :open="formOpen"
       :title="editing ? t('编辑订阅源') : t('添加订阅源')"
-      :description="t('支持 Clash YAML、Sing-box、Base64 节点列表；保存后在后台并发抓取')"
+      :description="t('支持 Clash YAML、Sing-Box、Base64 节点列表；保存后将在后台自动抓取')"
       size="md"
       @update:open="(value) => !value && closeForm()"
     >
@@ -1197,7 +1197,7 @@ onBeforeUnmount(() => {
             spellcheck="false"
           />
           <p class="st-hint">
-            {{ t("已识别 {count} 条有效订阅链接；导入后自动并发抓取。", { count: parsedImportEntries.length }) }}
+            {{ t("已识别 {count} 条有效订阅链接；导入后将在后台自动抓取。", { count: parsedImportEntries.length }) }}
           </p>
         </div>
         <div>

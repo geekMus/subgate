@@ -87,7 +87,7 @@ const PROXY_MODES = computed<
 >(() => [
   { value: "system", label: t("系统代理"), hint: t("跟随 HTTP_PROXY 等系统变量"), icon: Monitor },
   { value: "direct", label: t("直连"), hint: t("忽略所有代理，直接连接"), icon: Zap },
-  { value: "proxy", label: t("代理"), hint: t("使用下方自定义地址"), icon: Globe },
+  { value: "proxy", label: t("自定义代理"), hint: t("使用下方自定义地址"), icon: Globe },
 ]);
 const isProxyMode = computed(() => form.proxyMode === "proxy");
 const modeButtons = ref<(HTMLButtonElement | null)[]>([]);
@@ -351,7 +351,7 @@ onMounted(() => {
               <span class="st-head-icon st-head-icon--blue"><Network class="h-3.5 w-3.5" /></span>
               <div>
                 <h3>{{ t("网络代理") }}</h3>
-                <p class="st-network-head-desc">{{ t("选择项目自身对外 HTTP(S) 请求的出口方式，保存后立即生效") }}</p>
+                <p class="st-network-head-desc">{{ t("选择 Subgate 自身对外 HTTP(S) 请求的出口方式，保存后立即生效") }}</p>
               </div>
             </div>
           </header>
@@ -517,11 +517,13 @@ onMounted(() => {
                   <li>{{ t("本地回环、内网地址、本地域名与您填写的绕过地址") }}</li>
                   <li>{{ t("系统代理模式下由 NO_PROXY 命中的地址") }}</li>
                   <li>{{ t("Docker Engine API、托管容器健康检查与 Docker 内部通信") }}</li>
-                  <li>{{ t("选择代理或系统代理后，若代理不可用，外部请求会直接失败，不会回退直连") }}</li>
                 </ul>
               </div>
             </div>
             <p class="st-hint mt-3">
+              {{ t("注意：选择自定义代理或系统代理后，若代理不可用，外部请求会直接失败，不会自动回退直连。") }}
+            </p>
+            <p class="st-hint mt-1.5">
               {{ t("宿主机运行 OpenClash / mihomo 并开启 Fake-IP 时，容器默认继承宿主机 DNS；建议在容器启动参数中指定真实 DNS，若 DNS 仍被劫持，可选择自定义代理并填写 http / socks5h 地址，由代理解析域名。") }}
             </p>
           </div>

@@ -1968,7 +1968,7 @@ const IMPORT_FILE_MAX_BYTES = 4 * 1024 * 1024;
 
 const importDialogDescription = computed(() =>
   importStep.value === "pick"
-    ? t("填写远程链接或选择本地 JSON 文件，解析后可勾选要导入的分组与规则配置项。")
+    ? t("选用项目预设、填写远程链接或选择本地 JSON 文件，解析后可勾选要导入的分组与规则配置项。")
     : t("勾选要导入的分组与规则配置项，按需映射目标分组；导入会写入当前草稿，点击保存后生效。"),
 );
 
@@ -2621,7 +2621,7 @@ onMounted(() => {
                     {{ fieldErrors.defaultSubscriptionName }}
                   </p>
                   <p v-else class="st-hint">
-                    {{ t("支持 {brand}、{date} 与 {time} 占位符，按 Asia/Shanghai 实时生成；留空使用 {date}-{time}。") }}
+                    {{ t("支持 {brand}、{date} 与 {time} 占位符，按北京时间（Asia/Shanghai）实时生成；留空使用 {date}-{time}。") }}
                   </p>
                 </div>
                 <div class="st-brand-scope">
@@ -2676,9 +2676,9 @@ onMounted(() => {
                 <Download class="h-3.5 w-3.5" />
                 {{ t("导出配置") }}
               </UiButton>
-              <UiButton type="button" variant="quiet" size="sm" :title="t('从规则库添加')" :aria-label="t('从规则库添加')" @click="openDynamicRulePicker">
+              <UiButton type="button" variant="quiet" size="sm" :title="t('从规则管理添加')" :aria-label="t('从规则管理添加')" @click="openDynamicRulePicker">
                 <Sparkles class="h-3.5 w-3.5" />
-                {{ t("从规则库添加") }}
+                {{ t("从规则管理添加") }}
               </UiButton>
               <UiButton type="button" variant="primary" size="sm" @click="openGroupCreate">
                 <FolderPlus class="h-3.5 w-3.5" />
@@ -3424,7 +3424,7 @@ onMounted(() => {
             {{ t("加载来自仓库的预设地址失败，可直接输入规则地址。") }}
           </p>
           <p v-else-if="projectRuleOptions.length > 0" class="st-hint mt-1">
-            {{ t("首项为来自仓库的项目预设地址，也可从已有自配中选择或直接输入。") }}
+            {{ t("顶部为来自仓库的项目预设地址，也可从已有自定义配置中选择或直接输入。") }}
           </p>
         </div>
         <div class="st-rc-tag-editor">
@@ -3766,7 +3766,7 @@ onMounted(() => {
     <UiDialog
       :open="dynamicRulePickerOpen"
       size="lg"
-      :title="t('从规则库添加')"
+      :title="t('从规则管理添加')"
       :description="t('选择已发布的规则并指定规则配置分组；规则地址由规则管理生成，保存公开服务配置后生效。')"
       @update:open="(value) => !value && closeDynamicRulePicker()"
     >
@@ -3952,7 +3952,7 @@ onMounted(() => {
               <span class="st-import-source-tab-icon" aria-hidden="true"><Link2 class="h-4 w-4" /></span>
               <span class="st-import-source-tab-copy">
                 <strong>{{ t("输入导入地址") }}</strong>
-                <small>{{ t("读取远程 JSON") }}</small>
+                <small>{{ t("预设或远程 JSON") }}</small>
               </span>
             </button>
             <button
@@ -4094,7 +4094,7 @@ onMounted(() => {
                     <span>{{ t("覆盖已有项") }}</span><strong>{{ importPlan.overwriteCount }}</strong>
                   </span>
                   <span class="st-import-stat is-append" :class="{ 'is-zero': importPlan.appendCount === 0 }">
-                    <span>{{ t("仍然追加重复项") }}</span><strong>{{ importPlan.appendCount }}</strong>
+                    <span>{{ t("追加重复项") }}</span><strong>{{ importPlan.appendCount }}</strong>
                   </span>
                   <span class="st-import-stat is-skip" :class="{ 'is-zero': importPlan.skipCount === 0 }">
                     <span>{{ t("跳过已有项") }}</span><strong>{{ importPlan.skipCount }}</strong>
@@ -4244,7 +4244,7 @@ onMounted(() => {
                   <label class="st-import-radio" :class="{ 'is-checked': importConflictMode === 'append' }">
                     <input v-model="importConflictMode" type="radio" value="append" />
                     <span class="st-import-radio-copy">
-                      <span class="st-import-radio-title">{{ t("仍然追加重复项") }}</span>
+                      <span class="st-import-radio-title">{{ t("追加重复项") }}</span>
                       <span class="st-import-radio-desc">{{ t("作为重复项新增一条规则配置") }}</span>
                     </span>
                   </label>

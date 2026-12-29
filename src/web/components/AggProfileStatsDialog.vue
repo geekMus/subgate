@@ -137,7 +137,7 @@ function percentOf(count: number, total: number): number {
 function viaLabel(via: string): string {
   switch (via) {
     case "short_link":
-      return t("短链订阅");
+      return t("历史短链");
     case "convert":
       return t("规则转换");
     default:
@@ -194,7 +194,7 @@ function formatDisplayName(format: string): string {
 }
 
 function shortLinkStatus(link: ShortLinkRecord): { label: string; className: string } {
-  if (!link.enabled) return { label: t("已禁用"), className: "" };
+  if (!link.enabled) return { label: t("已停用"), className: "" };
   if (link.expiresAt <= Date.now()) return { label: t("已过期"), className: "st-pill--warn" };
   return { label: t("有效"), className: "st-pill--ok" };
 }
@@ -317,7 +317,8 @@ async function toggleDirectEnabled(enabled: boolean) {
   togglingDirect.value = true;
   try {
     await api.updateAggProfile(id, { enabled });
-    emit("notify", enabled ? t("已启用基础直链") : t("已停用基础直链"), "ok");
+    const name = props.profile?.name ?? "";
+    emit("notify", enabled ? t("已启用分组「{name}」", { name }) : t("已停用分组「{name}」", { name }), "ok");
     await loadStats();
     emit("changed");
   } catch (err) {
@@ -504,7 +505,7 @@ function exportLogs(): void {
             {{ stats?.totalAccessCount ?? profile.accessCount }}
           </strong>
           <span class="text-[11px] text-ink-3">
-            {{ t("近 24h {day} · 近 7d {week}", { day: stats?.access24h ?? 0, week: stats?.access7d ?? 0 }) }}
+            {{ t("近 24 小时 {day} · 近 7 天 {week}", { day: stats?.access24h ?? 0, week: stats?.access7d ?? 0 }) }}
           </span>
         </div>
         <div class="st-agg-stats-kpi">
@@ -583,7 +584,7 @@ function exportLogs(): void {
               variant="quiet"
               size="sm"
               class="shrink-0"
-              @click="copyText(directFullUrl, 'stats:direct', t('已复制基础直链'))"
+              @click="copyText(directFullUrl, 'stats:direct', t('已复制订阅链接'))"
             >
               <Check v-if="isCopied('stats:direct')" class="h-3.5 w-3.5 text-ok" />
               <Copy v-else class="h-3.5 w-3.5" />
@@ -591,7 +592,7 @@ function exportLogs(): void {
             </UiButton>
           </div>
           <div v-else class="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-2">
-            <span>{{ t("配置公开访问地址后可复制完整直链。") }}</span>
+            <span>{{ t("配置公开访问地址后可复制完整订阅链接。") }}</span>
             <UiButton
               variant="quiet"
               size="sm"
@@ -675,7 +676,7 @@ function exportLogs(): void {
           <div class="st-agg-stats-panel st-agg-stats-panel--flex">
             <div class="st-agg-stats-panel-head">
               <span class="text-xs font-semibold text-ink">{{ t("近 7 天订阅趋势") }}</span>
-              <span class="mono text-[11px] text-ink-3">{{ t("近 7d {count} 次", { count: stats.access7d }) }}</span>
+              <span class="mono text-[11px] text-ink-3">{{ t("近 7 天 {count} 次", { count: stats.access7d }) }}</span>
             </div>
             <div class="st-agg-trend">
               <div
@@ -808,7 +809,7 @@ function exportLogs(): void {
           <EmptyState
             :icon="Search"
             :title="t('暂无订阅日志')"
-            :description="t('客户端通过直链、短链或规则转换拉取订阅后，会在此记录具体时间与来源。')"
+            :description="t('客户端通过匿名订阅链接或规则转换拉取订阅后，会在此记录具体时间与来源。')"
           />
         </div>
 

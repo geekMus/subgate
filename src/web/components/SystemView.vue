@@ -14,6 +14,7 @@ import { onStarAvatarError, starAvatarSrc } from "../starAvatar";
 import { useTableColumns } from "../tableColumns";
 import { useTablePageSize } from "../tablePageSize";
 import StoragePanel from "./StoragePanel.vue";
+import CodeSnippetBar from "./ui/CodeSnippetBar.vue";
 import ConfirmDialog from "./ui/ConfirmDialog.vue";
 import UiConfirmPopover from "./ui/UiConfirmPopover.vue";
 import DataTable from "./ui/DataTable.vue";
@@ -448,8 +449,8 @@ const importMessage = computed(() => {
     overrides.push(t("分配与缓存设置"));
   }
   if (hasSettings) {
-    parts.push(t("防护设置"));
-    overrides.push(t("防护设置"));
+    parts.push(t("防护与日志设置"));
+    overrides.push(t("防护与日志设置"));
   }
   if (hasAlerts) {
     parts.push(t("告警通知配置"));
@@ -879,7 +880,7 @@ onMounted(() => {
             <div class="st-star-setting-copy">
               <p class="st-star-setting-title">{{ t("订阅地址与 ID 强制脱敏") }}</p>
               <p class="st-star-setting-desc">
-                {{ t("默认强制对订阅统计、概览排行、日志、短链、聚合源与黑名单中的订阅地址和订阅 ID 打码（保留域名）；关闭脱敏须先完成 GitHub Star 验证。") }}
+                {{ t("默认强制对订阅统计、概览排行、日志、短链、订阅源与黑名单中的订阅地址和订阅 ID 脱敏（隐藏路径与参数，保留域名）；关闭脱敏须先完成 GitHub Star 验证。") }}
               </p>
               <p v-if="subscriptionUrlsMasked && !maskSubscriptionUrls && !isStarVerified" class="st-star-setting-warn">
                 {{ t("当前尚未完成 Star 验证，系统已自动保持强制脱敏；完成验证后才会恢复为完整明文。") }}
@@ -956,7 +957,7 @@ onMounted(() => {
                 placement="bottom-end"
                 tone="danger"
                 :confirm-label="t('解除验证')"
-                :text="t('确认解除 GitHub Star 验证？将删除本地验证记录并恢复订阅地址打码。')"
+                :text="t('确认解除 GitHub Star 验证？将删除本地验证记录并恢复订阅地址脱敏。')"
                 @confirm="resetStar"
               >
                 <template #reference="{ open: confirmOpen }">
@@ -982,7 +983,7 @@ onMounted(() => {
               </span>
               <div class="st-star-account-text">
                 <p class="st-star-setting-title">{{ t("尚未完成 GitHub Star 验证") }}</p>
-                <p class="st-star-setting-desc">{{ t("零 scope 授权，仅核验公开身份与是否已点亮 Star。") }}</p>
+                <p class="st-star-setting-desc">{{ t("零权限授权，仅核验公开账号与 Star 状态。") }}</p>
               </div>
             </div>
             <div class="st-star-account-actions">
@@ -1011,7 +1012,7 @@ onMounted(() => {
             {{ t("导入前会展示影响范围，请确认文件来源可信。") }}
           </p>
           <p class="st-hint !mt-0">
-            {{ t("注意：导出的 JSON 不包含数据库加密密钥 db.key；备份数据库文件时请一并备份同目录的 db.key，否则日志、短链与聚合源中的加密地址将无法恢复。") }}
+            {{ t("注意：导出的 JSON 不包含数据库加密密钥 db.key；备份数据库文件时请一并备份同目录的 db.key，否则日志、短链与订阅源中的加密地址将无法恢复。") }}
           </p>
           <div class="flex flex-wrap items-center gap-3">
             <label class="flex items-center gap-2.5 text-xs text-ink-2">
@@ -1187,37 +1188,28 @@ onMounted(() => {
               <code class="st-code">subgate set-admin-password</code> {{ t("重置管理密码并关闭两步验证。") }}
             </p>
             <template v-if="totpSetup">
-              <div class="space-y-2 rounded-field border border-line bg-soft p-3">
-                <div class="flex flex-wrap items-center justify-between gap-2">
-                  <span class="text-[11px] text-ink-3">{{ t("密钥（手动添加到验证器）") }}</span>
-                  <UiButton
-                    @click="copyTotpText(totpSetup.secret, t('密钥'), 'totp-secret')"
-                    variant="ghost"
-                    size="sm"
-                    class="st-copy-compact"
-                    :class="{ 'is-copied': isCopied('totp-secret') }"
-                  >
-                    <Check v-if="isCopied('totp-secret')" class="h-3.5 w-3.5" />
-                    <Copy v-else class="h-3.5 w-3.5" />
-                    {{ isCopied("totp-secret") ? t("已复制") : t("复制密钥") }}
-                  </UiButton>
+              <div class="space-y-2.5">
+                <div class="space-y-1">
+                  <span class="block text-[11px] text-ink-3">{{ t("密钥（手动添加到验证器）") }}</span>
+                  <CodeSnippetBar
+                    :value="totpSetup.secret"
+                    badge="SECRET"
+                    :copy-label="t('复制密钥')"
+                    @copied="emit('notify', t('已复制{label}', { label: t('密钥') }), 'ok')"
+                    @copy-error="emit('notify', t('复制失败，请手动复制'), 'err')"
+                  />
                 </div>
-                <div class="mono text-ink break-all">{{ totpSetup.secret }}</div>
-                <div class="flex flex-wrap items-center justify-between gap-2 pt-2">
-                  <span class="text-[11px] text-ink-3">otpauth URI</span>
-                  <UiButton
-                    @click="copyTotpText(totpSetup.otpauthUri, 'URI', 'totp-uri')"
-                    variant="ghost"
-                    size="sm"
-                    class="st-copy-compact"
-                    :class="{ 'is-copied': isCopied('totp-uri') }"
-                  >
-                    <Check v-if="isCopied('totp-uri')" class="h-3.5 w-3.5" />
-                    <Copy v-else class="h-3.5 w-3.5" />
-                    {{ isCopied("totp-uri") ? t("已复制") : t("复制 URI") }}
-                  </UiButton>
+                <div class="space-y-1">
+                  <span class="block text-[11px] text-ink-3">{{ t("验证器链接（otpauth URI）") }}</span>
+                  <CodeSnippetBar
+                    :value="totpSetup.otpauthUri"
+                    badge="URI"
+                    language="log"
+                    :copy-label="t('复制 URI')"
+                    @copied="emit('notify', t('已复制{label}', { label: t('验证器链接') }), 'ok')"
+                    @copy-error="emit('notify', t('复制失败，请手动复制'), 'err')"
+                  />
                 </div>
-                <div class="mono text-[11px] break-all text-ink-2">{{ totpSetup.otpauthUri }}</div>
               </div>
               <div id="totp-enable-form" class="flex flex-wrap items-start gap-2">
                 <div class="w-full max-w-[220px]">

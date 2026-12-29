@@ -134,7 +134,7 @@ const statusPill = computed(() => {
     return { label: t("更新失败"), className: "st-pill--err", dot: true };
   }
   if (status.value?.phase === "corrupted") {
-    return { label: t("状态文件损坏"), className: "st-pill--err", dot: true };
+    return { label: t("更新状态异常"), className: "st-pill--err", dot: true };
   }
   if (loading.value && !capability.value) {
     return { label: t("检测中"), className: "", dot: false };
@@ -229,7 +229,7 @@ const versionTransitionText = computed(() => {
 const summaryReason = computed(() => {
   if (isBusy.value) {
     return showElapsed.value
-      ? `${currentPhaseText.value} · ${t("耗时 {sec}s", { sec: elapsedSeconds.value })}`
+      ? `${currentPhaseText.value} · ${t("耗时 {sec} 秒", { sec: elapsedSeconds.value })}`
       : currentPhaseText.value;
   }
   if (showProgress.value && status.value?.phase && TERMINAL_PHASES.has(status.value.phase)) {
@@ -272,7 +272,7 @@ const hasSecondaryDetails = computed(() => {
 
 const confirmTitle = computed(() => {
   if (confirmStep.value === 2) {
-    return t("二次确认 Compose 标签漂移");
+    return t("确认 Compose 镜像标签提醒");
   }
   return t("确认更新 Subgate 容器");
 });
@@ -288,7 +288,7 @@ const confirmMessage = computed(() => {
     );
   }
   const base = t(
-    "即将把容器更新到 {image}{version}。更新前会自动进行 SQLite 在线备份；切换容器期间管理后台和订阅服务会短暂断开数秒，若新容器健康检查失败将自动回滚并恢复旧容器。",
+    "即将把容器更新到 {image}{version}。更新前会自动备份数据库；切换容器期间管理后台和订阅服务会短暂断开数秒，若新容器健康检查失败将自动回滚并恢复旧容器。",
     { image: targetImg, version: targetVer },
   );
   if (capability.value?.mode === "compose") {
@@ -679,7 +679,7 @@ onUnmounted(() => {
                   <span>{{ currentPhaseText }}</span>
                 </span>
                 <span v-if="showElapsed" class="st-self-update-elapsed mono">
-                  {{ t("耗时 {sec}s", { sec: elapsedSeconds }) }}
+                  {{ t("耗时 {sec} 秒", { sec: elapsedSeconds }) }}
                 </span>
               </div>
 

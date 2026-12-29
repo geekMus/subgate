@@ -74,10 +74,10 @@ const tabs = computed<GuideClientTab[]>(() => [
   },
   {
     key: "singbox",
-    label: "sing-box",
+    label: "Sing-Box",
     steps: [
       t("先复制上方生成的订阅链接（生成类型建议选择 Sing-Box）。"),
-      t("打开 sing-box、Hiddify 或 Karing，进入「配置 / Profiles」页面并选择新建远程配置。"),
+      t("打开 Sing-Box、Hiddify 或 Karing，进入「配置 / Profiles」页面并选择新建远程配置。"),
       t("粘贴订阅链接，设置名称与自动更新间隔后保存并切换启用。"),
     ],
     tip: t("不同客户端入口名称可能略有差异，均选择「远程订阅 / Remote Profile」即可。"),

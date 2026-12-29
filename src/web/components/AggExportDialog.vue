@@ -251,7 +251,7 @@ function goConfigureBaseUrl() {
         </span>
         <h3 class="text-sm font-semibold text-ink">{{ t("请先配置公开访问地址") }}</h3>
         <p class="max-w-md text-xs leading-relaxed text-ink-2">
-          {{ t("导出完整订阅链接、二维码与一键导入前，需要先设置本站对外访问地址（如 https://sub.example.com）。配置仅用于拼接展示地址，规则转换与数据交互由后端服务直接完成。") }}
+          {{ t("导出完整订阅链接、二维码与一键导入前，需要先设置本站公开访问地址（如 https://sub.example.com）。配置仅用于拼接展示地址，规则转换与数据交互由后端服务直接完成。") }}
         </p>
         <UiButton variant="primary" size="sm" @click="goConfigureBaseUrl">
           {{ t("前往配置公开访问地址") }}

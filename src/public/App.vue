@@ -1439,16 +1439,7 @@ onMounted(async () => {
                           :icon="Plus"
                           @click="openPresetDialog"
                         >
-                          {{ t("保存当前") }}
-                        </el-button>
-                        <el-button
-                          native-type="button"
-                          plain
-                          class="pub-preset-foot-btn pub-preset-foot-btn--quiet"
-                          :icon="Settings2"
-                          @click="openPresetDialog"
-                        >
-                          {{ t("管理预设") }}
+                          {{ localPresets.length > 0 ? t("保存 / 管理预设") : t("保存当前为预设") }}
                         </el-button>
                       </div>
                     </div>
@@ -1824,7 +1815,7 @@ onMounted(async () => {
                                   v-model="form.filename"
                                   :rows="1"
                                   class="pub-resizable-line"
-                                  :placeholder="config.defaultSubscriptionName || t('如 my-sub')"
+                                  :placeholder="t('留空使用站点默认命名')"
                                   autocomplete="off"
                                   spellcheck="false"
                                   @keydown.enter.prevent
@@ -2600,7 +2591,7 @@ onMounted(async () => {
             {{ t("在线转换涉及订阅链路转发，请务必知悉风险") }}
           </p>
           <p class="pub-safety-hero__sub">
-            {{ t("无论服务是否完成认证，使用前均建议确认站点可信度。") }}
+            {{ t("使用前请确认当前站点来源可靠、值得信任。") }}
           </p>
         </div>
       </div>
