@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 项目规则面板：展示正式版（main）/ 测试版（dev）两套远程预设规则，支持刷新、加入规则配置、移除与复制链接。
+// 项目规则面板：展示正式版（main）/ 测试版（dev）两套远程预设规则，支持刷新、行内加入/移除规则配置与复制相对路径。
 import { computed, onMounted, ref } from "vue";
 import { t } from "@shared/i18n";
 import type { ProjectRuleChannel, ProjectRulesReport } from "@shared/types";
@@ -46,9 +46,9 @@ function isApplied(id: string, channel: string): boolean {
   return appliedSet.value.has(`${id}:${channel}`);
 }
 
-function routeUrl(id: string, channel: string): string {
+function routePath(id: string, channel: string): string {
   const suffix = channel === "test" ? "--dev" : "";
-  return `${window.location.origin}/__sg/rules/${id}${suffix}.ini`;
+  return `/__sg/rules/${id}${suffix}.ini`;
 }
 
 async function load(): Promise<void> {
@@ -87,8 +87,8 @@ async function toggleApply(id: string, channel: string): Promise<void> {
       await api.removeProjectRule(id, channel);
       emit("notify", t("已从规则配置移除"), "ok");
     } else {
-      await api.applyProjectRule(id, channel);
-      emit("notify", t("已加入规则配置"), "ok");
+      const res = await api.applyProjectRule(id, channel);
+      emit("notify", res.added === false ? t("该规则已在规则配置中") : t("已加入规则配置"), "ok");
     }
     await load();
   } catch (err) {
@@ -100,7 +100,7 @@ async function toggleApply(id: string, channel: string): Promise<void> {
 
 async function copyLink(id: string, channel: string): Promise<void> {
   try {
-    await navigator.clipboard.writeText(routeUrl(id, channel));
+    await navigator.clipboard.writeText(routePath(id, channel));
     emit("notify", t("规则链接已复制"), "ok");
   } catch {
     emit("notify", t("复制失败，请手动复制"), "err");
@@ -119,7 +119,7 @@ onMounted(load);
           {{ t("正式版跟随 main，测试版跟随 dev；改规则不需要发版，测试版只在显式加入后生效。") }}
         </p>
       </div>
-      <UiButton type="button" variant="quiet" size="sm" :loading="refreshing" @click="refresh">
+      <UiButton type="button" variant="quiet" size="sm" class="sg-pr-refresh-btn" :loading="refreshing" @click="refresh">
         {{ refreshing ? t("刷新中") : t("立即刷新") }}
       </UiButton>
     </div>
@@ -130,7 +130,7 @@ onMounted(load);
       {{ t("项目规则目录未启用，请在设置中开启后再试。") }}
     </p>
 
-    <p v-if="loading && !report" class="sg-pr-hint">{{ t("正在读取项目规则…") }}</p>
+    <p v-else-if="loading && !report" class="sg-pr-hint">{{ t("正在读取项目规则…") }}</p>
 
     <div v-for="item in channels" :key="item.channel" class="sg-pr-channel">
       <div class="sg-pr-channel-head">
@@ -153,19 +153,38 @@ onMounted(load);
       <ul class="sg-pr-list">
         <li v-for="rule in item.items" :key="rule.id" class="sg-pr-item">
           <div class="sg-pr-item-main">
-            <span class="sg-pr-item-label">{{ rule.label }}</span>
-            <span class="sg-pr-item-desc">{{ rule.description }}</span>
-            <span class="sg-pr-item-sha mono">{{ shortSha(rule.sha256) }}</span>
+            <div class="sg-pr-item-title">
+              <span class="sg-pr-item-label">{{ rule.label }}</span>
+              <span v-if="isApplied(rule.id, item.channel)" class="sg-pr-badge is-used">
+                {{ t("已使用") }}
+              </span>
+            </div>
+            <span v-if="rule.description" class="sg-pr-item-desc">{{ rule.description }}</span>
+            <div class="sg-pr-item-meta">
+              <span class="sg-pr-item-path mono">{{ routePath(rule.id, item.channel) }}</span>
+              <span class="sg-pr-item-sha mono">{{ shortSha(rule.sha256) }}</span>
+            </div>
           </div>
           <div class="sg-pr-item-actions">
             <UiButton
+              v-if="isApplied(rule.id, item.channel)"
               type="button"
-              :variant="isApplied(rule.id, item.channel) ? 'quiet' : 'primary'"
+              variant="danger-quiet"
               size="sm"
               :loading="busyKey === `${rule.id}:${item.channel}`"
               @click="toggleApply(rule.id, item.channel)"
             >
-              {{ isApplied(rule.id, item.channel) ? t("移除") : t("加入规则配置") }}
+              {{ t("移除") }}
+            </UiButton>
+            <UiButton
+              v-else
+              type="button"
+              variant="primary"
+              size="sm"
+              :loading="busyKey === `${rule.id}:${item.channel}`"
+              @click="toggleApply(rule.id, item.channel)"
+            >
+              {{ t("加入规则配置") }}
             </UiButton>
             <UiButton type="button" variant="quiet" size="sm" @click="copyLink(rule.id, item.channel)">
               {{ t("复制链接") }}
@@ -175,7 +194,7 @@ onMounted(load);
       </ul>
     </div>
 
-    <p v-if="report && !channels.length" class="sg-pr-hint">
+    <p v-if="report && report.enabled !== false && !channels.length" class="sg-pr-hint">
       {{ t("尚未拉取到项目规则，点击「立即刷新」重试。") }}
     </p>
   </section>
@@ -199,7 +218,7 @@ onMounted(load);
   flex-direction: column;
   gap: 8px;
   padding-top: 12px;
-  border-top: 1px solid color-mix(in srgb, currentColor 10%, transparent);
+  border-top: 1px solid var(--st-line);
 }
 .sg-pr-channel-head {
   display: flex;
@@ -208,37 +227,44 @@ onMounted(load);
   flex-wrap: wrap;
 }
 .sg-pr-badge {
-  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  font-size: 11.5px;
   font-weight: 600;
+  line-height: 1.4;
   padding: 2px 8px;
   border-radius: 999px;
 }
 .sg-pr-badge.is-stable {
-  background: color-mix(in srgb, #2563eb 16%, transparent);
-  color: #2563eb;
+  background: var(--st-brand-soft);
+  color: var(--st-brand-text);
 }
 .sg-pr-badge.is-test {
-  background: color-mix(in srgb, #d97706 18%, transparent);
-  color: #b45309;
+  background: var(--st-warn-soft);
+  color: var(--st-warn);
+}
+.sg-pr-badge.is-used {
+  background: var(--st-ok-soft);
+  color: var(--st-ok);
 }
 .sg-pr-meta {
   font-size: 12px;
-  opacity: 0.72;
+  color: var(--st-ink-3);
 }
 .sg-pr-meta.is-warn {
-  color: #b45309;
-  opacity: 1;
+  color: var(--st-warn);
 }
 .sg-pr-alert {
   font-size: 12px;
-  color: #b91c1c;
-  background: color-mix(in srgb, #dc2626 10%, transparent);
+  color: var(--st-danger);
+  background: var(--st-danger-soft);
+  border: 1px solid color-mix(in srgb, var(--st-danger) 24%, transparent);
   border-radius: 8px;
   padding: 6px 10px;
 }
 .sg-pr-hint {
   font-size: 13px;
-  opacity: 0.7;
+  color: var(--st-ink-3);
 }
 .sg-pr-list {
   display: flex;
@@ -255,36 +281,66 @@ onMounted(load);
   gap: 10px;
   padding: 10px 12px;
   border-radius: 10px;
-  border: 1px solid color-mix(in srgb, currentColor 10%, transparent);
+  border: 1px solid var(--st-line);
+  background: var(--st-bg-soft);
   flex-wrap: wrap;
 }
 .sg-pr-item-main {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
   min-width: 0;
   flex: 1 1 220px;
+}
+.sg-pr-item-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
 }
 .sg-pr-item-label {
   font-size: 13px;
   font-weight: 600;
+  color: var(--st-ink);
   word-break: break-word;
 }
 .sg-pr-item-desc {
   font-size: 12px;
-  opacity: 0.72;
+  color: var(--st-ink-2);
   word-break: break-word;
+}
+.sg-pr-item-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.sg-pr-item-path {
+  font-size: 11.5px;
+  color: var(--st-ink-3);
+  word-break: break-all;
 }
 .sg-pr-item-sha {
   font-size: 11px;
-  opacity: 0.55;
+  color: var(--st-ink-3);
 }
 .sg-pr-item-actions {
   display: flex;
+  align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+  flex-shrink: 0;
 }
 @media (max-width: 639px) {
+  .sg-pr-head {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .sg-pr-refresh-btn {
+    min-height: 36px;
+  }
   .sg-pr-item {
     align-items: flex-start;
     flex-direction: column;
@@ -295,10 +351,7 @@ onMounted(load);
   }
   .sg-pr-item-actions > * {
     flex: 1 1 auto;
-  }
-  .sg-pr-head {
-    flex-direction: column;
-    align-items: stretch;
+    min-height: 36px;
   }
 }
 </style>

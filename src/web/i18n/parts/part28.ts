@@ -602,6 +602,8 @@ export const part28: Record<string, string> = {
   "正在切换容器，管理后台会短暂断开，恢复后自动继续。": "Switching containers; the console disconnects briefly and resumes automatically.",
   "该规则已在规则配置中": "This rule is already in the rule configurations",
   "项目规则目录未启用，请在设置中开启后再试。": "The project rule catalog is disabled; enable it in settings and retry.",
+  "已使用": "In use",
+  "选择项目预设，或输入规则地址": "Choose a project preset or enter a rule URL",
   "从项目规则导入": "Import from project rules",
   "选择要导入的项目规则": "Choose a project rule to import",
   "暂无可导入的项目规则": "No project rules available to import",
