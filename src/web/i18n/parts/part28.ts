@@ -746,4 +746,6 @@ export const part28: Record<string, string> = {
   "已复制地址": "URL copied",
   "完整时间": "Full Time",
   "错误详情": "Error Details",
+  "自动换行": "Wrap Lines",
+  "复制全部": "Copy All",
 };

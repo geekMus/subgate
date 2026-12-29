@@ -1,4 +1,5 @@
 <script setup lang="ts">
+defineOptions({ inheritAttrs: false });
 import { t } from "@shared/i18n";
 import type { RuleIssue, RulePreview, RuleValidation } from "@shared/types";
 import { ElAutocomplete } from "element-plus/es/components/autocomplete/index";
@@ -184,7 +185,7 @@ function openIniDialog() {
 </script>
 
 <template>
-  <aside class="sg-diag-panel" :aria-label="t('实时诊断与路由测试')">
+  <aside class="sg-diag-panel" v-bind="$attrs" :aria-label="t('实时诊断与路由测试')">
     <section class="sg-diag-route">
       <div class="sg-diag-route-head">
         <span class="sg-diag-route-title">
