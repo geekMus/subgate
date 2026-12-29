@@ -4862,5 +4862,13 @@
   {
     "zh": "正在拉取目标镜像 {target_image}（已存在则复用本地缓存）",
     "en": "Pulling target image {target_image} (reuses local cache when present)"
+  },
+  {
+    "zh": "项目规则来源无效（支持 auto / custom）",
+    "en": "Invalid project rule source (auto / custom)"
+  },
+  {
+    "zh": "catalog 条目 id 重复：{}",
+    "en": "Duplicate catalog item id: {}"
   }
 ]

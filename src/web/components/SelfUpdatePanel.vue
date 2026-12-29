@@ -109,6 +109,14 @@ const canStartUpdate = computed(
 );
 
 const statusPill = computed(() => {
+  // 终态徽章属于「上一轮历史」：刷新后未跟踪该轮次时不展示
+  if (
+    !showProgress.value &&
+    status.value?.phase &&
+    TERMINAL_PHASES.has(status.value.phase)
+  ) {
+    return { label: t("空闲"), className: "", dot: false };
+  }
   if (authExpired.value) {
     return { label: t("需重新登录"), className: "st-pill--warn", dot: true };
   }
@@ -557,6 +565,8 @@ async function probe(showLoading = true) {
     authExpired.value = false;
     reconnecting.value = false;
     if (statusRes.phase && !TERMINAL_PHASES.has(statusRes.phase)) {
+      // 首次进入发现更新正在进行：立即锁定轮次，避免下次轮询前到达终态而丢失结果
+      if (runKey.value) trackedRunKey.value = runKey.value;
       beginPolling();
     }
   } catch (err) {
@@ -597,6 +607,7 @@ async function handleConfirmUpdate() {
   try {
     const started = await api.startSelfUpdate();
     status.value = started;
+    if (runKey.value) trackedRunKey.value = runKey.value;
     emit("notify", t("已启动容器自更新，请等待新容器就绪"), "ok");
     beginPolling();
   } catch (err) {
