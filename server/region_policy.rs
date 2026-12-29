@@ -572,6 +572,11 @@ fn custom_alias_region(name: &str, aliases: &[RegionAliasRule]) -> Option<&'stat
     None
 }
 
+/// 名字判为中国大陆、归属地却是港澳台时，优先采用归属地，保证三地独立成组。
+pub fn should_prefer_geo(name_iso2: &str, geo_iso2: &str) -> bool {
+    name_iso2.eq_ignore_ascii_case("CN") && regions::is_china_subdivision(geo_iso2)
+}
+
 fn decide_node(
     proxy: &ProxyEntry,
     geo_by_server: &HashMap<String, GeoDecision>,
@@ -616,6 +621,8 @@ fn decide_node(
                 (Some(name), name_source, false)
             } else if cfg.conflict == ConflictPolicy::GeoFirst
                 || name_strength != Some(regions::MatchStrength::Strong)
+                // 名字写的是「中国」但归属地是港澳台时，以归属地为准，避免港澳台被并入中国大陆
+                || should_prefer_geo(&name.iso2, &geo.iso2)
             {
                 (Some(geo), RegionSource::ServerGeo, true)
             } else {
@@ -2133,6 +2140,59 @@ rules:
     }
 
     #[test]
+    fn china_subdivisions_stay_separate_from_mainland() {
+        let yaml = r#"
+proxies:
+  - name: "🇨🇳 中国香港 01"
+    type: ss
+    server: hk1.example.com
+    port: 443
+    cipher: aes-128-gcm
+    password: x
+  - name: "🇨🇳 台湾 02"
+    type: ss
+    server: tw1.example.com
+    port: 443
+    cipher: aes-128-gcm
+    password: x
+  - name: "🇨🇳 中国 北京 03"
+    type: ss
+    server: cn1.example.com
+    port: 443
+    cipher: aes-128-gcm
+    password: x
+  - name: "🇨🇳 中国 上海 04"
+    type: ss
+    server: cn2.example.com
+    port: 443
+    cipher: aes-128-gcm
+    password: x
+proxy-groups:
+  - name: "🚀 节点选择"
+    type: select
+    proxies: ["🇨🇳 中国香港 01", "🇨🇳 台湾 02", "🇨🇳 中国 北京 03", "🇨🇳 中国 上海 04"]
+rules:
+  - MATCH,🚀 节点选择
+"#;
+        let cfg = RegionPolicyConfig::default();
+        let (doc, report) = process(yaml, &HashMap::new(), &cfg);
+        let doc = doc.expect("rewritten");
+        assert_eq!(report.country_counts.get("HK"), Some(&1), "{report:?}");
+        assert_eq!(report.country_counts.get("TW"), Some(&1), "{report:?}");
+        assert_eq!(report.country_counts.get("CN"), Some(&2), "{report:?}");
+        let names = group_names(&doc);
+        assert!(names.iter().any(|name| name == "🇭🇰 香港节点"), "{names:?}");
+        assert!(names.iter().any(|name| name == "🇹🇼 台湾节点"), "{names:?}");
+        assert!(names.iter().any(|name| name == "🇨🇳 中国节点"), "{names:?}");
+        assert_eq!(group_members(&doc, "🇭🇰 香港节点"), vec!["🇨🇳 中国香港 01"]);
+        assert_eq!(group_members(&doc, "🇹🇼 台湾节点"), vec!["🇨🇳 台湾 02"]);
+        assert_eq!(
+            group_members(&doc, "🇨🇳 中国节点"),
+            vec!["🇨🇳 中国 北京 03", "🇨🇳 中国 上海 04"]
+        );
+    }
+
+    #[test]
     fn creates_dynamic_region_groups_and_updates_selectors() {
         let cfg = RegionPolicyConfig::default();
         let (doc, report) = process(sample_yaml(), &HashMap::new(), &cfg);
@@ -2536,6 +2596,15 @@ rules:
         for removed in ["香港节点", "日本节点", "美国节点", "台湾节点", "狮城节点", "韩国节点"] {
             assert!(!serialized.contains(removed), "dangling reference to {removed}");
         }
+    }
+
+    #[test]
+    fn china_subdivision_geo_overrides_mainland_name() {
+        assert!(should_prefer_geo("CN", "HK"));
+        assert!(should_prefer_geo("CN", "TW"));
+        assert!(should_prefer_geo("CN", "MO"));
+        assert!(!should_prefer_geo("CN", "JP"));
+        assert!(!should_prefer_geo("HK", "CN"));
     }
 
     #[test]

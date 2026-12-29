@@ -96,11 +96,23 @@ struct PreparedToken {
     region: &'static RegionDef,
 }
 
+/// 需要从「中国」里独立出来的地区：香港 / 台湾 / 澳门。
+pub const CHINA_SUBDIVISION_ISO2: [&str; 3] = ["HK", "TW", "MO"];
+
+/// 是否属于需要与中国大陆分开统计的地区。
+pub fn is_china_subdivision(iso2: &str) -> bool {
+    CHINA_SUBDIVISION_ISO2
+        .iter()
+        .any(|item| item.eq_ignore_ascii_case(iso2.trim()))
+}
+
 struct PreparedRegions {
     by_iso2: HashMap<String, &'static RegionDef>,
     by_flag: HashMap<[char; 2], &'static RegionDef>,
     strong: Vec<PreparedToken>,
     weak: Vec<PreparedToken>,
+    /// 港澳台的强信号词（含旗帜），优先级高于「中国」旗帜与词条。
+    china_subdivision: Vec<PreparedToken>,
 }
 
 fn prepare_token(token: &str, region: &'static RegionDef) -> PreparedToken {
@@ -153,11 +165,21 @@ fn prepared_regions() -> &'static PreparedRegions {
                 }
             }
         }
+        let china_subdivision = strong
+            .iter()
+            .filter(|token| is_china_subdivision(&token.region.iso2))
+            .map(|token| PreparedToken {
+                value: token.value.clone(),
+                ascii: token.ascii,
+                region: token.region,
+            })
+            .collect();
         PreparedRegions {
             by_iso2,
             by_flag,
             strong,
             weak,
+            china_subdivision,
         }
     })
 }
@@ -222,6 +244,18 @@ fn token_matches(original: &str, lower_ascii: &str, token: &PreparedToken) -> bo
 /// aliases > weak signals such as ISO codes, cities and airport codes.
 pub fn classify_name(text: &str) -> Option<NameRegionMatch> {
     let prepared = prepared_regions();
+    // 港澳台优先于「中国」：旗帜或名称里明确写了香港/台湾/澳门时，
+    // 即使同时带 🇨🇳 或「中国」也归入各自的分组，避免被中国大陆吞掉。
+    let lower = text.to_ascii_lowercase();
+    for token in &prepared.china_subdivision {
+        if token_matches(text, &lower, token) {
+            return Some(NameRegionMatch {
+                region: token.region,
+                strength: MatchStrength::Strong,
+                via_flag: false,
+            });
+        }
+    }
     if let Some(pair) = first_flag_pair(text)
         && let Some(region) = prepared.by_flag.get(&pair)
     {
@@ -320,6 +354,17 @@ mod tests {
         assert_eq!(iso_of("新加坡 02"), Some("SG"));
         assert_eq!(iso_of("土耳其 伊斯坦布尔"), Some("TR"));
         assert_eq!(iso_of("印度 孟买"), Some("IN"));
+    }
+
+    #[test]
+    fn china_subdivisions_beat_china_flag_and_name() {
+        assert_eq!(iso_of("🇨🇳 中国香港 01"), Some("HK"));
+        assert_eq!(iso_of("🇨🇳 香港 中转"), Some("HK"));
+        assert_eq!(iso_of("🇨🇳 台湾 台北"), Some("TW"));
+        assert_eq!(iso_of("🇨🇳 中国澳门"), Some("MO"));
+        assert_eq!(iso_of("🇨🇳 北京中转"), Some("CN"));
+        assert_eq!(iso_of("🇨🇳 中国 上海"), Some("CN"));
+        assert!(is_china_subdivision("HK") && is_china_subdivision("tw") && !is_china_subdivision("CN"));
     }
 
     #[test]
