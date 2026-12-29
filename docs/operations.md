@@ -16,13 +16,7 @@
 
 ## 3. 容器更新
 
-更新前建议备份 `/data`（含 `subgate.db` 与 `db.key`）：
-
-```bash
-docker compose pull && docker compose up -d
-```
-
-`docker run` 部署请拉取最新镜像后，按原端口映射、`/data` 挂载、`docker.sock` 与环境变量重建容器。
+支持在后台「版本信息」弹窗执行一键容器自更新（含在线备份、失败自动回滚），或手动执行 `docker compose pull && docker compose up -d` 升级；完整步骤、权限要求与最坏情况手动恢复见 [DEPLOY.md](DEPLOY.md#5-升级与回滚)，演练步骤见 [SELF_UPDATE_DRILL.md](SELF_UPDATE_DRILL.md)。
 
 ## 4. 托管转换器运维
 
