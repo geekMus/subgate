@@ -6,7 +6,6 @@ import {
   AlertTriangle,
   Check,
   CheckCircle2,
-  ChevronDown,
   Clock,
   Copy,
   FileText,
@@ -46,7 +45,6 @@ const failedOnly = ref(false);
 const loading = ref(false);
 const loadingMore = ref(false);
 const loadError = ref("");
-const expandedIds = ref<number[]>([]);
 
 let reqSeq = 0;
 
@@ -127,18 +125,6 @@ function statusPillTone(row: AggSourceRefreshLogItem): "success" | "warn" | "err
   return row.outcome === "ok" ? "success" : "error";
 }
 
-function isExpanded(id: number): boolean {
-  return expandedIds.value.includes(id);
-}
-
-function toggleExpand(id: number): void {
-  if (expandedIds.value.includes(id)) {
-    expandedIds.value = expandedIds.value.filter((item) => item !== id);
-  } else {
-    expandedIds.value = [...expandedIds.value, id];
-  }
-}
-
 async function fetchLogs(append = false) {
   if (!props.source) return;
   const seq = ++reqSeq;
@@ -147,7 +133,6 @@ async function fetchLogs(append = false) {
   } else {
     loading.value = true;
     loadError.value = "";
-    expandedIds.value = [];
   }
   try {
     const offset = append ? items.value.length : 0;
@@ -204,7 +189,6 @@ watch(
       total.value = 0;
       failedTotal.value = 0;
       hasMore.value = false;
-      expandedIds.value = [];
       clearCopyFeedback();
       void fetchLogs(false);
     }
@@ -366,7 +350,7 @@ watch(failedOnly, () => {
             v-for="row in items"
             :key="row.id"
             class="st-trace-item"
-            :class="['is-' + rowTone(row), { 'is-expanded': isExpanded(row.id) }]"
+            :class="'is-' + rowTone(row)"
           >
             <div class="st-trace-axis" aria-hidden="true">
               <span class="st-trace-node" :class="'is-' + rowTone(row)">
@@ -396,85 +380,33 @@ watch(failedOnly, () => {
                 <div class="st-trace-meta-right">
                   <span class="st-trace-duration mono">{{ row.durationMs }} ms</span>
                   <span class="st-trace-time" :title="formatFullTime(row.ts)">{{ formatTime(row.ts) }}</span>
-                  <div class="st-trace-actions">
-                    <button
-                      v-if="row.maskedUrl"
-                      type="button"
-                      class="st-trace-icon-btn"
-                      :class="{ 'is-copied': isCopied(`agg-log-url:${row.id}`) }"
-                      :title="isCopied(`agg-log-url:${row.id}`) ? t('已复制') : t('复制地址')"
-                      :aria-label="isCopied(`agg-log-url:${row.id}`) ? t('已复制') : t('复制地址')"
-                      @click="copyUrl(row)"
-                    >
-                      <Check v-if="isCopied(`agg-log-url:${row.id}`)" class="h-3.5 w-3.5" />
-                      <Copy v-else class="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      class="st-trace-expand-btn"
-                      :class="{ 'is-open': isExpanded(row.id) }"
-                      :aria-expanded="isExpanded(row.id)"
-                      @click="toggleExpand(row.id)"
-                    >
-                      <span>{{ isExpanded(row.id) ? t("收起") : t("详情") }}</span>
-                      <ChevronDown
-                        class="h-3.5 w-3.5 transition-transform"
-                        :class="{ 'rotate-180': isExpanded(row.id) }"
-                      />
-                    </button>
-                  </div>
+                  <button
+                    v-if="row.maskedUrl"
+                    type="button"
+                    class="st-trace-icon-btn"
+                    :class="{ 'is-copied': isCopied(`agg-log-url:${row.id}`) }"
+                    :title="isCopied(`agg-log-url:${row.id}`) ? t('已复制') : t('复制地址')"
+                    :aria-label="isCopied(`agg-log-url:${row.id}`) ? t('已复制') : t('复制地址')"
+                    @click="copyUrl(row)"
+                  >
+                    <Check v-if="isCopied(`agg-log-url:${row.id}`)" class="h-3.5 w-3.5" />
+                    <Copy v-else class="h-3.5 w-3.5" />
+                  </button>
                 </div>
               </div>
 
-              <!-- Compact summary row -->
-              <div v-if="!isExpanded(row.id)" class="st-trace-summary" @click="toggleExpand(row.id)">
-                <template v-if="row.outcome === 'ok'">
-                  <span class="st-trace-url mono">{{ row.maskedUrl || "—" }}</span>
-                  <span class="st-trace-facts">
-                    <span class="st-trace-fact">{{ t("{count} 节点", { count: row.nodeCount }) }}</span>
-                    <span v-if="row.responseBytes > 0" class="st-trace-fact mono">{{ formatBytes(row.responseBytes) }}</span>
-                  </span>
-                </template>
-                <div v-else class="st-trace-err-preview">
-                  {{ row.errorDetail || t("未知错误") }}
-                </div>
+              <!-- Direct content row (no collapse drawer needed) -->
+              <div v-if="row.outcome === 'ok'" class="st-trace-summary">
+                <span class="st-trace-url mono" :title="row.maskedUrl || undefined">{{ row.maskedUrl || "—" }}</span>
+                <span class="st-trace-facts">
+                  <span class="st-trace-fact">{{ t("{count} 节点", { count: row.nodeCount }) }}</span>
+                  <span v-if="row.responseBytes > 0" class="st-trace-fact mono">{{ formatBytes(row.responseBytes) }}</span>
+                </span>
               </div>
 
-              <!-- Expanded detail drawer -->
-              <div v-else class="st-trace-detail">
-                <div class="st-detail-meta">
-                  <span class="st-detail-chip">
-                    <span class="st-detail-chip-label">{{ t("完整时间") }}</span>
-                    <span class="mono">{{ formatFullTime(row.ts) }}</span>
-                  </span>
-                  <span class="st-detail-chip">
-                    <span class="st-detail-chip-label">{{ t("节点数") }}</span>
-                    <span class="mono">{{ row.outcome === "ok" ? row.nodeCount : "—" }}</span>
-                  </span>
-                  <span class="st-detail-chip">
-                    <span class="st-detail-chip-label">{{ t("响应大小") }}</span>
-                    <span class="mono">{{ formatBytes(row.responseBytes) }}</span>
-                  </span>
-                </div>
-
-                <div v-if="row.maskedUrl" class="st-trace-box">
-                  <div class="st-trace-box-head">
-                    <span>{{ t("请求地址") }}</span>
-                    <button
-                      type="button"
-                      class="st-trace-box-btn"
-                      :class="{ 'is-copied': isCopied(`agg-log-url:${row.id}`) }"
-                      @click="copyUrl(row)"
-                    >
-                      <Check v-if="isCopied(`agg-log-url:${row.id}`)" class="h-3.5 w-3.5" />
-                      <Copy v-else class="h-3.5 w-3.5" />
-                      <span>{{ isCopied(`agg-log-url:${row.id}`) ? t("已复制") : t("复制地址") }}</span>
-                    </button>
-                  </div>
-                  <p class="st-trace-box-text mono">{{ row.maskedUrl }}</p>
-                </div>
-
-                <div v-if="row.outcome !== 'ok'" class="st-trace-box is-error">
+              <div v-else class="st-trace-fail-body">
+                <span v-if="row.maskedUrl" class="st-trace-url mono" :title="row.maskedUrl">{{ row.maskedUrl }}</span>
+                <div class="st-trace-box is-error">
                   <div class="st-trace-box-head">
                     <span>{{ t("错误详情") }} · {{ errorKindLabel(row.errorKind) }}</span>
                     <button
@@ -858,12 +790,6 @@ watch(failedOnly, () => {
   white-space: nowrap;
 }
 
-.st-trace-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-}
-
 .st-trace-icon-btn {
   display: inline-flex;
   align-items: center;
@@ -878,32 +804,8 @@ watch(failedOnly, () => {
   transition: border-color var(--st-t-fast) var(--st-ease), background-color var(--st-t-fast) var(--st-ease), color var(--st-t-fast) var(--st-ease);
 }
 
-.st-trace-expand-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  height: 26px;
-  padding: 0 8px;
-  border: 1px solid var(--st-line);
-  border-radius: 7px;
-  background: var(--st-bg);
-  color: var(--st-ink-2);
-  font-size: 11px;
-  font-weight: 500;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: border-color var(--st-t-fast) var(--st-ease), background-color var(--st-t-fast) var(--st-ease), color var(--st-t-fast) var(--st-ease);
-}
-
-.st-trace-expand-btn.is-open {
-  border-color: var(--st-brand-line);
-  background: var(--st-brand-soft);
-  color: var(--st-brand-text);
-}
-
 @media (hover: hover) and (pointer: fine) {
-  .st-trace-icon-btn:hover,
-  .st-trace-expand-btn:hover:not(.is-open) {
+  .st-trace-icon-btn:hover:not(.is-copied) {
     border-color: var(--st-line-2);
     background: var(--st-bg-soft);
     color: var(--st-ink);
@@ -922,7 +824,13 @@ watch(failedOnly, () => {
   align-items: center;
   justify-content: space-between;
   gap: 6px 12px;
-  cursor: pointer;
+  min-width: 0;
+}
+
+.st-trace-fail-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
   min-width: 0;
 }
 
@@ -934,6 +842,12 @@ watch(failedOnly, () => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.st-trace-fail-body .st-trace-url {
+  flex: none;
+  white-space: normal;
+  word-break: break-all;
 }
 
 .st-trace-facts {
@@ -949,52 +863,6 @@ watch(failedOnly, () => {
   background: var(--st-bg-soft);
   color: var(--st-ink-2);
   font-size: 11px;
-}
-
-.st-trace-err-preview {
-  width: 100%;
-  padding: 6px 9px;
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--st-danger-soft) 55%, var(--st-bg));
-  color: var(--st-danger);
-  font-family: var(--st-font-mono);
-  font-size: 11.5px;
-  line-height: 1.45;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  word-break: break-all;
-}
-
-.st-trace-detail {
-  display: flex;
-  flex-direction: column;
-  gap: 9px;
-  padding-top: 9px;
-  border-top: 1px dashed var(--st-line);
-}
-
-.st-detail-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px 8px;
-  font-size: 11.5px;
-  color: var(--st-ink-2);
-}
-
-.st-detail-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 3px 9px;
-  border: 1px solid var(--st-line);
-  border-radius: 999px;
-  background: var(--st-bg-soft);
-}
-
-.st-detail-chip-label {
-  color: var(--st-ink-3);
 }
 
 .st-trace-box {
@@ -1118,7 +986,6 @@ watch(failedOnly, () => {
     height: 34px;
   }
 
-  .st-trace-expand-btn,
   .st-trace-box-btn {
     min-height: 34px;
     padding: 0 11px;
