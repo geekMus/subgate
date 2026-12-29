@@ -1618,9 +1618,55 @@ fn collect_group_names(doc: &Value) -> HashSet<String> {
     names
 }
 
+/// 本机回环快捷登录端点（微信 / QQ 客户端在 127.0.0.1 监听本地回调端口），
+/// 必须排除在 Fake-IP 之外，避免被解析为 198.18.x.x 导致 WeGame 等应用缺失快捷登录入口。
+const LOOPBACK_QUICK_LOGIN_FAKE_IP_FILTERS: &[&str] = &[
+    "localhost.weixin.qq.com",
+    "localhost.ptlogin2.qq.com",
+];
+
+/// 为已有 `dns:` 段补齐缺失的本机回环快捷登录 `fake-ip-filter` 例外（`whitelist` 模式不改动，保持幂等）。
+fn ensure_loopback_fake_ip_filters(dns: &mut Mapping) -> bool {
+    let is_whitelist = map_get(dns, "fake-ip-filter-mode")
+        .and_then(Value::as_str)
+        .is_some_and(|mode| mode.trim().eq_ignore_ascii_case("whitelist"));
+    if is_whitelist {
+        return false;
+    }
+    if let Some(existing) = map_get_mut(dns, "fake-ip-filter") {
+        let Some(list) = existing.as_sequence_mut() else {
+            return false;
+        };
+        let mut changed = false;
+        for &host in LOOPBACK_QUICK_LOGIN_FAKE_IP_FILTERS {
+            let present = list
+                .iter()
+                .filter_map(Value::as_str)
+                .any(|item| item.trim().eq_ignore_ascii_case(host));
+            if !present {
+                list.push(Value::String(host.into()));
+                changed = true;
+            }
+        }
+        changed
+    } else {
+        map_set(
+            dns,
+            "fake-ip-filter",
+            Value::Sequence(
+                LOOPBACK_QUICK_LOGIN_FAKE_IP_FILTERS
+                    .iter()
+                    .map(|host| Value::String((*host).into()))
+                    .collect(),
+            ),
+        );
+        true
+    }
+}
+
 /// 构造最小可用的 `fake-ip` DNS 段（仅在原配置完全缺失 `dns:` 段且开启防 DNS 泄露时注入）：
 /// - 使用国内 IP 字面量 DoH（阿里 / 腾讯 DNSPod），避免明文 UDP 53 引导与运营商劫持，也不依赖可能被删的 `#策略组名`；
-/// - `fake-ip-filter` 放行局域网、Windows 联网检测与 NTP，避免任务栏断网误报或对时失败。
+/// - `fake-ip-filter` 放行局域网、本机回环快捷登录（微信/QQ）、Windows 联网检测与 NTP，避免快捷登录入口消失、任务栏断网误报或对时失败。
 fn build_default_fake_ip_dns() -> Value {
     let mut dns = Mapping::new();
     let seq = |items: &[&str]| {
@@ -1641,6 +1687,8 @@ fn build_default_fake_ip_dns() -> Value {
             "*.lan",
             "*.local",
             "localhost",
+            "localhost.weixin.qq.com",
+            "localhost.ptlogin2.qq.com",
             "+.arpa",
             "+.msftconnecttest.com",
             "+.msftncsi.com",
@@ -1717,6 +1765,9 @@ fn apply_dns_leak_prevention(doc: &mut Value, enabled: bool) -> bool {
             .is_some_and(|mode| mode.trim().eq_ignore_ascii_case("fake-ip"));
         if !is_fake_ip {
             map_set(dns, "enhanced-mode", Value::String("fake-ip".into()));
+            changed = true;
+        }
+        if ensure_loopback_fake_ip_filters(dns) {
             changed = true;
         }
     } else {
@@ -3348,6 +3399,15 @@ rules:
 
         let dns = doc.get("dns").and_then(Value::as_mapping).unwrap();
         assert_eq!(dns.get("enhanced-mode").and_then(Value::as_str), Some("fake-ip"));
+        let filters: Vec<&str> = dns
+            .get("fake-ip-filter")
+            .and_then(Value::as_sequence)
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(filters.contains(&"localhost.weixin.qq.com"));
+        assert!(filters.contains(&"localhost.ptlogin2.qq.com"));
         let ns: Vec<&str> = dns
             .get("nameserver")
             .and_then(Value::as_sequence)
@@ -3485,6 +3545,8 @@ rules:
             .filter_map(Value::as_str)
             .collect();
         assert!(filters.contains(&"*.lan"));
+        assert!(filters.contains(&"localhost.weixin.qq.com"));
+        assert!(filters.contains(&"localhost.ptlogin2.qq.com"));
         assert!(filters.contains(&"+.arpa"));
         assert!(filters.contains(&"+.msftconnecttest.com"));
         assert!(filters.contains(&"captive.apple.com"));
