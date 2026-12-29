@@ -287,7 +287,7 @@ watch(failedOnly, () => {
 
       <!-- Toolbar -->
       <div class="st-agg-toolbar">
-        <div class="flex flex-wrap items-center gap-2 text-[12px]">
+        <div class="st-agg-toolbar-counts flex flex-wrap items-center gap-2 text-[12px]">
           <span class="st-pill st-pill--compact">
             {{ t("共 {count} 条", { count: total }) }}
           </span>
@@ -298,7 +298,7 @@ watch(failedOnly, () => {
             {{ t("失败 {count} 条", { count: failedTotal }) }}
           </span>
         </div>
-        <div class="flex items-center gap-3">
+        <div class="st-agg-toolbar-actions flex items-center gap-3">
           <label class="inline-flex min-h-9 cursor-pointer items-center gap-2 text-[12px] text-ink-2">
             <UiSwitch
               :model-value="failedOnly"
@@ -882,9 +882,10 @@ watch(failedOnly, () => {
 
 .st-trace-box-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px 8px;
   font-size: 11px;
   font-weight: 600;
   color: var(--st-ink-2);
@@ -942,6 +943,33 @@ watch(failedOnly, () => {
 }
 
 @media (max-width: 639px) {
+  .st-src-kpi {
+    padding: 9px 10px;
+  }
+
+  .st-src-kpi-val {
+    font-size: 16px;
+  }
+
+  .st-agg-toolbar {
+    padding: 8px 10px;
+  }
+
+  .st-agg-toolbar-counts {
+    display: none;
+  }
+
+  .st-agg-toolbar-actions {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .st-trace-scroll {
+    max-height: none;
+    overflow: visible;
+    padding: 0;
+  }
+
   .st-trace-timeline {
     gap: 0;
     border: 1px solid var(--st-line);
@@ -964,6 +992,7 @@ watch(failedOnly, () => {
   }
 
   .st-trace-card {
+    padding: 11px 12px 11px 14px;
     border: 0;
     border-radius: 0;
     box-shadow: inset 3px 0 0 transparent;
@@ -981,9 +1010,37 @@ watch(failedOnly, () => {
     box-shadow: inset 3px 0 0 var(--st-danger);
   }
 
+  .st-trace-head {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+  }
+
+  .st-trace-meta-right {
+    width: 100%;
+    justify-content: flex-start;
+    gap: 6px 8px;
+  }
+
   .st-trace-icon-btn {
+    margin-left: auto;
     width: 34px;
     height: 34px;
+  }
+
+  .st-trace-summary {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+  }
+
+  .st-trace-url {
+    flex: none;
+    white-space: normal;
+    word-break: break-all;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
   }
 
   .st-trace-box-btn {
@@ -994,6 +1051,7 @@ watch(failedOnly, () => {
 
 .st-agg-footer {
   display: flex;
+  flex-wrap: wrap;
   width: 100%;
   align-items: center;
   justify-content: space-between;

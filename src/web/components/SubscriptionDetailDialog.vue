@@ -1041,4 +1041,30 @@ function onClosed() {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+@media (max-width: 639px) {
+  .st-sub-hero {
+    padding: 12px;
+  }
+
+  .st-sub-hero-title {
+    white-space: normal;
+    word-break: break-all;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+  }
+
+  .st-sub-metric {
+    padding: 8px 9px;
+  }
+
+  .st-sub-metric-val {
+    font-size: 15px;
+  }
+
+  .st-sub-metric-val--sm {
+    font-size: 12.5px;
+  }
+}
 </style>

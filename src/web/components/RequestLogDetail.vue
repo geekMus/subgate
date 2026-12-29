@@ -303,7 +303,7 @@ async function copyText(text: string, label = "", key = "") {
           </div>
           <div class="log-info-item">
             <dt>{{ t("客户端 IP") }}</dt>
-            <dd>
+            <dd class="log-ip-dd">
               <span class="mono font-semibold text-ink">{{ log.clientIp }}</span>
               <span v-if="ipGeoText(log.clientIp)" class="log-geo">
                 <MapPin class="h-3 w-3 shrink-0" aria-hidden="true" />
@@ -967,12 +967,17 @@ async function copyText(text: string, label = "", key = "") {
 .log-info-item--wide {
   grid-column: 1 / -1;
 }
+.log-ip-dd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+}
 .log-geo {
   display: inline-flex;
   align-items: center;
   gap: 3px;
   height: 20px;
-  margin-left: 6px;
   padding: 0 7px;
   border: 1px solid color-mix(in srgb, var(--st-teal) 26%, transparent);
   border-radius: 999px;
@@ -981,7 +986,6 @@ async function copyText(text: string, label = "", key = "") {
   font-size: 11px;
   font-weight: 600;
   line-height: 1;
-  vertical-align: middle;
 }
 
 .log-copy-btn {
@@ -1168,6 +1172,13 @@ async function copyText(text: string, label = "", key = "") {
 @media (max-width: 560px) {
   .log-detail {
     gap: 14px;
+  }
+  .log-summary {
+    padding: 11px;
+  }
+  .log-attempt-error {
+    flex: 1 0 100%;
+    margin-left: 0;
   }
   .log-info-grid {
     grid-template-columns: 1fr;

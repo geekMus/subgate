@@ -816,8 +816,8 @@ function exportLogs(): void {
 
       <!-- Tab 2: Access Logs -->
       <div v-else class="st-agg-logs-pane">
-        <div class="flex flex-none flex-wrap items-center gap-2">
-          <form class="min-w-[180px] flex-1" @submit.prevent="applyLogSearch">
+        <div class="st-agg-logs-toolbar">
+          <form class="st-agg-logs-search" @submit.prevent="applyLogSearch">
             <el-input
               v-model="logsSearch"
               clearable
@@ -830,28 +830,32 @@ function exportLogs(): void {
               </template>
             </el-input>
           </form>
-          <div class="w-[132px] shrink-0">
-            <UiSelect v-model="logsVia" :options="viaOptions" :aria-label="t('筛选访问方式')" />
+          <div class="st-agg-logs-controls">
+            <div class="st-agg-logs-via">
+              <UiSelect v-model="logsVia" :options="viaOptions" :aria-label="t('筛选访问方式')" />
+            </div>
+            <div class="st-agg-logs-actions">
+              <UiButton
+                variant="quiet"
+                size="sm"
+                :disabled="logsData.items.length === 0"
+                :title="t('导出当前页订阅日志（JSON）')"
+                @click="exportLogs"
+              >
+                <Download class="h-3.5 w-3.5" />
+                {{ t("导出当前页") }}
+              </UiButton>
+              <UiButton
+                variant="danger-quiet"
+                size="sm"
+                :disabled="logsData.total === 0 || clearingLogs"
+                @click="clearLogsOpen = true"
+              >
+                <Trash2 class="h-3.5 w-3.5" />
+                {{ t("清空日志") }}
+              </UiButton>
+            </div>
           </div>
-          <UiButton
-            variant="quiet"
-            size="sm"
-            :disabled="logsData.items.length === 0"
-            :title="t('导出当前页订阅日志（JSON）')"
-            @click="exportLogs"
-          >
-            <Download class="h-3.5 w-3.5" />
-            {{ t("导出当前页") }}
-          </UiButton>
-          <UiButton
-            variant="danger-quiet"
-            size="sm"
-            :disabled="logsData.total === 0 || clearingLogs"
-            @click="clearLogsOpen = true"
-          >
-            <Trash2 class="h-3.5 w-3.5" />
-            {{ t("清空日志") }}
-          </UiButton>
         </div>
 
         <p v-if="logsError" class="flex-none rounded-field bg-danger-soft px-3 py-2 text-xs text-danger">{{ logsError }}</p>
@@ -1595,22 +1599,93 @@ function exportLogs(): void {
   font-size: 11px;
   white-space: nowrap;
 }
+.st-agg-logs-toolbar {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.st-agg-logs-search {
+  min-width: 180px;
+  flex: 1 1 200px;
+}
+.st-agg-logs-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.st-agg-logs-via {
+  width: 132px;
+  flex: none;
+}
+.st-agg-logs-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
 @media (max-width: 639px) {
+  .st-agg-stats-kpi {
+    padding: 9px 10px;
+  }
+  .st-agg-logs-search {
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+  .st-agg-logs-controls {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .st-agg-logs-via {
+    flex: 1 1 120px;
+    width: auto;
+    min-width: 0;
+  }
+  .st-agg-logs-actions {
+    flex: none;
+  }
+  .st-agg-logs-actions :deep(.el-button) {
+    min-height: 36px;
+  }
+  .st-ledger-list {
+    max-height: none;
+    overflow: visible;
+  }
   .st-ledger-row {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 7px;
-    padding: 11px 12px;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: 8px 10px;
+    padding: 11px 12px 11px 14px;
   }
   .st-ledger-status-col {
+    grid-column: 1;
+    grid-row: 1;
     justify-content: flex-start;
+  }
+  .st-ledger-side {
+    grid-column: 2;
+    grid-row: 1;
+    justify-self: end;
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+  }
+  .st-ledger-main {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+  .st-ledger-device {
+    height: auto;
+    min-height: 22px;
+    padding: 2px 7px;
+  }
+  .st-ledger-device span {
+    white-space: normal;
+    word-break: break-word;
   }
   .st-ledger-rule-pill {
     max-width: 100%;
-  }
-  .st-ledger-side {
-    flex-direction: row;
-    align-items: center;
-    justify-content: space-between;
   }
 }
 @media (max-width: 767px) {
