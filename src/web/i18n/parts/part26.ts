@@ -1,10 +1,7 @@
 // Star 验证（GitHub Device Flow）相关文案。
 export const part26: Record<string, string> = {
   "Star 验证": "Star verification",
-  "当前值来自环境变量 GITHUB_CLIENT_ID": "Using the GITHUB_CLIENT_ID environment variable",
-  "当前值来自后台设置": "Using the value saved in the admin settings",
   "尚未配置 Client ID": "No Client ID configured",
-  "当前值来自环境变量 GITHUB_REPOSITORY": "Using the GITHUB_REPOSITORY environment variable",
   "尚未配置仓库": "No repository configured",
   "已保存 Star 验证设置": "Star verification settings saved",
   "请在 GitHub 输入验证码 {code}": "Enter the code {code} on GitHub",
@@ -23,6 +20,7 @@ export const part26: Record<string, string> = {
   "已 Star": "Starred",
   "尚未 Star": "Not starred yet",
   "验证有效期至 {time}": "Valid until {time}",
+  "永久有效": "Never expires",
   "刷新状态": "Refresh status",
   "解除验证": "Clear verification",
   "尚未完成 GitHub Star 验证": "GitHub star verification not completed",
@@ -54,16 +52,6 @@ export const part26: Record<string, string> = {
     "Console override",
   "验证使用项目自带的 GitHub 仓库与 OAuth App，自托管无需配置；OAuth App 只需开启 Device Flow。":
     "Verification uses the project's own GitHub repository and OAuth App, so self-hosting needs no setup; the OAuth App only has to enable Device Flow.",
-  "默认使用项目内置的仓库与 OAuth App，自托管无需配置；仅在自建分支或私有部署时才需要填写覆盖值。":
-    "By default the built-in repository and OAuth App are used, so self-hosting needs no configuration; overrides are only for forks or private deployments.",
-  "项目尚未内置 Client ID，可通过环境变量 GITHUB_CLIENT_ID 提供":
-    "No Client ID is built into this build yet; provide one through the GITHUB_CLIENT_ID environment variable",
-  "Client ID 覆盖值（可选）":
-    "Client ID override (optional)",
-  "仓库覆盖值（可选）":
-    "Repository override (optional)",
-  "留空则使用项目内置值":
-    "Leave empty to use the built-in value",
   "开启后请求日志与短链中的订阅地址会隐藏为占位地址，完成验证后恢复显示；这些字段在数据库中始终是密文。":
     "When enabled, subscription addresses in request logs and short links are replaced by a placeholder until verification completes; these fields stay encrypted at rest.",
   "GitHub Star 验证":

@@ -574,7 +574,7 @@ export interface StarSessionView {
   starred: boolean;
   ownerExempt: boolean;
   verifiedAt: number;
-  expiresAt: number;
+  expiresAt: number | null;
 }
 
 export interface StarGateStatus {
@@ -582,9 +582,9 @@ export interface StarGateStatus {
   subscriptionUrlsMasked: boolean;
   rechecking?: boolean;
   clientId: string;
-  clientIdSource: "settings" | "env" | "builtin" | "none";
+  clientIdSource: "builtin";
   repo: string;
-  repoSource: "settings" | "env" | "builtin" | "none";
+  repoSource: "builtin";
   owner: string | null;
   session: StarSessionView | null;
 }

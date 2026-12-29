@@ -3492,12 +3492,12 @@
     "en": "GitHub authorization is no longer valid; verify again"
   },
   {
-    "zh": "请先填写 GitHub OAuth App 的 Client ID",
-    "en": "Fill in the GitHub OAuth App Client ID first"
+    "zh": "当前构建未内置 GitHub Star 验证所需的 Client ID",
+    "en": "This build does not include a built-in GitHub Star verification Client ID"
   },
   {
-    "zh": "请先填写项目仓库（owner/repo）",
-    "en": "Fill in the project repository (owner/repo) first"
+    "zh": "当前构建未内置 GitHub Star 验证的目标仓库",
+    "en": "This build does not include a built-in GitHub Star verification repository"
   },
   {
     "zh": "GitHub 未返回有效的设备码，请检查 Client ID 是否正确",
@@ -3534,14 +3534,6 @@
   {
     "zh": "该功能需要先完成 GitHub Star 验证",
     "en": "This feature requires GitHub star verification"
-  },
-  {
-    "zh": "项目未内置 GitHub OAuth App Client ID，请填写覆盖值或设置 GITHUB_CLIENT_ID",
-    "en": "No built-in GitHub OAuth App Client ID; set an override or the GITHUB_CLIENT_ID environment variable"
-  },
-  {
-    "zh": "无法确定项目仓库，请检查仓库覆盖值或构建元数据",
-    "en": "Unable to determine the project repository; check the repository override or build metadata"
   },
   {
     "zh": "已获取 GitHub 设备验证码",

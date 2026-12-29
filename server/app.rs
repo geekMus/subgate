@@ -3171,7 +3171,7 @@ mod tests {
                 starred: true,
                 owner_exempt: true,
                 verified_at: now,
-                expires_at: now + crate::star_gate::SESSION_TTL_MS,
+                expires_at: None,
             },
             "gh-token".into(),
         );
@@ -3560,7 +3560,7 @@ mod tests {
                 starred: true,
                 owner_exempt: false,
                 verified_at: now,
-                expires_at: now + crate::star_gate::SESSION_TTL_MS,
+                expires_at: None,
             },
             "gh-token".into(),
         );
@@ -7170,7 +7170,7 @@ mod tests {
                 starred: true,
                 owner_exempt: false,
                 verified_at: now,
-                expires_at: now + crate::star_gate::SESSION_TTL_MS,
+                expires_at: None,
             },
             "test-gh-token".into(),
         );
