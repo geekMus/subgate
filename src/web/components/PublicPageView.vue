@@ -1025,12 +1025,19 @@ async function openProjectRulePicker(): Promise<void> {
 function insertProjectRule(opt: ProjectRuleOption): void {
   const group = activeGroup.value?.name || t("项目规则");
   const url = opt.url.startsWith("http") ? opt.url : window.location.origin + opt.url;
+  const normalize = (value: string) => (value || "").trim().replace(/\/+$/, "");
+  if (form.remoteConfigs.some((item) => normalize(item.url) === normalize(url))) {
+    projectRuleOpen.value = false;
+    emit("notify", t("该规则已在规则配置中"), "ok");
+    return;
+  }
+  const hasDefault = form.remoteConfigs.some((item) => item.isDefault);
   form.remoteConfigs.push({
     group,
     label: opt.label,
     url,
     tags: opt.tags ?? [],
-    isDefault: false,
+    isDefault: !hasDefault,
   } as (typeof form.remoteConfigs)[number]);
   projectRuleOpen.value = false;
   emit("notify", t("已导入项目规则「{label}」，保存后生效", { label: opt.label }), "ok");
