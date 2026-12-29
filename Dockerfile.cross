@@ -25,6 +25,7 @@ ARG CROSS_TARGET="i686-unknown-linux-musl"
 
 COPY Cargo.toml Cargo.lock build.rs ./
 COPY server ./server
+COPY rules ./rules
 COPY --from=web-builder /app/dist/web ./dist/web
 COPY --from=web-builder /app/dist/public ./dist/public
 

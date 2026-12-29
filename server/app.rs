@@ -2054,6 +2054,40 @@ async fn public_fallback_handler(
                 if !in_public_configs && !in_agg_profile {
                     return public_error_response(&method, &headers, StatusCode::NOT_FOUND, &state);
                 }
+                if crate::project_rules::dynamic_rule_is_untouched(rule)
+                    && let Some(project_rule) =
+                        crate::project_rules::resolve_or_embedded(&settings, &id)
+                {
+                    let etag = project_rule.etag.clone();
+                    let not_modified = headers
+                        .get(header::IF_NONE_MATCH)
+                        .and_then(|value| value.to_str().ok())
+                        .is_some_and(|value| value.split(',').any(|part| part.trim() == etag || part.trim() == "*"));
+                    if not_modified {
+                        let mut res = Response::builder()
+                            .status(StatusCode::NOT_MODIFIED)
+                            .header(header::ETAG, etag)
+                            .header(header::CACHE_CONTROL, "public, max-age=60")
+                            .body(Body::empty())
+                            .unwrap();
+                        apply_security_headers(res.headers_mut(), false);
+                        return res;
+                    }
+                    let head_only = method == Method::HEAD;
+                    let mut res = Response::builder()
+                        .status(StatusCode::OK)
+                        .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+                        .header(header::CACHE_CONTROL, "public, max-age=60")
+                        .header(header::ETAG, etag)
+                        .body(if head_only {
+                            Body::empty()
+                        } else {
+                            Body::from(project_rule.content)
+                        })
+                        .unwrap();
+                    apply_security_headers(res.headers_mut(), false);
+                    return res;
+                }
                 let etag = crate::rule_center::rule_ini_etag(rule);
                 let not_modified = headers
                     .get(header::IF_NONE_MATCH)

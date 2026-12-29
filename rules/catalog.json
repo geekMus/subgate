@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
-  "version": "2026.12.29.1",
-  "updatedAt": 1798243200000,
+  "version": "2026.12.29.2",
+  "updatedAt": 1798524000000,
   "items": [
     {
       "id": "subgate-default",
       "label": "基于 CM_Online_Full_CF 动态增强规则",
       "description": "CM_Online_Full_CF（ACL4SSR Online Full CF）静态基座加网关动态调整的预设规则",
       "file": "presets/subgate-online-full-cf.ini",
-      "sha256": "3ae72ded17f35fa42593c01ed09f3c0b00a139f6fe667dac7d80e0b1d34a8597",
+      "sha256": "ad0357e67855234eafafe30e3afe693b34ba22879709cc65179b99a835789d3d",
       "kind": "full",
       "tags": [
         {
