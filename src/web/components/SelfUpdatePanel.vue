@@ -256,6 +256,51 @@ const currentStageIndex = computed(() => {
   }
 });
 
+// phase → 阶段索引：用于把后端 steps 回填到时间线（含断连期间发生的阶段）
+const STAGE_PHASE_INDEX: Record<string, number> = {
+  preparing: 0,
+  inspecting: 0,
+  pulling: 1,
+  backing_up: 2,
+  stopping: 3,
+  renaming: 3,
+  creating: 4,
+  starting: 5,
+  health_checking: 6,
+  committed: 7,
+  rolling_back: 3,
+  rolled_back: 3,
+  failed: 0,
+};
+
+function stageIndexOfPhase(phase: string): number {
+  return STAGE_PHASE_INDEX[phase] ?? 0;
+}
+
+// 每个阶段的开始时间与耗时（由 steps 推导，断连期间完成的阶段也能补齐）
+const stageTimeline = computed(() => {
+  const steps = status.value?.steps ?? [];
+  const first = new Map<number, { at: number; message: string }>();
+  for (const step of steps) {
+    const idx = stageIndexOfPhase(step.phase);
+    if (!first.has(idx)) first.set(idx, { at: step.at, message: step.message });
+  }
+  const starts = [...first.entries()].sort((a, b) => a[1].at - b[1].at);
+  const out = new Map<number, { at: number; message: string; durationSec: number | null }>();
+  starts.forEach(([idx, info], i) => {
+    const next = starts[i + 1];
+    out.set(idx, {
+      ...info,
+      durationSec: next ? Math.max(0, Math.round((next[1].at - info.at) / 1000)) : null,
+    });
+  });
+  return out;
+});
+
+function stageMeta(idx: number) {
+  return stageTimeline.value.get(idx) ?? null;
+}
+
 const stageItems = computed<UpdateStageItem[]>(() => {
   const st = status.value;
   const phase = st?.phase ?? "idle";
@@ -819,6 +864,15 @@ onUnmounted(() => {
                     <span v-else>{{ idx + 1 }}</span>
                   </span>
                   <span class="st-self-update-stage-label">{{ stage.label }}</span>
+                  <span
+                    v-if="stageMeta(idx)"
+                    class="ml-auto shrink-0 text-[11px] opacity-60 mono"
+                  >
+                    {{ formatStepTime(stageMeta(idx)!.at) }}
+                    <template v-if="stageMeta(idx)!.durationSec !== null">
+                      · {{ t("{sec}s", { sec: stageMeta(idx)!.durationSec }) }}
+                    </template>
+                  </span>
                 </li>
               </ol>
 

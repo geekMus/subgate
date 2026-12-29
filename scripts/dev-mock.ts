@@ -404,6 +404,49 @@ const server = Bun.serve({
         session: null,
       });
     }
+    if (pathname === "/api/admin/version/self-update/status") {
+      const base = Date.now() - 96000;
+      const steps = [
+        { offset: 0, phase: "inspecting", message: "更新助手启动，正在检查容器状态" },
+        { offset: 4000, phase: "backing_up", message: "正在确认数据库备份并准备切换容器" },
+        { offset: 9000, phase: "pulling", message: "正在拉取目标镜像" },
+        { offset: 42000, phase: "stopping", message: "正在停止旧容器 subgate" },
+        { offset: 48000, phase: "renaming", message: "正在将旧容器重命名为 subgate-backup" },
+        { offset: 52000, phase: "creating", message: "正在创建新容器 subgate" },
+        { offset: 74000, phase: "starting", message: "正在启动新容器" },
+        { offset: 78000, phase: "health_checking", message: "正在验证新容器健康状态" },
+        { offset: 92000, phase: "committed", message: "新容器已就绪并完成更新" },
+      ].map((item) => ({ at: base + item.offset, phase: item.phase, message: item.message }));
+      return json({
+        phase: "committed",
+        runId: "mock-run-1",
+        startedAt: base,
+        updatedAt: base + 96000,
+        targetImage: "ghcr.io/geekmus/subgate:latest",
+        steps,
+      });
+    }
+    if (pathname === "/api/admin/version/self-update/capability") {
+      return json({
+        available: true,
+        reason: "",
+        mode: "standalone",
+        dockerConnected: true,
+        inContainer: true,
+        containerId: "mock-container",
+        containerName: "subgate",
+        currentImage: "ghcr.io/geekmus/subgate:latest",
+        currentVersion: "v2026.12.29.1",
+        targetVersion: "v2026.12.29.3",
+        targetImage: "ghcr.io/geekmus/subgate:latest",
+        composeProject: null,
+        multiReplica: false,
+        dataMounted: true,
+        dataWritable: true,
+        hostnameNote: "",
+        manualCommands: { compose: "docker compose pull && docker compose up -d", dockerRun: "docker pull x" },
+      });
+    }
     if (pathname === "/api/admin/version/check") {
       return json({
         ok: true,

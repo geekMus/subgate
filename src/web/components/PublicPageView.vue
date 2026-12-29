@@ -993,6 +993,49 @@ function normalizedConfigTags(): RemoteConfigTag[] {
     .filter((tag) => tag.text.length > 0);
 }
 
+const projectRuleOpen = ref(false);
+const projectRuleLoading = ref(false);
+const projectRuleError = ref("");
+type ProjectRuleOption = {
+  id: string;
+  label: string;
+  description: string;
+  chapter: string;
+  channelLabel: string;
+  url: string;
+  tags: { text: string; color: string }[];
+};
+const projectRuleOptions = ref<ProjectRuleOption[]>([]);
+
+async function openProjectRulePicker(): Promise<void> {
+  projectRuleLoading.value = true;
+  projectRuleError.value = "";
+  try {
+    const res = await api.publicProjectRules();
+    projectRuleOptions.value = res.items ?? [];
+    projectRuleOpen.value = true;
+  } catch (err) {
+    projectRuleError.value = err instanceof Error ? err.message : String(err);
+    projectRuleOpen.value = true;
+  } finally {
+    projectRuleLoading.value = false;
+  }
+}
+
+function insertProjectRule(opt: ProjectRuleOption): void {
+  const group = activeGroup.value?.name || t("项目规则");
+  const url = opt.url.startsWith("http") ? opt.url : window.location.origin + opt.url;
+  form.remoteConfigs.push({
+    group,
+    label: opt.label,
+    url,
+    tags: opt.tags ?? [],
+    isDefault: false,
+  } as (typeof form.remoteConfigs)[number]);
+  projectRuleOpen.value = false;
+  emit("notify", t("已导入项目规则「{label}」，保存后生效", { label: opt.label }), "ok");
+}
+
 function openConfigCreate() {
   configDialogMode.value = "create";
   editingConfigIndex.value = null;
@@ -2449,6 +2492,18 @@ onMounted(() => {
                 <Sparkles class="h-3.5 w-3.5" />
                 {{ t("从规则库添加") }}
               </UiButton>
+              <UiButton
+                type="button"
+                variant="quiet"
+                size="sm"
+                :title="t('从项目规则导入')"
+                :aria-label="t('从项目规则导入')"
+                :loading="projectRuleLoading"
+                @click="openProjectRulePicker"
+              >
+                <Sparkles class="h-3.5 w-3.5" />
+                {{ t("从项目规则导入") }}
+              </UiButton>
               <UiButton type="button" variant="primary" size="sm" @click="openGroupCreate">
                 <FolderPlus class="h-3.5 w-3.5" />
                 {{ t("新增分组") }}
@@ -2608,6 +2663,29 @@ onMounted(() => {
                     </UiButton>
                   </div>
                 </header>
+                <div v-if="projectRuleOpen" class="mt-2 rounded-lg border border-white/10 p-2">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="text-[12px] font-medium">{{ t("选择要导入的项目规则") }}</span>
+                    <button type="button" class="text-[12px] opacity-70 hover:opacity-100" @click="projectRuleOpen = false">
+                      {{ t("取消") }}
+                    </button>
+                  </div>
+                  <p v-if="projectRuleError" class="mt-1 text-[12px] text-red-500">{{ projectRuleError }}</p>
+                  <ul v-else class="mt-1 flex flex-col gap-1">
+                    <li v-for="opt in projectRuleOptions" :key="opt.chapter + '-' + opt.id">
+                      <button type="button" class="flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left hover:bg-white/5" @click="insertProjectRule(opt)">
+                        <span class="shrink-0 rounded-full bg-blue-500/15 px-2 py-0.5 text-[11px] font-semibold text-blue-400">{{ opt.channelLabel }}</span>
+                        <span class="min-w-0">
+                          <span class="block break-words text-[13px] font-medium">{{ opt.label }}</span>
+                          <span class="block break-all text-[11px] opacity-60">{{ opt.url }}</span>
+                        </span>
+                      </button>
+                    </li>
+                  </ul>
+                  <p v-if="!projectRuleOptions.length && !projectRuleError" class="mt-1 text-[12px] opacity-70">
+                    {{ t("暂无可导入的项目规则") }}
+                  </p>
+                </div>
 
                 <UiScrollArea v-if="activeGroup.entries.length" ref="rcItemsRef" :key="activeGroup.name" as="ul" class="st-rc-items" axis="y">
                   <li
