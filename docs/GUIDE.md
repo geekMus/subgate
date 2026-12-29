@@ -73,7 +73,7 @@
 - **隐私脱敏与 Star 验证**：订阅地址默认保留域名打码，关闭脱敏需完成内置零配置 GitHub Star 验证。详见 [STAR_GATE.md](STAR_GATE.md)。
 - **内存缓存**：仅缓存成功结果，支持并发请求合并与全池失败旧缓存回退；响应头带 `x-subgate-cache` 与 `x-subgate-attempts`。
 - **托管转换器（仅 Docker）**：内置社区增强版 `asdlokj1qpi23/subconverter`，支持蓝绿更新、一键回滚与容器级网络/挂载/DNS/Hosts 配置。
-- **容器自更新（版本信息弹窗）**：点击侧边栏版本号可探测当前容器更新能力并一键升级官方镜像（`ghcr.io/geekmus/subgate`），支持在线备份、失败自动回滚与手动命令兜底；完整前置条件、权限与恢复步骤详见 [DEPLOY.md](DEPLOY.md#5-升级与回滚)。
+- **版本检测与容器自更新（版本信息弹窗）**：点击侧边栏版本号即可检查更新并一键升级官方镜像（`ghcr.io/geekmus/subgate`）。「有更新」优先按官方标签通道比对本地镜像摘要（`RepoDigests`，空时用上次自更新历史摘要补偿）与远端 GHCR manifest `Docker-Content-Digest`（与 DPanel 同语义），拿不到 Docker、非官方通道或远端摘要缺失时自动回退版本号比对并在响应/弹窗标明判据与原因；自更新支持在线备份、失败自动回滚与手动命令兜底，详见 [DEPLOY.md](DEPLOY.md#5-升级与回滚)。
 
 ## 4. 管理 API
 

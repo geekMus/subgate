@@ -65,7 +65,7 @@ services:
 
 ### 5.1 后台一键容器自更新
 
-在后台点击版本号打开「版本信息」弹窗即可检查并触发容器自更新（首次从不包含该能力的旧版本升级，需先按 5.2 手动升级一次）：
+在后台点击版本号打开「版本信息」弹窗即可检查并触发容器自更新（首次从不包含该能力的旧版本升级，需先按 5.2 手动升级一次）。「有更新」默认以当前容器官方标签通道的远端 manifest `Docker-Content-Digest` 与本地镜像 `RepoDigests`（无本地摘要时用已提交的自更新历史摘要补偿）比对为主判据，同版本重建或重推也能感知；当未运行在容器、无 Docker 访问权限、非官方镜像通道或远端摘要不可用时，自动回退日期版本号比较并在弹窗标明判据来源与回退原因：
 
 - **前提与权限**：仅支持官方镜像 `ghcr.io/geekmus/subgate` 的标签通道（`:latest` 或日期标签）、单副本运行且 `/data` 已持久化挂载。直连本机需要读写挂载 `/var/run/docker.sock`（等同宿主机 root 权限）；如使用受限 `docker-socket-proxy`，最小权限集合为 `CONTAINERS=1`、`IMAGES=1`、`NETWORKS=1`、`DISTRIBUTION=1`、`POST=1`、`ALLOW_START=1`、`ALLOW_STOP=1`、`ALLOW_RESTARTS=1`、`VERSION=1`、`PING=1`（健康检查已改为更新助手通过共享容器网络或 `host` 回环直连 `/healthz`，常规部署保持 `EXEC=0` 即可；仅 `network_mode: none` 回退路径需要 `EXEC=1`），否则会在停旧容器前以 `HTTP 403` 快速失败；**`docker-socket-proxy` / TCP Docker API 仅应绑定受信任内网且不要在 `DOCKER_API_URL` 中嵌入 `user:pass@` 明文凭据**（`tcp://` 按明文 HTTP 通信，如需跨机通信请使用内网隔离或 HTTPS/mTLS；若 URL 含凭据，助手会通过 `/data` 下的 `0600` 临时文件传递并在终态清理，不写入容器环境变量）。未挂载 Docker 时不影响核心订阅转换，可直接按弹窗中的手动命令升级。
 - **重建规格与第三方面板兼容**：自更新重建容器时统一采用 `HostConfig.Binds` 风格（清空 `HostConfig.Mounts`，`tmpfs` 保留在 `HostConfig.Tmpfs`），`Config.Image` 保留可拉取镜像标签（创建前二次校验标签指向的镜像 ID 防止并发漂移），并剥离旧镜像的 `org.opencontainers.image.*` 标签以继承新镜像版本元数据。尽管重建结果与 `docker run -v` 同构，仍建议通过后台「一键更新」或 `docker compose` 升级，避免部分第三方面板（如 DPanel）自带「更新镜像」功能重复挂载 `docker.sock` 或错误解析镜像字段。

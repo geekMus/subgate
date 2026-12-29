@@ -978,11 +978,19 @@ export interface CatalogEngine {
   tags: string[];
 }
 
+export type VersionCheckBasis = "digest" | "tag" | "unknown";
+
 export interface VersionCheckResponse {
   ok: boolean;
   current: string;
   latest: string | null;
   updateAvailable: boolean;
+  checkBasis?: VersionCheckBasis;
+  fallbackReason?: string | null;
+  imageTag?: string | null;
+  localDigest?: string | null;
+  localDigestSource?: "repo_digests" | "history" | null;
+  remoteDigest?: string | null;
   checkedAt: number;
   repoUrl: string;
   image: string;

@@ -8,13 +8,23 @@ use serde_json::{json, Value};
 
 use crate::app::AppState;
 use crate::db::now_ms;
+use crate::self_update::OFFICIAL_IMAGE_REPO;
 
 const REPO_URL: &str = "https://github.com/geekMus/subgate";
 const IMAGE_URL: &str = "https://github.com/geekMus/subgate/pkgs/container/subgate";
-const IMAGE_NAME: &str = "ghcr.io/geekmus/subgate";
+const IMAGE_NAME: &str = OFFICIAL_IMAGE_REPO;
 const GHCR_TOKEN_URL: &str =
     "https://ghcr.io/token?service=ghcr.io&scope=repository:geekmus/subgate:pull";
 const GHCR_TAGS_URL: &str = "https://ghcr.io/v2/geekmus/subgate/tags/list?n=1000";
+const GHCR_MANIFESTS_BASE_URL: &str = "https://ghcr.io/v2/geekmus/subgate/manifests";
+const MANIFEST_ACCEPT_HEADER: &str = concat!(
+    "application/vnd.oci.image.index.v1+json, ",
+    "application/vnd.docker.distribution.manifest.list.v2+json, ",
+    "application/vnd.oci.image.manifest.v1+json, ",
+    "application/vnd.docker.distribution.manifest.v2+json, ",
+    "application/vnd.docker.distribution.manifest.v1+prettyjws, ",
+    "application/vnd.docker.distribution.manifest.v1+json"
+);
 const GITHUB_RELEASES_API: &str = "https://api.github.com/repos/geekMus/subgate/releases";
 const RELEASE_NOTES_MAX_CHARS: usize = 1200;
 const RELEASE_TIMEOUT_SECS: u64 = 4;
@@ -26,6 +36,43 @@ struct ReleaseSummary {
     notes: Option<String>,
     url: Option<String>,
     published_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CheckBasis {
+    Digest,
+    Tag,
+    Unknown,
+}
+
+impl CheckBasis {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Digest => "digest",
+            Self::Tag => "tag",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+struct DigestProbe {
+    image_tag: Option<String>,
+    local_digests: Vec<String>,
+    history_digest: Option<String>,
+    remote_digest: Option<String>,
+    unavailable_reason: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct UpdateEvaluation {
+    update_available: bool,
+    check_basis: CheckBasis,
+    fallback_reason: Option<String>,
+    image_tag: Option<String>,
+    local_digest: Option<String>,
+    local_digest_source: Option<&'static str>,
+    remote_digest: Option<String>,
 }
 
 fn parse_version_tuple(raw: &str) -> Option<[u64; 4]> {
@@ -56,6 +103,166 @@ fn latest_release_tag(tags: &[String]) -> Option<String> {
         .filter(|tag| parse_version_tuple(tag).is_some())
         .max_by_key(|tag| parse_version_tuple(tag))
         .cloned()
+}
+
+fn is_safe_registry_tag(tag: &str) -> bool {
+    let trimmed = tag.trim();
+    if trimmed.is_empty() || trimmed.len() > 128 {
+        return false;
+    }
+    let mut chars = trimmed.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !(first.is_ascii_alphanumeric() || first == '_') {
+        return false;
+    }
+    chars.all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
+}
+
+fn normalize_digest(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    let (algo, hex) = trimmed.split_once(':')?;
+    if algo.is_empty()
+        || hex.is_empty()
+        || !algo
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'.' | b'_' | b'-'))
+        || !hex.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return None;
+    }
+    Some(trimmed)
+}
+
+fn extract_digest_from_local_entry(entry: &str) -> Option<String> {
+    let trimmed = entry.trim();
+    let candidate = trimmed
+        .rsplit_once('@')
+        .map(|(_, digest)| digest)
+        .unwrap_or(trimmed);
+    normalize_digest(candidate)
+}
+
+fn local_digest_matches_remote(local_entry: &str, remote_digest: &str) -> bool {
+    let local = local_entry.trim().to_ascii_lowercase();
+    let remote = remote_digest.trim().to_ascii_lowercase();
+    if local.is_empty() || remote.is_empty() {
+        return false;
+    }
+    local == remote || local.ends_with(&format!("@{remote}"))
+}
+
+fn pick_primary_local_digest(
+    local_digests: &[String],
+    remote_digest: Option<&str>,
+) -> Option<String> {
+    if let Some(remote) = remote_digest
+        && local_digests
+            .iter()
+            .any(|entry| local_digest_matches_remote(entry, remote))
+    {
+        return Some(remote.to_string());
+    }
+    if let Some(official) = local_digests.iter().find(|entry| {
+        entry
+            .trim()
+            .to_ascii_lowercase()
+            .starts_with(&format!("{OFFICIAL_IMAGE_REPO}@"))
+    }) && let Some(digest) = extract_digest_from_local_entry(official)
+    {
+        return Some(digest);
+    }
+    local_digests
+        .iter()
+        .find_map(|entry| extract_digest_from_local_entry(entry))
+}
+
+fn format_fallback_reason(reason: &str, fell_back_to_tag: bool) -> String {
+    let trimmed = reason.trim().trim_end_matches('。');
+    if !fell_back_to_tag {
+        return trimmed.to_string();
+    }
+    format!("{trimmed}，已回退版本号比较")
+}
+
+fn evaluate_version_update(
+    current: &str,
+    latest: Option<&str>,
+    probe: &DigestProbe,
+) -> UpdateEvaluation {
+    let remote_digest = probe.remote_digest.as_deref().and_then(normalize_digest);
+    let history_digest = probe.history_digest.as_deref().and_then(normalize_digest);
+
+    let has_repo_digests = probe
+        .local_digests
+        .iter()
+        .any(|entry| extract_digest_from_local_entry(entry).is_some());
+
+    let (local_digest, local_digest_source) = if has_repo_digests {
+        (
+            pick_primary_local_digest(&probe.local_digests, remote_digest.as_deref()),
+            Some("repo_digests"),
+        )
+    } else if let Some(ref hist) = history_digest {
+        (Some(hist.clone()), Some("history"))
+    } else {
+        (None, None)
+    };
+
+    if probe.unavailable_reason.is_none()
+        && let Some(ref remote) = remote_digest
+    {
+        let matched = match local_digest_source {
+            Some("repo_digests") => probe
+                .local_digests
+                .iter()
+                .any(|entry| local_digest_matches_remote(entry, remote)),
+            Some("history") => history_digest
+                .as_deref()
+                .is_some_and(|entry| local_digest_matches_remote(entry, remote)),
+            _ => false,
+        };
+        return UpdateEvaluation {
+            update_available: !matched,
+            check_basis: CheckBasis::Digest,
+            fallback_reason: None,
+            image_tag: probe.image_tag.clone(),
+            local_digest,
+            local_digest_source,
+            remote_digest,
+        };
+    }
+
+    let raw_reason = probe
+        .unavailable_reason
+        .clone()
+        .unwrap_or_else(|| "未能获取远端镜像摘要".to_string());
+
+    if let (Some(latest_tuple), Some(current_tuple)) = (
+        latest.and_then(parse_version_tuple),
+        parse_version_tuple(current),
+    ) {
+        return UpdateEvaluation {
+            update_available: latest_tuple > current_tuple,
+            check_basis: CheckBasis::Tag,
+            fallback_reason: Some(format_fallback_reason(&raw_reason, true)),
+            image_tag: probe.image_tag.clone(),
+            local_digest,
+            local_digest_source,
+            remote_digest,
+        };
+    }
+
+    UpdateEvaluation {
+        update_available: false,
+        check_basis: CheckBasis::Unknown,
+        fallback_reason: Some(format_fallback_reason(&raw_reason, false)),
+        image_tag: probe.image_tag.clone(),
+        local_digest,
+        local_digest_source,
+        remote_digest,
+    }
 }
 
 fn normalize_release_notes(raw: &str) -> Option<String> {
@@ -156,18 +363,20 @@ fn build_payload_with_release(
     latest: Option<String>,
     error: Option<String>,
     release: Option<ReleaseSummary>,
+    eval: &UpdateEvaluation,
 ) -> Value {
-    let update_available = latest
-        .as_deref()
-        .and_then(parse_version_tuple)
-        .zip(parse_version_tuple(current))
-        .is_some_and(|(latest_tuple, current_tuple)| latest_tuple > current_tuple);
     let release = release.unwrap_or_default();
     json!({
         "ok": error.is_none(),
         "current": current,
         "latest": latest,
-        "updateAvailable": update_available,
+        "updateAvailable": eval.update_available,
+        "checkBasis": eval.check_basis.as_str(),
+        "fallbackReason": eval.fallback_reason,
+        "imageTag": eval.image_tag,
+        "localDigest": eval.local_digest,
+        "localDigestSource": eval.local_digest_source,
+        "remoteDigest": eval.remote_digest,
         "checkedAt": now_ms(),
         "repoUrl": REPO_URL,
         "image": IMAGE_NAME,
@@ -187,38 +396,58 @@ fn build_payload_with_release(
 
 #[cfg(test)]
 fn build_payload(current: &str, latest: Option<String>, error: Option<String>) -> Value {
-    build_payload_with_release(current, latest, error, None)
+    let probe = DigestProbe {
+        unavailable_reason: Some("未在容器环境中运行".into()),
+        ..DigestProbe::default()
+    };
+    let eval = evaluate_version_update(current, latest.as_deref(), &probe);
+    build_payload_with_release(current, latest, error, None, &eval)
 }
 
-async fn fetch_ghcr_tags(client: &reqwest::Client) -> Result<Vec<String>, String> {
+async fn fetch_ghcr_token(client: &reqwest::Client) -> Result<String, String> {
     let token_response = client
         .get(GHCR_TOKEN_URL)
+        .header("User-Agent", USER_AGENT)
         .timeout(Duration::from_secs(5))
         .send()
         .await
         .map_err(|err| format!("无法连接更新服务：{}", err.without_url()))?;
     if !token_response.status().is_success() {
-        return Err(format!("无法获取镜像仓库凭据：HTTP {}", token_response.status().as_u16()));
+        return Err(format!(
+            "无法获取镜像仓库凭据：HTTP {}",
+            token_response.status().as_u16()
+        ));
     }
     let token_json: Value = token_response
         .json()
         .await
         .map_err(|_| "镜像仓库凭据响应格式无效".to_string())?;
-    let token = token_json
+    token_json
         .get("token")
         .and_then(Value::as_str)
         .or_else(|| token_json.get("access_token").and_then(Value::as_str))
         .filter(|value| !value.is_empty())
-        .ok_or_else(|| "镜像仓库凭据为空".to_string())?;
+        .map(str::to_string)
+        .ok_or_else(|| "镜像仓库凭据为空".to_string())
+}
+
+async fn fetch_ghcr_tags_with_token(
+    client: &reqwest::Client,
+    token: &str,
+) -> Result<Vec<String>, String> {
     let tags_response = client
         .get(GHCR_TAGS_URL)
         .bearer_auth(token)
+        .header("User-Agent", USER_AGENT)
         .timeout(Duration::from_secs(5))
         .send()
         .await
         .map_err(|err| format!("无法读取版本标签：{}", err.without_url()))?;
     if !tags_response.status().is_success() {
-        return Err(format!("无法读取版本标签：HTTP {}", tags_response.status().as_u16()));
+        return Err(format!(
+            "无法读取版本标签：HTTP {}",
+            tags_response.status().as_u16()
+        ));
     }
     let payload: Value = tags_response
         .json()
@@ -237,6 +466,43 @@ async fn fetch_ghcr_tags(client: &reqwest::Client) -> Result<Vec<String>, String
         .unwrap_or_default())
 }
 
+async fn fetch_ghcr_manifest_digest(
+    client: &reqwest::Client,
+    token: &str,
+    tag: &str,
+) -> Result<String, String> {
+    if !is_safe_registry_tag(tag) {
+        return Err("镜像标签格式无效，无法查询远端摘要".to_string());
+    }
+    let url = format!("{GHCR_MANIFESTS_BASE_URL}/{tag}");
+    let response = client
+        .head(&url)
+        .bearer_auth(token)
+        .header("Accept", MANIFEST_ACCEPT_HEADER)
+        .header("User-Agent", USER_AGENT)
+        .timeout(Duration::from_secs(5))
+        .send()
+        .await
+        .map_err(|err| format!("无法读取远端镜像摘要：{}", err.without_url()))?;
+    if !response.status().is_success() {
+        return Err(format!(
+            "获取远端镜像摘要失败：HTTP {}",
+            response.status().as_u16()
+        ));
+    }
+    response
+        .headers()
+        .get("docker-content-digest")
+        .and_then(|v| v.to_str().ok())
+        .and_then(normalize_digest)
+        .ok_or_else(|| "远端镜像仓库未返回 Docker-Content-Digest".to_string())
+}
+
+async fn fetch_ghcr_tags(client: &reqwest::Client) -> Result<Vec<String>, String> {
+    let token = fetch_ghcr_token(client).await?;
+    fetch_ghcr_tags_with_token(client, &token).await
+}
+
 #[allow(dead_code)]
 pub(crate) async fn fetch_latest_official_tag(state: &AppState) -> Result<String, String> {
     let http = state.http.current();
@@ -248,23 +514,77 @@ pub async fn fetch_version_check(state: &AppState) -> Value {
     let current = env!("SUBGATE_VERSION").to_string();
     let http = state.http.current();
     let github_token = state.star.active_github_token();
-    match fetch_ghcr_tags(&http).await {
-        Ok(tags) => {
-            let latest = latest_release_tag(&tags);
-            if latest.is_none() {
-                return build_payload_with_release(
-                    &current,
-                    None,
-                    Some("镜像仓库中未找到日期版本标签".into()),
-                    None,
-                );
+
+    let (local_probe, token_result) = tokio::join!(
+        crate::self_update::inspect_local_container_image(state),
+        fetch_ghcr_token(&http),
+    );
+
+    let mut probe = DigestProbe::default();
+    let mut official_tag_for_head: Option<String> = None;
+
+    match local_probe {
+        Ok(info) => match info.official_tag {
+            Ok(tag) => {
+                probe.image_tag = Some(tag.clone());
+                probe.local_digests = info.repo_digests;
+                probe.history_digest = info.history_digest;
+                official_tag_for_head = Some(tag);
             }
-            let release =
-                fetch_release_summary(&http, latest.as_deref(), github_token.as_deref()).await;
-            build_payload_with_release(&current, latest, None, release)
+            Err(reason) => {
+                probe.unavailable_reason = Some(reason.to_string());
+            }
+        },
+        Err(reason) => {
+            probe.unavailable_reason = Some(reason);
         }
-        Err(err) => build_payload_with_release(&current, None, Some(err), None),
     }
+
+    let (latest, tags_err) = match token_result {
+        Ok(token) => {
+            let tags_fut = fetch_ghcr_tags_with_token(&http, &token);
+            let head_fut = async {
+                match official_tag_for_head.as_deref() {
+                    Some(tag) => Some(fetch_ghcr_manifest_digest(&http, &token, tag).await),
+                    None => None,
+                }
+            };
+            let (tags_res, head_res) = tokio::join!(tags_fut, head_fut);
+            if let Some(res) = head_res {
+                match res {
+                    Ok(digest) => probe.remote_digest = Some(digest),
+                    Err(err) => probe.unavailable_reason = Some(err),
+                }
+            }
+            match tags_res {
+                Ok(tags) => match latest_release_tag(&tags) {
+                    Some(tag) => (Some(tag), None),
+                    None => (None, Some("镜像仓库中未找到日期版本标签".to_string())),
+                },
+                Err(err) => (None, Some(err)),
+            }
+        }
+        Err(err) => {
+            if probe.unavailable_reason.is_none() {
+                probe.unavailable_reason = Some(err.clone());
+            }
+            (None, Some(err))
+        }
+    };
+
+    let eval = evaluate_version_update(&current, latest.as_deref(), &probe);
+    let release = if latest.is_some() {
+        fetch_release_summary(&http, latest.as_deref(), github_token.as_deref()).await
+    } else {
+        None
+    };
+
+    let error = match eval.check_basis {
+        CheckBasis::Digest | CheckBasis::Tag => None,
+        CheckBasis::Unknown => tags_err.or_else(|| eval.fallback_reason.clone()),
+    };
+
+    build_payload_with_release(&current, latest, error, release, &eval)
 }
 
 pub async fn check_version_handler(State(state): State<AppState>, headers: HeaderMap) -> Response {
@@ -278,6 +598,11 @@ pub async fn check_version_handler(State(state): State<AppState>, headers: Heade
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const DIGEST_A: &str =
+        "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const DIGEST_B: &str =
+        "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
     #[test]
     fn version_tuples_compare_dates_and_sequence_numbers() {
@@ -307,14 +632,152 @@ mod tests {
     fn payload_marks_newer_release_as_update_available() {
         let newer = build_payload("2026.12.20.20", Some("2026.12.20.30".into()), None);
         assert_eq!(newer["updateAvailable"], true);
+        assert_eq!(newer["checkBasis"], "tag");
+        assert!(newer["fallbackReason"].as_str().unwrap().contains("回退版本号比较"));
         assert_eq!(newer["ok"], true);
         let dev_ahead = build_payload("2026.12.21+dev", Some("2026.12.20.30".into()), None);
         assert_eq!(dev_ahead["updateAvailable"], false);
+        assert_eq!(dev_ahead["checkBasis"], "tag");
         assert_eq!(dev_ahead["repoUrl"], REPO_URL);
         assert_eq!(dev_ahead["commit"], env!("SUBGATE_BUILD_COMMIT"));
         assert_eq!(dev_ahead["branch"], env!("SUBGATE_BUILD_BRANCH"));
         assert_eq!(dev_ahead["os"], std::env::consts::OS);
         assert_eq!(dev_ahead["arch"], std::env::consts::ARCH);
+    }
+
+    #[test]
+    fn digest_same_reports_no_update() {
+        let probe = DigestProbe {
+            image_tag: Some("latest".into()),
+            local_digests: vec![format!("{OFFICIAL_IMAGE_REPO}@{DIGEST_A}")],
+            history_digest: None,
+            remote_digest: Some(DIGEST_A.into()),
+            unavailable_reason: None,
+        };
+        let eval = evaluate_version_update("2026.12.29.7", Some("2026.12.29.8"), &probe);
+        assert_eq!(eval.check_basis, CheckBasis::Digest);
+        assert!(!eval.update_available);
+        assert!(eval.fallback_reason.is_none());
+        assert_eq!(eval.local_digest.as_deref(), Some(DIGEST_A));
+        assert_eq!(eval.local_digest_source, Some("repo_digests"));
+        assert_eq!(eval.remote_digest.as_deref(), Some(DIGEST_A));
+    }
+
+    #[test]
+    fn digest_different_reports_update_available_even_on_same_version() {
+        let probe = DigestProbe {
+            image_tag: Some("2026.12.29.7".into()),
+            local_digests: vec![format!("{OFFICIAL_IMAGE_REPO}@{DIGEST_A}")],
+            history_digest: None,
+            remote_digest: Some(DIGEST_B.into()),
+            unavailable_reason: None,
+        };
+        let eval = evaluate_version_update("2026.12.29.7", Some("2026.12.29.7"), &probe);
+        assert_eq!(eval.check_basis, CheckBasis::Digest);
+        assert!(eval.update_available);
+        assert!(eval.fallback_reason.is_none());
+        assert_eq!(eval.local_digest.as_deref(), Some(DIGEST_A));
+        assert_eq!(eval.remote_digest.as_deref(), Some(DIGEST_B));
+    }
+
+    #[test]
+    fn missing_remote_digest_falls_back_with_explicit_basis_and_reason() {
+        let probe = DigestProbe {
+            image_tag: Some("latest".into()),
+            local_digests: vec![format!("{OFFICIAL_IMAGE_REPO}@{DIGEST_A}")],
+            history_digest: None,
+            remote_digest: None,
+            unavailable_reason: Some("远端镜像仓库未返回 Docker-Content-Digest".into()),
+        };
+        let eval = evaluate_version_update("2026.12.29.7", Some("2026.12.29.8"), &probe);
+        assert_eq!(eval.check_basis, CheckBasis::Tag);
+        assert!(eval.update_available);
+        assert!(
+            eval.fallback_reason
+                .as_deref()
+                .unwrap()
+                .contains("Docker-Content-Digest")
+        );
+
+        let unknown = evaluate_version_update("2026.12.29.7", None, &probe);
+        assert_eq!(unknown.check_basis, CheckBasis::Unknown);
+        assert!(!unknown.update_available);
+        assert!(unknown.fallback_reason.is_some());
+    }
+
+    #[test]
+    fn empty_local_digests_uses_history_digest_compensation() {
+        let probe = DigestProbe {
+            image_tag: Some("latest".into()),
+            local_digests: Vec::new(),
+            history_digest: Some(DIGEST_A.into()),
+            remote_digest: Some(DIGEST_A.into()),
+            unavailable_reason: None,
+        };
+        let eval = evaluate_version_update("2026.12.29.7", Some("2026.12.29.7"), &probe);
+        assert_eq!(eval.check_basis, CheckBasis::Digest);
+        assert!(!eval.update_available);
+        assert_eq!(eval.local_digest.as_deref(), Some(DIGEST_A));
+        assert_eq!(eval.local_digest_source, Some("history"));
+    }
+
+    #[test]
+    fn non_official_image_channel_falls_back_to_tag_comparison() {
+        let err = crate::self_update::validate_official_image("custom.registry/my/subgate:latest")
+            .unwrap_err();
+        let probe = DigestProbe {
+            image_tag: None,
+            local_digests: Vec::new(),
+            history_digest: None,
+            remote_digest: None,
+            unavailable_reason: Some(err.to_string()),
+        };
+        let eval = evaluate_version_update("2026.12.29.7", Some("2026.12.29.8"), &probe);
+        assert_eq!(eval.check_basis, CheckBasis::Tag);
+        assert!(eval.update_available);
+        assert!(eval.fallback_reason.as_deref().unwrap().contains("官方镜像"));
+    }
+
+    #[test]
+    fn history_digest_matches_only_committed_current_container_or_image() {
+        let mut status = crate::self_update::SelfUpdateStatus::idle();
+        status.phase = "committed".into();
+        status.target_digest = Some(DIGEST_A.into());
+        status.target_image_id = Some("sha256:img1".into());
+        status.new_container_id = Some("cid1".into());
+
+        assert_eq!(
+            crate::self_update::extract_matching_history_digest(&status, "cid_other", "sha256:img1")
+                .as_deref(),
+            Some(DIGEST_A)
+        );
+        assert_eq!(
+            crate::self_update::extract_matching_history_digest(&status, "cid1", "sha256:img_other")
+                .as_deref(),
+            Some(DIGEST_A)
+        );
+        assert_eq!(
+            crate::self_update::extract_matching_history_digest(&status, "cid_other", "sha256:img_other"),
+            None
+        );
+
+        status.phase = "rolled_back".into();
+        assert_eq!(
+            crate::self_update::extract_matching_history_digest(&status, "cid1", "sha256:img1"),
+            None
+        );
+    }
+
+    #[test]
+    fn registry_tag_and_digest_validation_rejects_unsafe_inputs() {
+        assert!(is_safe_registry_tag("latest"));
+        assert!(is_safe_registry_tag("2026.12.29.7"));
+        assert!(!is_safe_registry_tag(""));
+        assert!(!is_safe_registry_tag("../latest"));
+        assert!(!is_safe_registry_tag("latest?foo=bar"));
+        assert!(!is_safe_registry_tag("latest@sha256:1234"));
+        assert_eq!(normalize_digest("SHA256:ABCDEF12"), Some("sha256:abcdef12".into()));
+        assert_eq!(normalize_digest("not-a-digest"), None);
     }
 
     #[test]

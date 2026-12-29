@@ -39,11 +39,40 @@ const verifyOpen = ref(false);
 
 const currentLabel = computed(() => formatVersionLabel(props.info?.current ?? ""));
 const latestLabel = computed(() => (props.info?.latest ? formatVersionLabel(props.info.latest) : ""));
+function shortDigest(raw?: string | null): string {
+  if (!raw) return "—";
+  const trimmed = raw.trim();
+  const colon = trimmed.indexOf(":");
+  if (colon > 0 && trimmed.length > colon + 13) {
+    return `${trimmed.slice(0, colon + 13)}…`;
+  }
+  return trimmed;
+}
+
+const checkBasis = computed(() => props.info?.checkBasis ?? null);
+const checkBasisLabel = computed(() => {
+  if (checkBasis.value === "digest") {
+    return props.info?.imageTag
+      ? t("镜像摘要比对（:{tag}）", { tag: props.info.imageTag })
+      : t("镜像摘要比对");
+  }
+  if (checkBasis.value === "tag") return t("版本号比对（回退）");
+  if (checkBasis.value === "unknown") return t("无法判定");
+  return "—";
+});
+
 const status = computed(() => {
   if (props.loading && !props.info) return { label: t("检查中"), className: "", dot: false };
   if (!props.info) return { label: t("尚未检查"), className: "", dot: false };
   if (props.info.error) return { label: t("检查失败"), className: "st-pill--warn", dot: true };
-  if (props.info.updateAvailable) return { label: t("发现新版本"), className: "st-pill--accent", dot: true };
+  if (props.info.checkBasis === "unknown") return { label: t("状态未知"), className: "st-pill--warn", dot: true };
+  if (props.info.updateAvailable) {
+    return {
+      label: props.info.checkBasis === "digest" ? t("发现镜像更新") : t("发现新版本"),
+      className: "st-pill--accent",
+      dot: true,
+    };
+  }
   return { label: t("已是最新"), className: "st-pill--ok", dot: true };
 });
 
@@ -133,14 +162,23 @@ watch(
 
     <div v-if="info?.updateAvailable" class="st-version-update">
       <p class="st-version-update-title">
-        {{ t("发现新版本") }} <span class="mono">{{ latestLabel }}</span>
+        {{ info.checkBasis === "digest" ? t("发现镜像更新") : t("发现新版本") }}
+        <span v-if="info.checkBasis === 'digest' && info.imageTag" class="mono">:{{ info.imageTag }}</span>
+        <span v-else-if="latestLabel" class="mono">{{ latestLabel }}</span>
       </p>
       <p class="st-version-update-text">
-        {{ t("当前版本落后于最新发布版本，可以拉取 {image} 的最新镜像并重建容器。", { image: imageName }) }}
+        {{
+          info.checkBasis === "digest"
+            ? t("当前运行镜像摘要与远端标签 {tag} 不一致，可以拉取最新镜像并重建容器。", { tag: info.imageTag || "latest" })
+            : t("当前版本落后于最新发布版本，可以拉取 {image} 的最新镜像并重建容器。", { image: imageName })
+        }}
       </p>
     </div>
     <div v-else-if="info?.error" class="st-version-error">
       {{ t("无法检查更新：{error}", { error: info.error }) }}
+    </div>
+    <div v-if="!info?.error && info?.fallbackReason" class="st-version-fallback">
+      {{ t("摘要检测已回退：{reason}", { reason: info.fallbackReason }) }}
     </div>
 
     <div v-if="info?.releaseNotes" class="st-version-notes">
@@ -169,7 +207,22 @@ watch(
       </div>
       <div>
         <dt>{{ t("镜像地址") }}</dt>
-        <dd class="mono">{{ imageName }}</dd>
+        <dd class="mono">{{ info?.imageTag ? `${imageName}:${info.imageTag}` : imageName }}</dd>
+      </div>
+      <div v-if="checkBasis">
+        <dt>{{ t("检测依据") }}</dt>
+        <dd>{{ checkBasisLabel }}</dd>
+      </div>
+      <div v-if="info?.localDigest || info?.remoteDigest">
+        <dt>{{ t("镜像摘要") }}</dt>
+        <dd class="st-version-digests mono">
+          <span :title="info.localDigest || undefined">
+            {{ t("本地") }} {{ shortDigest(info.localDigest) }}<template v-if="info.localDigestSource === 'history'"> {{ t("（历史记录）") }}</template>
+          </span>
+          <span :title="info.remoteDigest || undefined">
+            {{ t("远端") }} {{ shortDigest(info.remoteDigest) }}
+          </span>
+        </dd>
       </div>
       <div>
         <dt>{{ t("GitHub Star") }}</dt>
@@ -381,6 +434,23 @@ watch(
   background: var(--st-warn-soft);
   color: var(--st-warn);
 }
+.st-version-fallback {
+  margin-top: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--st-line);
+  border-radius: 10px;
+  background: var(--st-bg-soft);
+  color: var(--st-ink-3);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+.st-version-digests {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  font-size: 11.5px;
+}
 .st-version-notes {
   border-color: var(--st-line);
   background: var(--st-bg-soft);
@@ -498,6 +568,7 @@ watch(
   }
 
   .st-version-rows dd,
+  .st-version-digests,
   .st-version-star,
   .st-version-star-identity,
   .st-version-star-meta {

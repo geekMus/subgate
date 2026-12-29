@@ -16,7 +16,7 @@
 
 ## 3. 容器更新
 
-支持在后台「版本信息」弹窗执行一键容器自更新（含在线备份、失败自动回滚），或手动执行 `docker compose pull && docker compose up -d` 升级；完整步骤、权限要求与最坏情况手动恢复见 [DEPLOY.md](DEPLOY.md#5-升级与回滚)，演练步骤见 [SELF_UPDATE_DRILL.md](SELF_UPDATE_DRILL.md)。
+后台「版本信息」弹窗优先通过官方标签通道的本地镜像摘要（`RepoDigests` / 历史提交摘要）与远端 GHCR `HEAD /manifests/<tag>` 的 `Docker-Content-Digest` 比对判定「有更新」，无法获取 Docker 或远端摘要时回退日期版本号比较并显式标注判据与原因；确认有更新后可执行一键容器自更新（含在线备份、失败自动回滚），或手动执行 `docker compose pull && docker compose up -d` 升级。完整步骤、权限要求与最坏情况手动恢复见 [DEPLOY.md](DEPLOY.md#5-升级与回滚)，演练步骤见 [SELF_UPDATE_DRILL.md](SELF_UPDATE_DRILL.md)。
 
 ## 4. 托管转换器运维
 
