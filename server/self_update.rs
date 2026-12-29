@@ -2683,6 +2683,134 @@ pub async fn probe_self_update_capability(
     probe_capability_with_inspect(state, target_version).await.0
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct LocalContainerImageInfo {
+    pub official_tag: Result<String, &'static str>,
+    pub repo_digests: Vec<String>,
+    pub history_digest: Option<String>,
+}
+
+pub(crate) fn extract_matching_history_digest(
+    status: &SelfUpdateStatus,
+    container_id: &str,
+    image_id: &str,
+) -> Option<String> {
+    if status.phase != "committed" {
+        return None;
+    }
+    let digest = status
+        .target_digest
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let image_match = !image_id.is_empty()
+        && status
+            .target_image_id
+            .as_deref()
+            .is_some_and(|saved_id| saved_id == image_id);
+    let container_match = !container_id.is_empty()
+        && status
+            .new_container_id
+            .as_deref()
+            .is_some_and(|saved_cid| saved_cid == container_id);
+    if image_match || container_match {
+        Some(digest.to_string())
+    } else {
+        None
+    }
+}
+
+/// Probes the running container's official image channel and local image digests
+/// using the exact same Docker endpoint resolution, container detection, and
+/// error redaction rules as self-update capability probing.
+pub(crate) async fn inspect_local_container_image(
+    state: &AppState,
+) -> Result<LocalContainerImageInfo, String> {
+    if !detect_in_container_env() {
+        return Err("未在容器环境中运行".to_string());
+    }
+    let data_dir = resolve_data_dir(state);
+    let http = crate::converters::direct_http();
+    let connected = connect_docker_with_fallback(state, &http)
+        .await
+        .map_err(|err| format!("无法连接 Docker：{err}"))?;
+    let docker = connected.client;
+    let Some(inspect) = inspect_self_container(&docker, &data_dir).await else {
+        return Err("无法定位当前容器信息".to_string());
+    };
+
+    let container_id = inspect
+        .get("Id")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let image_id = inspect
+        .get("Image")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let raw_image = inspect
+        .pointer("/Config/Image")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let image_ref = if is_hex_image_id(raw_image)
+        && let Some(channel) = inspect
+            .pointer("/Config/Labels")
+            .and_then(Value::as_object)
+            .and_then(|map| map.get(SELF_UPDATE_IMAGE_CHANNEL_LABEL))
+            .and_then(Value::as_str)
+            .filter(|c| validate_official_image(c).is_ok())
+    {
+        channel.to_string()
+    } else {
+        raw_image.to_string()
+    };
+
+    let official_tag = validate_official_image(&image_ref);
+    if official_tag.is_err() {
+        return Ok(LocalContainerImageInfo {
+            official_tag,
+            repo_digests: Vec::new(),
+            history_digest: None,
+        });
+    }
+
+    let inspect_target = if !image_id.is_empty() {
+        image_id
+    } else {
+        &image_ref
+    };
+    let saved_status = read_self_update_status(state);
+    let history_digest = extract_matching_history_digest(&saved_status, container_id, image_id);
+
+    let repo_digests = match docker.inspect_image(inspect_target).await {
+        Ok(image_info) => image_info
+            .get("RepoDigests")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default(),
+        Err(err) => {
+            if history_digest.is_some() {
+                Vec::new()
+            } else {
+                return Err(format!("读取本地镜像摘要失败：{err}"));
+            }
+        }
+    };
+
+    Ok(LocalContainerImageInfo {
+        official_tag,
+        repo_digests,
+        history_digest,
+    })
+}
+
 /// Returns true when the helper container is still active (running, restarting under on-failure,
 /// or freshly created and awaiting start).
 pub fn helper_container_is_active(info: &Value) -> bool {

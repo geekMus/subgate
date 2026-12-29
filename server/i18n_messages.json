@@ -4686,5 +4686,45 @@
   {
     "zh": "校验目标镜像标签失败：{err}",
     "en": "Failed to verify target image tag: {err}"
+  },
+  {
+    "zh": "{trimmed}，已回退版本号比较",
+    "en": "{trimmed}; fell back to version tag comparison"
+  },
+  {
+    "zh": "未能获取远端镜像摘要",
+    "en": "Failed to fetch remote image digest"
+  },
+  {
+    "zh": "镜像标签格式无效，无法查询远端摘要",
+    "en": "Invalid image tag format; unable to query remote digest"
+  },
+  {
+    "zh": "无法读取远端镜像摘要：{}",
+    "en": "Unable to read remote image digest: {}"
+  },
+  {
+    "zh": "获取远端镜像摘要失败：HTTP {}",
+    "en": "Failed to fetch remote image digest: HTTP {}"
+  },
+  {
+    "zh": "远端镜像仓库未返回 Docker-Content-Digest",
+    "en": "Remote image registry did not return Docker-Content-Digest"
+  },
+  {
+    "zh": "未在容器环境中运行",
+    "en": "Not running inside a container"
+  },
+  {
+    "zh": "无法连接 Docker：{err}",
+    "en": "Unable to connect to Docker: {err}"
+  },
+  {
+    "zh": "无法定位当前容器信息",
+    "en": "Unable to locate current container info"
+  },
+  {
+    "zh": "读取本地镜像摘要失败：{err}",
+    "en": "Failed to read local image digest: {err}"
   }
 ]
