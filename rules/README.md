@@ -18,10 +18,11 @@ rules/
 | `dev` | `test`（测试版） | 仅显式应用时生效，公开页永不自动拉取 |
 
 两个分支的目录结构必须保持一致；网关按「内容指纹」判断两通道是否等价：指纹相同则只暴露正式版。
+清单不维护人工版本号，`updatedAt` 仅用于展示「上次更新时间」，新鲜度由 sha256 与内容指纹判定。
 
 ## 发布流程
 
 1. 在 `dev` 修改 `presets/*.ini`。
-2. 同步更新 `catalog.json`：`version`、`items[].sha256`、必要时 `updatedAt`。
+2. 同步更新 `catalog.json`：`items[].sha256`，并把 `updatedAt` 改成当前时间戳（毫秒）。
 3. 运行 `cargo test project_rules` 校验 `sha256` 与文件一致（CI 会拦）。
 4. 合入 `main` 后，正式版即自动生效，无需发版。
