@@ -11,6 +11,7 @@ import type {
 import {
   Check,
   Copy,
+  Download,
   RefreshCw,
   RotateCcw,
   Search,
@@ -23,9 +24,8 @@ import { ensureIpGeo, ipGeoText } from "../ipGeo";
 import { useCopyFeedback } from "../composables/useCopyFeedback";
 import { formatFullTime, formatTime } from "../format";
 import ConfirmDialog from "./ui/ConfirmDialog.vue";
-import DataTable from "./ui/DataTable.vue";
-import type { DataTableColumn } from "./ui/dataTable";
 import EmptyState from "./ui/EmptyState.vue";
+import { httpStatusTone, tokenizeLogLine } from "./ui/logCodeHighlight";
 import UiButton from "./ui/UiButton.vue";
 import UiDialog from "./ui/UiDialog.vue";
 import UiPagination from "./ui/UiPagination.vue";
@@ -446,60 +446,36 @@ async function confirmClearLogs() {
   }
 }
 
-function logRowKey(row: AggProfileAccessLog): number {
-  return row.id;
+const logLineOffset = computed(() => (logsPage.value - 1) * logsPageSize.value);
+
+function logLineNumber(index: number): number {
+  return logLineOffset.value + index + 1;
 }
 
-const logColumns = computed<DataTableColumn<AggProfileAccessLog>[]>(() => [
-  {
-    key: "ts",
-    label: t("订阅时间"),
-    width: 158,
-    maxWidth: 168,
-    grow: 0,
-    tdClass: "mono whitespace-nowrap text-[11.5px] text-ink",
-  },
-  {
-    key: "via",
-    label: t("访问方式"),
-    width: 130,
-    maxWidth: 150,
-    grow: 0.2,
-    tdClass: "whitespace-nowrap",
-  },
-  {
-    key: "format",
-    label: t("格式"),
-    width: 92,
-    maxWidth: 104,
-    grow: 0,
-    tdClass: "whitespace-nowrap",
-  },
-  {
-    key: "clientIp",
-    label: t("客户端 IP"),
-    width: 148,
-    maxWidth: 185,
-    grow: 0.4,
-    tdClass: "min-w-0 text-[11.5px] text-ink-2",
-  },
-  {
-    key: "userAgent",
-    label: t("客户端 (User-Agent)"),
-    minWidth: 180,
-    grow: 1.5,
-    tdClass: "min-w-0 text-[11.5px] text-ink-2",
-  },
-  {
-    key: "nodeCount",
-    label: t("节点"),
-    align: "right",
-    width: 72,
-    maxWidth: 80,
-    grow: 0,
-    tdClass: "mono text-[11.5px] text-ink-2",
-  },
-]);
+function formatStatusLabel(status: number): string {
+  return Number.isFinite(status) && status > 0 ? String(status) : "—";
+}
+
+function exportLogs(): void {
+  if (!logsData.value.items.length || !props.profile) return;
+  const payload = {
+    profileId: props.profile.id,
+    profileName: props.profile.name,
+    page: logsPage.value,
+    pageSize: logsPageSize.value,
+    total: logsData.value.total,
+    exportedAt: new Date().toISOString(),
+    items: logsData.value.items,
+  };
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `subgate-agg-logs-${props.profile.id}-p${logsPage.value}.json`;
+  link.click();
+  URL.revokeObjectURL(url);
+  emit("notify", t("已导出当前页日志"), "ok");
+}
 </script>
 
 <template>
@@ -801,6 +777,15 @@ const logColumns = computed<DataTableColumn<AggProfileAccessLog>[]>(() => [
             <UiSelect v-model="logsVia" :options="viaOptions" :aria-label="t('筛选访问方式')" />
           </div>
           <UiButton
+            variant="quiet"
+            size="sm"
+            :disabled="logsData.items.length === 0"
+            @click="exportLogs"
+          >
+            <Download class="h-3.5 w-3.5" />
+            {{ t("导出日志") }}
+          </UiButton>
+          <UiButton
             variant="danger-quiet"
             size="sm"
             :disabled="logsData.total === 0 || clearingLogs"
@@ -827,63 +812,108 @@ const logColumns = computed<DataTableColumn<AggProfileAccessLog>[]>(() => [
         </div>
 
         <template v-else>
-          <div class="st-agg-logs-table-card">
-            <DataTable
-              :columns="logColumns"
-              :rows="logsData.items"
-              :row-key="logRowKey"
-              :label="t('订阅日志')"
-              :max-height="360"
-            >
-              <template #cell-ts="{ row }">
-                {{ formatFullTime(row.ts) }}
-              </template>
-              <template #cell-via="{ row }">
-                <div class="flex items-center gap-1">
-                  <el-tag class="st-pill st-pill--compact" :class="viaPillClass(row.via)">
-                    {{ viaLabel(row.via) }}
-                  </el-tag>
-                  <span v-if="row.shortCode" class="mono text-[10.5px] text-ink-3">/d/{{ row.shortCode }}</span>
-                </div>
-              </template>
-              <template #cell-format="{ row }">
-                <el-tag class="st-pill st-pill--compact mono uppercase">{{ row.format || "auto" }}</el-tag>
-              </template>
-              <template #cell-clientIp="{ row }">
-                <span class="mono block truncate" :title="row.clientIp">{{ row.clientIp || "—" }}</span>
-                <span
-                  v-if="ipGeoText(row.clientIp)"
-                  class="block truncate text-[10.5px] text-ink-3"
-                  :title="ipGeoText(row.clientIp)"
-                >
-                  {{ ipGeoText(row.clientIp) }}
+          <div class="st-agg-code-log" role="region" :aria-label="t('订阅日志')">
+            <div class="st-agg-code-head" aria-hidden="true">
+              <span class="st-agg-code-col-num">#</span>
+              <span class="st-agg-code-col-time">{{ t("订阅时间") }}</span>
+              <span class="st-agg-code-col-status">{{ t("状态") }}</span>
+              <span class="st-agg-code-col-via">{{ t("访问方式") }}</span>
+              <span class="st-agg-code-col-fmt">{{ t("格式") }}</span>
+              <span class="st-agg-code-col-ip">{{ t("客户端 IP") }}</span>
+              <span class="st-agg-code-col-nodes">{{ t("节点") }}</span>
+              <span class="st-agg-code-col-detail">{{ t("客户端与规则") }}</span>
+            </div>
+
+            <div class="st-agg-code-body">
+              <div
+                v-for="(row, index) in logsData.items"
+                :key="row.id"
+                class="st-agg-code-row"
+                :class="'is-' + httpStatusTone(row.status)"
+              >
+                <span class="st-agg-code-gutter" aria-hidden="true">{{ logLineNumber(index) }}</span>
+                <span class="st-agg-code-cell st-agg-code-col-time st-tok-time">{{ formatFullTime(row.ts) }}</span>
+                <span class="st-agg-code-cell st-agg-code-col-status">
+                  <span class="st-code-status" :class="'is-' + httpStatusTone(row.status)">
+                    {{ formatStatusLabel(row.status) }}
+                  </span>
                 </span>
-              </template>
-              <template #cell-userAgent="{ row }">
-                <span class="block truncate" :title="row.userAgent">{{ row.userAgent || "—" }}</span>
-              </template>
-              <template #cell-nodeCount="{ row }">
-                {{ row.nodeCount }}
-              </template>
-              <template #mobile="{ row }">
-                <div class="st-agg-logs-mobile-row">
-                  <div class="flex flex-wrap items-center justify-between gap-1.5">
-                    <span class="mono text-xs font-medium text-ink">{{ formatFullTime(row.ts) }}</span>
-                    <div class="flex items-center gap-1">
-                      <el-tag class="st-pill st-pill--compact" :class="viaPillClass(row.via)">{{ viaLabel(row.via) }}</el-tag>
-                      <el-tag class="st-pill st-pill--compact mono uppercase">{{ row.format || "auto" }}</el-tag>
-                    </div>
-                  </div>
-                  <p class="mt-1 break-all text-[11.5px] text-ink-2">
-                    <span class="mono">{{ row.clientIp || "—" }}</span>
-                    <span v-if="ipGeoText(row.clientIp)" class="text-ink-3"> · {{ ipGeoText(row.clientIp) }}</span>
-                    <span v-if="row.shortCode" class="mono text-ink-3"> · /d/{{ row.shortCode }}</span>
-                    <span class="text-ink-3"> · {{ t("{count} 节点", { count: row.nodeCount }) }}</span>
-                  </p>
-                  <p v-if="row.userAgent" class="mt-0.5 break-all text-[11px] text-ink-3">{{ row.userAgent }}</p>
+                <span class="st-agg-code-cell st-agg-code-col-via">
+                  <span class="st-agg-code-via-wrap">
+                    <el-tag class="st-pill st-pill--compact" :class="viaPillClass(row.via)">
+                      {{ viaLabel(row.via) }}
+                    </el-tag>
+                    <span v-if="row.shortCode" class="st-tok-url">/d/{{ row.shortCode }}</span>
+                  </span>
+                </span>
+                <span class="st-agg-code-cell st-agg-code-col-fmt">
+                  <span class="st-code-fmt">{{ (row.format || "auto").toUpperCase() }}</span>
+                </span>
+                <span class="st-agg-code-cell st-agg-code-col-ip">
+                  <span class="st-agg-code-ip">{{ row.clientIp || "—" }}</span>
+                  <span v-if="ipGeoText(row.clientIp)" class="st-agg-code-geo">{{ ipGeoText(row.clientIp) }}</span>
+                </span>
+                <span class="st-agg-code-cell st-agg-code-col-nodes st-tok-number">
+                  {{ row.nodeCount }}
+                </span>
+                <span class="st-agg-code-cell st-agg-code-col-detail">
+                  <span v-if="row.userAgent" class="st-agg-code-line">
+                    <template v-for="(tok, ti) in tokenizeLogLine(row.userAgent)" :key="ti">
+                      <span v-if="tok.kind !== 'plain'" :class="'st-tok-' + tok.kind">{{ tok.text }}</span>
+                      <template v-else>{{ tok.text }}</template>
+                    </template>
+                  </span>
+                  <span v-else class="st-tok-time">—</span>
+                  <span v-if="row.ruleUrl" class="st-agg-code-rule">
+                    <template v-for="(tok, ti) in tokenizeLogLine(row.ruleUrl)" :key="'r' + ti">
+                      <span v-if="tok.kind !== 'plain'" :class="'st-tok-' + tok.kind">{{ tok.text }}</span>
+                      <template v-else>{{ tok.text }}</template>
+                    </template>
+                  </span>
+                </span>
+              </div>
+            </div>
+
+            <div class="st-agg-code-cards">
+              <article
+                v-for="(row, index) in logsData.items"
+                :key="'m-' + row.id"
+                class="st-agg-code-card"
+                :class="'is-' + httpStatusTone(row.status)"
+              >
+                <div class="st-agg-code-card-head">
+                  <span class="st-agg-code-card-num" aria-hidden="true">#{{ logLineNumber(index) }}</span>
+                  <span class="st-tok-time">{{ formatFullTime(row.ts) }}</span>
+                  <span class="st-code-status" :class="'is-' + httpStatusTone(row.status)">
+                    {{ formatStatusLabel(row.status) }}
+                  </span>
+                  <span class="st-tok-number st-agg-code-card-nodes">
+                    {{ t("{count} 节点", { count: row.nodeCount }) }}
+                  </span>
                 </div>
-              </template>
-            </DataTable>
+                <div class="st-agg-code-card-meta">
+                  <el-tag class="st-pill st-pill--compact" :class="viaPillClass(row.via)">{{ viaLabel(row.via) }}</el-tag>
+                  <span class="st-code-fmt">{{ (row.format || "auto").toUpperCase() }}</span>
+                  <span v-if="row.shortCode" class="st-tok-url">/d/{{ row.shortCode }}</span>
+                </div>
+                <div class="st-agg-code-card-line">
+                  <span class="st-agg-code-ip">{{ row.clientIp || "—" }}</span>
+                  <span v-if="ipGeoText(row.clientIp)" class="st-agg-code-geo"> · {{ ipGeoText(row.clientIp) }}</span>
+                </div>
+                <div v-if="row.ruleUrl" class="st-agg-code-card-line">
+                  <template v-for="(tok, ti) in tokenizeLogLine(row.ruleUrl)" :key="'mr' + ti">
+                    <span v-if="tok.kind !== 'plain'" :class="'st-tok-' + tok.kind">{{ tok.text }}</span>
+                    <template v-else>{{ tok.text }}</template>
+                  </template>
+                </div>
+                <div v-if="row.userAgent" class="st-agg-code-card-line st-agg-code-card-ua">
+                  <template v-for="(tok, ti) in tokenizeLogLine(row.userAgent)" :key="'mu' + ti">
+                    <span v-if="tok.kind !== 'plain'" :class="'st-tok-' + tok.kind">{{ tok.text }}</span>
+                    <template v-else>{{ tok.text }}</template>
+                  </template>
+                </div>
+              </article>
+            </div>
           </div>
 
           <div class="flex-none pt-0.5">
@@ -949,16 +979,27 @@ const logColumns = computed<DataTableColumn<AggProfileAccessLog>[]>(() => [
   display: flex;
   flex-direction: column;
   gap: 12px;
+  height: clamp(500px, 68dvh, 660px);
   min-width: 0;
+  min-height: 0;
+  overflow: hidden;
 }
 .st-agg-stats-pane {
+  flex: 1 1 0;
   min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding-right: 2px;
 }
 .st-agg-logs-pane {
   display: flex;
+  flex: 1 1 0;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
   min-width: 0;
+  min-height: 0;
+  overflow: hidden;
 }
 .st-agg-stats-kpis {
   display: grid;
@@ -1014,10 +1055,11 @@ const logColumns = computed<DataTableColumn<AggProfileAccessLog>[]>(() => [
 }
 .st-agg-loading-box {
   display: flex;
+  flex: 1 1 0;
   align-items: center;
   justify-content: center;
   gap: 8px;
-  min-height: 248px;
+  min-height: 0;
   border: 1px dashed var(--st-line);
   border-radius: 10px;
   background: var(--st-bg-soft);
@@ -1026,9 +1068,10 @@ const logColumns = computed<DataTableColumn<AggProfileAccessLog>[]>(() => [
 }
 .st-agg-logs-empty {
   display: flex;
+  flex: 1 1 0;
   align-items: center;
   justify-content: center;
-  min-height: 248px;
+  min-height: 0;
   padding: 20px 16px;
   border: 1px dashed var(--st-line);
   border-radius: 10px;
@@ -1190,23 +1233,269 @@ const logColumns = computed<DataTableColumn<AggProfileAccessLog>[]>(() => [
   font-size: 11.5px;
   text-align: center;
 }
-.st-agg-logs-table-card {
+.st-agg-code-log {
   display: flex;
+  flex: 1 1 0;
   flex-direction: column;
   min-width: 0;
+  min-height: 0;
+  overflow: hidden;
   border: 1px solid var(--st-line);
   border-radius: 10px;
-  background: var(--st-bg);
-  overflow: hidden;
+  background: color-mix(in srgb, var(--st-bg-soft) 45%, var(--st-bg));
+  font-family: var(--st-font-mono);
+  font-size: 11.5px;
+  line-height: 1.55;
+  font-variant-numeric: tabular-nums;
 }
-.st-agg-logs-mobile-row {
-  padding: 2px 0;
+.st-agg-code-head,
+.st-agg-code-row {
+  display: grid;
+  grid-template-columns: 44px 144px 54px 112px 66px 136px 52px minmax(0, 1fr);
+  align-items: start;
+  min-width: 0;
+}
+.st-agg-code-head {
+  flex: none;
+  border-bottom: 1px solid var(--st-line);
+  background: var(--st-bg-soft);
+  color: var(--st-ink-3);
+  font-family: var(--st-font-sans, inherit);
+  font-size: 11px;
+  font-weight: 600;
+}
+.st-agg-code-head > span {
+  padding: 7px 8px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.st-agg-code-head > .st-agg-code-col-num {
+  text-align: right;
+  border-right: 1px solid var(--st-line);
+}
+.st-agg-code-head > .st-agg-code-col-nodes {
+  text-align: right;
+}
+.st-agg-code-body {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+.st-agg-code-row {
+  border-bottom: 1px solid color-mix(in srgb, var(--st-line) 55%, transparent);
+}
+.st-agg-code-row:last-child {
+  border-bottom: 0;
+}
+.st-agg-code-row:hover {
+  background: color-mix(in srgb, var(--st-brand-soft) 45%, transparent);
+}
+.st-agg-code-row.is-error {
+  background: color-mix(in srgb, var(--st-danger-soft) 50%, transparent);
+}
+.st-agg-code-row.is-warn {
+  background: color-mix(in srgb, var(--st-warn-soft) 42%, transparent);
+}
+.st-agg-code-gutter {
+  align-self: stretch;
+  padding: 6px 8px;
+  border-right: 1px solid var(--st-line);
+  background: var(--st-bg-soft);
+  color: var(--st-ink-3);
+  text-align: right;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.st-agg-code-cell {
+  min-width: 0;
+  padding: 6px 8px;
+  color: var(--st-ink);
+}
+.st-agg-code-col-time {
+  white-space: nowrap;
+}
+.st-agg-code-col-via {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.st-agg-code-via-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.st-agg-code-col-ip {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  word-break: break-all;
+}
+.st-agg-code-ip {
+  color: var(--st-ink);
+}
+.st-agg-code-geo {
+  font-family: var(--st-font-sans, inherit);
+  font-size: 10.5px;
+  color: var(--st-ink-3);
+  word-break: break-word;
+}
+.st-agg-code-col-nodes {
+  text-align: right;
+  white-space: nowrap;
+}
+.st-agg-code-col-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.st-agg-code-line,
+.st-agg-code-rule {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.st-code-status {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+.st-code-status.is-success {
+  background: var(--st-ok-soft);
+  color: var(--st-ok);
+}
+.st-code-status.is-warn {
+  background: var(--st-warn-soft);
+  color: var(--st-warn);
+}
+.st-code-status.is-error {
+  background: var(--st-danger-soft);
+  color: var(--st-danger);
+}
+.st-code-status.is-info {
+  background: var(--st-info-soft);
+  color: var(--st-info);
+}
+.st-code-fmt {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  border: 1px solid var(--st-line);
+  border-radius: 4px;
+  background: var(--st-bg-soft);
+  color: var(--st-teal);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+.st-tok-time {
+  color: var(--st-ink-3);
+}
+.st-tok-level-info {
+  color: var(--st-info);
+  font-weight: 600;
+}
+.st-tok-level-success {
+  color: var(--st-ok);
+  font-weight: 600;
+}
+.st-tok-level-warn {
+  color: var(--st-warn);
+  font-weight: 600;
+}
+.st-tok-level-error {
+  color: var(--st-danger);
+  font-weight: 600;
+}
+.st-tok-url {
+  color: var(--st-cyan);
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+.st-tok-string {
+  color: var(--st-teal);
+}
+.st-tok-number {
+  color: var(--st-violet);
+}
+.st-agg-code-cards {
+  display: none;
+}
+@media (max-width: 1023px) {
+  .st-agg-code-head,
+  .st-agg-code-row {
+    grid-template-columns: 38px 132px 48px 96px 58px 116px 46px minmax(0, 1fr);
+  }
 }
 @media (max-width: 639px) {
-  .st-agg-logs-table-card {
-    border: 0;
-    border-radius: 0;
-    background: transparent;
+  .st-agg-stats-dialog {
+    height: min(74dvh, 580px);
+  }
+  .st-agg-code-head,
+  .st-agg-code-body {
+    display: none;
+  }
+  .st-agg-code-cards {
+    display: flex;
+    flex: 1 1 0;
+    flex-direction: column;
+    gap: 8px;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding: 8px;
+  }
+  .st-agg-code-card {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    padding: 9px 10px;
+    border: 1px solid var(--st-line);
+    border-radius: 8px;
+    background: var(--st-bg);
+  }
+  .st-agg-code-card.is-error {
+    background: color-mix(in srgb, var(--st-danger-soft) 45%, var(--st-bg));
+  }
+  .st-agg-code-card.is-warn {
+    background: color-mix(in srgb, var(--st-warn-soft) 38%, var(--st-bg));
+  }
+  .st-agg-code-card-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+  .st-agg-code-card-num {
+    color: var(--st-ink-3);
+    user-select: none;
+  }
+  .st-agg-code-card-nodes {
+    margin-left: auto;
+  }
+  .st-agg-code-card-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+  .st-agg-code-card-line {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+  .st-agg-code-card-ua {
+    color: var(--st-ink-2);
   }
 }
 @media (max-width: 767px) {

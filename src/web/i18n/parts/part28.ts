@@ -755,4 +755,7 @@ export const part28: Record<string, string> = {
   "正在加载项目预设…": "Loading project presets…",
   "项目预设加载失败，仍可直接输入远程地址。": "Failed to load project presets. You can still enter a remote URL manually.",
   "点击输入框可选用项目预设，也可粘贴远程 JSON 地址；读取后会先进入预览，保存后生效。": "Click the input to pick a project preset or paste a remote JSON URL; items open in preview first and take effect after saving.",
+  "导出日志": "Export Logs",
+  "已导出当前页日志": "Exported current page logs",
+  "客户端与规则": "Client & Rule",
 };

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   formatLogLevelTag,
+  httpStatusTone,
   normalizeLogLevel,
   tokenizeLogLine,
 } from "../src/web/components/ui/logCodeHighlight";
@@ -34,5 +35,17 @@ describe("logCodeHighlight", () => {
 
   test("handles empty line cleanly", () => {
     expect(tokenizeLogLine("")).toEqual([]);
+  });
+
+  test("classifies HTTP status codes into semantic tones", () => {
+    expect(httpStatusTone(200)).toBe("success");
+    expect(httpStatusTone(204)).toBe("success");
+    expect(httpStatusTone(302)).toBe("info");
+    expect(httpStatusTone(404)).toBe("warn");
+    expect(httpStatusTone(429)).toBe("warn");
+    expect(httpStatusTone(500)).toBe("error");
+    expect(httpStatusTone(502)).toBe("error");
+    expect(httpStatusTone(0)).toBe("info");
+    expect(httpStatusTone(undefined)).toBe("info");
   });
 });

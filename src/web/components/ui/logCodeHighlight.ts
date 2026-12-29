@@ -73,3 +73,11 @@ export function tokenizeLogLine(text: string): LogToken[] {
   }
   return tokens;
 }
+
+export function httpStatusTone(status?: number): "success" | "warn" | "error" | "info" {
+  if (typeof status !== "number" || !Number.isFinite(status) || status <= 0) return "info";
+  if (status >= 500) return "error";
+  if (status >= 400) return "warn";
+  if (status >= 200 && status < 300) return "success";
+  return "info";
+}
