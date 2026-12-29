@@ -9,12 +9,22 @@ import type {
   ShortLinkRecord,
 } from "@shared/types";
 import {
+  BarChart3,
   Check,
+  Clock,
   Copy,
+  Download,
+  Globe,
+  Layers,
+  Link2,
+  MapPin,
+  Radio,
   RefreshCw,
   RotateCcw,
   Search,
+  Smartphone,
   Trash2,
+  TrendingUp,
 } from "lucide-vue-next";
 import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
 import { api } from "../api";
@@ -23,9 +33,8 @@ import { ensureIpGeo, ipGeoText } from "../ipGeo";
 import { useCopyFeedback } from "../composables/useCopyFeedback";
 import { formatFullTime, formatTime } from "../format";
 import ConfirmDialog from "./ui/ConfirmDialog.vue";
-import DataTable from "./ui/DataTable.vue";
-import type { DataTableColumn } from "./ui/dataTable";
 import EmptyState from "./ui/EmptyState.vue";
+import { httpStatusTone } from "./ui/logCodeHighlight";
 import UiButton from "./ui/UiButton.vue";
 import UiDialog from "./ui/UiDialog.vue";
 import UiPagination from "./ui/UiPagination.vue";
@@ -113,6 +122,11 @@ const maxDailyCount = computed(() => {
   return list.reduce((max, item) => Math.max(max, item.count), 1);
 });
 
+const peakDailyRaw = computed(() => {
+  const list = stats.value?.dailyTrend ?? [];
+  return list.reduce((max, item) => Math.max(max, item.count), 0);
+});
+
 const viaTotal = computed(() =>
   (stats.value?.byVia ?? []).reduce((sum, item) => sum + item.count, 0),
 );
@@ -137,7 +151,7 @@ function percentOf(count: number, total: number): number {
 function viaLabel(via: string): string {
   switch (via) {
     case "short_link":
-      return t("短链订阅");
+      return t("历史短链");
     case "convert":
       return t("规则转换");
     default:
@@ -159,11 +173,11 @@ function viaColorClass(via: string): string {
 function viaPillClass(via: string): string {
   switch (via) {
     case "short_link":
-      return "st-pill--accent";
+      return "is-brand";
     case "convert":
-      return "st-pill--ok";
+      return "is-ok";
     default:
-      return "";
+      return "is-violet";
   }
 }
 
@@ -194,7 +208,7 @@ function formatDisplayName(format: string): string {
 }
 
 function shortLinkStatus(link: ShortLinkRecord): { label: string; className: string } {
-  if (!link.enabled) return { label: t("已禁用"), className: "" };
+  if (!link.enabled) return { label: t("已停用"), className: "" };
   if (link.expiresAt <= Date.now()) return { label: t("已过期"), className: "st-pill--warn" };
   return { label: t("有效"), className: "st-pill--ok" };
 }
@@ -317,7 +331,8 @@ async function toggleDirectEnabled(enabled: boolean) {
   togglingDirect.value = true;
   try {
     await api.updateAggProfile(id, { enabled });
-    emit("notify", enabled ? t("已启用基础直链") : t("已停用基础直链"), "ok");
+    const name = props.profile?.name ?? "";
+    emit("notify", enabled ? t("已启用分组「{name}」", { name }) : t("已停用分组「{name}」", { name }), "ok");
     await loadStats();
     emit("changed");
   } catch (err) {
@@ -446,60 +461,30 @@ async function confirmClearLogs() {
   }
 }
 
-function logRowKey(row: AggProfileAccessLog): number {
-  return row.id;
+function formatStatusLabel(status: number): string {
+  return Number.isFinite(status) && status > 0 ? String(status) : "—";
 }
 
-const logColumns = computed<DataTableColumn<AggProfileAccessLog>[]>(() => [
-  {
-    key: "ts",
-    label: t("订阅时间"),
-    width: 158,
-    maxWidth: 168,
-    grow: 0,
-    tdClass: "mono whitespace-nowrap text-[11.5px] text-ink",
-  },
-  {
-    key: "via",
-    label: t("访问方式"),
-    width: 130,
-    maxWidth: 150,
-    grow: 0.2,
-    tdClass: "whitespace-nowrap",
-  },
-  {
-    key: "format",
-    label: t("格式"),
-    width: 92,
-    maxWidth: 104,
-    grow: 0,
-    tdClass: "whitespace-nowrap",
-  },
-  {
-    key: "clientIp",
-    label: t("客户端 IP"),
-    width: 148,
-    maxWidth: 185,
-    grow: 0.4,
-    tdClass: "min-w-0 text-[11.5px] text-ink-2",
-  },
-  {
-    key: "userAgent",
-    label: t("客户端 (User-Agent)"),
-    minWidth: 180,
-    grow: 1.5,
-    tdClass: "min-w-0 text-[11.5px] text-ink-2",
-  },
-  {
-    key: "nodeCount",
-    label: t("节点"),
-    align: "right",
-    width: 72,
-    maxWidth: 80,
-    grow: 0,
-    tdClass: "mono text-[11.5px] text-ink-2",
-  },
-]);
+function exportLogs(): void {
+  if (!logsData.value.items.length || !props.profile) return;
+  const payload = {
+    profileId: props.profile.id,
+    profileName: props.profile.name,
+    page: logsPage.value,
+    pageSize: logsPageSize.value,
+    total: logsData.value.total,
+    exportedAt: new Date().toISOString(),
+    items: logsData.value.items,
+  };
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `subgate-agg-logs-${props.profile.id}-p${logsPage.value}.json`;
+  link.click();
+  URL.revokeObjectURL(url);
+  emit("notify", t("已导出当前页日志"), "ok");
+}
 </script>
 
 <template>
@@ -510,29 +495,55 @@ const logColumns = computed<DataTableColumn<AggProfileAccessLog>[]>(() => [
     size="xl"
     @update:open="emit('update:open', $event)"
   >
+    <template #icon>
+      <span class="st-head-icon st-head-icon--violet" aria-hidden="true">
+        <BarChart3 class="h-4 w-4" />
+      </span>
+    </template>
+
     <div v-if="profile" class="st-agg-stats-dialog">
       <!-- 4-cell KPI strip -->
       <div class="st-agg-stats-kpis">
-        <div class="st-agg-stats-kpi">
-          <span class="st-agg-stats-kpi-label">{{ t("订阅状态") }}</span>
-          <strong class="text-[1.1rem] font-bold leading-tight text-ink">
+        <div class="st-agg-stats-kpi" :class="directEnabled ? 'is-green' : ''">
+          <div class="st-agg-kpi-head">
+            <span class="st-agg-stats-kpi-label">{{ t("订阅状态") }}</span>
+            <span
+              class="st-head-icon st-agg-kpi-icon"
+              :class="directEnabled ? 'st-head-icon--green' : ''"
+              aria-hidden="true"
+            >
+              <Radio class="h-3.5 w-3.5" />
+            </span>
+          </div>
+          <strong class="inline-flex items-center gap-1.5 text-[1.05rem] font-bold leading-tight text-ink">
+            <span v-if="directEnabled" class="st-agg-live-dot" aria-hidden="true" />
             {{ directEnabled ? t("启用中") : t("已停用") }}
           </strong>
           <span class="text-[11px] text-ink-3">
             {{ profile.ruleConfigUrl ? t("已启用默认规则") : t("直接聚合输出") }}
           </span>
         </div>
-        <div class="st-agg-stats-kpi">
-          <span class="st-agg-stats-kpi-label">{{ t("累计拉取") }}</span>
+        <div class="st-agg-stats-kpi is-blue">
+          <div class="st-agg-kpi-head">
+            <span class="st-agg-stats-kpi-label">{{ t("累计拉取") }}</span>
+            <span class="st-head-icon st-head-icon--blue st-agg-kpi-icon" aria-hidden="true">
+              <TrendingUp class="h-3.5 w-3.5" />
+            </span>
+          </div>
           <strong class="mono text-[1.25rem] font-bold leading-tight text-ink">
             {{ stats?.totalAccessCount ?? profile.accessCount }}
           </strong>
           <span class="text-[11px] text-ink-3">
-            {{ t("近 24h {day} · 近 7d {week}", { day: stats?.access24h ?? 0, week: stats?.access7d ?? 0 }) }}
+            {{ t("近 24 小时 {day} · 近 7 天 {week}", { day: stats?.access24h ?? 0, week: stats?.access7d ?? 0 }) }}
           </span>
         </div>
-        <div class="st-agg-stats-kpi">
-          <span class="st-agg-stats-kpi-label">{{ t("独立访问 IP") }}</span>
+        <div class="st-agg-stats-kpi is-violet">
+          <div class="st-agg-kpi-head">
+            <span class="st-agg-stats-kpi-label">{{ t("独立访问 IP") }}</span>
+            <span class="st-head-icon st-head-icon--violet st-agg-kpi-icon" aria-hidden="true">
+              <Globe class="h-3.5 w-3.5" />
+            </span>
+          </div>
           <strong class="mono text-[1.25rem] font-bold leading-tight text-ink">
             {{ stats?.uniqueIps7d ?? 0 }}
           </strong>
@@ -540,8 +551,13 @@ const logColumns = computed<DataTableColumn<AggProfileAccessLog>[]>(() => [
             {{ t("累计 {total} 个", { total: stats?.uniqueIpsTotal ?? 0 }) }}
           </span>
         </div>
-        <div class="st-agg-stats-kpi">
-          <span class="st-agg-stats-kpi-label">{{ t("最近订阅时间") }}</span>
+        <div class="st-agg-stats-kpi is-amber">
+          <div class="st-agg-kpi-head">
+            <span class="st-agg-stats-kpi-label">{{ t("最近订阅时间") }}</span>
+            <span class="st-head-icon st-head-icon--amber st-agg-kpi-icon" aria-hidden="true">
+              <Clock class="h-3.5 w-3.5" />
+            </span>
+          </div>
           <strong class="mono text-[13px] font-semibold leading-snug text-ink">
             {{ (stats?.lastAccessAt ?? profile.lastAccessAt) ? formatFullTime(stats?.lastAccessAt ?? profile.lastAccessAt!) : t("尚未订阅") }}
           </strong>
@@ -576,6 +592,9 @@ const logColumns = computed<DataTableColumn<AggProfileAccessLog>[]>(() => [
         <section class="st-agg-stats-panel">
           <div class="st-agg-stats-panel-head">
             <div class="flex flex-wrap items-center gap-2">
+              <span class="st-head-icon st-head-icon--blue st-agg-panel-icon" aria-hidden="true">
+                <Link2 class="h-3.5 w-3.5" />
+              </span>
               <span class="text-xs font-semibold text-ink">{{ t("匿名订阅链接") }}</span>
               <el-tag
                 class="st-pill st-pill--dot st-pill--compact"
@@ -607,7 +626,7 @@ const logColumns = computed<DataTableColumn<AggProfileAccessLog>[]>(() => [
               variant="quiet"
               size="sm"
               class="shrink-0"
-              @click="copyText(directFullUrl, 'stats:direct', t('已复制基础直链'))"
+              @click="copyText(directFullUrl, 'stats:direct', t('已复制订阅链接'))"
             >
               <Check v-if="isCopied('stats:direct')" class="h-3.5 w-3.5 text-ok" />
               <Copy v-else class="h-3.5 w-3.5" />
@@ -615,7 +634,7 @@ const logColumns = computed<DataTableColumn<AggProfileAccessLog>[]>(() => [
             </UiButton>
           </div>
           <div v-else class="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-2">
-            <span>{{ t("配置公开访问地址后可复制完整直链。") }}</span>
+            <span>{{ t("配置公开访问地址后可复制完整订阅链接。") }}</span>
             <UiButton
               variant="quiet"
               size="sm"
@@ -629,7 +648,10 @@ const logColumns = computed<DataTableColumn<AggProfileAccessLog>[]>(() => [
         <!-- Legacy short links (only shown when historical records exist) -->
         <section v-if="stats && stats.shortLinks.length > 0" class="st-agg-stats-panel">
           <div class="st-agg-stats-panel-head">
-            <span class="text-xs font-semibold text-ink">
+            <span class="inline-flex items-center gap-2 text-xs font-semibold text-ink">
+              <span class="st-head-icon st-head-icon--amber st-agg-panel-icon" aria-hidden="true">
+                <Link2 class="h-3.5 w-3.5" />
+              </span>
               {{ t("历史短链 ({active}/{total})", { active: stats.activeShortLinkCount, total: stats.totalShortLinkCount }) }}
             </span>
             <UiButton
@@ -638,7 +660,7 @@ const logColumns = computed<DataTableColumn<AggProfileAccessLog>[]>(() => [
               @click="clearShortLinksOpen = true"
             >
               <Trash2 class="h-3.5 w-3.5" />
-              {{ t("全部撤销") }}
+              {{ t("撤销全部短链") }}
             </UiButton>
           </div>
           <div class="st-agg-short-list">
@@ -687,7 +709,7 @@ const logColumns = computed<DataTableColumn<AggProfileAccessLog>[]>(() => [
                   @click="pendingDeleteLink = link"
                 >
                   <Trash2 class="h-3.5 w-3.5" />
-                  {{ t("撤销") }}
+                  {{ t("撤销短链") }}
                 </UiButton>
               </div>
             </div>
@@ -698,14 +720,20 @@ const logColumns = computed<DataTableColumn<AggProfileAccessLog>[]>(() => [
         <section v-if="stats" class="grid grid-cols-1 gap-3 md:grid-cols-2">
           <div class="st-agg-stats-panel st-agg-stats-panel--flex">
             <div class="st-agg-stats-panel-head">
-              <span class="text-xs font-semibold text-ink">{{ t("近 7 天订阅趋势") }}</span>
-              <span class="mono text-[11px] text-ink-3">{{ t("近 7d {count} 次", { count: stats.access7d }) }}</span>
+              <span class="inline-flex items-center gap-2 text-xs font-semibold text-ink">
+                <span class="st-head-icon st-head-icon--blue st-agg-panel-icon" aria-hidden="true">
+                  <BarChart3 class="h-3.5 w-3.5" />
+                </span>
+                {{ t("近 7 天订阅趋势") }}
+              </span>
+              <span class="mono text-[11px] text-ink-3">{{ t("近 7 天 {count} 次", { count: stats.access7d }) }}</span>
             </div>
             <div class="st-agg-trend">
               <div
                 v-for="item in stats.dailyTrend"
                 :key="item.date"
                 class="st-agg-trend-col"
+                :class="{ 'is-peak': peakDailyRaw > 0 && item.count === peakDailyRaw }"
                 :title="`${item.date}: ${item.count}`"
               >
                 <span class="mono st-agg-trend-val">{{ item.count > 0 ? item.count : "" }}</span>
@@ -722,7 +750,12 @@ const logColumns = computed<DataTableColumn<AggProfileAccessLog>[]>(() => [
 
           <div class="st-agg-stats-panel st-agg-stats-panel--flex">
             <div class="st-agg-stats-panel-head">
-              <span class="text-xs font-semibold text-ink">{{ t("格式与方式分布") }}</span>
+              <span class="inline-flex items-center gap-2 text-xs font-semibold text-ink">
+                <span class="st-head-icon st-head-icon--teal st-agg-panel-icon" aria-hidden="true">
+                  <Layers class="h-3.5 w-3.5" />
+                </span>
+                {{ t("格式与方式分布") }}
+              </span>
             </div>
             <div class="st-dist-sections">
               <div class="st-dist-group">
@@ -783,8 +816,8 @@ const logColumns = computed<DataTableColumn<AggProfileAccessLog>[]>(() => [
 
       <!-- Tab 2: Access Logs -->
       <div v-else class="st-agg-logs-pane">
-        <div class="flex flex-none flex-wrap items-center gap-2">
-          <form class="min-w-[180px] flex-1" @submit.prevent="applyLogSearch">
+        <div class="st-agg-logs-toolbar">
+          <form class="st-agg-logs-search" @submit.prevent="applyLogSearch">
             <el-input
               v-model="logsSearch"
               clearable
@@ -797,18 +830,32 @@ const logColumns = computed<DataTableColumn<AggProfileAccessLog>[]>(() => [
               </template>
             </el-input>
           </form>
-          <div class="w-[132px] shrink-0">
-            <UiSelect v-model="logsVia" :options="viaOptions" :aria-label="t('筛选访问方式')" />
+          <div class="st-agg-logs-controls">
+            <div class="st-agg-logs-via">
+              <UiSelect v-model="logsVia" :options="viaOptions" :aria-label="t('筛选访问方式')" />
+            </div>
+            <div class="st-agg-logs-actions">
+              <UiButton
+                variant="quiet"
+                size="sm"
+                :disabled="logsData.items.length === 0"
+                :title="t('导出当前页订阅日志（JSON）')"
+                @click="exportLogs"
+              >
+                <Download class="h-3.5 w-3.5" />
+                {{ t("导出当前页") }}
+              </UiButton>
+              <UiButton
+                variant="danger-quiet"
+                size="sm"
+                :disabled="logsData.total === 0 || clearingLogs"
+                @click="clearLogsOpen = true"
+              >
+                <Trash2 class="h-3.5 w-3.5" />
+                {{ t("清空日志") }}
+              </UiButton>
+            </div>
           </div>
-          <UiButton
-            variant="danger-quiet"
-            size="sm"
-            :disabled="logsData.total === 0 || clearingLogs"
-            @click="clearLogsOpen = true"
-          >
-            <Trash2 class="h-3.5 w-3.5" />
-            {{ t("清空日志") }}
-          </UiButton>
         </div>
 
         <p v-if="logsError" class="flex-none rounded-field bg-danger-soft px-3 py-2 text-xs text-danger">{{ logsError }}</p>
@@ -822,68 +869,67 @@ const logColumns = computed<DataTableColumn<AggProfileAccessLog>[]>(() => [
           <EmptyState
             :icon="Search"
             :title="t('暂无订阅日志')"
-            :description="t('客户端通过直链、短链或规则转换拉取订阅后，会在此记录具体时间与来源。')"
+            :description="t('客户端通过匿名订阅链接或规则转换拉取订阅后，会在此记录具体时间与来源。')"
           />
         </div>
 
         <template v-else>
-          <div class="st-agg-logs-table-card">
-            <DataTable
-              :columns="logColumns"
-              :rows="logsData.items"
-              :row-key="logRowKey"
-              :label="t('订阅日志')"
-              :max-height="360"
-            >
-              <template #cell-ts="{ row }">
-                {{ formatFullTime(row.ts) }}
-              </template>
-              <template #cell-via="{ row }">
-                <div class="flex items-center gap-1">
-                  <el-tag class="st-pill st-pill--compact" :class="viaPillClass(row.via)">
-                    {{ viaLabel(row.via) }}
-                  </el-tag>
-                  <span v-if="row.shortCode" class="mono text-[10.5px] text-ink-3">/d/{{ row.shortCode }}</span>
+          <div class="st-ledger" role="region" :aria-label="t('订阅日志')">
+            <div class="st-ledger-bar">
+              <span class="st-ledger-bar-title">{{ t("订阅日志") }}</span>
+              <span class="mono st-ledger-bar-meta">
+                {{ t("共 {total} 条 · 当前页 {shown} 条", { total: logsData.total, shown: logsData.items.length }) }}
+              </span>
+            </div>
+
+            <ul class="st-ledger-list">
+              <li
+                v-for="row in logsData.items"
+                :key="row.id"
+                class="st-ledger-row"
+                :class="'is-' + httpStatusTone(row.status)"
+              >
+                <div class="st-ledger-status-col">
+                  <span class="st-ledger-status mono" :class="'is-' + httpStatusTone(row.status)">
+                    {{ formatStatusLabel(row.status) }}
+                  </span>
                 </div>
-              </template>
-              <template #cell-format="{ row }">
-                <el-tag class="st-pill st-pill--compact mono uppercase">{{ row.format || "auto" }}</el-tag>
-              </template>
-              <template #cell-clientIp="{ row }">
-                <span class="mono block truncate" :title="row.clientIp">{{ row.clientIp || "—" }}</span>
-                <span
-                  v-if="ipGeoText(row.clientIp)"
-                  class="block truncate text-[10.5px] text-ink-3"
-                  :title="ipGeoText(row.clientIp)"
-                >
-                  {{ ipGeoText(row.clientIp) }}
-                </span>
-              </template>
-              <template #cell-userAgent="{ row }">
-                <span class="block truncate" :title="row.userAgent">{{ row.userAgent || "—" }}</span>
-              </template>
-              <template #cell-nodeCount="{ row }">
-                {{ row.nodeCount }}
-              </template>
-              <template #mobile="{ row }">
-                <div class="st-agg-logs-mobile-row">
-                  <div class="flex flex-wrap items-center justify-between gap-1.5">
-                    <span class="mono text-xs font-medium text-ink">{{ formatFullTime(row.ts) }}</span>
-                    <div class="flex items-center gap-1">
-                      <el-tag class="st-pill st-pill--compact" :class="viaPillClass(row.via)">{{ viaLabel(row.via) }}</el-tag>
-                      <el-tag class="st-pill st-pill--compact mono uppercase">{{ row.format || "auto" }}</el-tag>
+
+                <div class="st-ledger-main">
+                  <div class="st-ledger-primary">
+                    <span class="st-ledger-ip mono">{{ row.clientIp || "—" }}</span>
+                    <span v-if="ipGeoText(row.clientIp)" class="st-ledger-geo-pill">
+                      <MapPin class="h-3 w-3 shrink-0" aria-hidden="true" />
+                      <span>{{ ipGeoText(row.clientIp) }}</span>
+                    </span>
+                    <div class="st-ledger-tags">
+                      <span class="st-ledger-via" :class="viaPillClass(row.via)">
+                        {{ viaLabel(row.via) }}
+                      </span>
+                      <span class="st-ledger-fmt mono" :class="formatColorClass(row.format || 'auto', 0)">
+                        {{ (row.format || "auto").toUpperCase() }}
+                      </span>
+                      <span v-if="row.shortCode" class="st-ledger-short mono">/d/{{ row.shortCode }}</span>
                     </div>
                   </div>
-                  <p class="mt-1 break-all text-[11.5px] text-ink-2">
-                    <span class="mono">{{ row.clientIp || "—" }}</span>
-                    <span v-if="ipGeoText(row.clientIp)" class="text-ink-3"> · {{ ipGeoText(row.clientIp) }}</span>
-                    <span v-if="row.shortCode" class="mono text-ink-3"> · /d/{{ row.shortCode }}</span>
-                    <span class="text-ink-3"> · {{ t("{count} 节点", { count: row.nodeCount }) }}</span>
-                  </p>
-                  <p v-if="row.userAgent" class="mt-0.5 break-all text-[11px] text-ink-3">{{ row.userAgent }}</p>
+                  <div class="st-ledger-sub">
+                    <span class="st-ledger-device" :title="row.userAgent || undefined">
+                      <Smartphone class="h-3 w-3 shrink-0" aria-hidden="true" />
+                      <span>{{ row.userAgent || t("未知客户端") }}</span>
+                    </span>
+                    <span v-if="row.ruleUrl" class="st-ledger-rule-pill" :title="row.ruleUrl">
+                      <Link2 class="h-3 w-3 shrink-0" aria-hidden="true" />
+                      <span class="mono">{{ row.ruleUrl }}</span>
+                    </span>
+                  </div>
                 </div>
-              </template>
-            </DataTable>
+
+                <div class="st-ledger-side">
+                  <span class="st-ledger-nodes mono">{{ t("{count} 节点", { count: row.nodeCount }) }}</span>
+                  <span class="st-ledger-time" :title="formatFullTime(row.ts)">{{ formatTime(row.ts) }}</span>
+                </div>
+              </li>
+            </ul>
           </div>
 
           <div class="flex-none pt-0.5">
@@ -917,7 +963,7 @@ const logColumns = computed<DataTableColumn<AggProfileAccessLog>[]>(() => [
     :open="clearShortLinksOpen"
     :title="t('撤销全部短链')"
     :message="profile ? t('确认撤销「{name}」名下的全部 {count} 个短链吗？撤销后均立即失效。', { name: profile.name, count: stats?.totalShortLinkCount ?? 0 }) : ''"
-    :confirm-label="t('全部撤销')"
+    :confirm-label="t('撤销全部短链')"
     :loading="clearingShortLinks"
     @update:open="(val) => !val && (clearShortLinksOpen = false)"
     @confirm="confirmClearShortLinks"
@@ -949,46 +995,104 @@ const logColumns = computed<DataTableColumn<AggProfileAccessLog>[]>(() => [
   display: flex;
   flex-direction: column;
   gap: 12px;
+  height: auto;
   min-width: 0;
+  min-height: 0;
+  overflow: visible;
 }
 .st-agg-stats-pane {
+  flex: none;
   min-width: 0;
+  min-height: 0;
+  overflow: visible;
 }
 .st-agg-logs-pane {
   display: flex;
+  flex: none;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
   min-width: 0;
+  min-height: 0;
+  overflow: visible;
 }
 .st-agg-stats-kpis {
   display: grid;
   flex: none;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  border: 1px solid var(--st-line);
-  border-radius: 12px;
-  background: var(--st-bg-soft);
-  overflow: hidden;
+  gap: 9px;
 }
 .st-agg-stats-kpi {
+  position: relative;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
   min-width: 0;
-  padding: 12px 14px;
-  border-right: 1px solid var(--st-line);
+  padding: 11px 13px;
+  overflow: hidden;
+  border: 1px solid var(--st-line);
+  border-radius: 12px;
+  background: var(--st-bg);
+  box-shadow: var(--st-shadow-1);
 }
-.st-agg-stats-kpi:last-child {
-  border-right: 0;
+.st-agg-stats-kpi::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(125px 72px at 96% 4%, color-mix(in srgb, var(--st-ink-3) 8%, transparent), transparent 72%);
+}
+.st-agg-stats-kpi.is-green::before {
+  background: radial-gradient(135px 78px at 96% 4%, color-mix(in srgb, var(--st-ok) 15%, transparent), transparent 72%);
+}
+.st-agg-stats-kpi.is-blue::before {
+  background: radial-gradient(135px 78px at 96% 4%, color-mix(in srgb, var(--st-brand) 15%, transparent), transparent 72%);
+}
+.st-agg-stats-kpi.is-violet::before {
+  background: radial-gradient(135px 78px at 96% 4%, color-mix(in srgb, var(--st-violet) 15%, transparent), transparent 72%);
+}
+.st-agg-stats-kpi.is-amber::before {
+  background: radial-gradient(135px 78px at 96% 4%, color-mix(in srgb, var(--st-warn) 16%, transparent), transparent 72%);
+}
+.st-agg-stats-kpi > * {
+  position: relative;
+  z-index: 1;
+}
+.st-agg-kpi-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.st-agg-kpi-icon,
+.st-agg-panel-icon {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+}
+.st-agg-live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--st-ok);
+  box-shadow: 0 0 0 3px var(--st-ok-soft);
+  flex: none;
+  animation: st-agg-pulse 2s ease-in-out infinite;
+}
+@keyframes st-agg-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
 }
 .st-agg-stats-kpi-label {
   color: var(--st-ink-3);
-  font-size: 11.5px;
+  font-size: 11px;
+  font-weight: 500;
 }
 .st-agg-stats-panel {
   padding: 13px 15px;
   border: 1px solid var(--st-line);
   border-radius: 12px;
   background: var(--st-bg);
+  box-shadow: var(--st-shadow-1);
 }
 .st-agg-stats-panel--flex {
   display: flex;
@@ -1007,17 +1111,19 @@ const logColumns = computed<DataTableColumn<AggProfileAccessLog>[]>(() => [
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 7px 8px 7px 11px;
+  padding: 8px 9px 8px 12px;
   border: 1px solid var(--st-line);
+  border-left: 3px solid color-mix(in srgb, var(--st-brand) 60%, transparent);
   border-radius: 9px;
-  background: var(--st-bg-soft);
+  background: color-mix(in srgb, var(--st-bg-soft) 72%, var(--st-bg));
 }
 .st-agg-loading-box {
   display: flex;
+  flex: none;
   align-items: center;
   justify-content: center;
   gap: 8px;
-  min-height: 248px;
+  min-height: 120px;
   border: 1px dashed var(--st-line);
   border-radius: 10px;
   background: var(--st-bg-soft);
@@ -1026,9 +1132,10 @@ const logColumns = computed<DataTableColumn<AggProfileAccessLog>[]>(() => [
 }
 .st-agg-logs-empty {
   display: flex;
+  flex: none;
   align-items: center;
   justify-content: center;
-  min-height: 248px;
+  min-height: 140px;
   padding: 20px 16px;
   border: 1px dashed var(--st-line);
   border-radius: 10px;
@@ -1056,12 +1163,13 @@ const logColumns = computed<DataTableColumn<AggProfileAccessLog>[]>(() => [
 }
 /* 7-day vertical bar chart with explicit track height */
 .st-agg-trend {
+  position: relative;
   display: grid;
   flex: 1 1 auto;
   align-items: end;
   grid-template-columns: repeat(7, minmax(0, 1fr));
   gap: 8px;
-  padding-top: 4px;
+  padding-top: 8px;
 }
 .st-agg-trend-col {
   display: flex;
@@ -1076,13 +1184,23 @@ const logColumns = computed<DataTableColumn<AggProfileAccessLog>[]>(() => [
   font-size: 10.5px;
   line-height: 1;
 }
+.st-agg-trend-col.is-peak .st-agg-trend-val {
+  color: var(--st-brand-text);
+  font-weight: 700;
+}
 .st-agg-trend-track {
   position: relative;
   width: 100%;
-  max-width: 28px;
-  height: 84px;
-  border-radius: 6px;
-  background: var(--st-bg-soft);
+  max-width: 30px;
+  height: 92px;
+  border-radius: 7px;
+  background:
+    repeating-linear-gradient(
+      to top,
+      color-mix(in srgb, var(--st-line) 55%, transparent) 0 1px,
+      transparent 1px 23px
+    ),
+    var(--st-bg-soft);
   overflow: hidden;
 }
 .st-agg-trend-bar {
@@ -1090,9 +1208,20 @@ const logColumns = computed<DataTableColumn<AggProfileAccessLog>[]>(() => [
   right: 0;
   bottom: 0;
   left: 0;
-  border-radius: 6px;
-  background: linear-gradient(180deg, var(--st-brand), var(--st-violet));
-  transition: height 240ms var(--st-ease);
+  border-radius: 7px 7px 4px 4px;
+  background: linear-gradient(180deg, var(--st-brand), color-mix(in srgb, var(--st-violet) 82%, var(--st-brand)));
+  opacity: 0.85;
+  transition: height 240ms var(--st-ease), opacity 160ms var(--st-ease), filter 160ms var(--st-ease);
+}
+.st-agg-trend-col.is-peak .st-agg-trend-bar {
+  opacity: 1;
+  box-shadow: 0 -2px 10px color-mix(in srgb, var(--st-brand) 35%, transparent);
+}
+@media (hover: hover) and (pointer: fine) {
+  .st-agg-trend-col:hover .st-agg-trend-bar {
+    opacity: 1;
+    filter: brightness(1.06);
+  }
 }
 .st-agg-trend-date {
   color: var(--st-ink-3);
@@ -1190,38 +1319,387 @@ const logColumns = computed<DataTableColumn<AggProfileAccessLog>[]>(() => [
   font-size: 11.5px;
   text-align: center;
 }
-.st-agg-logs-table-card {
+.st-ledger {
   display: flex;
   flex-direction: column;
   min-width: 0;
-  border: 1px solid var(--st-line);
-  border-radius: 10px;
-  background: var(--st-bg);
   overflow: hidden;
+  border: 1px solid var(--st-line);
+  border-radius: 12px;
+  background: var(--st-bg);
+  box-shadow: var(--st-shadow-1);
 }
-.st-agg-logs-mobile-row {
-  padding: 2px 0;
+.st-ledger-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 13px;
+  border-bottom: 1px solid var(--st-line);
+  background: color-mix(in srgb, var(--st-bg-soft) 88%, var(--st-bg));
+}
+.st-ledger-bar-title {
+  color: var(--st-ink-2);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.st-ledger-bar-meta {
+  color: var(--st-ink-3);
+  font-size: 11px;
+}
+.st-ledger-list {
+  display: flex;
+  flex-direction: column;
+  max-height: min(46dvh, 400px);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+.st-ledger-row {
+  display: grid;
+  grid-template-columns: 54px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 14px;
+  border-bottom: 1px solid color-mix(in srgb, var(--st-line) 72%, transparent);
+  box-shadow: inset 3px 0 0 transparent;
+  transition: background-color var(--st-t-fast) var(--st-ease);
+}
+.st-ledger-row:last-child {
+  border-bottom: 0;
+}
+.st-ledger-row.is-success {
+  box-shadow: inset 3px 0 0 color-mix(in srgb, var(--st-ok) 68%, transparent);
+}
+.st-ledger-row.is-warn {
+  box-shadow: inset 3px 0 0 var(--st-warn);
+  background: color-mix(in srgb, var(--st-warn-soft) 24%, transparent);
+}
+.st-ledger-row.is-error {
+  box-shadow: inset 3px 0 0 var(--st-danger);
+  background: color-mix(in srgb, var(--st-danger-soft) 28%, transparent);
+}
+@media (hover: hover) and (pointer: fine) {
+  .st-ledger-row:hover {
+    background: color-mix(in srgb, var(--st-bg-soft) 72%, var(--st-bg));
+  }
+}
+.st-ledger-status-col {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.st-ledger-status {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  height: 26px;
+  padding: 0 7px;
+  border-radius: 8px;
+  font-size: 11.5px;
+  font-weight: 700;
+  background: var(--st-bg-soft);
+  color: var(--st-ink-2);
+}
+.st-ledger-status.is-success {
+  background: var(--st-ok-soft);
+  color: var(--st-ok);
+}
+.st-ledger-status.is-warn {
+  background: var(--st-warn-soft);
+  color: var(--st-warn);
+}
+.st-ledger-status.is-error {
+  background: var(--st-danger-soft);
+  color: var(--st-danger);
+}
+.st-ledger-status.is-info {
+  background: var(--st-info-soft);
+  color: var(--st-info);
+}
+.st-ledger-main {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.st-ledger-primary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
+}
+.st-ledger-ip {
+  color: var(--st-ink);
+  font-size: 13.5px;
+  font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+  word-break: break-all;
+}
+.st-ledger-geo-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid color-mix(in srgb, var(--st-teal) 28%, transparent);
+  border-radius: 999px;
+  background: var(--st-teal-soft);
+  color: var(--st-teal);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+}
+.st-ledger-geo-pill span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.st-ledger-tags {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+.st-ledger-via {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  background: var(--st-bg-soft);
+  color: var(--st-ink-2);
+}
+.st-ledger-via.is-brand {
+  background: var(--st-brand-soft);
+  color: var(--st-brand-text);
+}
+.st-ledger-via.is-ok {
+  background: var(--st-ok-soft);
+  color: var(--st-ok);
+}
+.st-ledger-via.is-violet {
+  background: var(--st-violet-soft);
+  color: var(--st-violet);
+}
+.st-ledger-fmt {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 6px;
+  border: 1px solid var(--st-line);
+  border-radius: 5px;
+  background: var(--st-bg-soft);
+  color: var(--st-ink-2);
+  font-size: 10px;
+  font-weight: 700;
+}
+.st-ledger-fmt.is-brand {
+  border-color: var(--st-brand-line);
+  background: var(--st-brand-soft);
+  color: var(--st-brand-text);
+}
+.st-ledger-fmt.is-violet {
+  border-color: color-mix(in srgb, var(--st-violet) 28%, transparent);
+  background: var(--st-violet-soft);
+  color: var(--st-violet);
+}
+.st-ledger-fmt.is-ok {
+  border-color: color-mix(in srgb, var(--st-ok) 28%, transparent);
+  background: var(--st-ok-soft);
+  color: var(--st-ok);
+}
+.st-ledger-fmt.is-cyan {
+  border-color: color-mix(in srgb, var(--st-cyan) 28%, transparent);
+  background: var(--st-cyan-soft);
+  color: var(--st-cyan);
+}
+.st-ledger-fmt.is-warn {
+  border-color: color-mix(in srgb, var(--st-warn) 28%, transparent);
+  background: var(--st-warn-soft);
+  color: var(--st-warn);
+}
+.st-ledger-short {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 5px;
+  background: var(--st-brand-soft);
+  color: var(--st-brand-text);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+.st-ledger-sub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 7px;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--st-ink-3);
+}
+.st-ledger-device,
+.st-ledger-rule-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  height: 21px;
+  padding: 0 7px;
+  border: 1px solid var(--st-line);
+  border-radius: 6px;
+  background: var(--st-bg-soft);
+  color: var(--st-ink-2);
+}
+.st-ledger-device span,
+.st-ledger-rule-pill span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.st-ledger-rule-pill {
+  max-width: 280px;
+  border-color: color-mix(in srgb, var(--st-brand) 20%, var(--st-line));
+  background: color-mix(in srgb, var(--st-brand-soft) 45%, var(--st-bg));
+  color: var(--st-brand-text);
+}
+.st-ledger-side {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  flex: none;
+}
+.st-ledger-nodes {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--st-line);
+  border-radius: 999px;
+  background: var(--st-bg-soft);
+  color: var(--st-ink);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.st-ledger-time {
+  color: var(--st-ink-3);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.st-agg-logs-toolbar {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.st-agg-logs-search {
+  min-width: 180px;
+  flex: 1 1 200px;
+}
+.st-agg-logs-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.st-agg-logs-via {
+  width: 132px;
+  flex: none;
+}
+.st-agg-logs-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 @media (max-width: 639px) {
-  .st-agg-logs-table-card {
-    border: 0;
-    border-radius: 0;
-    background: transparent;
+  .st-agg-stats-kpi {
+    padding: 9px 10px;
+  }
+  .st-agg-logs-search {
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+  .st-agg-logs-controls {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .st-agg-logs-via {
+    flex: 1 1 120px;
+    width: auto;
+    min-width: 0;
+  }
+  .st-agg-logs-actions {
+    flex: none;
+  }
+  .st-agg-logs-actions :deep(.el-button) {
+    min-height: 36px;
+  }
+  .st-ledger-list {
+    max-height: none;
+    overflow: visible;
+  }
+  .st-ledger-row {
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: 8px 10px;
+    padding: 11px 12px 11px 14px;
+  }
+  .st-ledger-status-col {
+    grid-column: 1;
+    grid-row: 1;
+    justify-content: flex-start;
+  }
+  .st-ledger-side {
+    grid-column: 2;
+    grid-row: 1;
+    justify-self: end;
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+  }
+  .st-ledger-main {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+  .st-ledger-device {
+    height: auto;
+    min-height: 22px;
+    padding: 2px 7px;
+  }
+  .st-ledger-device span {
+    white-space: normal;
+    word-break: break-word;
+  }
+  .st-ledger-rule-pill {
+    max-width: 100%;
   }
 }
 @media (max-width: 767px) {
   .st-agg-stats-kpis {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
   }
-  .st-agg-stats-kpi {
-    border-right: 0;
-    border-bottom: 1px solid var(--st-line);
+}
+@media (prefers-reduced-motion: reduce) {
+  .st-agg-live-dot {
+    animation: none;
   }
-  .st-agg-stats-kpi:nth-child(odd) {
-    border-right: 1px solid var(--st-line);
-  }
-  .st-agg-stats-kpi:nth-last-child(-n + 2) {
-    border-bottom: 0;
+  .st-agg-trend-bar {
+    transition: none;
   }
 }
 @media (max-width: 639px) {

@@ -4468,6 +4468,34 @@ fn mask_refresh_log_url(raw: &str) -> String {
     truncate_chars(&crate::secure_store::mask_url(trimmed), 512)
 }
 
+/// 读取抓取日志时按 `effective_masked` 决定返回脱敏地址还是订阅源真地址：
+/// - `effective_masked == true`（开启脱敏或未通过 Star 验证）：始终返回库内已脱敏地址；
+/// - `effective_masked == false`（已通过 Star 验证且关闭脱敏）：按 `endpoint_kind` 关联当前
+///   内存已解密的订阅源地址，兼容历史与新建日志，且绝不将明文写回日志表。
+fn resolve_refresh_log_url(
+    row_masked_url: &str,
+    endpoint_kind: &str,
+    source: &AggSourceRow,
+    effective_masked: bool,
+) -> String {
+    if effective_masked {
+        return row_masked_url.to_string();
+    }
+    let candidate = if endpoint_kind == "internal" {
+        source.internal_url.trim()
+    } else {
+        source.url.trim()
+    };
+    if candidate.is_empty() {
+        return row_masked_url.to_string();
+    }
+    if row_masked_url.is_empty() || mask_refresh_log_url(candidate) == row_masked_url {
+        candidate.to_string()
+    } else {
+        row_masked_url.to_string()
+    }
+}
+
 fn insert_agg_refresh_logs_conn(
     conn: &Connection,
     source_id: i64,
@@ -4601,16 +4629,23 @@ pub async fn source_logs_handler(
         Ok(v) => v,
         Err(err) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
     };
+    let effective_masked = crate::star_gate::subscription_urls_masked(&state, &headers);
     let items: Vec<Value> = rows
         .into_iter()
         .map(|row| {
+            let display_url = resolve_refresh_log_url(
+                &row.masked_url,
+                &row.endpoint_kind,
+                &source,
+                effective_masked,
+            );
             json!({
                 "id": row.id,
                 "sourceId": row.source_id,
                 "ts": row.ts,
                 "attempt": row.attempt,
                 "endpointKind": row.endpoint_kind,
-                "maskedUrl": row.masked_url,
+                "maskedUrl": display_url,
                 "httpStatus": row.http_status,
                 "durationMs": row.duration_ms,
                 "responseBytes": row.response_bytes,
@@ -6908,5 +6943,141 @@ Connection: close
             .with_conn(|conn| list_agg_refresh_logs_conn(conn, source.id, false, 10, 0))
             .unwrap();
         assert_eq!(total_del, 0);
+    }
+
+    #[test]
+    fn source_logs_url_respects_mask_toggle_and_star_verification() {
+        let db = GuardDatabase::open(":memory:").unwrap();
+        let public_url = "https://sub.example.com/api/v1/client/subscribe?token=secret-public-token";
+        let internal_url = "http://10.0.0.8:8080/internal/sub?token=secret-internal-token";
+        let source = db
+            .with_conn(|conn| {
+                insert_source_conn(
+                    conn,
+                    "MaskLogSrc",
+                    public_url,
+                    internal_url,
+                    "",
+                    "",
+                    true,
+                    false,
+                    0,
+                    1,
+                )
+            })
+            .unwrap();
+
+        let now = 1_735_400_000_000_i64;
+        let attempts = vec![
+            FetchAttemptRecord {
+                ts: now,
+                attempt: 1,
+                endpoint_kind: "public",
+                raw_url: public_url.to_string(),
+                http_status: Some(200),
+                duration_ms: 88,
+                response_bytes: 512,
+                node_count: 5,
+                ok: true,
+                error_kind: "",
+                error_detail: String::new(),
+            },
+            FetchAttemptRecord {
+                ts: now + 1,
+                attempt: 1,
+                endpoint_kind: "internal",
+                raw_url: internal_url.to_string(),
+                http_status: Some(502),
+                duration_ms: 120,
+                response_bytes: 0,
+                node_count: 0,
+                ok: false,
+                error_kind: "http_5xx",
+                error_detail: "HTTP 502".to_string(),
+            },
+        ];
+        db.with_conn(|conn| insert_agg_refresh_logs_conn(conn, source.id, &attempts, now + 10))
+            .unwrap();
+
+        // DB 中只落库脱敏地址，不含明文 token
+        let (rows, _, _) = db
+            .with_conn(|conn| list_agg_refresh_logs_conn(conn, source.id, false, 10, 0))
+            .unwrap();
+        assert_eq!(rows.len(), 2);
+        for row in &rows {
+            assert!(!row.masked_url.contains("secret-public-token"));
+            assert!(!row.masked_url.contains("secret-internal-token"));
+        }
+
+        let public_row = rows.iter().find(|r| r.endpoint_kind == "public").unwrap();
+        let internal_row = rows.iter().find(|r| r.endpoint_kind == "internal").unwrap();
+
+        // 1) 脱敏开启（即使已 Star 验证）→ 返回打码地址
+        let masked_when_on = crate::star_gate::compute_subscription_urls_masked(true, true);
+        assert!(masked_when_on);
+        assert_eq!(
+            resolve_refresh_log_url(
+                &public_row.masked_url,
+                &public_row.endpoint_kind,
+                &source,
+                masked_when_on
+            ),
+            public_row.masked_url
+        );
+        assert_eq!(
+            resolve_refresh_log_url(
+                &internal_row.masked_url,
+                &internal_row.endpoint_kind,
+                &source,
+                masked_when_on
+            ),
+            internal_row.masked_url
+        );
+
+        // 2) 脱敏关闭且已 Star 验证 → 关联订阅源解密真地址返回明文（历史日志同样生效）
+        let masked_when_verified_off =
+            crate::star_gate::compute_subscription_urls_masked(false, true);
+        assert!(!masked_when_verified_off);
+        assert_eq!(
+            resolve_refresh_log_url(
+                &public_row.masked_url,
+                &public_row.endpoint_kind,
+                &source,
+                masked_when_verified_off
+            ),
+            public_url
+        );
+        assert_eq!(
+            resolve_refresh_log_url(
+                &internal_row.masked_url,
+                &internal_row.endpoint_kind,
+                &source,
+                masked_when_verified_off
+            ),
+            internal_url
+        );
+
+        // 3) 未通过 Star 验证（即使脱敏开关为关）→ 仍强制返回打码地址，绝不泄露明文
+        let masked_when_unverified =
+            crate::star_gate::compute_subscription_urls_masked(false, false);
+        assert!(masked_when_unverified);
+        assert_eq!(
+            resolve_refresh_log_url(
+                &public_row.masked_url,
+                &public_row.endpoint_kind,
+                &source,
+                masked_when_unverified
+            ),
+            public_row.masked_url
+        );
+        assert_eq!(
+            resolve_refresh_log_url(
+                &internal_row.masked_url,
+                &internal_row.endpoint_kind,
+                &source,
+                masked_when_unverified
+            ),
+            internal_row.masked_url
+        );
     }
 }

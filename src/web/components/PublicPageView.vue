@@ -21,7 +21,7 @@ import {
   type RemoteConfigTransferGroup,
   type RemoteConfigTransferItem,
 } from "@shared/remoteConfigTransfer";
-import type { RemoteConfigItem, RemoteConfigTag, RuleInspection, RuleSummary, RuntimeSettings } from "@shared/types";
+import type { ProjectRulesReport, RemoteConfigItem, RemoteConfigPresetItem, RemoteConfigTag, RuleInspection, RuleSummary, RuntimeSettings } from "@shared/types";
 import type { UploadFile } from "element-plus";
 import { ElAutocomplete } from "element-plus/es/components/autocomplete/index";
 import "element-plus/es/components/autocomplete/style/css";
@@ -36,9 +36,9 @@ import {
   ChevronRight,
   ChevronsDownUp,
   ChevronsUpDown,
-  ClipboardPaste,
   Download,
   FileJson,
+  FileUp,
   FolderInput,
   FolderPlus,
   Globe,
@@ -46,6 +46,7 @@ import {
   Info,
   Layers,
   Link2,
+  Loader2,
   PackageOpen,
   Palette,
   Pencil,
@@ -75,8 +76,8 @@ import BrandMark from "./ui/BrandMark.vue";
 import ConfirmDialog from "./ui/ConfirmDialog.vue";
 import DraftSaveBar from "./ui/DraftSaveBar.vue";
 import RuleInspectReportDialog from "./rule-inspect/RuleInspectReportDialog.vue";
+import { buildProjectPresetRoute } from "./rule-manager/presetMatch";
 import type { RuleForkPayload } from "./rule-manager/ruleStudio";
-import TabPanelTransition from "./ui/TabPanelTransition.vue";
 import TagColorPicker from "./ui/TagColorPicker.vue";
 import UiButton from "./ui/UiButton.vue";
 import UiCollapse from "./ui/UiCollapse.vue";
@@ -1006,62 +1007,101 @@ type ProjectRuleOption = {
   id: string;
   label: string;
   description: string;
-  channel: "stable" | "test";
+  sourceKind: "repo" | "user";
+  channel?: "stable" | "test";
   channelLabel: string;
   url: string;
   tags: RemoteConfigTag[];
 };
 const projectRuleOptions = ref<ProjectRuleOption[]>([]);
+const projectRuleDisabled = ref(false);
+const projectRuleError = ref("");
+let projectRulePromise: Promise<void> | null = null;
 
-async function ensureProjectRuleOptions(): Promise<void> {
-  if (projectRuleLoaded.value || projectRuleLoading.value) return;
-  projectRuleLoading.value = true;
-  try {
-    // 公开页配置运行在管理端口，走管理端接口拉取项目预设（正式版 + 必要时含测试版）
-    const res = await api.projectRules();
-    if (res.enabled === false) {
-      projectRuleOptions.value = [];
-      projectRuleLoaded.value = true;
-      return;
-    }
-    const list: ProjectRuleOption[] = [];
-    const stable = (res.channels ?? []).find((item) => item.channel === "stable");
-    for (const item of stable?.items ?? []) {
-      const url = `/__sg/rules/${item.id}.ini`;
+function applyProjectRulesReport(res: ProjectRulesReport): void {
+  if (res.enabled === false) {
+    projectRuleDisabled.value = true;
+    projectRuleOptions.value = [];
+    projectRuleLoaded.value = true;
+    return;
+  }
+  projectRuleDisabled.value = false;
+  const list: ProjectRuleOption[] = [];
+  const stable = (res.channels ?? []).find((item) => item.channel === "stable");
+  for (const item of stable?.items ?? []) {
+    const url = buildProjectPresetRoute(item.id, "stable");
+    list.push({
+      value: url,
+      id: item.id,
+      label: item.label,
+      description: item.description,
+      sourceKind: "repo",
+      channel: "stable",
+      channelLabel: t("正式版"),
+      url,
+      tags: item.tags ?? [],
+    });
+  }
+  if (res.includeTest && !res.testMatchesStable) {
+    const test = (res.channels ?? []).find((item) => item.channel === "test");
+    for (const item of test?.items ?? []) {
+      const url = buildProjectPresetRoute(item.id, "test");
       list.push({
         value: url,
         id: item.id,
         label: item.label,
         description: item.description,
-        channel: "stable",
-        channelLabel: t("正式版"),
+        sourceKind: "repo",
+        channel: "test",
+        channelLabel: t("测试版"),
         url,
         tags: item.tags ?? [],
       });
     }
-    if (res.includeTest && !res.testMatchesStable) {
-      const test = (res.channels ?? []).find((item) => item.channel === "test");
-      for (const item of test?.items ?? []) {
-        const url = `/__sg/rules/${item.id}--dev.ini`;
-        list.push({
-          value: url,
-          id: item.id,
-          label: item.label,
-          description: item.description,
-          channel: "test",
-          channelLabel: t("测试版"),
-          url,
-          tags: item.tags ?? [],
-        });
-      }
-    }
-    projectRuleOptions.value = list;
-    projectRuleLoaded.value = true;
-  } catch {
-    // 预设列表加载失败时不阻塞手动输入规则地址
-  } finally {
-    projectRuleLoading.value = false;
   }
+  projectRuleOptions.value = list;
+  projectRuleLoaded.value = true;
+}
+
+async function ensureProjectRuleOptions(): Promise<void> {
+  if (projectRuleLoaded.value) return;
+  if (projectRulePromise) return projectRulePromise;
+  projectRuleLoading.value = true;
+  projectRuleError.value = "";
+  projectRulePromise = (async () => {
+    try {
+      // 公开页配置运行在管理端口，走管理端接口拉取项目预设（正式版优先，必要时含测试版）
+      const res = await api.projectRules();
+      applyProjectRulesReport(res);
+    } catch (err) {
+      projectRuleError.value = err instanceof Error ? err.message : t("加载失败");
+    } finally {
+      projectRuleLoading.value = false;
+      projectRulePromise = null;
+    }
+  })();
+  return projectRulePromise;
+}
+
+function buildRuleUrlSuggestions(): ProjectRuleOption[] {
+  const list: ProjectRuleOption[] = [...projectRuleOptions.value];
+  for (const item of form.remoteConfigs) {
+    if (item.builtinId || item.dynamicRuleId) continue;
+    const url = item.url.trim();
+    if (!url) continue;
+    if (list.some((existing) => sameRuleConfigUrl(existing.url, url))) continue;
+    list.push({
+      value: url,
+      id: url,
+      label: item.label.trim() || url,
+      description: "",
+      sourceKind: "user",
+      channelLabel: t("自配"),
+      url,
+      tags: item.tags ?? [],
+    });
+  }
+  return list;
 }
 
 function isProjectRuleUsed(url: string): boolean {
@@ -1070,12 +1110,13 @@ function isProjectRuleUsed(url: string): boolean {
   );
 }
 
-function queryProjectRuleSuggestions(
+async function queryProjectRuleSuggestions(
   queryString: string,
   cb: (suggestions: ProjectRuleOption[]) => void,
-): void {
+): Promise<void> {
+  await ensureProjectRuleOptions();
   const q = queryString.trim().toLowerCase();
-  const list = projectRuleOptions.value;
+  const list = buildRuleUrlSuggestions();
   if (!q || list.some((item) => item.url.toLowerCase() === q)) {
     cb(list);
     return;
@@ -1096,7 +1137,10 @@ function onSelectProjectRulePreset(raw: Record<string, unknown>): void {
   if (!opt?.url) return;
   configForm.url = opt.url;
   if (!configForm.label.trim()) {
-    configForm.label = opt.channel === "test" ? `${opt.label}（${t("测试版")}）` : opt.label;
+    configForm.label =
+      opt.sourceKind === "repo" && opt.channel === "test"
+        ? `${opt.label}（${t("测试版")}）`
+        : opt.label;
   }
   if (!configForm.tags.length && opt.tags?.length) {
     configForm.tags = copyRemoteConfigTags(opt.tags);
@@ -1909,7 +1953,7 @@ function exportSelectedConfigs() {
 
 const importDialogOpen = ref(false);
 const importStep = ref<ImportStep>("pick");
-const importSourceMode = ref<"file" | "paste" | "url">("file");
+const importSourceMode = ref<"url" | "file">("url");
 const importPasteText = ref("");
 const importUrl = ref("");
 const importUrlLoading = ref(false);
@@ -1923,7 +1967,7 @@ const IMPORT_FILE_MAX_BYTES = 4 * 1024 * 1024;
 
 const importDialogDescription = computed(() =>
   importStep.value === "pick"
-    ? t("选择 JSON 文件、粘贴导出内容或填写地址，解析后可勾选要导入的分组与规则配置项。")
+    ? t("选用项目预设、填写远程链接或选择本地 JSON 文件，解析后可勾选要导入的分组与规则配置项。")
     : t("勾选要导入的分组与规则配置项，按需映射目标分组；导入会写入当前草稿，点击保存后生效。"),
 );
 
@@ -1948,7 +1992,7 @@ function buildImportDrafts(groups: RemoteConfigTransferGroup[]): ImportGroupDraf
     sourceGroup: group.name,
     destinationMode: "original",
     customDestination: "",
-    expanded: groupIndex === 0,
+    expanded: false,
     items: group.items.map((item, itemIndex) => ({
       key: `import-item-${groupIndex}-${itemIndex}`,
       label: item.label,
@@ -1965,7 +2009,7 @@ function buildImportDrafts(groups: RemoteConfigTransferGroup[]): ImportGroupDraf
 function parseImportText() {
   const text = importPasteText.value.trim();
   if (!text) {
-    importError.value = t("请选择文件或粘贴 JSON 内容");
+    importError.value = t("请选择 JSON 文件或填写远程导入地址");
     return;
   }
   const result = parseRemoteConfigTransferText(text);
@@ -1995,12 +2039,53 @@ async function loadImportFile(file: File) {
   }
 }
 
+const REMOTE_CONFIG_PRESET_PREFIX = "/api/admin/remote-config-presets/";
+const remoteConfigPresets = ref<RemoteConfigPresetItem[]>([]);
+const remoteConfigPresetsLoading = ref(false);
+const remoteConfigPresetsLoaded = ref(false);
+const remoteConfigPresetsError = ref("");
+let remoteConfigPresetsPromise: Promise<void> | null = null;
+
+async function ensureRemoteConfigPresets(force = false): Promise<void> {
+  if (remoteConfigPresetsLoaded.value && !force) return;
+  if (remoteConfigPresetsPromise) return remoteConfigPresetsPromise;
+  remoteConfigPresetsLoading.value = true;
+  remoteConfigPresetsError.value = "";
+  remoteConfigPresetsPromise = (async () => {
+    try {
+      const res = await api.remoteConfigPresets();
+      remoteConfigPresets.value = Array.isArray(res.items) ? res.items : [];
+      remoteConfigPresetsLoaded.value = true;
+    } catch (err) {
+      remoteConfigPresetsError.value =
+        err instanceof Error ? err.message : t("加载项目预设失败");
+    } finally {
+      remoteConfigPresetsLoading.value = false;
+      remoteConfigPresetsPromise = null;
+    }
+  })();
+  return remoteConfigPresetsPromise;
+}
+
+function findImportPresetByUrl(url: string): RemoteConfigPresetItem | undefined {
+  const trimmed = (url ?? "").trim();
+  if (!trimmed) return undefined;
+  return remoteConfigPresets.value.find((item) => item.url === trimmed);
+}
+
+const customImportUrl = computed(() => {
+  const trimmed = importUrl.value.trim();
+  if (!trimmed) return "";
+  return findImportPresetByUrl(trimmed) ? "" : trimmed;
+});
+
 async function loadImportFromUrl() {
   if (importUrlLoading.value) return;
   importError.value = "";
   const raw = importUrl.value.trim();
-  if (!/^https?:\/\//i.test(raw)) {
-    importError.value = t("请填写 http(s) 开头的规则配置地址");
+  const isPresetUrl = raw.startsWith(REMOTE_CONFIG_PRESET_PREFIX);
+  if (!isPresetUrl && !/^https?:\/\//i.test(raw)) {
+    importError.value = t("请选择项目预设或填写 http(s) 开头的规则配置地址");
     return;
   }
   importUrlLoading.value = true;
@@ -2037,7 +2122,7 @@ function onImportDrop(event: DragEvent) {
   if (file) void loadImportFile(file);
 }
 
-function setImportSourceMode(mode: "file" | "paste" | "url") {
+function setImportSourceMode(mode: "url" | "file") {
   if (importSourceMode.value === mode) return;
   importSourceMode.value = mode;
   importError.value = "";
@@ -2045,7 +2130,7 @@ function setImportSourceMode(mode: "file" | "paste" | "url") {
 
 function resetImportState() {
   importStep.value = "pick";
-  importSourceMode.value = "file";
+  importSourceMode.value = "url";
   importPasteText.value = "";
   importUrl.value = "";
   importUrlLoading.value = false;
@@ -2060,6 +2145,7 @@ function openImportDialog() {
   resetImportState();
   importDialogOpen.value = true;
   importFileInput.value = null;
+  void ensureRemoteConfigPresets();
 }
 
 function closeImportDialog() {
@@ -2510,7 +2596,7 @@ onMounted(() => {
                     {{ fieldErrors.defaultSubscriptionName }}
                   </p>
                   <p v-else class="st-hint">
-                    {{ t("支持 {brand}、{date} 与 {time} 占位符，按 Asia/Shanghai 实时生成；留空使用 {date}-{time}。") }}
+                    {{ t("支持 {brand}、{date} 与 {time} 占位符，按北京时间（Asia/Shanghai）实时生成；留空使用 {date}-{time}。") }}
                   </p>
                 </div>
                 <div class="st-brand-scope">
@@ -2557,17 +2643,17 @@ onMounted(() => {
                 :prefix-icon="Search"
                 @keydown.enter.prevent
               />
-              <UiButton type="button" variant="quiet" size="sm" :title="t('批量导入规则配置')" :aria-label="t('批量导入规则配置')" @click="openImportDialog">
+              <UiButton type="button" variant="quiet" size="sm" :title="t('导入规则配置')" :aria-label="t('导入规则配置')" @click="openImportDialog">
                 <Upload class="h-3.5 w-3.5" />
-                {{ t("批量导入") }}
+                {{ t("导入配置") }}
               </UiButton>
-              <UiButton type="button" variant="quiet" size="sm" :title="t('批量导出规则配置')" :aria-label="t('批量导出规则配置')" @click="openExportDialog">
+              <UiButton type="button" variant="quiet" size="sm" :title="t('导出规则配置')" :aria-label="t('导出规则配置')" @click="openExportDialog">
                 <Download class="h-3.5 w-3.5" />
-                {{ t("批量导出") }}
+                {{ t("导出配置") }}
               </UiButton>
-              <UiButton type="button" variant="quiet" size="sm" :title="t('从规则库添加')" :aria-label="t('从规则库添加')" @click="openDynamicRulePicker">
+              <UiButton type="button" variant="quiet" size="sm" :title="t('从规则管理添加')" :aria-label="t('从规则管理添加')" @click="openDynamicRulePicker">
                 <Sparkles class="h-3.5 w-3.5" />
-                {{ t("从规则库添加") }}
+                {{ t("从规则管理添加") }}
               </UiButton>
               <UiButton type="button" variant="primary" size="sm" @click="openGroupCreate">
                 <FolderPlus class="h-3.5 w-3.5" />
@@ -3156,7 +3242,7 @@ onMounted(() => {
                       />
                     </div>
                     <p class="st-hint">
-                      {{ t("访问 /d/&lt;code&gt; 会直接走本站 /sub 的转换、防护、缓存和日志流程，日志里会同时记录短码与完整链接。") }}
+                      {{ t("访问 /d/<code> 会直接走本站 /sub 的转换、防护、缓存和日志流程，日志里会同时记录短码与完整链接。") }}
                     </p>
                   </div>
                 </section>
@@ -3277,13 +3363,25 @@ onMounted(() => {
               <div class="st-rc-url-opt">
                 <div class="st-rc-url-opt-head">
                   <span
+                    v-if="item.sourceKind === 'repo'"
+                    class="st-rc-url-opt-badge is-stable"
+                  >
+                    {{ t("来自仓库") }}
+                  </span>
+                  <span
                     class="st-rc-url-opt-badge"
-                    :class="item.channel === 'test' ? 'is-test' : 'is-stable'"
+                    :class="
+                      item.sourceKind === 'user'
+                        ? 'is-user'
+                        : item.channel === 'test'
+                          ? 'is-test'
+                          : 'is-stable'
+                    "
                   >
                     {{ item.channelLabel }}
                   </span>
                   <span class="st-rc-url-opt-label">{{ item.label }}</span>
-                  <span v-if="isProjectRuleUsed(item.url)" class="st-rc-url-opt-badge is-used">
+                  <span v-if="item.sourceKind === 'repo' && isProjectRuleUsed(item.url)" class="st-rc-url-opt-badge is-used">
                     {{ t("已使用") }}
                   </span>
                 </div>
@@ -3293,6 +3391,15 @@ onMounted(() => {
           </ElAutocomplete>
           <p v-if="configForm.builtinId || configForm.dynamicRuleId" class="st-hint mt-1">
             {{ t("规则地址由系统生成，可调整分组、名称、标签、顺序与默认标记。") }}
+          </p>
+          <p v-else-if="projectRuleDisabled" class="st-hint mt-1">
+            {{ t("项目规则目录未启用（由环境变量 PROJECT_RULES_ENABLED 控制），暂不显示来自仓库的预设地址；可直接输入规则地址。") }}
+          </p>
+          <p v-else-if="projectRuleError" class="st-hint mt-1">
+            {{ t("加载来自仓库的预设地址失败，可直接输入规则地址。") }}
+          </p>
+          <p v-else-if="projectRuleOptions.length > 0" class="st-hint mt-1">
+            {{ t("顶部为来自仓库的项目预设地址，也可从已有自定义配置中选择或直接输入。") }}
           </p>
         </div>
         <div class="st-rc-tag-editor">
@@ -3450,7 +3557,7 @@ onMounted(() => {
     <UiDialog
       :open="exportDialogOpen"
       size="xl"
-      :title="t('批量导出规则配置')"
+      :title="t('导出规则配置')"
       :description="t('勾选要导出的分组或规则配置项，导出为 JSON 备份，可在其他环境或本页批量导入。')"
       @update:open="(value) => !value && (exportDialogOpen = false)"
     >
@@ -3476,7 +3583,7 @@ onMounted(() => {
                 <span class="st-export-metric-sep" aria-hidden="true"></span>
                 <div class="st-export-metric">
                   <span class="st-export-metric-label">{{ t("规则配置项") }}</span>
-                  <span class="st-export-metric-value">{{ exportSelected.length }}<small> / {{ form.remoteConfigs.length }}</small></span>
+                  <span class="st-export-metric-value">{{ exportSelected.length }}<small> / {{ exportableIndexes.length }}</small></span>
                 </div>
               </div>
               <p class="st-export-hero-note">
@@ -3490,7 +3597,7 @@ onMounted(() => {
                 variant="quiet"
                 size="sm"
                 class="st-export-select-btn"
-                :disabled="exportSelected.length === form.remoteConfigs.length"
+                :disabled="exportSelected.length === exportableIndexes.length"
                 @click="selectAllExport"
               >
                 <CheckCheck class="h-3.5 w-3.5" aria-hidden="true" />
@@ -3529,7 +3636,7 @@ onMounted(() => {
           <div class="st-transfer-listbar st-export-toolbar">
             <div class="st-transfer-listbar-title st-export-toolbar-title">
               <span>{{ t("选择导出内容") }}</span>
-              <span class="st-transfer-listbar-meta">{{ t("{groups} 个分组 · {items} 项规则配置", { groups: exportTree.length, items: form.remoteConfigs.length }) }}</span>
+              <span class="st-transfer-listbar-meta">{{ t("{groups} 个分组 · {items} 项可导出（托管规则不参与导出）", { groups: exportTree.length, items: exportableIndexes.length }) }}</span>
             </div>
             <div class="st-transfer-listbar-actions st-export-toolbar-actions">
               <UiButton type="button" variant="ghost" size="sm" @click="expandAllExport">
@@ -3634,7 +3741,7 @@ onMounted(() => {
     <UiDialog
       :open="dynamicRulePickerOpen"
       size="lg"
-      :title="t('从规则库添加')"
+      :title="t('从规则管理添加')"
       :description="t('选择已发布的规则并指定规则配置分组；规则地址由规则管理生成，保存公开服务配置后生效。')"
       @update:open="(value) => !value && closeDynamicRulePicker()"
     >
@@ -3675,7 +3782,7 @@ onMounted(() => {
             <el-input
               id="dynamic-rule-search"
               v-model="dynamicRulePickerQuery"
-              :placeholder="t('按名称、说明或地址搜索')"
+              :placeholder="t('按名称或说明搜索')"
               clearable
               :prefix-icon="Search"
               @keydown.enter.prevent
@@ -3768,28 +3875,39 @@ onMounted(() => {
     <UiDialog
       :open="importDialogOpen"
       size="xl"
-      :title="t('批量导入规则配置')"
+      :title="t('导入规则配置')"
       :description="importDialogDescription"
       @update:open="(value) => !value && closeImportDialog()"
     >
       <template #icon>
         <span class="st-transfer-dialog-icon st-transfer-dialog-icon--import"><Upload class="h-4 w-4" /></span>
       </template>
-      <div class="st-transfer-shell">
-        <div class="st-transfer-steps" role="list" :aria-label="t('导入步骤')">
-          <div
+      <div class="st-transfer-shell st-transfer-shell--import" :class="{ 'is-preview': importStep === 'preview' }">
+        <div
+          class="st-transfer-steps"
+          role="list"
+          :aria-label="t('导入步骤')"
+        >
+          <button
+            type="button"
             class="st-transfer-step"
-            :class="{ 'is-active': importStep === 'pick', 'is-done': importStep === 'preview' }"
+            :class="{ 'is-active': importStep === 'pick', 'is-done': importStep === 'preview', 'is-clickable': importStep === 'preview' }"
             role="listitem"
             :aria-current="importStep === 'pick' ? 'step' : undefined"
+            :disabled="importStep !== 'preview'"
+            @click="importStep === 'preview' && backToImportPick()"
           >
             <span class="st-transfer-step-index">
               <Check v-if="importStep === 'preview'" class="h-3 w-3" aria-hidden="true" />
               <template v-else>1</template>
             </span>
             <span>{{ t("选择来源") }}</span>
-          </div>
-          <span class="st-transfer-step-line" aria-hidden="true"></span>
+          </button>
+          <span
+            class="st-transfer-step-line"
+            :class="{ 'is-done': importStep === 'preview' }"
+            aria-hidden="true"
+          ></span>
           <div
             class="st-transfer-step"
             :class="{ 'is-active': importStep === 'preview' }"
@@ -3804,38 +3922,6 @@ onMounted(() => {
         <div v-if="importStep === 'pick'" class="st-import-pick">
           <div class="st-import-source-tabs" role="tablist" :aria-label="t('导入方式')">
             <button
-              id="import-tab-file"
-              type="button"
-              role="tab"
-              class="st-import-source-tab"
-              :class="{ 'is-active': importSourceMode === 'file' }"
-              :aria-selected="importSourceMode === 'file'"
-              aria-controls="import-panel-file"
-              @click="setImportSourceMode('file')"
-            >
-              <span class="st-import-source-tab-icon" aria-hidden="true"><Upload class="h-4 w-4" /></span>
-              <span class="st-import-source-tab-copy">
-                <strong>{{ t("上传 JSON 文件") }}</strong>
-                <small>{{ t("拖入或选择文件") }}</small>
-              </span>
-            </button>
-            <button
-              id="import-tab-paste"
-              type="button"
-              role="tab"
-              class="st-import-source-tab"
-              :class="{ 'is-active': importSourceMode === 'paste' }"
-              :aria-selected="importSourceMode === 'paste'"
-              aria-controls="import-panel-paste"
-              @click="setImportSourceMode('paste')"
-            >
-              <span class="st-import-source-tab-icon" aria-hidden="true"><ClipboardPaste class="h-4 w-4" /></span>
-              <span class="st-import-source-tab-copy">
-                <strong>{{ t("粘贴 JSON 内容") }}</strong>
-                <small>{{ t("直接粘贴备份文本") }}</small>
-              </span>
-            </button>
-            <button
               id="import-tab-url"
               type="button"
               role="tab"
@@ -3847,97 +3933,161 @@ onMounted(() => {
             >
               <span class="st-import-source-tab-icon" aria-hidden="true"><Link2 class="h-4 w-4" /></span>
               <span class="st-import-source-tab-copy">
-                <strong>{{ t("从地址导入") }}</strong>
-                <small>{{ t("读取远程 JSON") }}</small>
+                <strong>{{ t("输入导入地址") }}</strong>
+                <small>{{ t("预设或远程 JSON") }}</small>
+              </span>
+            </button>
+            <button
+              id="import-tab-file"
+              type="button"
+              role="tab"
+              class="st-import-source-tab"
+              :class="{ 'is-active': importSourceMode === 'file' }"
+              :aria-selected="importSourceMode === 'file'"
+              aria-controls="import-panel-file"
+              @click="setImportSourceMode('file')"
+            >
+              <span class="st-import-source-tab-icon" aria-hidden="true"><FileUp class="h-4 w-4" /></span>
+              <span class="st-import-source-tab-copy">
+                <strong>{{ t("拖入导入文件") }}</strong>
+                <small>{{ t("拖入或选择文件") }}</small>
               </span>
             </button>
           </div>
 
-          <TabPanelTransition>
-          <div
-            v-if="importSourceMode === 'file'"
-            key="file"
-            id="import-panel-file"
-            role="tabpanel"
-            aria-labelledby="import-tab-file"
-            class="st-import-pick-panel"
-          >
+          <div class="st-import-pick-stage">
             <div
-              class="st-transfer-drop"
-              :class="{ 'is-dragging': importDragging }"
-              role="button"
-              tabindex="0"
-              :aria-label="t('选择 JSON 文件')"
-              @click="triggerImportFile"
-              @keydown.enter.prevent="triggerImportFile"
-              @keydown.space.prevent="triggerImportFile"
-              @dragover.prevent="onImportDragOver"
-              @dragleave.prevent="importDragging = false"
-              @drop.prevent="onImportDrop"
+              v-if="importSourceMode === 'url'"
+              id="import-panel-url"
+              role="tabpanel"
+              aria-labelledby="import-tab-url"
+              class="st-import-pick-panel"
             >
-              <span class="st-transfer-drop-icon" aria-hidden="true"><FileJson class="h-5 w-5" /></span>
-              <p class="st-transfer-drop-title">{{ t("拖入 JSON 文件，或点击选择文件") }}</p>
-              <p class="st-transfer-drop-desc">{{ t("支持本页「批量导出」生成的 JSON 备份（最多 4 MB）") }}</p>
-              <span class="st-transfer-drop-action">
-                <Upload class="h-3.5 w-3.5" aria-hidden="true" />
-                {{ t("选择 JSON 文件") }}
-              </span>
-              <input ref="importFileInput" id="remote-config-import-file" class="hidden" type="file" accept=".json,application/json" @change="onImportFileChange" />
+              <div class="st-import-panel-card">
+                <div class="st-import-panel-head">
+                  <label class="st-label !m-0" for="remote-config-import-url">{{ t("规则配置地址") }}</label>
+                  <div v-if="remoteConfigPresetsLoading" class="st-import-preset-status" role="status" aria-live="polite">
+                    <Loader2 class="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    <span>{{ t("正在加载项目预设…") }}</span>
+                  </div>
+                  <div v-else-if="remoteConfigPresetsError" class="st-import-preset-status is-error" role="status">
+                    <span>{{ t("项目预设加载失败，仍可直接输入远程地址。") }}</span>
+                    <button type="button" class="st-import-preset-retry" @click="ensureRemoteConfigPresets(true)">
+                      {{ t("重试") }}
+                    </button>
+                  </div>
+                  <span v-else-if="remoteConfigPresets.length" class="st-import-preset-count">
+                    {{ t("{count} 个预设", { count: remoteConfigPresets.length }) }}
+                  </span>
+                </div>
+
+                <el-select
+                  id="remote-config-import-url"
+                  v-model="importUrl"
+                  class="st-el-select st-import-url-select w-full"
+                  popper-class="st-rc-url-popper st-import-url-popper"
+                  fit-input-width
+                  filterable
+                  allow-create
+                  default-first-option
+                  clearable
+                  :loading="remoteConfigPresetsLoading"
+                  :show-arrow="false"
+                  :offset="POPUP_OFFSET"
+                  :placeholder="t('选择项目预设，或输入远程 JSON 地址')"
+                  :aria-label="t('规则配置导入地址')"
+                  @change="importError = ''"
+                  @visible-change="(vis: boolean) => vis && ensureRemoteConfigPresets()"
+                  @keyup.enter="loadImportFromUrl"
+                >
+                  <template #prefix>
+                    <Loader2 v-if="remoteConfigPresetsLoading" class="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    <Link2 v-else class="h-3.5 w-3.5" aria-hidden="true" />
+                  </template>
+                  <template #label="{ value }">
+                    <span class="st-import-url-selected">
+                      <span
+                        class="st-rc-url-opt-badge"
+                        :class="findImportPresetByUrl(value) ? 'is-stable' : 'is-user'"
+                      >
+                        {{ findImportPresetByUrl(value) ? t("来自仓库") : t("自定义地址") }}
+                      </span>
+                      <span
+                        class="st-import-url-selected-text"
+                        :class="{ mono: !findImportPresetByUrl(value) }"
+                      >
+                        {{ findImportPresetByUrl(value)?.label || value }}
+                      </span>
+                    </span>
+                  </template>
+                  <el-option
+                    v-if="customImportUrl"
+                    :label="customImportUrl"
+                    :value="customImportUrl"
+                  >
+                    <div class="st-rc-url-opt">
+                      <div class="st-rc-url-opt-head">
+                        <span class="st-rc-url-opt-badge is-user">{{ t("自定义地址") }}</span>
+                        <span class="st-rc-url-opt-label mono">{{ customImportUrl }}</span>
+                      </div>
+                    </div>
+                  </el-option>
+                  <el-option-group v-if="remoteConfigPresets.length" :label="t('项目预设')">
+                    <el-option
+                      v-for="item in remoteConfigPresets"
+                      :key="item.url"
+                      :label="item.label"
+                      :value="item.url"
+                    >
+                      <div class="st-rc-url-opt">
+                        <div class="st-rc-url-opt-head">
+                          <span class="st-rc-url-opt-badge is-stable">{{ t("来自仓库") }}</span>
+                          <span class="st-rc-url-opt-label">{{ item.label }}</span>
+                        </div>
+                        <span class="st-rc-url-opt-path mono">{{ item.url }}</span>
+                      </div>
+                    </el-option>
+                  </el-option-group>
+                </el-select>
+
+                <p class="st-hint !m-0">
+                  {{ t("点击输入框可选用项目预设，也可粘贴远程 JSON 地址；读取后会先进入预览，保存后生效。") }}
+                </p>
+              </div>
+              <p v-if="importError" class="st-field-error st-import-error" role="alert">{{ importError }}</p>
             </div>
-          </div>
-          <div
-            v-else-if="importSourceMode === 'paste'"
-            key="paste"
-            id="import-panel-paste"
-            role="tabpanel"
-            aria-labelledby="import-tab-paste"
-            class="st-import-pick-panel"
-          >
-            <div class="st-import-paste">
-              <label class="st-label" for="remote-config-import-paste">{{ t("粘贴规则配置 JSON") }}</label>
-              <el-input
-                id="remote-config-import-paste"
-                v-model="importPasteText"
-                type="textarea"
-                :rows="10"
-                class="mono st-import-textarea"
-                spellcheck="false"
-                :placeholder="t('粘贴规则配置 JSON')"
-                :aria-label="t('规则配置 JSON')"
-              />
-              <p class="st-hint">{{ t("支持本页「批量导出」生成的 JSON 备份（最多 4 MB）") }}</p>
-            </div>
-          </div>
-          <div
-            v-else
-            key="url"
-            id="import-panel-url"
-            role="tabpanel"
-            aria-labelledby="import-tab-url"
-            class="st-import-pick-panel"
-          >
-            <div class="st-import-paste">
-              <label class="st-label" for="remote-config-import-url">{{ t("规则配置地址") }}</label>
-              <el-input
-                id="remote-config-import-url"
-                v-model="importUrl"
-                class="mono st-import-url-input"
-                spellcheck="false"
-                placeholder="https://example.com/subgate-remote-configs.json"
-                :aria-label="t('规则配置导入地址')"
-                @keyup.enter="loadImportFromUrl"
+            <div
+              v-else
+              id="import-panel-file"
+              role="tabpanel"
+              aria-labelledby="import-tab-file"
+              class="st-import-pick-panel"
+            >
+              <div
+                class="st-transfer-drop"
+                :class="{ 'is-dragging': importDragging }"
+                role="button"
+                tabindex="0"
+                :aria-label="t('选择 JSON 文件')"
+                @click="triggerImportFile"
+                @keydown.enter.prevent="triggerImportFile"
+                @keydown.space.prevent="triggerImportFile"
+                @dragover.prevent="onImportDragOver"
+                @dragleave.prevent="importDragging = false"
+                @drop.prevent="onImportDrop"
               >
-                <template #prefix>
-                  <Link2 class="h-3.5 w-3.5" />
-                </template>
-              </el-input>
-              <p class="st-hint">
-                {{ t("仅支持 Subgate 批量导出格式；可填写仓库主分支的静态规则文件地址，读取后会先进入预览。") }}
-              </p>
+                <span class="st-transfer-drop-icon" aria-hidden="true"><FileJson class="h-5 w-5" /></span>
+                <p class="st-transfer-drop-title">{{ t("拖入 JSON 文件，或点击选择文件") }}</p>
+                <p class="st-transfer-drop-desc">{{ t("支持本页「导出配置」生成的 JSON 备份（最多 4 MB）") }}</p>
+                <span class="st-transfer-drop-action">
+                  <Upload class="h-3.5 w-3.5" aria-hidden="true" />
+                  {{ t("选择 JSON 文件") }}
+                </span>
+                <input ref="importFileInput" id="remote-config-import-file" class="hidden" type="file" accept=".json,application/json" @change="onImportFileChange" />
+              </div>
+              <p v-if="importError" class="st-field-error st-import-error" role="alert">{{ importError }}</p>
             </div>
           </div>
-          </TabPanelTransition>
-          <p v-if="importError" class="st-field-error st-import-error" role="alert">{{ importError }}</p>
         </div>
 
         <template v-else>
@@ -3965,7 +4115,7 @@ onMounted(() => {
                     <span>{{ t("覆盖已有项") }}</span><strong>{{ importPlan.overwriteCount }}</strong>
                   </span>
                   <span class="st-import-stat is-append" :class="{ 'is-zero': importPlan.appendCount === 0 }">
-                    <span>{{ t("仍然追加重复项") }}</span><strong>{{ importPlan.appendCount }}</strong>
+                    <span>{{ t("追加重复项") }}</span><strong>{{ importPlan.appendCount }}</strong>
                   </span>
                   <span class="st-import-stat is-skip" :class="{ 'is-zero': importPlan.skipCount === 0 }">
                     <span>{{ t("跳过已有项") }}</span><strong>{{ importPlan.skipCount }}</strong>
@@ -4115,7 +4265,7 @@ onMounted(() => {
                   <label class="st-import-radio" :class="{ 'is-checked': importConflictMode === 'append' }">
                     <input v-model="importConflictMode" type="radio" value="append" />
                     <span class="st-import-radio-copy">
-                      <span class="st-import-radio-title">{{ t("仍然追加重复项") }}</span>
+                      <span class="st-import-radio-title">{{ t("追加重复项") }}</span>
                       <span class="st-import-radio-desc">{{ t("作为重复项新增一条规则配置") }}</span>
                     </span>
                   </label>
@@ -4133,6 +4283,13 @@ onMounted(() => {
                   <span class="st-import-capacity-label">{{ t("导入后总数") }}</span>
                   <span class="st-import-capacity-value">{{ importPlan.projected }} / {{ REMOTE_CONFIG_MAX_ITEMS }}</span>
                 </div>
+                <div class="st-import-capacity-track" aria-hidden="true">
+                  <span
+                    class="st-import-capacity-fill"
+                    :class="importPlan.projected > REMOTE_CONFIG_MAX_ITEMS ? 'is-error' : importPlan.projected / REMOTE_CONFIG_MAX_ITEMS > 0.85 ? 'is-warn' : 'is-ok'"
+                    :style="{ width: `${Math.min(100, Math.round((importPlan.projected / REMOTE_CONFIG_MAX_ITEMS) * 100))}%` }"
+                  />
+                </div>
                 <p v-if="importPlan.projected > REMOTE_CONFIG_MAX_ITEMS" class="st-field-error" role="alert">
                   {{ t("导入后将超过最多 {count} 项（当前 {current} 项，预计 {projected} 项），请减少选中项或使用跳过/覆盖。", { count: REMOTE_CONFIG_MAX_ITEMS, current: form.remoteConfigs.length, projected: importPlan.projected }) }}
                 </p>
@@ -4146,19 +4303,14 @@ onMounted(() => {
         <template v-if="importStep === 'pick'">
           <span class="st-transfer-foot-summary">
             {{
-              importSourceMode === "file"
-                ? t("选择文件后自动解析预览，不会直接修改规则配置。")
-                : importSourceMode === "url"
-                  ? t("读取地址后会先进入预览，不会直接修改规则配置。")
-                  : t("解析后将先进入预览，不会直接修改规则配置。")
+              importSourceMode === "url"
+                ? t("读取地址后会先进入预览，不会直接修改规则配置。")
+                : t("选择文件后自动解析预览，不会直接修改规则配置。")
             }}
           </span>
           <UiButton type="button" variant="quiet" size="sm" @click="closeImportDialog">{{ t("取消") }}</UiButton>
-          <UiButton v-if="importSourceMode === 'paste'" type="button" variant="primary" size="sm" :disabled="!importPasteText.trim()" @click="parseImportText">
-            {{ t("解析并预览") }}
-          </UiButton>
           <UiButton
-            v-else-if="importSourceMode === 'url'"
+            v-if="importSourceMode === 'url'"
             type="button"
             variant="primary"
             size="sm"
@@ -5731,17 +5883,31 @@ onMounted(() => {
   align-items: center;
   gap: 10px;
   min-width: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--st-line);
+  border-radius: 11px;
+  background: var(--st-bg-soft);
 }
 .st-transfer-step {
   display: inline-flex;
   align-items: center;
   gap: 7px;
   min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
   color: var(--st-ink-3);
+  font: inherit;
   font-size: 12px;
   font-weight: 600;
   line-height: 1.4;
   white-space: nowrap;
+}
+.st-transfer-step.is-clickable {
+  cursor: pointer;
+}
+.st-transfer-step.is-clickable:hover {
+  color: var(--st-ink);
 }
 .st-transfer-step-index {
   display: grid;
@@ -5775,10 +5941,16 @@ onMounted(() => {
   color: var(--st-brand-text);
 }
 .st-transfer-step-line {
-  flex: 0 1 42px;
+  flex: 1 1 36px;
+  max-width: 64px;
   min-width: 16px;
-  height: 1px;
+  height: 1.5px;
+  border-radius: 999px;
   background: var(--st-line);
+  transition: background-color var(--st-t-fast) var(--st-ease);
+}
+.st-transfer-step-line.is-done {
+  background: var(--st-brand);
 }
 .st-transfer-summary {
   display: flex;
@@ -6119,13 +6291,18 @@ onMounted(() => {
   color: var(--st-danger);
 }
 .st-import-summary {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 12px 14px;
-  border: 1px solid var(--st-line);
+  padding: 13px 15px;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--st-brand) 22%, var(--st-line));
   border-radius: 12px;
-  background: var(--st-bg-soft);
+  background:
+    radial-gradient(240px 110px at 96% 0%, color-mix(in srgb, var(--st-brand) 12%, transparent), transparent 72%),
+    var(--st-bg);
+  box-shadow: var(--st-shadow-1);
 }
 .st-import-summary-head {
   display: flex;
@@ -6202,12 +6379,35 @@ onMounted(() => {
 .st-import-stat.is-zero {
   opacity: 0.55;
 }
+.st-transfer-shell--import {
+  gap: 14px;
+  height: auto;
+  min-height: 0;
+  overflow: visible;
+}
+.st-transfer-shell--import.is-preview {
+  height: auto;
+  max-height: min(70dvh, 640px);
+  overflow: hidden;
+}
+.st-transfer-shell--import > .st-transfer-steps {
+  flex: none;
+}
+.st-transfer-shell--import > .st-transfer-empty {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  min-height: 140px;
+}
 .st-import-workspace {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 252px;
-  gap: 12px;
-  height: clamp(380px, 58dvh, 560px);
+  flex: 1 1 auto;
+  grid-template-columns: minmax(0, 1fr) 264px;
+  gap: 14px;
   min-width: 0;
+  min-height: 0;
+  align-items: start;
 }
 .st-import-main {
   display: flex;
@@ -6217,7 +6417,8 @@ onMounted(() => {
   min-height: 0;
 }
 .st-import-main .st-transfer-scroll {
-  flex: 1 1 auto;
+  flex: none;
+  max-height: min(44dvh, 380px);
   min-height: 0;
 }
 .st-import-side {
@@ -6232,12 +6433,13 @@ onMounted(() => {
 .st-import-side-card {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 9px;
   min-width: 0;
-  padding: 12px;
+  padding: 13px;
   border: 1px solid var(--st-line);
   border-radius: 12px;
-  background: var(--st-bg-soft);
+  background: var(--st-bg);
+  box-shadow: var(--st-shadow-1);
 }
 .st-import-side-card-head h4 {
   margin: 0;
@@ -6332,11 +6534,33 @@ onMounted(() => {
 .st-import-capacity {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 12px;
+  gap: 7px;
+  padding: 13px;
   border: 1px solid var(--st-line);
   border-radius: 12px;
   background: var(--st-bg);
+  box-shadow: var(--st-shadow-1);
+}
+.st-import-capacity-track {
+  height: 5px;
+  border-radius: 999px;
+  background: var(--st-bg-sink);
+  overflow: hidden;
+}
+.st-import-capacity-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  transition: width 220ms var(--st-ease);
+}
+.st-import-capacity-fill.is-ok {
+  background: linear-gradient(90deg, var(--st-ok), var(--st-teal));
+}
+.st-import-capacity-fill.is-warn {
+  background: var(--st-warn);
+}
+.st-import-capacity-fill.is-error {
+  background: var(--st-danger);
 }
 .st-import-capacity.is-error {
   border-color: color-mix(in srgb, var(--st-danger) 35%, var(--st-line));
@@ -6415,13 +6639,16 @@ onMounted(() => {
 }
 .st-import-pick {
   display: flex;
+  flex: none;
   flex-direction: column;
-  gap: 12px;
+  gap: 14px;
   min-width: 0;
+  min-height: 0;
+  overflow: visible;
 }
 .st-import-source-tabs {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
   padding: 4px;
   border: 1px solid var(--st-line);
@@ -6497,7 +6724,16 @@ onMounted(() => {
   font-size: 11px;
   line-height: 1.4;
 }
+.st-import-pick-stage {
+  flex: none;
+  min-width: 0;
+  min-height: 0;
+  overflow: visible;
+}
 .st-import-pick-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
   min-width: 0;
 }
 .st-transfer-drop {
@@ -6506,13 +6742,17 @@ onMounted(() => {
   align-items: center;
   justify-content: center;
   gap: 8px;
-  min-height: 224px;
-  padding: 26px 16px;
+  min-height: 196px;
+  padding: 28px 18px;
   border: 1.5px dashed var(--st-line-2);
   border-radius: 14px;
-  background: var(--st-bg-soft);
+  background:
+    radial-gradient(color-mix(in srgb, var(--st-brand) 14%, transparent) 1px, transparent 1px),
+    var(--st-bg-soft);
+  background-size: 16px 16px;
   text-align: center;
   cursor: pointer;
+  box-shadow: var(--st-shadow-1);
   transition:
     border-color var(--st-t-fast) var(--st-ease),
     background-color var(--st-t-fast) var(--st-ease),
@@ -6574,14 +6814,62 @@ onMounted(() => {
   font-weight: 600;
   line-height: 1;
 }
-.st-import-paste {
+.st-import-panel-card {
   display: flex;
   flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid var(--st-line);
+  border-radius: 14px;
+  background:
+    radial-gradient(240px 100px at 96% 0%, color-mix(in srgb, var(--st-brand) 9%, transparent), transparent 72%),
+    var(--st-bg);
+  box-shadow: var(--st-shadow-1);
+}
+.st-import-panel-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+}
+.st-import-preset-count {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border: 1px solid var(--st-brand-line);
+  border-radius: 999px;
+  background: var(--st-brand-soft);
+  color: var(--st-brand-text);
+  font-size: 11px;
+  font-weight: 600;
+}
+.st-import-url-select :deep(.el-select__wrapper) {
+  min-height: 40px;
+  border-radius: 10px;
+  box-shadow: 0 0 0 1px var(--st-line-2) inset;
+}
+.st-import-url-select :deep(.el-select__wrapper.is-focused) {
+  box-shadow:
+    0 0 0 1px var(--st-brand) inset,
+    0 0 0 3px var(--st-brand-soft);
+}
+.st-import-url-selected {
+  display: inline-flex;
+  align-items: center;
   gap: 6px;
   min-width: 0;
+  max-width: 100%;
 }
-.st-import-paste .st-hint {
-  margin: 0;
+.st-import-url-selected-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--st-ink);
+  font-size: 13px;
 }
 .st-import-textarea :deep(.el-textarea__inner) {
   min-height: 228px !important;
@@ -6590,11 +6878,30 @@ onMounted(() => {
   font-size: 12px;
   line-height: 1.55;
 }
-.st-import-url-input :deep(.el-input__wrapper) {
-  min-height: 38px;
-  border-radius: 10px;
-  font-family: var(--st-font-mono);
+.st-import-preset-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   font-size: 12px;
+  line-height: 1.5;
+  color: var(--st-ink-3);
+}
+.st-import-preset-status.is-error {
+  color: var(--st-warn);
+}
+.st-import-preset-retry {
+  padding: 0 6px;
+  border: 1px solid var(--st-line);
+  border-radius: 6px;
+  background: var(--st-bg);
+  color: var(--st-ink-2);
+  font-size: 11.5px;
+  line-height: 1.6;
+  cursor: pointer;
+}
+.st-import-preset-retry:hover {
+  border-color: var(--st-line-2);
+  color: var(--st-ink);
 }
 .st-import-error {
   margin: 0;
@@ -7181,8 +7488,8 @@ onMounted(() => {
   }
   .st-rc-group-btn {
     min-height: 38px;
-    padding: 6px 9px;
-    align-items: flex-start;
+    padding: 7px 9px;
+    align-items: center;
   }
   .st-rc-panel {
     height: auto;
@@ -7225,9 +7532,11 @@ onMounted(() => {
     overflow-wrap: anywhere;
   }
   .st-rc-group-btn__meta {
-    margin-top: 1px;
+    margin-top: 0;
+    align-self: center;
   }
   .st-rc-group-btn__name {
+    flex: 1 1 auto;
     overflow: visible;
     text-overflow: clip;
     white-space: normal;
@@ -7487,8 +7796,16 @@ onMounted(() => {
     min-height: 52px;
     padding: 8px 10px;
   }
+  .st-transfer-shell--import.is-preview {
+    height: auto;
+    max-height: none;
+    overflow: visible;
+  }
+  .st-import-main .st-transfer-scroll {
+    max-height: min(46dvh, 360px);
+  }
   .st-transfer-drop {
-    min-height: 210px;
+    min-height: 176px;
     padding: 20px 12px;
   }
   .st-import-textarea :deep(.el-textarea__inner) {
@@ -7823,6 +8140,11 @@ onMounted(() => {
 .st-rc-url-popper .st-rc-url-opt-badge.is-test {
   background: var(--st-warn-soft);
   color: var(--st-warn);
+}
+
+.st-rc-url-popper .st-rc-url-opt-badge.is-user {
+  background: var(--st-bg-sink);
+  color: var(--st-ink-2);
 }
 
 .st-rc-url-popper .st-rc-url-opt-badge.is-used {

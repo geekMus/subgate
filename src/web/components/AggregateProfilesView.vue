@@ -623,7 +623,7 @@ onMounted(() => {
           <div class="min-w-0">
             <h3 class="st-service-banner-title">{{ t("尚未配置公开访问地址") }}</h3>
             <p class="st-service-banner-desc">
-              {{ t("请先设置本站公网域名，配置完成后即可复制完整订阅链接、扫码订阅或一键导入客户端。") }}
+              {{ t("请先设置本站公开访问地址，配置完成后即可复制完整订阅链接、扫码订阅或一键导入客户端。") }}
             </p>
           </div>
         </div>
@@ -749,14 +749,14 @@ onMounted(() => {
             </p>
             <div
               class="st-agg-traffic mt-2.5"
-              :title="profileTraffic(profile) ? t('按关联源合计') : t('未上报流量信息')"
+              :title="profileTraffic(profile) ? t('按关联源合计') : t('未提供流量信息')"
             >
               <div class="st-agg-traffic__head">
                 <span v-if="profileTraffic(profile)" class="mono">
                   {{ formatBytes(profileTraffic(profile)?.used ?? 0) }} /
                   {{ formatBytes(profileTraffic(profile)?.total ?? 0) }}
                 </span>
-                <span v-else class="st-agg-traffic__idle">{{ t("未上报流量信息") }}</span>
+                <span v-else class="st-agg-traffic__idle">{{ t("未提供流量信息") }}</span>
                 <span class="st-agg-traffic__tail">
                   <span v-if="profileTraffic(profile)">
                     {{ t("剩余 {size}", { size: formatBytes(profileTraffic(profile)?.remaining ?? 0) }) }}
@@ -1041,7 +1041,7 @@ onMounted(() => {
                 :placeholder="t('例如 官网|测试|过期')"
                 spellcheck="false"
               />
-              <p class="st-hint">{{ t("自动过滤流量/到期信息节点并重名编号。") }}</p>
+              <p class="st-hint">{{ t("支持 | 或换行分隔，留空不额外排除（流量/到期提示节点会自动过滤）。") }}</p>
             </div>
           </div>
 

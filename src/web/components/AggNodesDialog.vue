@@ -375,49 +375,62 @@ onBeforeUnmount(() => {
     :title="title"
     :description="dialogDescription"
     size="xl"
-    fill-height
     @update:open="emit('update:open', $event)"
   >
+    <template #icon>
+      <span class="st-head-icon st-head-icon--green" aria-hidden="true">
+        <Server class="h-4 w-4" />
+      </span>
+    </template>
+
     <div class="st-nodes-dialog">
       <!-- Compact summary strip -->
       <div class="st-nodes-stats">
         <template v-if="mode === 'source'">
           <span class="st-nodes-stat">
+            <span class="st-nodes-stat-dot" aria-hidden="true" />
             <span class="st-nodes-stat-label">{{ t("总节点") }}</span>
             <strong class="mono">{{ sourceMeta.total }}</strong>
           </span>
-          <span class="st-nodes-stat">
+          <span class="st-nodes-stat is-ok">
+            <span class="st-nodes-stat-dot" aria-hidden="true" />
             <span class="st-nodes-stat-label">{{ t("Clash 支持") }}</span>
             <strong class="mono text-ok">{{ sourceMeta.supportedCount }}</strong>
           </span>
-          <span v-if="sourceMeta.infoCount > 0" class="st-nodes-stat">
+          <span v-if="sourceMeta.infoCount > 0" class="st-nodes-stat is-warn">
+            <span class="st-nodes-stat-dot" aria-hidden="true" />
             <span class="st-nodes-stat-label">{{ t("信息节点") }}</span>
             <strong class="mono text-warn">{{ sourceMeta.infoCount }}</strong>
           </span>
-          <span v-if="sourceMeta.total - sourceMeta.supportedCount > 0" class="st-nodes-stat">
+          <span v-if="sourceMeta.total - sourceMeta.supportedCount > 0" class="st-nodes-stat is-danger">
+            <span class="st-nodes-stat-dot" aria-hidden="true" />
             <span class="st-nodes-stat-label">{{ t("未支持") }}</span>
             <strong class="mono text-danger">{{ sourceMeta.total - sourceMeta.supportedCount }}</strong>
           </span>
         </template>
         <template v-else>
-          <span class="st-nodes-stat">
+          <span class="st-nodes-stat is-ok">
+            <span class="st-nodes-stat-dot" aria-hidden="true" />
             <span class="st-nodes-stat-label">{{ t("输出节点") }}</span>
             <strong class="mono text-ok">{{ profileMeta.total }}</strong>
           </span>
           <span class="st-nodes-stat">
+            <span class="st-nodes-stat-dot" aria-hidden="true" />
             <span class="st-nodes-stat-label">{{ t("原始节点") }}</span>
             <strong class="mono">{{ profileMeta.totalRaw }}</strong>
           </span>
-          <span v-if="profileMeta.filteredOutCount > 0" class="st-nodes-stat">
+          <span v-if="profileMeta.filteredOutCount > 0" class="st-nodes-stat is-warn">
+            <span class="st-nodes-stat-dot" aria-hidden="true" />
             <span class="st-nodes-stat-label">{{ t("已过滤") }}</span>
             <strong class="mono">{{ profileMeta.filteredOutCount }}</strong>
           </span>
-          <span v-if="profileMeta.dedupedCount > 0" class="st-nodes-stat">
+          <span v-if="profileMeta.dedupedCount > 0" class="st-nodes-stat is-brand">
+            <span class="st-nodes-stat-dot" aria-hidden="true" />
             <span class="st-nodes-stat-label">{{ t("已去重") }}</span>
             <strong class="mono text-brand-text">{{ profileMeta.dedupedCount }}</strong>
           </span>
         </template>
-        <span class="st-nodes-stat ml-auto">
+        <span class="st-nodes-stat ml-auto" :class="hasActiveFilter ? 'is-brand is-highlight' : ''">
           <span class="st-nodes-stat-label">{{ hasActiveFilter ? t("匹配") : t("当前") }}</span>
           <strong class="mono" :class="hasActiveFilter ? 'text-brand-text' : 'text-ink-2'">{{ filteredNodes.length }}</strong>
         </span>
@@ -537,7 +550,7 @@ onBeforeUnmount(() => {
             :row-key="nodeRowKey"
             :row-class="nodeRowClass"
             :label="title"
-            :fill="true"
+            :fill="false"
             table-class="st-nodes-data-table"
           >
             <template #cell-name="{ row }">
@@ -649,17 +662,34 @@ onBeforeUnmount(() => {
   flex: none;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px 16px;
-  padding: 10px 12px;
-  border: 1px solid var(--st-line);
-  border-radius: 10px;
-  background: var(--st-bg-soft);
+  gap: 7px;
   font-size: 12px;
 }
 .st-nodes-stat {
   display: inline-flex;
-  align-items: baseline;
+  align-items: center;
   gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--st-line);
+  border-radius: 999px;
+  background: var(--st-bg);
+  box-shadow: var(--st-shadow-1);
+}
+.st-nodes-stat-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--st-ink-3);
+  flex: none;
+}
+.st-nodes-stat.is-ok .st-nodes-stat-dot { background: var(--st-ok); }
+.st-nodes-stat.is-warn .st-nodes-stat-dot { background: var(--st-warn); }
+.st-nodes-stat.is-danger .st-nodes-stat-dot { background: var(--st-danger); }
+.st-nodes-stat.is-brand .st-nodes-stat-dot { background: var(--st-brand); }
+.st-nodes-stat.is-highlight {
+  border-color: var(--st-brand-line);
+  background: var(--st-brand-soft);
 }
 .st-nodes-stat-label {
   color: var(--st-ink-3);
@@ -720,11 +750,11 @@ onBeforeUnmount(() => {
 }
 .st-nodes-state {
   display: flex;
-  flex: 1 1 auto;
+  flex: none;
   align-items: center;
   justify-content: center;
   gap: 8px;
-  min-height: 220px;
+  min-height: 160px;
   border: 1px dashed var(--st-line);
   border-radius: 10px;
   color: var(--st-ink-3);
@@ -732,10 +762,10 @@ onBeforeUnmount(() => {
 }
 .st-nodes-empty {
   display: flex;
-  flex: 1 1 auto;
+  flex: none;
   align-items: center;
   justify-content: center;
-  min-height: 220px;
+  min-height: 160px;
   padding: 20px 16px;
   border: 1px dashed var(--st-line);
   border-radius: 10px;
@@ -743,14 +773,15 @@ onBeforeUnmount(() => {
 }
 .st-nodes-table-card {
   display: flex;
-  flex: 1 1 auto;
+  flex: none;
   flex-direction: column;
   min-width: 0;
-  min-height: 0;
+  max-height: min(52dvh, 460px);
   border: 1px solid var(--st-line);
   border-radius: 10px;
   background: var(--st-bg);
-  overflow: hidden;
+  overflow-y: auto;
+  overflow-x: hidden;
 }
 .st-nodes-regions-block {
   flex: none;
@@ -807,26 +838,15 @@ onBeforeUnmount(() => {
   flex: none;
   padding-top: 2px;
 }
-@media (min-width: 640px) and (min-height: 580px) {
-  .st-nodes-dialog {
-    flex: 1 1 auto;
-    height: 100%;
-    min-height: 0;
-  }
-  .st-nodes-table-card {
-    flex: 1 1 0;
-  }
-}
 @media (min-width: 640px) and (max-height: 579px) {
   .st-nodes-table-card {
-    flex: none;
-    height: clamp(240px, 58vh, 360px);
+    max-height: clamp(200px, 50vh, 340px);
   }
 }
 @media (max-width: 639px) {
   .st-nodes-stats {
-    gap: 6px 12px;
-    padding: 8px 10px;
+    gap: 6px;
+    padding: 0;
   }
   .st-nodes-regions-wrap::before,
   .st-nodes-regions-wrap::after {

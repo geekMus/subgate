@@ -5,7 +5,6 @@ export const part25: Record<string, string> = {
   "或粘贴规则内容": "Or paste rule content",
   "支持 Subconverter / ACL4SSR INI、Clash YAML（含 rules 与 proxy-groups）以及逐行规则列表，内容上限 1 MB":
     "Supports Subconverter / ACL4SSR INI, Clash YAML (with rules and proxy-groups) and line-based rule lists; content limit 1 MB",
-  "删除分组": "Delete group",
   "删除分组「{name}」": "Delete group \"{name}\"",
   "删除策略组「{name}」？": "Delete proxy group \"{name}\"?",
   "删除策略组": "Delete proxy group",

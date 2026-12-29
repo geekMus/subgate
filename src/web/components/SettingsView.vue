@@ -173,7 +173,7 @@ function collectSettingsErrors(): Record<string, string> {
   }
   if (!["online", "local", "auto", "off"].includes(f.geoMode)) errors.geoMode = t("归属地查询模式无效");
   if (f.geoMode === "local" && !f.geoLocalDbPath.trim()) {
-    errors.geoLocalDbPath = t("「仅本地」模式需要填写本地 IP 数据库路径");
+    errors.geoLocalDbPath = t("「仅本地数据库」模式需要填写本地 IP 数据库路径");
   }
   return errors;
 }
@@ -496,7 +496,7 @@ onMounted(() => {
                 <p v-if="fieldErrors.geoLocalDbPath" class="st-field-error" role="alert">
                   {{ fieldErrors.geoLocalDbPath }}
                 </p>
-                <p v-else class="st-hint">{{ t("MaxMind GeoLite2 等 .mmdb 文件（支持 IPv4/IPv6）；仅「仅本地」模式必填") }}</p>
+                <p v-else class="st-hint">{{ t("MaxMind GeoLite2 等 .mmdb 文件（支持 IPv4/IPv6）；仅「仅本地数据库」模式必填") }}</p>
               </div>
             </div>
             <p class="st-hint">
@@ -553,7 +553,7 @@ onMounted(() => {
               <span>{{ t("最早") }} <span class="mono text-ink-2">{{ logStorage.oldestTs ? formatTime(logStorage.oldestTs) : "—" }}</span></span>
               <span>{{ t("最新") }} <span class="mono text-ink-2">{{ logStorage.newestTs ? formatTime(logStorage.newestTs) : "—" }}</span></span>
               <span>{{ t("数据库占用") }} <span class="mono text-ink-2">{{ formatBytes(logStorage.databaseBytes) }}</span></span>
-              <span>{{ t("每 {interval}自动清理", { interval: formatInterval(logStorage.cleanupIntervalSec) }) }}</span>
+              <span>{{ t("每 {interval} 自动清理", { interval: formatInterval(logStorage.cleanupIntervalSec) }) }}</span>
               <span v-if="logStorage.expiredLogs + logStorage.overLimitLogs > 0" class="font-medium text-warn">
                 {{ t("待清理 {count} 条", { count: (logStorage.expiredLogs + logStorage.overLimitLogs).toLocaleString(localeTag()) }) }}
               </span>
@@ -566,7 +566,10 @@ onMounted(() => {
           <header class="st-settings-section-head">
             <div class="st-settings-head-main">
               <span class="st-head-icon st-head-icon--blue"><Layers class="h-3.5 w-3.5" /></span>
-              <h3>{{ t("转换器设置") }}</h3>
+              <div>
+                <h3>{{ t("转换器设置") }}</h3>
+                <p class="st-settings-block-desc">{{ t("转换后端与托管容器相关配置已迁移至「托管转换器」页面。") }}</p>
+              </div>
             </div>
             <UiButton type="button" variant="quiet" size="sm" @click="emit('openConverters')">
               {{ t("前往托管转换器") }}

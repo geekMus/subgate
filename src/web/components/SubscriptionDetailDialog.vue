@@ -1,8 +1,20 @@
 <script setup lang="ts">
 import { localeTag, t } from "@shared/i18n";
 import type { BlacklistType, RequestLogRecord, SubscriptionInsight } from "@shared/types";
-import { Check, ChevronRight, Copy, Lock, ShieldBan } from "lucide-vue-next";
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import {
+  Activity,
+  Check,
+  ChevronRight,
+  Clock,
+  Copy,
+  FileText,
+  Gauge,
+  Layers,
+  Link2,
+  Lock,
+  ShieldBan,
+} from "lucide-vue-next";
+import { computed, onBeforeUnmount, onMounted, ref, useId, watch } from "vue";
 import { api } from "../api";
 import { copyToClipboard } from "../clipboard";
 import { useCopyFeedback } from "../composables/useCopyFeedback";
@@ -210,15 +222,20 @@ interface TrendChart {
   max: number;
   latest: number;
   polyline: string;
+  areaPath: string;
 }
+
+const nodeGradId = `sub-node-grad-${useId()}`;
+const trafficGradId = `sub-traffic-grad-${useId()}`;
 
 function buildTrend(points: Array<{ ts: number; value: number }>): TrendChart {
   if (points.length === 0) {
-    return { points: [], min: 0, max: 0, latest: 0, polyline: "" };
+    return { points: [], min: 0, max: 0, latest: 0, polyline: "", areaPath: "" };
   }
   const width = 320;
   const height = 56;
   const pad = 4;
+  const baseline = height - pad;
   const min = Math.min(...points.map((point) => point.value));
   const max = Math.max(...points.map((point) => point.value));
   const span = max - min || 1;
@@ -232,12 +249,19 @@ function buildTrend(points: Array<{ ts: number; value: number }>): TrendChart {
       y: Math.round(y * 10) / 10,
     };
   });
+  const areaPath =
+    coords.length > 1
+      ? `M ${coords[0]!.x},${baseline} ` +
+        coords.map((point) => `L ${point.x},${point.y}`).join(" ") +
+        ` L ${coords[coords.length - 1]!.x},${baseline} Z`
+      : "";
   return {
     points: coords,
     min,
     max,
     latest: points[points.length - 1]!.value,
     polyline: coords.map((point) => point.x + "," + point.y).join(" "),
+    areaPath,
   };
 }
 
@@ -443,43 +467,115 @@ function onClosed() {
     @update:open="emit('update:open', $event)"
     @closed="onClosed"
   >
+    <template #icon>
+      <span class="st-head-icon st-head-icon--teal" aria-hidden="true">
+        <Activity class="h-4 w-4" />
+      </span>
+    </template>
+
     <div v-if="resolving" class="py-8 text-center text-sm text-ink-3">{{ t("正在加载订阅统计...") }}</div>
     <div v-else-if="resolveError" class="rounded-field border border-line bg-soft px-3 py-2 text-sm text-danger">{{ resolveError }}</div>
-    <div v-else-if="detailItem" class="space-y-6 text-xs">
-      <div class="flex flex-wrap items-center gap-2">
-        <el-tag class="st-pill st-pill--dot st-pill--ok">{{ t("订阅响应") }}</el-tag>
-        <el-tag class="st-pill">
-          {{ t("请求") }} <span class="mono text-ink">{{ detailItem.requests.toLocaleString() }}</span> {{ t("次") }}
-        </el-tag>
-        <el-tag
-          v-if="detailItem.nodeCount != null"
-          class="st-pill"
-          :title="t('最近一次可识别的订阅响应节点数量；旧日志或未知格式为空')"
-        >
-          {{ t("节点数") }} <span class="mono text-ink">{{ detailItem.nodeCount }}</span>
-        </el-tag>
-        <el-tag v-if="trafficInfo(detailItem)" class="st-pill">
-          {{ t("流量") }}
-          <span class="mono text-ink">
-            {{ formatBytes(trafficInfo(detailItem)!.used) }} / {{ formatBytes(trafficInfo(detailItem)!.total) }}
+    <div v-else-if="detailItem" class="space-y-5 text-xs">
+      <!-- Atmospheric Hero -->
+      <section class="st-sub-hero">
+        <div class="st-sub-hero-bg" aria-hidden="true" />
+        <div class="st-sub-hero-top">
+          <div class="min-w-0 flex-1">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="st-pill st-pill--dot st-pill--ok st-pill--compact">{{ t("订阅响应") }}</span>
+              <span v-if="detailItem.domains[0]" class="st-sub-domain mono">{{ detailItem.domains[0] }}</span>
+            </div>
+            <h3 class="st-sub-hero-title mono" :title="displayTitle(detailItem)">
+              {{ displayTitle(detailItem) }}
+            </h3>
+          </div>
+          <span class="st-pill shrink-0" :class="expiryMeta(detailItem.expire).className">
+            {{ t("到期 {label}", { label: expiryMeta(detailItem.expire).label }) }}
           </span>
-        </el-tag>
-        <el-tag class="st-pill" :class="expiryMeta(detailItem.expire).className">
-          {{ t("到期 {label}", { label: expiryMeta(detailItem.expire).label }) }}
-        </el-tag>
-        <el-tag class="st-pill">
-          {{ t("首次") }} <span class="mono text-ink">{{ formatTime(detailItem.firstSeen) }}</span>
-        </el-tag>
-        <el-tag class="st-pill">
-          {{ t("最近出现") }} <span class="mono text-ink">{{ formatTime(detailItem.lastSeen) }}</span>
-        </el-tag>
-      </div>
+        </div>
+
+        <div class="st-sub-metrics">
+          <div class="st-sub-metric is-blue">
+            <div class="st-sub-metric-head">
+              <span>{{ t("累计请求") }}</span>
+              <span class="st-head-icon st-head-icon--blue st-sub-mini-icon" aria-hidden="true">
+                <Activity class="h-3 w-3" />
+              </span>
+            </div>
+            <strong class="st-sub-metric-val mono">{{ detailItem.requests.toLocaleString() }}</strong>
+            <span class="st-sub-metric-sub">{{ t("次") }}</span>
+          </div>
+
+          <div class="st-sub-metric is-violet">
+            <div class="st-sub-metric-head">
+              <span>{{ t("最新节点数") }}</span>
+              <span class="st-head-icon st-head-icon--violet st-sub-mini-icon" aria-hidden="true">
+                <Layers class="h-3 w-3" />
+              </span>
+            </div>
+            <strong class="st-sub-metric-val mono">
+              {{ detailItem.nodeCount != null ? detailItem.nodeCount : "—" }}
+            </strong>
+            <span class="st-sub-metric-sub" :title="t('最近一次可识别的订阅响应节点数量；旧日志或未知格式为空')">
+              {{ t("节点数") }}
+            </span>
+          </div>
+
+          <div class="st-sub-metric is-teal">
+            <div class="st-sub-metric-head">
+              <span>{{ t("流量使用") }}</span>
+              <span class="st-head-icon st-head-icon--teal st-sub-mini-icon" aria-hidden="true">
+                <Gauge class="h-3 w-3" />
+              </span>
+            </div>
+            <template v-if="trafficInfo(detailItem)">
+              <strong class="st-sub-metric-val st-sub-metric-val--sm mono">
+                {{ formatBytes(trafficInfo(detailItem)!.used) }}
+                <span class="st-sub-metric-dim">/ {{ formatBytes(trafficInfo(detailItem)!.total) }}</span>
+              </strong>
+              <div class="st-sub-progress" aria-hidden="true">
+                <span
+                  class="st-sub-progress-fill"
+                  :style="{ width: `${trafficInfo(detailItem)!.percent}%` }"
+                />
+              </div>
+              <span class="st-sub-metric-sub mono">
+                {{ t("已用 {percent}%", { percent: trafficInfo(detailItem)!.percent }) }}
+              </span>
+            </template>
+            <template v-else>
+              <strong class="st-sub-metric-val mono">—</strong>
+              <span class="st-sub-metric-sub">{{ t("流量") }}</span>
+            </template>
+          </div>
+
+          <div class="st-sub-metric is-amber">
+            <div class="st-sub-metric-head">
+              <span>{{ t("活跃周期") }}</span>
+              <span class="st-head-icon st-head-icon--amber st-sub-mini-icon" aria-hidden="true">
+                <Clock class="h-3 w-3" />
+              </span>
+            </div>
+            <strong class="st-sub-metric-val st-sub-metric-val--sm mono">
+              {{ formatTime(detailItem.lastSeen) }}
+            </strong>
+            <span class="st-sub-metric-sub">
+              {{ t("首次") }} {{ formatTime(detailItem.firstSeen) }}
+            </span>
+          </div>
+        </div>
+      </section>
 
       <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
-        <div class="rounded-card border border-line bg-soft p-3">
+        <div class="st-sub-trend-card">
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <span class="text-[11px] text-ink-3">{{ t("节点数趋势") }}</span>
-            <span v-if="nodeTrend.points.length" class="mono text-[11px] text-ink-2">
+            <span class="inline-flex items-center gap-2 text-[12px] font-semibold text-ink">
+              <span class="st-head-icon st-head-icon--blue st-sub-mini-icon" aria-hidden="true">
+                <Layers class="h-3.5 w-3.5" />
+              </span>
+              {{ t("节点数趋势") }}
+            </span>
+            <span v-if="nodeTrend.points.length" class="st-sub-trend-meta mono">
               {{ t("最新 {latest} · 最低 {min} / 最高 {max}", { latest: nodeTrend.latest, min: nodeTrend.min, max: nodeTrend.max }) }}
             </span>
             <span v-else class="text-[11px] text-ink-3">{{ t("暂无数据") }}</span>
@@ -488,11 +584,22 @@ function onClosed() {
             v-if="nodeTrend.points.length"
             viewBox="0 0 320 56"
             preserveAspectRatio="none"
-            class="mt-2 h-14 w-full text-brand-text"
+            class="mt-2.5 h-16 w-full text-brand-text"
             role="img"
             :aria-label="t('节点数趋势')"
           >
-            <line x1="4" y1="52" x2="316" y2="52" stroke="currentColor" stroke-opacity="0.15" />
+            <defs>
+              <linearGradient :id="nodeGradId" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="currentColor" stop-opacity="0.24" />
+                <stop offset="100%" stop-color="currentColor" stop-opacity="0.01" />
+              </linearGradient>
+            </defs>
+            <line x1="4" y1="52" x2="316" y2="52" stroke="currentColor" stroke-opacity="0.16" />
+            <path
+              v-if="nodeTrend.areaPath"
+              :d="nodeTrend.areaPath"
+              :fill="`url(#${nodeGradId})`"
+            />
             <polyline
               v-if="nodeTrend.points.length > 1"
               :points="nodeTrend.polyline"
@@ -514,10 +621,16 @@ function onClosed() {
           </svg>
           <p v-else class="mt-2 text-[11px] text-ink-3">{{ t("旧日志或无法识别的格式不记录节点数") }}</p>
         </div>
-        <div class="rounded-card border border-line bg-soft p-3">
+
+        <div class="st-sub-trend-card st-sub-trend-card--teal">
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <span class="text-[11px] text-ink-3">{{ t("流量使用趋势") }}</span>
-            <span v-if="trafficTrend.points.length" class="mono text-[11px] text-ink-2">
+            <span class="inline-flex items-center gap-2 text-[12px] font-semibold text-ink">
+              <span class="st-head-icon st-head-icon--teal st-sub-mini-icon" aria-hidden="true">
+                <Gauge class="h-3.5 w-3.5" />
+              </span>
+              {{ t("流量使用趋势") }}
+            </span>
+            <span v-if="trafficTrend.points.length" class="st-sub-trend-meta mono">
               {{ t("最新 {latest}% · 最低 {min}% / 最高 {max}%", { latest: trafficTrend.latest, min: trafficTrend.min, max: trafficTrend.max }) }}
             </span>
             <span v-else class="text-[11px] text-ink-3">{{ t("暂无数据") }}</span>
@@ -526,11 +639,22 @@ function onClosed() {
             v-if="trafficTrend.points.length"
             viewBox="0 0 320 56"
             preserveAspectRatio="none"
-            class="mt-2 h-14 w-full text-brand-text"
+            class="mt-2.5 h-16 w-full st-sub-teal-svg"
             role="img"
             :aria-label="t('流量使用趋势')"
           >
-            <line x1="4" y1="52" x2="316" y2="52" stroke="currentColor" stroke-opacity="0.15" />
+            <defs>
+              <linearGradient :id="trafficGradId" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="currentColor" stop-opacity="0.24" />
+                <stop offset="100%" stop-color="currentColor" stop-opacity="0.01" />
+              </linearGradient>
+            </defs>
+            <line x1="4" y1="52" x2="316" y2="52" stroke="currentColor" stroke-opacity="0.16" />
+            <path
+              v-if="trafficTrend.areaPath"
+              :d="trafficTrend.areaPath"
+              :fill="`url(#${trafficGradId})`"
+            />
             <polyline
               v-if="trafficTrend.points.length > 1"
               :points="trafficTrend.polyline"
@@ -556,7 +680,12 @@ function onClosed() {
 
       <section class="space-y-2.5">
         <div class="flex flex-wrap items-center justify-between gap-2">
-          <p class="st-rule-title">{{ t("订阅链接（{count}）", { count: detailItem.subUrls.length }) }}</p>
+          <p class="st-sub-sec-title">
+            <span class="st-head-icon st-head-icon--cyan st-sub-mini-icon" aria-hidden="true">
+              <Link2 class="h-3.5 w-3.5" />
+            </span>
+            <span>{{ t("订阅链接（{count}）", { count: detailItem.subUrls.length }) }}</span>
+          </p>
           <span class="text-[11px] text-ink-3">{{ t("用于区分不同订阅") }}</span>
         </div>
         <div v-if="detailItem.subUrls.length > 0" class="space-y-2">
@@ -604,7 +733,12 @@ function onClosed() {
 
       <section class="space-y-2.5">
         <div class="flex flex-wrap items-center justify-between gap-2">
-          <p class="st-rule-title">{{ t("最近请求（{count}）", { count: detailLogs.length }) }}</p>
+          <p class="st-sub-sec-title">
+            <span class="st-head-icon st-head-icon--blue st-sub-mini-icon" aria-hidden="true">
+              <Clock class="h-3.5 w-3.5" />
+            </span>
+            <span>{{ t("最近请求（{count}）", { count: detailLogs.length }) }}</span>
+          </p>
           <div class="flex flex-wrap items-center justify-end gap-2">
             <span class="text-[11px] text-ink-3">{{ t("点击切换下方详情，最多显示最近 50 条") }}</span>
             <TableColumnFilter
@@ -694,7 +828,12 @@ function onClosed() {
 
       <section class="space-y-2.5">
         <div class="flex flex-wrap items-center justify-between gap-2">
-          <p class="st-rule-title">{{ t("请求详情") }}</p>
+          <p class="st-sub-sec-title">
+            <span class="st-head-icon st-head-icon--violet st-sub-mini-icon" aria-hidden="true">
+              <FileText class="h-3.5 w-3.5" />
+            </span>
+            <span>{{ t("请求详情") }}</span>
+          </p>
           <span v-if="detailLog" class="mono text-[11px] text-ink-3">
             {{ t("日志 #{id} · {time}", { id: detailLog.id, time: formatFullTime(detailLog.ts) }) }}
           </span>
@@ -734,3 +873,198 @@ function onClosed() {
     </template>
   </UiDialog>
 </template>
+
+<style scoped>
+.st-sub-hero {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 15px;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--st-teal) 26%, var(--st-line));
+  border-radius: 14px;
+  background: var(--st-bg);
+  box-shadow: var(--st-shadow-1);
+}
+
+.st-sub-hero-bg {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image:
+    radial-gradient(280px 150px at 94% 0%, color-mix(in srgb, var(--st-teal) 15%, transparent), transparent 72%),
+    radial-gradient(color-mix(in srgb, var(--st-teal) 22%, transparent) 1px, transparent 1px);
+  background-size: 100% 100%, 16px 16px;
+  mask-image: linear-gradient(125deg, transparent 20%, rgba(0, 0, 0, 0.52) 100%);
+  -webkit-mask-image: linear-gradient(125deg, transparent 20%, rgba(0, 0, 0, 0.52) 100%);
+}
+
+.st-sub-hero-top,
+.st-sub-metrics {
+  position: relative;
+  z-index: 1;
+}
+
+.st-sub-hero-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.st-sub-domain {
+  color: var(--st-ink-3);
+  font-size: 11px;
+}
+
+.st-sub-hero-title {
+  margin: 6px 0 0;
+  color: var(--st-ink);
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.st-sub-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.st-sub-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  padding: 9px 11px;
+  border: 1px solid var(--st-line);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--st-bg) 88%, var(--st-bg-soft));
+}
+
+.st-sub-metric-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  color: var(--st-ink-3);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.st-sub-mini-icon {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+}
+
+.st-sub-metric-val {
+  color: var(--st-ink);
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 1.25;
+  font-variant-numeric: tabular-nums;
+}
+
+.st-sub-metric-val--sm {
+  font-size: 13px;
+}
+
+.st-sub-metric-dim {
+  color: var(--st-ink-3);
+  font-weight: 500;
+  font-size: 11px;
+}
+
+.st-sub-metric-sub {
+  color: var(--st-ink-3);
+  font-size: 11px;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.st-sub-progress {
+  height: 4px;
+  margin-top: 2px;
+  border-radius: 999px;
+  background: var(--st-bg-sink);
+  overflow: hidden;
+}
+
+.st-sub-progress-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--st-teal), var(--st-brand));
+}
+
+.st-sub-trend-card {
+  padding: 12px 14px;
+  border: 1px solid var(--st-line);
+  border-radius: 12px;
+  background: var(--st-bg);
+  box-shadow: var(--st-shadow-1);
+}
+
+.st-sub-trend-meta {
+  padding: 2px 7px;
+  border: 1px solid var(--st-line);
+  border-radius: 999px;
+  background: var(--st-bg-soft);
+  color: var(--st-ink-2);
+  font-size: 10.5px;
+}
+
+.st-sub-teal-svg {
+  color: var(--st-teal);
+}
+
+.st-sub-sec-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  color: var(--st-ink-2);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+@media (max-width: 767px) {
+  .st-sub-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 639px) {
+  .st-sub-hero {
+    padding: 12px;
+  }
+
+  .st-sub-hero-title {
+    white-space: normal;
+    word-break: break-all;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+  }
+
+  .st-sub-metric {
+    padding: 8px 9px;
+  }
+
+  .st-sub-metric-val {
+    font-size: 15px;
+  }
+
+  .st-sub-metric-val--sm {
+    font-size: 12.5px;
+  }
+}
+</style>

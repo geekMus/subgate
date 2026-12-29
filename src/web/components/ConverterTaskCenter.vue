@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { t } from "@shared/i18n";
 import type { ConverterTaskDetail, ConverterTaskSummary } from "@shared/types";
-import { Check, CheckCircle2, CircleX, Copy, FileText, RefreshCw } from "lucide-vue-next";
-import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
+import { CheckCircle2, CircleX, FileText, RefreshCw, Terminal } from "lucide-vue-next";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { copyToClipboard } from "../clipboard";
 import { useCopyFeedback } from "../composables/useCopyFeedback";
 import {
@@ -13,6 +13,7 @@ import {
   isConverterTaskActive,
 } from "../converterTasks";
 import { formatClock, formatTime } from "../format";
+import LogCodeViewer from "./ui/LogCodeViewer.vue";
 import UiButton from "./ui/UiButton.vue";
 import UiDialog from "./ui/UiDialog.vue";
 
@@ -40,7 +41,6 @@ const logsCopyKey = computed(() => `converter-task:${props.detail?.id ?? "none"}
 
 const now = ref(Date.now());
 const autoScroll = ref(true);
-const logBody = ref<HTMLElement | null>(null);
 let tickTimer: number | null = null;
 
 const detailActive = computed(() => isConverterTaskActive(props.detail));
@@ -90,33 +90,7 @@ watch(
   },
 );
 
-watch(
-  () => [props.detail?.id, props.detail?.logs.length, props.open],
-  async () => {
-    if (!props.open || !autoScroll.value) return;
-    await nextTick();
-    const el = logBody.value;
-    if (el) el.scrollTop = el.scrollHeight;
-  },
-);
-
 onBeforeUnmount(stopTick);
-
-function onLogScroll() {
-  const el = logBody.value;
-  if (!el || !autoScroll.value) return;
-  if (el.scrollHeight - el.scrollTop - el.clientHeight > 32) autoScroll.value = false;
-}
-
-function toggleAutoScroll() {
-  autoScroll.value = !autoScroll.value;
-  if (autoScroll.value) {
-    void nextTick(() => {
-      const el = logBody.value;
-      if (el) el.scrollTop = el.scrollHeight;
-    });
-  }
-}
 
 async function copyLogs() {
   if (!props.detail?.logs.length) return;
@@ -136,11 +110,16 @@ async function copyLogs() {
 <template>
   <UiDialog
     :open="open"
-    :title="t('操作记录')"
+    :title="t('任务记录')"
     :description="t('查看安装、更新、回滚等任务的实时日志；关闭后任务仍在后台执行')"
     size="xl"
     @update:open="emit('update:open', $event)"
   >
+    <template #icon>
+      <span class="st-head-icon st-head-icon--blue" aria-hidden="true">
+        <Terminal class="h-4 w-4" />
+      </span>
+    </template>
     <div class="st-task-center">
       <aside class="st-task-sidebar">
         <div class="st-task-sidebar-head">
@@ -151,10 +130,10 @@ async function copyLogs() {
         </div>
         <div v-if="tasks.length === 0" class="st-task-list-empty">
           <FileText class="h-5 w-5" />
-          <p>{{ t("暂无操作记录") }}</p>
+          <p>{{ t("暂无任务记录") }}</p>
           <p>{{ t("安装转换器或执行启动、更新、卸载等操作后，会在这里显示进度与日志。") }}</p>
         </div>
-        <div v-else class="st-task-list" role="listbox" :aria-label="t('操作记录列表')">
+        <div v-else class="st-task-list" role="listbox" :aria-label="t('任务记录列表')">
           <el-button
             v-for="task in tasks"
             :key="task.id"
@@ -197,10 +176,10 @@ async function copyLogs() {
         </div>
         <div v-else-if="!detail" class="st-task-detail-empty">
           <FileText class="h-5 w-5" />
-          <p>{{ t("从左侧选择一条操作记录查看进度与日志") }}</p>
+          <p>{{ t("从左侧选择一条任务记录查看进度与日志") }}</p>
         </div>
         <template v-else>
-          <header class="st-task-detail-head">
+          <header class="st-task-detail-head" :class="converterTaskStatusClass(detail.status)">
             <div class="st-task-detail-title-row">
               <div class="st-task-detail-main">
                 <span class="st-task-detail-icon" :class="converterTaskStatusClass(detail.status)">
@@ -231,59 +210,16 @@ async function copyLogs() {
             <p v-if="detail.error" class="st-task-error">{{ detail.error }}</p>
           </header>
 
-          <div class="st-task-console">
-            <div class="st-task-console-head">
-              <span class="st-task-console-title">
-                <FileText class="h-3.5 w-3.5" />
-                {{ t("实时日志") }}
-                <span class="st-task-log-count">{{ t("{count} 行", { count: detail.logs.length }) }}</span>
-              </span>
-              <span class="st-task-console-actions">
-                <el-button
-                  native-type="button"
-                  text
-                  class="st-task-console-btn"
-                  :class="{ 'is-on': autoScroll }"
-                  :aria-pressed="autoScroll"
-                  @click="toggleAutoScroll"
-                >
-                  {{ t("自动滚动") }}
-                </el-button>
-                <el-button
-                  native-type="button"
-                  text
-                  class="st-task-console-btn"
-                  :class="{ 'is-copied': isCopied(logsCopyKey) }"
-                  :title="isCopied(logsCopyKey) ? t('已复制日志') : t('复制日志')"
-                  :aria-label="isCopied(logsCopyKey) ? t('已复制日志') : t('复制日志')"
-                  :disabled="detail.logs.length === 0"
-                  @click="copyLogs"
-                >
-                  <Check v-if="isCopied(logsCopyKey)" class="h-3 w-3" />
-                  <Copy v-else class="h-3 w-3" />
-                  {{ isCopied(logsCopyKey) ? t("已复制") : t("复制日志") }}
-                </el-button>
-              </span>
-            </div>
-            <div
-              ref="logBody"
-              class="st-task-console-body"
-              role="log"
-              aria-live="polite"
-              @scroll.passive="onLogScroll"
-            >
-              <p v-if="detail.logs.length === 0" class="st-task-console-empty">{{ t("等待日志输出...") }}</p>
-              <div
-                v-for="(line, index) in detail.logs"
-                :key="index"
-                class="st-task-log-line"
-                :class="'st-task-log-' + line.level"
-              >
-                <span class="st-task-log-time">{{ formatClock(line.at) }}</span>
-                <span class="st-task-log-text">{{ line.text }}</span>
-              </div>
-            </div>
-          </div>
+          <LogCodeViewer
+            v-model:auto-scroll="autoScroll"
+            :lines="detail.logs"
+            :title="t('实时日志')"
+            :empty-text="t('等待日志输出...')"
+            :copied="isCopied(logsCopyKey)"
+            :active-key="detail.id"
+            :open="open"
+            @copy="copyLogs"
+          />
 
           <footer class="st-task-detail-foot">
             <span class="mono">{{ t("任务 #{id}", { id: detail.id }) }}</span>
@@ -400,7 +336,7 @@ async function copyLogs() {
 .st-task-item.is-active {
   border-color: var(--st-brand-line);
   background: var(--st-brand-soft);
-  box-shadow: 0 0 0 1px var(--st-brand-line);
+  box-shadow: inset 3px 0 0 var(--st-brand), 0 0 0 1px var(--st-brand-line);
 }
 .st-task-item-icon,
 .st-task-detail-icon {
@@ -513,14 +449,52 @@ async function copyLogs() {
   margin: 0;
 }
 .st-task-detail-head {
+  position: relative;
   display: flex;
   flex: none;
   flex-direction: column;
-  gap: 6px;
-  padding: 10px 12px;
+  gap: 8px;
+  padding: 12px 13px;
+  overflow: hidden;
   border: 1px solid var(--st-line);
-  border-radius: 10px;
-  background: var(--st-bg-soft);
+  border-radius: 12px;
+  background: var(--st-bg);
+  box-shadow: var(--st-shadow-1);
+}
+.st-task-detail-head::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(220px 110px at 96% 0%, color-mix(in srgb, var(--st-ink-3) 8%, transparent), transparent 72%);
+}
+.st-task-detail-head.is-running {
+  border-color: var(--st-brand-line);
+}
+.st-task-detail-head.is-running::before {
+  background: radial-gradient(240px 120px at 96% 0%, color-mix(in srgb, var(--st-brand) 16%, transparent), transparent 72%);
+}
+.st-task-detail-head.is-success {
+  border-color: color-mix(in srgb, var(--st-ok) 30%, var(--st-line));
+}
+.st-task-detail-head.is-success::before {
+  background: radial-gradient(240px 120px at 96% 0%, color-mix(in srgb, var(--st-ok) 15%, transparent), transparent 72%);
+}
+.st-task-detail-head.is-error {
+  border-color: color-mix(in srgb, var(--st-danger) 32%, var(--st-line));
+}
+.st-task-detail-head.is-error::before {
+  background: radial-gradient(240px 120px at 96% 0%, color-mix(in srgb, var(--st-danger) 15%, transparent), transparent 72%);
+}
+.st-task-detail-head.is-queued {
+  border-color: color-mix(in srgb, var(--st-warn) 34%, var(--st-line));
+}
+.st-task-detail-head.is-queued::before {
+  background: radial-gradient(240px 120px at 96% 0%, color-mix(in srgb, var(--st-warn) 16%, transparent), transparent 72%);
+}
+.st-task-detail-head > * {
+  position: relative;
+  z-index: 1;
 }
 .st-task-detail-title-row {
   display: flex;
@@ -594,132 +568,22 @@ async function copyLogs() {
   line-height: 1.5;
   word-break: break-word;
 }
-.st-task-console {
-  display: flex;
-  flex: 1 1 auto;
-  flex-direction: column;
-  min-width: 0;
-  min-height: 0;
-  overflow: hidden;
-  border: 1px solid #1e293b;
-  border-radius: 10px;
-  background: #0b1018;
-}
-.st-task-console-head {
-  display: flex;
-  flex: none;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px 10px;
-  padding: 7px 10px;
-  border-bottom: 1px solid rgba(148, 163, 184, 0.16);
-  background: #111827;
-  color: #cbd5e1;
-  font-size: 11.5px;
-}
-.st-task-console-title {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-weight: 600;
-}
-.st-task-log-count {
-  color: #94a3b8;
-  font-weight: 400;
-  font-size: 11px;
-}
-.st-task-console-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-.st-task-console-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 24px;
-  margin-left: 0;
-  padding: 0 8px;
-  border: 1px solid rgba(148, 163, 184, 0.24);
-  border-radius: 6px;
-  background: rgba(15, 23, 42, 0.65);
-  color: #cbd5e1;
-  font-size: 11px;
-  cursor: pointer;
-  transition:
-    background-color var(--st-t-fast) var(--st-ease),
-    color var(--st-t-fast) var(--st-ease),
-    border-color var(--st-t-fast) var(--st-ease);
-}
-@media (hover: hover) and (pointer: fine) {
-  .st-task-console-btn:hover:not(:disabled) {
-    border-color: rgba(148, 163, 184, 0.45);
-    background: rgba(30, 41, 59, 0.85);
-    color: #f1f5f9;
-  }
-}
-.st-task-console-btn.is-copied,
-.st-task-console-btn.is-copied svg {
-  color: var(--st-ok);
-}
-.st-task-console-btn.is-on {
-  border-color: rgba(96, 165, 250, 0.55);
-  background: rgba(37, 99, 235, 0.22);
-  color: #bfdbfe;
-}
-.st-task-console-btn:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-.st-task-console-btn:focus-visible {
-  outline: 2px solid #60a5fa;
-  outline-offset: 1px;
-}
-.st-task-console-body {
-  flex: 1 1 0;
-  height: auto;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 9px 12px;
-  color: #dbe4f0;
-  font-family: var(--st-font-mono);
-  font-size: 11.5px;
-  line-height: 1.6;
-  /* 深色控制台沿用全局滚动条形制，仅按深色表面调整滑块颜色 */
-  --st-scrollbar-thumb: rgba(148, 163, 184, 0.42);
-  --st-scrollbar-thumb-hover: rgba(148, 163, 184, 0.72);
-}
-.st-task-console-empty {
-  margin: 0;
-  color: #64748b;
-}
-.st-task-log-line {
-  display: flex;
-  gap: 10px;
-  padding: 1px 0;
-}
-.st-task-log-time {
-  flex: none;
-  color: #64748b;
-  user-select: none;
-}
-.st-task-log-text {
-  min-width: 0;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-.st-task-log-success .st-task-log-text { color: #4ade80; }
-.st-task-log-warn .st-task-log-text { color: #fbbf24; }
-.st-task-log-error .st-task-log-text { color: #fb7185; }
 .st-task-detail-foot {
   display: flex;
   flex: none;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px 12px;
+  gap: 6px;
   color: var(--st-ink-3);
   font-size: 11px;
+}
+.st-task-detail-foot > span {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border: 1px solid var(--st-line);
+  border-radius: 999px;
+  background: var(--st-bg-soft);
 }
 @media (max-width: 767px) {
   .st-task-center {
@@ -734,14 +598,6 @@ async function copyLogs() {
   }
   .st-task-list-empty {
     min-height: 160px;
-  }
-  .st-task-console {
-    flex: none;
-  }
-  .st-task-console-body {
-    flex: none;
-    height: clamp(320px, 46dvh, 460px);
-    min-height: 280px;
   }
   .st-task-detail-empty {
     min-height: 240px;

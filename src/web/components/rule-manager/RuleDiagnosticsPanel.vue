@@ -1,14 +1,13 @@
 <script setup lang="ts">
+defineOptions({ inheritAttrs: false });
 import { t } from "@shared/i18n";
 import type { RuleIssue, RulePreview, RuleValidation } from "@shared/types";
 import { ElAutocomplete } from "element-plus/es/components/autocomplete/index";
 import "element-plus/es/components/autocomplete/style/css";
 import {
   ArrowRight,
-  Check,
   CheckCircle2,
   CircleAlert,
-  Copy,
   FileCode2,
   FileText,
   GitCompare,
@@ -25,19 +24,12 @@ import { computed, ref } from "vue";
 import { POPUP_OFFSET } from "../../popupOffset";
 import { ruleFieldLabel, ruleIssueText } from "../../ruleCenterUi";
 import type { RuleDiffItem, RuleDiffSummary } from "./ruleStudio";
+import CodeViewer from "../ui/CodeViewer.vue";
 import UiButton from "../ui/UiButton.vue";
 import UiDialog from "../ui/UiDialog.vue";
 import UiScrollArea from "../ui/UiScrollArea.vue";
 
 type DiagTab = "validate" | "diff" | "ini";
-
-interface IniDisplayLine {
-  num: number;
-  kind: "section" | "comment" | "kv" | "plain" | "empty";
-  raw: string;
-  key?: string;
-  val?: string;
-}
 
 interface RoutePresetItem {
   value: string;
@@ -141,50 +133,26 @@ function handleDiffRowClick(item: RuleDiffItem) {
   }
 }
 
-const iniLines = computed<IniDisplayLine[]>(() => {
-  const raw = props.preview?.renderedIni;
-  if (!raw) return [];
-  return raw.split(/\r?\n/).map((line, index) => {
-    const trimmed = line.trim();
-    const num = index + 1;
-    if (!trimmed) return { num, kind: "empty", raw: "" };
-    if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
-      return { num, kind: "section", raw: line };
-    }
-    if (trimmed.startsWith(";") || trimmed.startsWith("#")) {
-      return { num, kind: "comment", raw: line };
-    }
-    const eqIdx = line.indexOf("=");
-    if (eqIdx > 0) {
-      return {
-        num,
-        kind: "kv",
-        raw: line,
-        key: line.slice(0, eqIdx),
-        val: line.slice(eqIdx + 1),
-      };
-    }
-    return { num, kind: "plain", raw: line };
-  });
-});
+const iniCode = computed(() => props.preview?.renderedIni ?? "");
+const iniLineCount = computed(() => (iniCode.value ? iniCode.value.split(/\r?\n/).length : 0));
 
 const iniDialogOpen = ref(false);
 const iniFullscreen = ref(false);
 const iniDialogDescription = computed(() =>
-  iniLines.value.length
-    ? t("共 {count} 行，完整渲染结果", { count: iniLines.value.length })
-    : t("正在生成预览..."),
+  iniLineCount.value
+    ? t("共 {count} 行，完整渲染结果", { count: iniLineCount.value })
+    : t("正在生成预览…"),
 );
 
 function openIniDialog() {
-  if (!iniLines.value.length) return;
+  if (!iniLineCount.value) return;
   iniFullscreen.value = false;
   iniDialogOpen.value = true;
 }
 </script>
 
 <template>
-  <aside class="sg-diag-panel" :aria-label="t('实时诊断与路由测试')">
+  <aside class="sg-diag-panel" v-bind="$attrs" :aria-label="t('实时诊断与路由测试')">
     <section class="sg-diag-route">
       <div class="sg-diag-route-head">
         <span class="sg-diag-route-title">
@@ -452,80 +420,54 @@ function openIniDialog() {
           </template>
         </div>
 
-        <div v-else class="sg-diag-pane">
-          <div class="sg-ini-card">
-            <div class="sg-ini-card-head">
-              <div class="sg-ini-title">
-                <FileCode2 class="h-3.5 w-3.5 shrink-0 text-brand-text" aria-hidden="true" />
-                <span class="sg-ini-label">{{ t("规则预览") }}</span>
-                <span v-if="iniLines.length" class="sg-ini-lines-badge">
-                  {{ t("{count} 行", { count: iniLines.length }) }}
-                </span>
-              </div>
-              <div class="sg-ini-head-actions">
-                <button
-                  type="button"
-                  class="sg-ini-icon-btn"
-                  :disabled="!iniLines.length"
-                  :title="t('放大查看')"
-                  :aria-label="t('放大查看')"
-                  @click="openIniDialog"
-                >
-                  <Maximize2 class="h-3.5 w-3.5" />
-                </button>
-                <button
-                  type="button"
-                  class="sg-ini-icon-btn"
-                  :disabled="previewLoading"
-                  :title="t('刷新预览')"
-                  :aria-label="t('刷新预览')"
-                  @click="emit('refreshPreview')"
-                >
-                  <RefreshCw class="h-3.5 w-3.5" :class="{ 'animate-spin': previewLoading }" />
-                </button>
-                <button
-                  type="button"
-                  class="sg-ini-icon-btn"
-                  :class="{ 'is-copied': iniCopied }"
-                  :disabled="!preview?.renderedIni"
-                  :title="iniCopied ? t('已复制') : t('复制 INI')"
-                  :aria-label="iniCopied ? t('已复制') : t('复制 INI')"
-                  @click="emit('copyIni')"
-                >
-                  <Check v-if="iniCopied" class="h-3.5 w-3.5" />
-                  <Copy v-else class="h-3.5 w-3.5" />
-                </button>
-              </div>
-            </div>
-
-            <div v-if="preview?.dynamicGroupsHint?.length" class="sg-ini-meta">
-              <span class="sg-ini-meta-label">{{ t("动态地区") }}</span>
-              <div class="sg-ini-chips">
-                <span v-for="g in preview.dynamicGroupsHint" :key="g" class="st-rule-chip">{{ g }}</span>
-              </div>
-            </div>
-
-            <div v-if="iniLines.length" class="sg-ini-viewer mono">
-              <div
-                v-for="line in iniLines"
-                :key="line.num"
-                class="sg-ini-line"
-                :class="'is-' + line.kind"
+        <div v-else class="sg-diag-pane sg-diag-pane--ini">
+          <CodeViewer
+            :code="iniCode"
+            language="ini"
+            :title="t('规则预览')"
+            lang-badge="ini"
+            :empty-text="previewLoading ? t('正在生成预览…') : t('暂无预览内容')"
+            height-mode="capped"
+            max-height="clamp(280px, 56dvh, 640px)"
+            external-copy
+            :copied="iniCopied"
+            :copy-label="t('复制 INI')"
+            @copy="emit('copyIni')"
+          >
+            <template #icon>
+              <FileCode2 class="h-3.5 w-3.5 shrink-0 text-brand-text" aria-hidden="true" />
+            </template>
+            <template #head-actions>
+              <button
+                type="button"
+                class="sg-ini-icon-btn"
+                :disabled="!iniLineCount"
+                :title="t('放大查看')"
+                :aria-label="t('放大查看')"
+                @click="openIniDialog"
               >
-                <span class="sg-ini-gutter" aria-hidden="true">{{ line.num }}</span>
-                <span class="sg-ini-text">
-                  <template v-if="line.kind === 'kv'">
-                    <span class="sg-ini-key">{{ line.key }}</span><span class="sg-ini-eq">=</span><span class="sg-ini-val">{{ line.val }}</span>
-                  </template>
-                  <template v-else>{{ line.raw || " " }}</template>
-                </span>
+                <Maximize2 class="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                class="sg-ini-icon-btn"
+                :disabled="previewLoading"
+                :title="t('刷新预览')"
+                :aria-label="t('刷新预览')"
+                @click="emit('refreshPreview')"
+              >
+                <RefreshCw class="h-3.5 w-3.5" :class="{ 'animate-spin': previewLoading }" />
+              </button>
+            </template>
+            <template v-if="preview?.dynamicGroupsHint?.length" #subhead>
+              <div class="sg-ini-meta-inline">
+                <span class="sg-ini-meta-label">{{ t("动态地区") }}</span>
+                <div class="sg-ini-chips">
+                  <span v-for="g in preview.dynamicGroupsHint" :key="g" class="st-rule-chip">{{ g }}</span>
+                </div>
               </div>
-            </div>
-            <div v-else class="sg-ini-loading">
-              <RefreshCw v-if="previewLoading" class="h-3.5 w-3.5 animate-spin" />
-              <span>{{ t("正在生成预览...") }}</span>
-            </div>
-          </div>
+            </template>
+          </CodeViewer>
         </div>
     </UiScrollArea>
   </aside>
@@ -533,6 +475,7 @@ function openIniDialog() {
   <UiDialog
     :open="iniDialogOpen"
     size="xl"
+    fill-height
     :fullscreen="iniFullscreen"
     :title="t('规则预览')"
     :description="iniDialogDescription"
@@ -552,34 +495,25 @@ function openIniDialog() {
         <Maximize2 v-else class="h-4 w-4" />
       </el-button>
     </template>
-    <div v-if="iniLines.length" class="sg-ini-viewer sg-ini-viewer--dialog mono">
-      <div
-        v-for="line in iniLines"
-        :key="line.num"
-        class="sg-ini-line"
-        :class="'is-' + line.kind"
-      >
-        <span class="sg-ini-gutter" aria-hidden="true">{{ line.num }}</span>
-        <span class="sg-ini-text">
-          <template v-if="line.kind === 'kv'">
-            <span class="sg-ini-key">{{ line.key }}</span><span class="sg-ini-eq">=</span><span class="sg-ini-val">{{ line.val }}</span>
-          </template>
-          <template v-else>{{ line.raw || " " }}</template>
-        </span>
-      </div>
-    </div>
-    <div v-else class="sg-ini-loading">
-      <RefreshCw v-if="previewLoading" class="h-3.5 w-3.5 animate-spin" />
-      <span>{{ t("正在生成预览...") }}</span>
-    </div>
+    <CodeViewer
+      :code="iniCode"
+      language="ini"
+      :title="t('规则预览')"
+      lang-badge="ini"
+      :empty-text="previewLoading ? t('正在生成预览…') : t('暂无预览内容')"
+      height-mode="fill"
+      external-copy
+      :copied="iniCopied"
+      :copy-label="t('复制 INI')"
+      @copy="emit('copyIni')"
+    >
+      <template #icon>
+        <FileCode2 class="h-3.5 w-3.5 shrink-0 text-brand-text" aria-hidden="true" />
+      </template>
+    </CodeViewer>
     <template #footer>
       <UiButton type="button" variant="quiet" size="sm" @click="iniDialogOpen = false">
         {{ t("关闭") }}
-      </UiButton>
-      <UiButton type="button" variant="primary" size="sm" :disabled="!preview?.renderedIni" @click="emit('copyIni')">
-        <Check v-if="iniCopied" class="h-3.5 w-3.5" />
-        <Copy v-else class="h-3.5 w-3.5" />
-        {{ iniCopied ? t("已复制") : t("复制 INI") }}
       </UiButton>
     </template>
   </UiDialog>
@@ -1152,85 +1086,25 @@ function openIniDialog() {
   color: var(--st-brand-text);
 }
 
-.sg-ini-card {
-  display: flex;
-  flex-direction: column;
-  border: 1px solid var(--st-line);
-  border-radius: var(--st-r-lg);
-  background: var(--st-bg);
-  overflow: hidden;
-}
-
-.sg-ini-card-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 7px 10px;
-  border-bottom: 1px solid var(--st-line);
-  background: var(--st-bg-soft);
-}
-
-.sg-ini-title {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  flex: 1 1 auto;
-  overflow: hidden;
-}
-
-.sg-ini-label {
-  min-width: 0;
-  flex: 1 1 auto;
-  overflow: hidden;
-  font-size: 11.5px;
-  font-weight: 600;
-  color: var(--st-ink);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.sg-ini-lines-badge {
-  flex-shrink: 0;
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: var(--st-bg);
-  border: 1px solid var(--st-line);
-  color: var(--st-ink-3);
-  font-family: var(--st-font-mono);
-  font-size: 10px;
-  font-weight: 600;
-}
-
-.sg-ini-head-actions {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  flex: 0 0 auto;
-}
-
 .sg-ini-icon-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
+  width: 24px;
+  height: 24px;
   padding: 0;
   border: 1px solid var(--st-line);
-  border-radius: var(--st-r-md);
+  border-radius: 6px;
   background: var(--st-bg);
   color: var(--st-ink-2);
-  font-size: 11px;
-  font-weight: 500;
-  white-space: nowrap;
   cursor: pointer;
-  transition: border-color var(--st-t-fast) var(--st-ease), color var(--st-t-fast) var(--st-ease);
+  transition: border-color var(--st-t-fast) var(--st-ease), color var(--st-t-fast) var(--st-ease), background-color var(--st-t-fast) var(--st-ease);
 }
 
 .sg-ini-icon-btn:hover:not(:disabled) {
-  border-color: var(--st-brand-line);
-  color: var(--st-brand-text);
+  border-color: var(--st-line-2);
+  background: var(--st-bg-soft);
+  color: var(--st-ink);
 }
 
 .sg-ini-icon-btn:disabled {
@@ -1238,18 +1112,10 @@ function openIniDialog() {
   cursor: not-allowed;
 }
 
-.sg-ini-icon-btn.is-copied {
-  border-color: color-mix(in srgb, var(--st-ok, #22c55e) 50%, var(--st-line));
-  color: var(--st-ok, #22c55e);
-}
-
-.sg-ini-meta {
+.sg-ini-meta-inline {
   display: flex;
   align-items: flex-start;
   gap: 8px;
-  padding: 7px 10px;
-  border-bottom: 1px solid var(--st-line);
-  background: color-mix(in srgb, var(--st-bg-soft) 55%, var(--st-bg));
 }
 
 .sg-ini-meta-label {
@@ -1267,82 +1133,6 @@ function openIniDialog() {
   min-width: 0;
 }
 
-.sg-ini-viewer {
-  overflow-x: auto;
-  padding: 8px 0;
-  background: var(--st-bg);
-  font-size: 11px;
-  line-height: 1.6;
-}
-
-.sg-ini-line {
-  display: flex;
-  align-items: baseline;
-  min-width: max-content;
-  padding-right: 12px;
-}
-
-.sg-ini-line:hover {
-  background: color-mix(in srgb, var(--st-brand) 5%, transparent);
-}
-
-.sg-ini-line.is-section {
-  margin-top: 4px;
-  background: color-mix(in srgb, var(--st-brand) 7%, transparent);
-}
-
-.sg-ini-line.is-section:first-child {
-  margin-top: 0;
-}
-
-.sg-ini-gutter {
-  flex: none;
-  width: 34px;
-  padding: 0 8px 0 6px;
-  margin-right: 10px;
-  border-right: 1px solid var(--st-line);
-  color: var(--st-ink-3);
-  font-size: 10px;
-  text-align: right;
-  opacity: 0.7;
-  user-select: none;
-}
-
-.sg-ini-text {
-  white-space: pre;
-  color: var(--st-ink-2);
-}
-
-.sg-ini-line.is-section .sg-ini-text {
-  color: var(--st-brand-text);
-  font-weight: 600;
-}
-
-.sg-ini-line.is-comment .sg-ini-text {
-  color: var(--st-ink-3);
-  font-style: italic;
-}
-
-.sg-ini-key {
-  color: var(--st-violet);
-  font-weight: 500;
-}
-
-.sg-ini-eq {
-  color: var(--st-ink-3);
-}
-
-.sg-ini-val {
-  color: var(--st-ink);
-}
-
-.sg-ini-viewer--dialog {
-  border: 1px solid var(--st-line);
-  border-radius: 10px;
-  font-size: 12px;
-  line-height: 1.65;
-}
-
 .sg-ini-expand-btn.el-button {
   width: 34px;
   height: 34px;
@@ -1358,20 +1148,10 @@ function openIniDialog() {
   color: var(--st-brand-text);
 }
 
-.sg-ini-loading {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  padding: 28px 12px;
-  font-size: 12px;
-  color: var(--st-ink-3);
-}
-
 @media (max-width: 639px) {
   .sg-ini-icon-btn {
-    width: 34px;
-    height: 34px;
+    width: 30px;
+    height: 30px;
   }
 }
 </style>

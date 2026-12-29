@@ -4870,5 +4870,69 @@
   {
     "zh": "catalog 条目 id 重复：{}",
     "en": "Duplicate catalog item id: {}"
+  },
+  {
+    "zh": "导入规则文件不能超过 2 MB",
+    "en": "Imported rule file cannot exceed 2 MB"
+  },
+  {
+    "zh": "规则导入格式无效：{err}",
+    "en": "Invalid rule import format: {err}"
+  },
+  {
+    "zh": "不支持的规则导出格式，仅支持 subgate.rule",
+    "en": "Unsupported rule export format; only subgate.rule is supported"
+  },
+  {
+    "zh": "不支持的规则导出版本",
+    "en": "Unsupported rule export version"
+  },
+  {
+    "zh": "规则标签不能超过 {MAX_RULE_IMPORT_TAGS} 个",
+    "en": "Rule tags cannot exceed {MAX_RULE_IMPORT_TAGS}"
+  },
+  {
+    "zh": "规则标签不能为空",
+    "en": "Rule tag cannot be empty"
+  },
+  {
+    "zh": "规则标签不能超过 {MAX_RULE_IMPORT_TAG_CHARS} 个字符",
+    "en": "Rule tag cannot exceed {MAX_RULE_IMPORT_TAG_CHARS} characters"
+  },
+  {
+    "zh": "规则标签不能包含控制字符",
+    "en": "Rule tag cannot contain control characters"
+  },
+  {
+    "zh": "导入规则必须是 JSON 对象",
+    "en": "Imported rule must be a JSON object"
+  },
+  {
+    "zh": "规则导入地址必须是字符串",
+    "en": "Rule import URL must be a string"
+  },
+  {
+    "zh": "请填写规则导入地址",
+    "en": "Enter a rule import URL"
+  },
+  {
+    "zh": "项目预设标识无效",
+    "en": "Invalid project preset ID"
+  },
+  {
+    "zh": "{base_label}（测试版）",
+    "en": "{base_label} (Test)"
+  },
+  {
+    "zh": "未找到该预设规则配置",
+    "en": "Remote config preset not found"
+  },
+  {
+    "zh": "CM / ACL 预设规则包",
+    "en": "CM / ACL Preset Rule Pack"
+  },
+  {
+    "zh": "项目仓库内置的 CM 与 ACL4SSR 常用规则配置合集",
+    "en": "Built-in CM and ACL4SSR rule configuration collection from the repository"
   }
 ]

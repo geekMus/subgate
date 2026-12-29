@@ -433,7 +433,7 @@ onMounted(async () => {
           </div>
 
           <p class="pub-field-desc">
-            {{ t("支持直接输入 http(s) 规则地址；默认不会自动选中规则。") }}
+            {{ t("可从列表选择站点规则，或直接输入任意 http(s) 规则地址。") }}
           </p>
 
           <div v-if="loadingTargets && !targetsLoaded" class="pub-inline-state" role="status">

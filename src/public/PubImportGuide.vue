@@ -70,14 +70,14 @@ const tabs = computed<GuideClientTab[]>(() => [
       t("打开 Shadowrocket（小火箭），点击首页右上角「+」按钮。"),
       t("将「类型」选为「Subscribe（订阅）」，在「URL」栏粘贴链接并点击右上角「完成」。"),
     ],
-    tip: t("也可直接点击「扫码订阅」扫描页面二维码快速添加。"),
+    tip: t("也可直接扫描页面上的二维码快速添加。"),
   },
   {
     key: "singbox",
-    label: "sing-box",
+    label: "Sing-Box",
     steps: [
       t("先复制上方生成的订阅链接（生成类型建议选择 Sing-Box）。"),
-      t("打开 sing-box、Hiddify 或 Karing，进入「配置 / Profiles」页面并选择新建远程配置。"),
+      t("打开 Sing-Box、Hiddify 或 Karing，进入「配置 / Profiles」页面并选择新建远程配置。"),
       t("粘贴订阅链接，设置名称与自动更新间隔后保存并切换启用。"),
     ],
     tip: t("不同客户端入口名称可能略有差异，均选择「远程订阅 / Remote Profile」即可。"),

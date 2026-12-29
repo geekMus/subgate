@@ -46,6 +46,7 @@ import type {
   NodeMaskTask,
   PaginatedResponse,
   RegionDiagnosticEntry,
+  RemoteConfigPresetItem,
   RequestLogRecord,
   RuleDetail,
   RuleDraftInput,
@@ -250,6 +251,8 @@ export const api = {
   nodeMaskTask: (id: number) => request<NodeMaskTask>(`/api/admin/node-mask/tasks/${id}`),
 
   getSettings: () => request<RuntimeSettings>("/api/admin/settings"),
+  remoteConfigPresets: () =>
+    request<{ items: RemoteConfigPresetItem[] }>("/api/admin/remote-config-presets"),
   fetchRemoteConfigImport: (url: string) =>
     request<{ text: string }>("/api/admin/settings/remote-config-import", {
       method: "POST",
@@ -375,6 +378,15 @@ export const api = {
       `/api/admin/rules/${encodeURIComponent(id)}`,
       { method: "DELETE" },
     ),
+  exportRule: (id: string) =>
+    request<Record<string, unknown>>(
+      `/api/admin/rules/${encodeURIComponent(id)}/export`,
+    ),
+  importRule: (payload: Record<string, unknown>) =>
+    request<import("@shared/types").RuleDetail>("/api/admin/rules/import", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
   inspectRule: (input: { ruleId?: string; url?: string; content?: string; name?: string }) =>
     request<RuleInspection>("/api/admin/rules/inspect", {
       method: "POST",

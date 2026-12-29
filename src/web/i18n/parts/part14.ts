@@ -19,7 +19,7 @@ export const part14: Record<string, string> = {
   "导入文件格式不符合规则配置导出格式": "Import file is not a valid rule config export",
   "导入文件中没有可导入的规则配置": "Import file contains no rule configs to import",
   "导入文件包含的规则配置项过多（最多 {count} 项）": "Import file contains too many rule config items (maximum {count})",
-  "请选择文件或粘贴 JSON 内容": "Choose a file or paste JSON content",
+  "请选择 JSON 文件或填写远程导入地址": "Choose a JSON file or enter an import URL",
   "保留原分组「{name}」": "Keep original group \"{name}\"",
   "未命名分组": "Untitled group",
   "合并到已有分组「{name}」": "Merge into existing group \"{name}\"",

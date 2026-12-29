@@ -12,7 +12,7 @@ export const part17: Record<string, string> = {
   "规则配置项": "Rule Config Items",
   "包含尚未保存的修改": "Includes unsaved changes",
   "选择导出内容": "Select export content",
-  "{groups} 个分组 · {items} 项规则配置": "{groups} group(s) · {items} rule config(s)",
+  "{groups} 个分组 · {items} 项可导出（托管规则不参与导出）": "{groups} group(s) · {items} exportable (hosted rules excluded)",
   "将导出 {groups} 组 {items} 项规则配置": "Will export {groups} group(s), {items} rule config(s)",
   "导入步骤": "Import steps",
   "选择来源": "Choose source",

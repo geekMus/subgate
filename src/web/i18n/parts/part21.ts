@@ -18,7 +18,7 @@ export const part21: Record<string, string> = {
   "加入分组": "Target Group",
   "{name}（默认）": "{name} (default)",
   "默认分组为「{group}」，也可选择已有分组或输入新名称。": "The default group is \"{group}\"; you can also pick an existing group or enter a new name.",
-  "按名称、说明或地址搜索": "Search by name, description, or URL",
+  "按名称或说明搜索": "Search by name or description",
   "已选择 {selected} 条，可添加 {available} 条": "{selected} selected, {available} available",
   "全选可添加": "Select all available",
   "正在加载规则…": "Loading rules…",

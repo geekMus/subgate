@@ -274,7 +274,7 @@ const confirmMessage = computed(() => {
   const suffix = dbTouched ? t("，并压缩数据库释放磁盘空间") : "";
   const list = allSelected ? t("全部请求日志、操作记录、IP 归属地缓存与内存结果缓存") : names;
   const noteText = notes.length > 0 ? t("（{notes}）", { notes: notes.join(t("；")) }) : "";
-  return t("确认清空{list}{notes}{suffix}？删除后无法恢复，后端、黑名单规则和系统设置会保留。", {
+  return t("确认清空{list}{notes}{suffix}？删除后无法恢复，后端、订阅源、聚合分组、规则、短链、黑名单与系统设置均会保留。", {
     list,
     notes: noteText,
     suffix,
@@ -462,7 +462,7 @@ onMounted(() => {
             {{ t("日志保留") }} <strong class="mono text-ink">{{ overview.logStorage.retentionDays }}</strong> {{ t("天 · 最多") }}
             <strong class="mono text-ink">{{ overview.logStorage.maxRows.toLocaleString() }}</strong> {{ t("条") }}
           </span>
-          <span>{{ t("每 {interval}自动清理", { interval: formatInterval(overview.logStorage.cleanupIntervalSec) }) }}</span>
+          <span>{{ t("每 {interval} 自动清理", { interval: formatInterval(overview.logStorage.cleanupIntervalSec) }) }}</span>
           <span
             v-if="overview.logStorage.expiredLogs + overview.logStorage.overLimitLogs > 0"
             class="font-medium text-warn"
@@ -558,7 +558,7 @@ onMounted(() => {
 
         <div class="flex flex-wrap items-center justify-between gap-3">
           <p class="st-hint !mt-0">
-            {{ t("清理后会自动压缩数据库；黑名单、后端、系统设置和登录令牌会保留。") }}
+            {{ t("清理后会自动压缩数据库；所有业务配置（后端、订阅源、聚合分组、规则、短链、黑名单与系统设置）及登录状态均会保留。") }}
           </p>
           <UiButton
             :disabled="cleaning || !hasClearableData"

@@ -89,7 +89,7 @@ export const part11: Record<string, string> = {
   "运行概览指标": "Overview Metrics",
   "运行中的实例保存后会自动重建容器并切换托管后端；使用固定宿主机端口时会短暂中断。": "Running instances automatically rebuild the container and switch the managed backend after saving; a fixed host port causes a brief interruption.",
   "运行状态：{error}": "Runtime status: {error}",
-  "再次输入新密码": "Re-enter New password",
+  "再次输入新密码": "Re-enter new password",
   "在「订阅源」添加机场订阅后，新建分组并选择要合并的订阅源即可生成私有订阅链接。": "After adding provider subscriptions under Sources, create a group and select the sources to combine to generate a private subscription link.",
   "在「挂载目录」中，宿主机路径和容器内路径都填": "In Mount directories, set both host path and container path to",
   "在「转换器」页部署 subconverter 后会自动登记为托管后端，也可以直接在这里关联。": "Deploying subconverter on the Converters page registers it as a managed backend automatically, or link it directly here.",

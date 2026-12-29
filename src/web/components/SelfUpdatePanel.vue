@@ -2,22 +2,21 @@
 import { t } from "@shared/i18n";
 import type { SelfUpdateCapability, SelfUpdateStatus } from "@shared/types";
 import {
-  Check,
   CheckCircle2,
   ChevronDown,
-  Copy,
   Loader2,
   RefreshCw,
   RotateCcw,
+  Server,
   ShieldAlert,
   Sparkles,
   Terminal,
-  WifiOff,
 } from "lucide-vue-next";
 import { computed, onUnmounted, ref, watch } from "vue";
 import { ApiError, api } from "../api";
 import { formatVersionLabel } from "../project";
 import DockerSocketGuide from "./DockerSocketGuide.vue";
+import CodeViewer from "./ui/CodeViewer.vue";
 import ConfirmDialog from "./ui/ConfirmDialog.vue";
 import UiButton from "./ui/UiButton.vue";
 
@@ -51,18 +50,12 @@ const startError = ref("");
 const authExpired = ref(false);
 const starting = ref(false);
 const reconnecting = ref(false);
-const reconnectAttempts = ref(0);
-// 容器切换阶段：提前说明“会短暂断连”，把断连变成预期过程
-const switchingPhase = computed(() =>
-  ["stopping", "renaming", "creating", "starting"].includes(status.value?.phase ?? ""),
-);
 const capability = ref<SelfUpdateCapability | null>(null);
 const status = ref<SelfUpdateStatus | null>(null);
 const copiedKey = ref<"compose" | "dockerRun" | "">("");
 
 const expanded = ref(false);
 const detailsExpanded = ref(false);
-const stepsLogExpanded = ref(false);
 
 const confirmOpen = ref(false);
 const confirmStep = ref<1 | 2>(1);
@@ -77,7 +70,7 @@ let conflictGracePolls = 0;
 let preConflictTerminalKey = "";
 
 // 本页跟踪的更新轮次（内存态，刷新即复位）：
-// 进行中的更新自动接管，终态历史只有在“本页跟踪的那一轮”才展示，刷新后不再回放。
+// 进行中的更新自动接管，终态只有在“本页跟踪的那一轮”才展示，刷新后不再回放。
 const trackedRunKey = ref<string | null>(null);
 
 const runKey = computed(() => {
@@ -87,19 +80,20 @@ const runKey = computed(() => {
   return st.startedAt ? String(st.startedAt) : null;
 });
 
-const showProgress = computed(() => {
-  const st = status.value;
-  if (!st || !st.phase || st.phase === "idle") return false;
-  if (!TERMINAL_PHASES.has(st.phase)) return true;
-  return trackedRunKey.value !== null && trackedRunKey.value === runKey.value;
-});
-
 const isActivePhase = computed(() => {
   const phase = status.value?.phase;
   return Boolean(phase && !TERMINAL_PHASES.has(phase));
 });
 
 const isBusy = computed(() => starting.value || isActivePhase.value || reconnecting.value);
+
+const showProgress = computed(() => {
+  if (starting.value || reconnecting.value) return true;
+  const st = status.value;
+  if (!st || !st.phase || st.phase === "idle") return false;
+  if (!TERMINAL_PHASES.has(st.phase)) return true;
+  return trackedRunKey.value !== null && trackedRunKey.value === runKey.value;
+});
 
 // 更新进行中（非终态）自动展开且不可折叠，回到终态后恢复可折叠
 const isLockedExpanded = computed(() => isBusy.value);
@@ -114,6 +108,15 @@ const canStartUpdate = computed(
 );
 
 const statusPill = computed(() => {
+  if (authExpired.value) {
+    return { label: t("需重新登录"), className: "st-pill--warn", dot: true };
+  }
+  if (reconnecting.value) {
+    return { label: t("等待重连"), className: "st-pill--accent", dot: true };
+  }
+  if (starting.value || isActivePhase.value) {
+    return { label: t("更新中"), className: "st-pill--accent", dot: true };
+  }
   // 终态徽章属于「上一轮历史」：刷新后未跟踪该轮次时不展示
   if (
     !showProgress.value &&
@@ -121,15 +124,6 @@ const statusPill = computed(() => {
     TERMINAL_PHASES.has(status.value.phase)
   ) {
     return { label: t("空闲"), className: "", dot: false };
-  }
-  if (authExpired.value) {
-    return { label: t("需重新登录"), className: "st-pill--warn", dot: true };
-  }
-  if (reconnecting.value) {
-    return { label: t("等待重连"), className: "st-pill--accent", dot: true };
-  }
-  if (isActivePhase.value) {
-    return { label: t("更新中"), className: "st-pill--accent", dot: true };
   }
   if (status.value?.phase === "committed") {
     return { label: t("更新完成"), className: "st-pill--ok", dot: true };
@@ -141,7 +135,7 @@ const statusPill = computed(() => {
     return { label: t("更新失败"), className: "st-pill--err", dot: true };
   }
   if (status.value?.phase === "corrupted") {
-    return { label: t("状态文件损坏"), className: "st-pill--err", dot: true };
+    return { label: t("更新状态异常"), className: "st-pill--err", dot: true };
   }
   if (loading.value && !capability.value) {
     return { label: t("检测中"), className: "", dot: false };
@@ -180,174 +174,33 @@ const modeLabel = computed(() => {
 
 const phaseLabelMap = computed<Record<string, string>>(() => ({
   idle: t("空闲"),
-  preparing: t("准备更新"),
-  inspecting: t("检查容器环境"),
-  backing_up: t("备份数据库"),
-  pulling: t("拉取目标镜像"),
-  stopping: t("停止旧容器"),
-  renaming: t("备份旧容器"),
-  creating: t("创建新容器"),
-  starting: t("启动新容器"),
-  health_checking: t("健康检查中"),
-  committed: t("更新完成"),
-  rolling_back: t("正在回滚"),
-  rolled_back: t("已自动回滚"),
+  preparing: t("正在准备更新…"),
+  inspecting: t("正在检查容器环境…"),
+  backing_up: t("正在备份数据库…"),
+  pulling: t("正在拉取镜像…"),
+  stopping: t("正在停止旧容器…"),
+  renaming: t("正在备份旧容器…"),
+  creating: t("正在创建新容器…"),
+  starting: t("正在启动新容器…"),
+  health_checking: t("正在进行健康检查…"),
+  committed: t("更新成功"),
+  rolling_back: t("正在回滚到旧版本…"),
+  rolled_back: t("已回滚到旧版本"),
   failed: t("更新失败"),
-  corrupted: t("状态文件损坏"),
+  corrupted: t("更新状态异常"),
 }));
 
-type StageState = "done" | "active" | "pending" | "error" | "warn";
-interface UpdateStageItem {
-  key: string;
-  label: string;
-  state: StageState;
-}
-
-const STAGE_DEFS = computed(() => [
-  { key: "prepare", label: t("准备") },
-  { key: "pull", label: t("拉取镜像") },
-  { key: "backup", label: t("备份数据库") },
-  { key: "stop", label: t("停止旧容器") },
-  { key: "create", label: t("创建新容器") },
-  { key: "start", label: t("启动") },
-  { key: "health", label: t("健康检查") },
-  { key: "done", label: t("完成") },
-]);
-
-function inferStageIndexFromSteps(st: SelfUpdateStatus): number {
-  let idx = 0;
-  if (st.backupDbPath) idx = Math.max(idx, 2);
-  for (const step of st.steps ?? []) {
-    const p = step.phase || "";
-    const msg = (step.message || "").toLowerCase();
-    if (p === "committed") idx = Math.max(idx, 7);
-    else if (p === "health_checking") idx = Math.max(idx, 6);
-    else if (p === "starting") idx = Math.max(idx, 5);
-    else if (p === "creating") idx = Math.max(idx, 4);
-    else if (p === "stopping" || p === "renaming") idx = Math.max(idx, 3);
-    else if (/\u5907\u4efd|backup|vacuum/i.test(msg)) {
-      idx = Math.max(idx, 2);
-    } else if (/\u62c9\u53d6|\u955c\u50cf|pull|image/i.test(msg)) {
-      idx = Math.max(idx, 1);
-    }
+const currentPhaseText = computed(() => {
+  if (reconnecting.value) {
+    return t("正在重启新容器，等待服务恢复…");
   }
-  return idx;
-}
-
-const currentStageIndex = computed(() => {
-  const st = status.value;
-  if (!st || !st.phase || st.phase === "idle") return 0;
-  switch (st.phase) {
-    case "committed":
-      return 7;
-    case "health_checking":
-      return 6;
-    case "starting":
-      return 5;
-    case "creating":
-      return 4;
-    case "stopping":
-    case "renaming":
-      return 3;
-    case "pulling":
-      return 1;
-    case "backing_up":
-      return 2;
-    case "preparing":
-    case "inspecting":
-      return Math.min(2, inferStageIndexFromSteps(st));
-    default:
-      return inferStageIndexFromSteps(st);
+  if (starting.value && !isActivePhase.value) {
+    return t("正在启动更新…");
   }
-});
-
-// phase → 阶段索引：用于把后端 steps 回填到时间线（含断连期间发生的阶段）
-const STAGE_PHASE_INDEX: Record<string, number> = {
-  preparing: 0,
-  inspecting: 0,
-  pulling: 1,
-  backing_up: 2,
-  stopping: 3,
-  renaming: 3,
-  creating: 4,
-  starting: 5,
-  health_checking: 6,
-  committed: 7,
-  rolling_back: 3,
-  rolled_back: 3,
-  failed: 0,
-};
-
-function stageIndexOfPhase(phase: string): number {
-  return STAGE_PHASE_INDEX[phase] ?? 0;
-}
-
-// 每个阶段的开始时间与耗时（由 steps 推导，断连期间完成的阶段也能补齐）
-const stageTimeline = computed(() => {
-  const steps = status.value?.steps ?? [];
-  const first = new Map<number, { at: number; message: string }>();
-  for (const step of steps) {
-    const idx = stageIndexOfPhase(step.phase);
-    if (!first.has(idx)) first.set(idx, { at: step.at, message: step.message });
-  }
-  const starts = [...first.entries()].sort((a, b) => a[1].at - b[1].at);
-  const out = new Map<number, { at: number; message: string; durationSec: number | null }>();
-  starts.forEach(([idx, info], i) => {
-    const next = starts[i + 1];
-    out.set(idx, {
-      ...info,
-      durationSec: next ? Math.max(0, Math.round((next[1].at - info.at) / 1000)) : null,
-    });
-  });
-  return out;
-});
-
-function stageMeta(idx: number) {
-  return stageTimeline.value.get(idx) ?? null;
-}
-
-const stageItems = computed<UpdateStageItem[]>(() => {
-  const st = status.value;
-  const phase = st?.phase ?? "idle";
-  const cur = currentStageIndex.value;
-  return STAGE_DEFS.value.map((def, idx) => {
-    if (phase === "committed") {
-      return { ...def, state: "done" };
-    }
-    if (phase === "rolling_back" || phase === "rolled_back") {
-      if (idx < cur) return { ...def, state: "done" };
-      if (idx === cur) return { ...def, state: "warn" };
-      return { ...def, state: "pending" };
-    }
-    if (phase === "failed" || phase === "corrupted") {
-      if (idx < cur) return { ...def, state: "done" };
-      if (idx === cur) return { ...def, state: "error" };
-      return { ...def, state: "pending" };
-    }
-    if (idx < cur) return { ...def, state: "done" };
-    if (idx === cur) return { ...def, state: "active" };
-    return { ...def, state: "pending" };
-  });
-});
-
-const stageProgressPercent = computed(() => {
-  const total = STAGE_DEFS.value.length;
-  if (!status.value || !status.value.phase || status.value.phase === "idle") return 0;
-  if (status.value.phase === "committed") return 100;
-  return Math.round(((currentStageIndex.value + 1) / total) * 100);
-});
-
-const stageCounterLabel = computed(() => {
-  const total = STAGE_DEFS.value.length;
-  const cur = Math.min(total, currentStageIndex.value + 1);
-  const name = STAGE_DEFS.value[currentStageIndex.value]?.label ?? formatPhase(status.value?.phase);
-  return t("阶段 {current}/{total} · {stage}", { current: cur, total, stage: name });
-});
-
-function formatPhase(phase?: string): string {
-  if (!phase) return "—";
+  const phase = status.value?.phase;
+  if (!phase) return t("正在启动更新…");
   return phaseLabelMap.value[phase] ?? phase;
-}
+});
 
 const elapsedSeconds = computed(() => {
   const started = status.value?.startedAt;
@@ -358,6 +211,10 @@ const elapsedSeconds = computed(() => {
       : (status.value?.updatedAt ?? nowTick.value);
   return Math.max(0, Math.floor((end - started) / 1000));
 });
+
+const showElapsed = computed(() =>
+  Boolean(status.value?.startedAt && (!starting.value || isActivePhase.value)),
+);
 
 const versionTransitionText = computed(() => {
   const rawCurrent = props.currentVersion || capability.value?.currentVersion || "";
@@ -370,12 +227,30 @@ const versionTransitionText = computed(() => {
   return "";
 });
 
-const summaryReason = computed(() => {
-  if (reconnecting.value) {
-    return t("页面可能短暂断开，正在等待新容器启动…");
+const cardTone = computed<"actionable" | "busy" | "ok" | "err" | "warn" | "idle">(() => {
+  if (isBusy.value) return "busy";
+  if (capability.value?.available && props.updateAvailable) return "actionable";
+  if (showProgress.value && status.value?.phase === "committed") return "ok";
+  if (showProgress.value && (status.value?.phase === "failed" || status.value?.phase === "corrupted")) {
+    return "err";
   }
-  if (isActivePhase.value && status.value) {
-    return `${formatPhase(status.value.phase)} · ${t("耗时 {sec}s", { sec: elapsedSeconds.value })}`;
+  if (showProgress.value && status.value?.phase === "rolled_back") return "warn";
+  if (error.value) return "warn";
+  if (capability.value?.available) return "ok";
+  if (capability.value && !capability.value.dockerConnected && capability.value.inContainer) return "warn";
+  return "idle";
+});
+
+const summaryIconTone = computed<"busy" | "actionable" | "ok" | "err" | "warn" | "idle">(() => cardTone.value);
+
+const summaryReason = computed(() => {
+  if (isBusy.value) {
+    return showElapsed.value
+      ? `${currentPhaseText.value} · ${t("耗时 {sec} 秒", { sec: elapsedSeconds.value })}`
+      : currentPhaseText.value;
+  }
+  if (showProgress.value && status.value?.phase && TERMINAL_PHASES.has(status.value.phase)) {
+    return currentPhaseText.value;
   }
   if (loading.value && !capability.value) {
     return t("正在检测 Docker 与容器环境...");
@@ -401,15 +276,10 @@ const showManualCommands = computed(() => {
   return phase === "rolled_back" || phase === "failed" || phase === "corrupted";
 });
 
-const hasHistorySteps = computed(
-  () => Boolean(!isActivePhase.value && status.value?.steps && status.value.steps.length > 0),
-);
-
 const hasSecondaryDetails = computed(() => {
   if (!capability.value) return false;
   return Boolean(
-    hasHistorySteps.value ||
-      showManualCommands.value ||
+    showManualCommands.value ||
       !capability.value.dockerConnected ||
       capability.value.dockerEndpoint ||
       capability.value.dockerFallbackNote ||
@@ -419,7 +289,7 @@ const hasSecondaryDetails = computed(() => {
 
 const confirmTitle = computed(() => {
   if (confirmStep.value === 2) {
-    return t("二次确认 Compose 标签漂移");
+    return t("确认 Compose 镜像标签提醒");
   }
   return t("确认更新 Subgate 容器");
 });
@@ -435,7 +305,7 @@ const confirmMessage = computed(() => {
     );
   }
   const base = t(
-    "即将把容器更新到 {image}{version}。更新前会自动进行 SQLite 在线备份；切换容器期间管理后台和订阅服务会短暂断开数秒，若新容器健康检查失败将自动回滚并恢复旧容器。",
+    "即将把容器更新到 {image}{version}。更新前会自动备份数据库；切换容器期间管理后台和订阅服务会短暂断开数秒，若新容器健康检查失败将自动回滚并恢复旧容器。",
     { image: targetImg, version: targetVer },
   );
   if (capability.value?.mode === "compose") {
@@ -458,18 +328,6 @@ function toggleExpanded() {
 
 function toggleDetailsExpanded() {
   detailsExpanded.value = !detailsExpanded.value;
-}
-
-function formatStepTime(ts: number): string {
-  try {
-    return new Date(ts).toLocaleTimeString([], {
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-    });
-  } catch {
-    return "";
-  }
 }
 
 function stopPolling() {
@@ -515,7 +373,6 @@ function handleTerminalTransition(st: SelfUpdateStatus) {
       : t("容器自更新已完成，正在刷新版本信息");
     emit("notify", toastMsg, "ok");
     expanded.value = false;
-    stepsLogExpanded.value = false;
     emit("updated");
     void probe(false);
   } else if (st.phase === "rolled_back") {
@@ -579,7 +436,6 @@ async function pollOnce() {
 
     if (isTransientDisconnect) {
       reconnecting.value = true;
-      reconnectAttempts.value += 1;
       startElapsedTicker();
       pollFailures += 1;
       const backoff = Math.min(
@@ -649,7 +505,6 @@ async function handleConfirmUpdate() {
 
   const prevTerminalKey = terminalStatusKey(status.value);
   starting.value = true;
-  reconnectAttempts.value = 0;
   expanded.value = true;
   startError.value = "";
   authExpired.value = false;
@@ -717,7 +572,6 @@ watch(
       confirmOpen.value = false;
       expanded.value = false;
       detailsExpanded.value = false;
-      stepsLogExpanded.value = false;
       return;
     }
     const prevOpen = prev?.[0] ?? false;
@@ -735,7 +589,11 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <section class="st-self-update-card" aria-label="Container Self-Update">
+  <section
+    class="st-self-update-card"
+    :class="[`is-${cardTone}`, { 'is-busy': isBusy }]"
+    :aria-label="t('容器自更新')"
+  >
     <!-- 紧凑摘要行：始终可见，点击平滑展开/收起（更新中自动锁定展开） -->
     <button
       type="button"
@@ -746,6 +604,13 @@ onUnmounted(() => {
       aria-controls="st-self-update-body"
       @click="toggleExpanded"
     >
+      <span class="st-su-icon-tile" :class="`is-${summaryIconTone}`" aria-hidden="true">
+        <Loader2 v-if="summaryIconTone === 'busy'" class="h-4 w-4 animate-spin" />
+        <Sparkles v-else-if="summaryIconTone === 'actionable'" class="h-4 w-4" />
+        <CheckCircle2 v-else-if="summaryIconTone === 'ok'" class="h-4 w-4" />
+        <ShieldAlert v-else-if="summaryIconTone === 'err' || summaryIconTone === 'warn'" class="h-4 w-4" />
+        <Server v-else class="h-4 w-4" />
+      </span>
       <div class="st-self-update-summary-main">
         <div class="st-self-update-summary-top">
           <span class="st-self-update-title">{{ t("容器自更新") }}</span>
@@ -762,14 +627,15 @@ onUnmounted(() => {
       </div>
       <span
         v-if="!isLockedExpanded"
-        class="st-self-update-chevron-wrap"
+        class="st-su-toggle-pill"
+        :class="{ 'is-open': effectiveExpanded }"
         :aria-label="effectiveExpanded ? t('收起') : t('展开')"
       >
         <span class="st-self-update-chevron-label">
           {{ effectiveExpanded ? t("收起") : t("展开") }}
         </span>
         <ChevronDown
-          class="st-self-update-chevron h-4 w-4 shrink-0"
+          class="st-self-update-chevron h-3.5 w-3.5 shrink-0"
           :class="{ 'is-open': effectiveExpanded }"
         />
       </span>
@@ -819,135 +685,56 @@ onUnmounted(() => {
           </div>
 
           <template v-else-if="capability">
-            <!-- 第一层：核心状态（断线重连 / 进行中进度与实时时间线）、版本与镜像、主操作 -->
-            <div v-if="reconnecting" class="st-self-update-reconnect" role="status">
-              <WifiOff class="h-4 w-4 shrink-0" />
-              <div class="min-w-0">
-                <p class="st-self-update-reconnect-title">
-                  {{ t("页面可能短暂断开，正在等待新容器启动…") }}
-                </p>
-                <p class="st-self-update-reconnect-sub">
-                  {{ t("已耗时 {sec} 秒 · 第 {n} 次重连，服务恢复后将自动显示最终结果。", { sec: elapsedSeconds, n: reconnectAttempts }) }}
-                </p>
-              </div>
-            </div>
-
+            <!-- 第一层：单一 loading + 一行当前阶段提示（终态清晰展示结果与原因） -->
             <div
-              v-if="showProgress && status"
+              v-if="showProgress"
               class="st-self-update-progress"
+              role="status"
+              aria-live="polite"
               :class="{
-                'st-self-update-progress--ok': status.phase === 'committed',
-                'st-self-update-progress--warn': status.phase === 'rolled_back' || status.phase === 'rolling_back',
-                'st-self-update-progress--err': status.phase === 'failed' || status.phase === 'corrupted',
+                'st-self-update-progress--ok': !isBusy && status?.phase === 'committed',
+                'st-self-update-progress--warn':
+                  (!isBusy && status?.phase === 'rolled_back') || status?.phase === 'rolling_back',
+                'st-self-update-progress--err':
+                  !isBusy && (status?.phase === 'failed' || status?.phase === 'corrupted'),
               }"
             >
               <div class="st-self-update-progress-head">
                 <span class="st-self-update-progress-phase">
-                  <Loader2 v-if="isActivePhase" class="h-3.5 w-3.5 animate-spin shrink-0" />
-                  <CheckCircle2 v-else-if="status.phase === 'committed'" class="h-3.5 w-3.5 shrink-0" />
-                  <RotateCcw v-else-if="status.phase === 'rolled_back'" class="h-3.5 w-3.5 shrink-0" />
-                  <ShieldAlert v-else class="h-3.5 w-3.5 shrink-0" />
-                  <span>{{ stageCounterLabel }}</span>
+                  <Loader2 v-if="isBusy" class="h-4 w-4 animate-spin shrink-0 st-self-update-spinner" />
+                  <CheckCircle2 v-else-if="status?.phase === 'committed'" class="h-4 w-4 shrink-0" />
+                  <RotateCcw v-else-if="status?.phase === 'rolled_back'" class="h-4 w-4 shrink-0" />
+                  <ShieldAlert v-else class="h-4 w-4 shrink-0" />
+                  <span>{{ currentPhaseText }}</span>
                 </span>
-                <span v-if="status.startedAt" class="st-self-update-elapsed mono">
-                  {{ t("耗时 {sec}s", { sec: elapsedSeconds }) }}
+                <span v-if="showElapsed" class="st-self-update-elapsed mono">
+                  {{ t("耗时 {sec} 秒", { sec: elapsedSeconds }) }}
                 </span>
               </div>
 
-              <p v-if="switchingPhase && !reconnecting" class="text-[11px] opacity-70">
-                {{ t("正在切换容器，管理后台会短暂断开，恢复后自动继续。") }}
-              </p>
-
-              <div class="st-self-update-bar" role="progressbar" :aria-valuenow="stageProgressPercent" aria-valuemin="0" aria-valuemax="100">
-                <div class="st-self-update-bar-fill" :style="{ width: `${stageProgressPercent}%` }" />
-              </div>
-
-              <ol class="st-self-update-stages">
-                <li
-                  v-for="(stage, idx) in stageItems"
-                  :key="stage.key"
-                  class="st-self-update-stage"
-                  :class="`is-${stage.state}`"
-                >
-                  <span class="st-self-update-stage-dot">
-                    <Check v-if="stage.state === 'done'" class="h-2.5 w-2.5" />
-                    <Loader2 v-else-if="stage.state === 'active'" class="h-2.5 w-2.5 animate-spin" />
-                    <span v-else>{{ idx + 1 }}</span>
-                  </span>
-                  <span class="st-self-update-stage-label">{{ stage.label }}</span>
-                  <span
-                    v-if="stageMeta(idx)"
-                    class="ml-auto shrink-0 text-[11px] opacity-60 mono"
-                  >
-                    {{ formatStepTime(stageMeta(idx)!.at) }}
-                    <template v-if="stageMeta(idx)!.durationSec !== null">
-                      · {{ t("{sec}s", { sec: stageMeta(idx)!.durationSec }) }}
-                    </template>
-                  </span>
-                </li>
-              </ol>
-
-              <p v-if="terminalStatusError" class="st-self-update-progress-err">
+              <p v-if="!isBusy && terminalStatusError" class="st-self-update-progress-err">
                 {{ terminalStatusError }}
               </p>
 
               <p
-                v-if="status.phase === 'committed' && status.composeMode"
+                v-if="!isBusy && status?.phase === 'committed' && status?.composeMode"
                 class="st-self-update-progress-tip"
               >
                 {{ t("Compose 模式提示：请记得同步更新宿主机 docker-compose.yml 中的镜像标签。") }}
               </p>
-
-              <!-- 原始步骤日志默认收起，按需展开 -->
-              <div v-if="status.steps && status.steps.length" class="st-self-update-raw-wrap">
-                <button
-                  type="button"
-                  class="st-self-update-raw-toggle"
-                  :aria-expanded="stepsLogExpanded"
-                  @click="stepsLogExpanded = !stepsLogExpanded"
-                >
-                  <span>{{ stepsLogExpanded ? t("收起原始日志") : t("查看原始日志") }}</span>
-                  <span class="mono">({{ status.steps.length }})</span>
-                  <ChevronDown
-                    class="st-self-update-chevron h-3.5 w-3.5 shrink-0"
-                    :class="{ 'is-open': stepsLogExpanded }"
-                  />
-                </button>
-                <ol v-if="stepsLogExpanded" class="st-self-update-steps">
-                  <li
-                    v-for="(step, idx) in status.steps"
-                    :key="`${step.at}-${idx}`"
-                    class="st-self-update-step"
-                  >
-                    <span class="st-self-update-step-time mono">{{ formatStepTime(step.at) }}</span>
-                    <span class="st-self-update-step-msg">{{ step.message }}</span>
-                  </li>
-                </ol>
-              </div>
             </div>
 
-            <div class="st-self-update-meta">
-              <span v-if="versionTransitionText" class="st-self-update-chip">
-                <span class="st-self-update-chip-k">{{ t("版本变更") }}</span>
-                <span class="st-self-update-chip-v mono">{{ versionTransitionText }}</span>
-              </span>
-              <span v-if="capability.targetImage" class="st-self-update-chip">
-                <span class="st-self-update-chip-k">{{ t("目标镜像") }}</span>
-                <span class="st-self-update-chip-v mono">{{ capability.targetImage }}</span>
-              </span>
-              <span class="st-self-update-chip">
-                <span class="st-self-update-chip-k">{{ t("运行模式") }}</span>
-                <span class="st-self-update-chip-v">{{ modeLabel }}</span>
-              </span>
-            </div>
-
-            <div class="st-self-update-action-row">
+            <!-- 第一层：核心操作区（最突出主动作） -->
+            <div
+              class="st-su-action-panel"
+              :class="{ 'is-actionable': capability.available && (updateAvailable || isBusy) }"
+            >
               <div class="st-self-update-action-primary">
                 <UiButton
                   v-if="capability.available && (updateAvailable || isBusy)"
                   variant="primary"
                   size="sm"
-                  :loading="starting || isActivePhase || reconnecting"
+                  :loading="isBusy"
                   :disabled="!canStartUpdate"
                   @click="openConfirm"
                 >
@@ -955,13 +742,17 @@ onUnmounted(() => {
                   {{
                     reconnecting
                       ? t("等待新容器启动…")
-                      : isActivePhase
+                      : isBusy
                         ? t("正在更新容器…")
                         : t("更新容器")
                   }}
                 </UiButton>
-                <span v-else-if="capability.available" class="st-self-update-action-hint">
-                  {{ t("当前容器已满足一键更新条件，检测到新版本后可在此直接更新。") }}
+                <span v-else-if="capability.available" class="st-self-update-action-hint is-ready">
+                  <CheckCircle2 class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>{{ t("当前容器已满足一键更新条件，检测到新版本后可在此直接更新。") }}</span>
+                </span>
+                <span v-else class="st-self-update-action-hint">
+                  {{ summaryReason }}
                 </span>
               </div>
 
@@ -976,7 +767,23 @@ onUnmounted(() => {
               </button>
             </div>
 
-            <!-- 第二层：次级信息（时间线、手动命令、Docker 端点与回退提示），可二次折叠 -->
+            <!-- 第二层：结构化规格网格 -->
+            <div class="st-su-specs">
+              <div class="st-su-spec">
+                <span class="st-su-spec-k">{{ t("运行模式") }}</span>
+                <span class="st-su-spec-v">{{ modeLabel }}</span>
+              </div>
+              <div v-if="versionTransitionText" class="st-su-spec">
+                <span class="st-su-spec-k">{{ t("版本变更") }}</span>
+                <span class="st-su-spec-v mono" :title="versionTransitionText">{{ versionTransitionText }}</span>
+              </div>
+              <div v-if="capability.targetImage" class="st-su-spec">
+                <span class="st-su-spec-k">{{ t("目标镜像") }}</span>
+                <span class="st-su-spec-v mono" :title="capability.targetImage">{{ capability.targetImage }}</span>
+              </div>
+            </div>
+
+            <!-- 第二层：次级信息（手动命令、Docker 端点与回退提示），可二次折叠 -->
             <div v-if="hasSecondaryDetails" class="st-self-update-secondary">
               <button
                 type="button"
@@ -1013,20 +820,6 @@ onUnmounted(() => {
                       {{ capability.hostnameNote }}
                     </p>
 
-                    <div v-if="hasHistorySteps && status?.steps" class="st-self-update-history">
-                      <div class="st-self-update-subhead">{{ t("执行阶段") }}</div>
-                      <ol class="st-self-update-steps st-self-update-steps--compact">
-                        <li
-                          v-for="(step, idx) in status.steps"
-                          :key="`${step.at}-${idx}`"
-                          class="st-self-update-step"
-                        >
-                          <span class="st-self-update-step-time mono">{{ formatStepTime(step.at) }}</span>
-                          <span class="st-self-update-step-msg">{{ step.message }}</span>
-                        </li>
-                      </ol>
-                    </div>
-
                     <div v-if="!capability.dockerConnected" class="st-self-update-guide">
                       <p class="st-self-update-reassure">
                         {{ t("未挂载 Docker socket 不影响核心订阅转换功能。") }}
@@ -1040,37 +833,29 @@ onUnmounted(() => {
                         <span>{{ t("手动更新命令") }}</span>
                       </div>
 
-                      <div class="st-self-update-cmd">
-                        <div class="st-self-update-cmd-bar">
-                          <span class="st-self-update-cmd-label">Docker Compose</span>
-                          <button
-                            type="button"
-                            class="st-self-update-copy"
-                            @click="copyCommand('compose', capability.manualCommands.compose)"
-                          >
-                            <Check v-if="copiedKey === 'compose'" class="h-3 w-3" />
-                            <Copy v-else class="h-3 w-3" />
-                            <span>{{ copiedKey === "compose" ? t("已复制") : t("复制") }}</span>
-                          </button>
-                        </div>
-                        <pre class="st-self-update-code mono">{{ capability.manualCommands.compose }}</pre>
-                      </div>
+                      <CodeViewer
+                        :code="capability.manualCommands.compose"
+                        language="shell"
+                        title="Docker Compose"
+                        lang-badge="sh"
+                        height-mode="auto"
+                        :show-line-numbers="false"
+                        :copied="copiedKey === 'compose'"
+                        external-copy
+                        @copy="copyCommand('compose', capability.manualCommands.compose)"
+                      />
 
-                      <div class="st-self-update-cmd">
-                        <div class="st-self-update-cmd-bar">
-                          <span class="st-self-update-cmd-label">Docker CLI</span>
-                          <button
-                            type="button"
-                            class="st-self-update-copy"
-                            @click="copyCommand('dockerRun', capability.manualCommands.dockerRun)"
-                          >
-                            <Check v-if="copiedKey === 'dockerRun'" class="h-3 w-3" />
-                            <Copy v-else class="h-3 w-3" />
-                            <span>{{ copiedKey === "dockerRun" ? t("已复制") : t("复制") }}</span>
-                          </button>
-                        </div>
-                        <pre class="st-self-update-code mono">{{ capability.manualCommands.dockerRun }}</pre>
-                      </div>
+                      <CodeViewer
+                        :code="capability.manualCommands.dockerRun"
+                        language="shell"
+                        title="Docker CLI"
+                        lang-badge="sh"
+                        height-mode="auto"
+                        :show-line-numbers="false"
+                        :copied="copiedKey === 'dockerRun'"
+                        external-copy
+                        @copy="copyCommand('dockerRun', capability.manualCommands.dockerRun)"
+                      />
                     </div>
                   </div>
                 </div>
@@ -1096,11 +881,108 @@ onUnmounted(() => {
 
 <style scoped>
 .st-self-update-card {
-  margin-top: 14px;
-  border-radius: 12px;
-  border: 1px solid var(--st-line);
-  background: color-mix(in srgb, var(--st-surface-2) 60%, var(--st-surface));
+  position: relative;
+  margin-top: 12px;
+  border-radius: 13px;
+  border: 1px solid var(--st-line-2);
+  border-left: 3px solid var(--st-line-2);
+  background: var(--st-bg);
+  box-shadow: var(--st-shadow-1);
   overflow: hidden;
+}
+
+.st-self-update-card.is-actionable,
+.st-self-update-card.is-busy {
+  border-color: var(--st-brand-line);
+  border-left-color: var(--st-brand);
+  background:
+    radial-gradient(280px 120px at 96% 0%, color-mix(in srgb, var(--st-brand) 12%, transparent), transparent 72%),
+    var(--st-bg);
+}
+
+.st-self-update-card.is-ok {
+  border-color: color-mix(in srgb, var(--st-ok) 32%, var(--st-line));
+  border-left-color: var(--st-ok);
+  background:
+    radial-gradient(260px 110px at 96% 0%, color-mix(in srgb, var(--st-ok) 11%, transparent), transparent 72%),
+    var(--st-bg);
+}
+
+.st-self-update-card.is-warn {
+  border-color: color-mix(in srgb, var(--st-warn) 36%, var(--st-line));
+  border-left-color: var(--st-warn);
+  background:
+    radial-gradient(260px 110px at 96% 0%, color-mix(in srgb, var(--st-warn) 12%, transparent), transparent 72%),
+    var(--st-bg);
+}
+
+.st-self-update-card.is-err {
+  border-color: color-mix(in srgb, var(--st-danger) 36%, var(--st-line));
+  border-left-color: var(--st-danger);
+  background:
+    radial-gradient(260px 110px at 96% 0%, color-mix(in srgb, var(--st-danger) 12%, transparent), transparent 72%),
+    var(--st-bg);
+}
+
+.st-self-update-card.is-busy::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: linear-gradient(90deg, transparent, var(--st-brand), transparent);
+  background-size: 200% 100%;
+  animation: st-su-shimmer 1.8s ease-in-out infinite;
+  z-index: 2;
+}
+
+@keyframes st-su-shimmer {
+  0% { background-position: 160% 0; }
+  100% { background-position: -60% 0; }
+}
+
+.st-su-icon-tile {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 38px;
+  height: 38px;
+  border: 1px solid var(--st-line);
+  border-radius: 11px;
+  background: var(--st-bg-soft);
+  color: var(--st-ink-2);
+}
+
+.st-su-icon-tile.is-actionable {
+  border-color: var(--st-brand);
+  background: linear-gradient(135deg, var(--st-brand), color-mix(in srgb, var(--st-violet) 72%, var(--st-brand)));
+  color: var(--st-brand-ink);
+  box-shadow: 0 3px 10px color-mix(in srgb, var(--st-brand) 30%, transparent);
+}
+
+.st-su-icon-tile.is-busy {
+  border-color: var(--st-brand-line);
+  background: var(--st-brand-soft);
+  color: var(--st-brand-text);
+}
+
+.st-su-icon-tile.is-ok {
+  border-color: color-mix(in srgb, var(--st-ok) 34%, var(--st-line));
+  background: var(--st-ok-soft);
+  color: var(--st-ok);
+}
+
+.st-su-icon-tile.is-warn {
+  border-color: color-mix(in srgb, var(--st-warn) 38%, var(--st-line));
+  background: var(--st-warn-soft);
+  color: var(--st-warn);
+}
+
+.st-su-icon-tile.is-err {
+  border-color: color-mix(in srgb, var(--st-danger) 36%, var(--st-line));
+  background: var(--st-danger-soft);
+  color: var(--st-danger);
 }
 
 .st-self-update-summary {
@@ -1108,8 +990,8 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 10px 12px;
+  gap: 12px;
+  padding: 12px 14px;
   border: 0;
   background: transparent;
   color: inherit;
@@ -1119,7 +1001,7 @@ onUnmounted(() => {
 }
 
 .st-self-update-summary:hover:not(.is-locked) {
-  background: color-mix(in srgb, var(--st-surface-2) 78%, var(--st-surface));
+  background: color-mix(in srgb, var(--st-ink) 3%, transparent);
 }
 
 .st-self-update-summary.is-locked {
@@ -1143,8 +1025,8 @@ onUnmounted(() => {
 }
 
 .st-self-update-title {
-  font-size: 13px;
-  font-weight: 600;
+  font-size: 13.5px;
+  font-weight: 700;
   color: var(--st-ink);
   flex-shrink: 0;
 }
@@ -1152,19 +1034,40 @@ onUnmounted(() => {
 .st-self-update-summary-reason {
   font-size: 12px;
   line-height: 1.45;
-  color: var(--st-ink-3);
+  color: var(--st-ink-2);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.st-self-update-chevron-wrap {
+.st-su-toggle-pill {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  color: var(--st-ink-3);
-  font-size: 12px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--st-line);
+  border-radius: 999px;
+  background: var(--st-bg);
+  color: var(--st-ink-2);
+  font-size: 11.5px;
+  font-weight: 500;
   flex-shrink: 0;
+  transition:
+    border-color var(--st-t-fast) var(--st-ease),
+    background-color var(--st-t-fast) var(--st-ease),
+    color var(--st-t-fast) var(--st-ease);
+}
+
+.st-self-update-summary:hover:not(.is-locked) .st-su-toggle-pill {
+  border-color: var(--st-line-2);
+  color: var(--st-ink);
+}
+
+.st-su-toggle-pill.is-open {
+  border-color: var(--st-brand-line);
+  background: var(--st-brand-soft);
+  color: var(--st-brand-text);
 }
 
 .st-self-update-chevron-label {
@@ -1180,7 +1083,7 @@ onUnmounted(() => {
 }
 
 .st-self-update-lock-icon {
-  color: var(--st-accent);
+  color: var(--st-brand);
 }
 
 .st-self-update-alert {
@@ -1207,7 +1110,7 @@ onUnmounted(() => {
   padding: 8px 10px;
   border-radius: 9px;
   border: 1px solid color-mix(in srgb, var(--st-warn) 32%, transparent);
-  background: color-mix(in srgb, var(--st-warn) 10%, var(--st-surface));
+  background: color-mix(in srgb, var(--st-warn) 10%, var(--st-bg));
   color: var(--st-ink-2);
   font-size: 12px;
   line-height: 1.5;
@@ -1219,60 +1122,36 @@ onUnmounted(() => {
   gap: 8px;
   padding: 8px 10px;
   border-radius: 9px;
-  border: 1px solid color-mix(in srgb, var(--st-err) 30%, transparent);
-  background: color-mix(in srgb, var(--st-err) 7%, var(--st-surface));
-  color: var(--st-err);
+  border: 1px solid color-mix(in srgb, var(--st-danger) 30%, transparent);
+  background: color-mix(in srgb, var(--st-danger) 7%, var(--st-bg));
+  color: var(--st-danger);
   font-size: 12px;
   line-height: 1.5;
-}
-
-.st-self-update-reconnect {
-  display: flex;
-  align-items: flex-start;
-  gap: 9px;
-  padding: 9px 11px;
-  border-radius: 9px;
-  border: 1px solid color-mix(in srgb, var(--st-accent) 28%, transparent);
-  background: color-mix(in srgb, var(--st-accent) 8%, var(--st-surface));
-  color: var(--st-ink);
-}
-
-.st-self-update-reconnect-title {
-  margin: 0;
-  font-size: 12.5px;
-  font-weight: 600;
-  line-height: 1.45;
-}
-
-.st-self-update-reconnect-sub {
-  margin: 2px 0 0;
-  font-size: 11.5px;
-  color: var(--st-ink-3);
 }
 
 .st-self-update-progress {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 9px 11px;
+  gap: 6px;
+  padding: 10px 12px;
   border-radius: 9px;
   border: 1px solid var(--st-line);
-  background: var(--st-surface);
+  background: var(--st-bg);
 }
 
 .st-self-update-progress--ok {
   border-color: color-mix(in srgb, var(--st-ok) 35%, transparent);
-  background: color-mix(in srgb, var(--st-ok) 6%, var(--st-surface));
+  background: color-mix(in srgb, var(--st-ok) 6%, var(--st-bg));
 }
 
 .st-self-update-progress--warn {
   border-color: color-mix(in srgb, var(--st-warn) 35%, transparent);
-  background: color-mix(in srgb, var(--st-warn) 7%, var(--st-surface));
+  background: color-mix(in srgb, var(--st-warn) 7%, var(--st-bg));
 }
 
 .st-self-update-progress--err {
-  border-color: color-mix(in srgb, var(--st-err) 32%, transparent);
-  background: color-mix(in srgb, var(--st-err) 6%, var(--st-surface));
+  border-color: color-mix(in srgb, var(--st-danger) 32%, transparent);
+  background: color-mix(in srgb, var(--st-danger) 6%, var(--st-bg));
 }
 
 .st-self-update-progress-head {
@@ -1285,167 +1164,28 @@ onUnmounted(() => {
 .st-self-update-progress-phase {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   font-size: 12.5px;
   font-weight: 600;
   color: var(--st-ink);
+  min-width: 0;
+}
+
+.st-self-update-spinner {
+  color: var(--st-brand);
 }
 
 .st-self-update-elapsed {
   font-size: 11.5px;
   color: var(--st-ink-3);
-}
-
-.st-self-update-bar {
-  width: 100%;
-  height: 5px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--st-line) 75%, transparent);
-  overflow: hidden;
-}
-
-.st-self-update-bar-fill {
-  height: 100%;
-  border-radius: 999px;
-  background: var(--st-accent);
-  transition: width 260ms ease;
-}
-
-.st-self-update-progress--ok .st-self-update-bar-fill {
-  background: var(--st-ok);
-}
-
-.st-self-update-progress--warn .st-self-update-bar-fill {
-  background: var(--st-warn);
-}
-
-.st-self-update-progress--err .st-self-update-bar-fill {
-  background: var(--st-err);
-}
-
-.st-self-update-stages {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 6px;
-}
-
-.st-self-update-stage {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  padding: 5px 7px;
-  border-radius: 7px;
-  border: 1px solid var(--st-line);
-  background: color-mix(in srgb, var(--st-surface-2) 45%, var(--st-surface));
-  font-size: 11px;
-  line-height: 1.3;
-  color: var(--st-ink-3);
-}
-
-.st-self-update-stage.is-pending {
-  opacity: 0.58;
-}
-
-.st-self-update-stage.is-done {
-  border-color: color-mix(in srgb, var(--st-ok) 32%, var(--st-line));
-  background: color-mix(in srgb, var(--st-ok) 8%, var(--st-surface));
-  color: var(--st-ink-2);
-}
-
-.st-self-update-stage.is-active {
-  border-color: color-mix(in srgb, var(--st-accent) 45%, var(--st-line));
-  background: color-mix(in srgb, var(--st-accent) 10%, var(--st-surface));
-  color: var(--st-ink);
-  font-weight: 600;
-}
-
-.st-self-update-stage.is-warn {
-  border-color: color-mix(in srgb, var(--st-warn) 42%, var(--st-line));
-  background: color-mix(in srgb, var(--st-warn) 10%, var(--st-surface));
-  color: var(--st-warn);
-  font-weight: 600;
-}
-
-.st-self-update-stage.is-error {
-  border-color: color-mix(in srgb, var(--st-err) 42%, var(--st-line));
-  background: color-mix(in srgb, var(--st-err) 9%, var(--st-surface));
-  color: var(--st-err);
-  font-weight: 600;
-}
-
-.st-self-update-stage-dot {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 16px;
-  height: 16px;
-  border-radius: 999px;
   flex-shrink: 0;
-  font-size: 10px;
-  font-weight: 600;
-  background: color-mix(in srgb, var(--st-line) 70%, transparent);
-  color: var(--st-ink-3);
-}
-
-.st-self-update-stage.is-done .st-self-update-stage-dot {
-  background: var(--st-ok);
-  color: #fff;
-}
-
-.st-self-update-stage.is-active .st-self-update-stage-dot {
-  background: var(--st-accent);
-  color: #fff;
-}
-
-.st-self-update-stage.is-warn .st-self-update-stage-dot {
-  background: var(--st-warn);
-  color: #fff;
-}
-
-.st-self-update-stage.is-error .st-self-update-stage-dot {
-  background: var(--st-err);
-  color: #fff;
-}
-
-.st-self-update-stage-label {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.st-self-update-raw-wrap {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.st-self-update-raw-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  align-self: flex-start;
-  padding: 2px 0;
-  border: 0;
-  background: transparent;
-  color: var(--st-ink-3);
-  font-size: 11px;
-  cursor: pointer;
-}
-
-.st-self-update-raw-toggle:hover {
-  color: var(--st-ink);
 }
 
 .st-self-update-progress-err {
   margin: 0;
   font-size: 12px;
   line-height: 1.5;
-  color: var(--st-err);
+  color: var(--st-danger);
   word-break: break-word;
 }
 
@@ -1469,7 +1209,7 @@ onUnmounted(() => {
   padding: 3px 8px;
   border-radius: 6px;
   border: 1px solid var(--st-line);
-  background: var(--st-surface);
+  background: var(--st-bg);
   font-size: 11.5px;
   max-width: 100%;
 }
@@ -1486,12 +1226,53 @@ onUnmounted(() => {
   white-space: nowrap;
 }
 
-.st-self-update-action-row {
+.st-su-action-panel {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 10px;
   flex-wrap: wrap;
+  padding: 10px 12px;
+  border: 1px solid var(--st-line);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--st-bg-soft) 72%, var(--st-bg));
+}
+
+.st-su-action-panel.is-actionable {
+  border-color: var(--st-brand-line);
+  background: color-mix(in srgb, var(--st-brand-soft) 75%, var(--st-bg));
+}
+
+.st-su-specs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+}
+
+.st-su-spec {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--st-line);
+  border-radius: 9px;
+  background: var(--st-bg);
+}
+
+.st-su-spec-k {
+  color: var(--st-ink-3);
+  font-size: 10.5px;
+  font-weight: 500;
+}
+
+.st-su-spec-v {
+  color: var(--st-ink);
+  font-size: 12px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .st-self-update-action-primary {
@@ -1503,9 +1284,17 @@ onUnmounted(() => {
 }
 
 .st-self-update-action-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   font-size: 12px;
   line-height: 1.45;
-  color: var(--st-ink-3);
+  color: var(--st-ink-2);
+}
+
+.st-self-update-action-hint.is-ready {
+  color: var(--st-ok);
+  font-weight: 500;
 }
 
 .st-self-update-refresh {
@@ -1516,7 +1305,7 @@ onUnmounted(() => {
   min-height: 30px;
   border-radius: 7px;
   border: 1px solid var(--st-line);
-  background: var(--st-surface);
+  background: var(--st-bg);
   color: var(--st-ink-2);
   font-size: 12px;
   cursor: pointer;
@@ -1574,7 +1363,7 @@ onUnmounted(() => {
   padding: 5px 8px;
   border-radius: 7px;
   border: 1px solid var(--st-line);
-  background: var(--st-surface);
+  background: var(--st-bg);
   font-size: 11.5px;
 }
 
@@ -1592,61 +1381,11 @@ onUnmounted(() => {
   margin: 0;
   padding: 6px 9px;
   border-radius: 8px;
-  background: color-mix(in srgb, var(--st-warn) 10%, var(--st-surface));
+  background: color-mix(in srgb, var(--st-warn) 10%, var(--st-bg));
   border: 1px solid color-mix(in srgb, var(--st-warn) 26%, transparent);
   font-size: 11.5px;
   line-height: 1.45;
   color: var(--st-ink-2);
-}
-
-.st-self-update-history {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.st-self-update-subhead {
-  font-size: 11.5px;
-  font-weight: 600;
-  color: var(--st-ink-2);
-}
-
-.st-self-update-steps {
-  margin: 0;
-  padding: 6px 0 0;
-  list-style: none;
-  border-top: 1px dashed var(--st-line);
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  max-height: 136px;
-  overflow-y: auto;
-}
-
-.st-self-update-steps--compact {
-  border-top: 0;
-  padding: 6px 8px;
-  border-radius: 8px;
-  border: 1px solid var(--st-line);
-  background: var(--st-surface);
-}
-
-.st-self-update-step {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  font-size: 11px;
-  line-height: 1.45;
-}
-
-.st-self-update-step-time {
-  color: var(--st-ink-3);
-  flex-shrink: 0;
-}
-
-.st-self-update-step-msg {
-  color: var(--st-ink-2);
-  word-break: break-word;
 }
 
 .st-self-update-guide {
@@ -1664,7 +1403,7 @@ onUnmounted(() => {
 .st-self-update-manual {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
 }
 
 .st-self-update-manual-head {
@@ -1676,59 +1415,11 @@ onUnmounted(() => {
   color: var(--st-ink-2);
 }
 
-.st-self-update-cmd {
-  border: 1px solid var(--st-line);
-  border-radius: 8px;
-  background: var(--st-surface);
-  overflow: hidden;
-}
-
-.st-self-update-cmd-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 4px 9px;
-  border-bottom: 1px solid var(--st-line);
-  background: color-mix(in srgb, var(--st-surface-2) 70%, var(--st-surface));
-}
-
-.st-self-update-cmd-label {
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--st-ink-3);
-}
-
-.st-self-update-copy {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 3px 8px;
-  min-height: 26px;
-  border-radius: 6px;
-  border: 1px solid var(--st-line);
-  background: var(--st-surface);
-  color: var(--st-ink-2);
-  font-size: 11px;
-  cursor: pointer;
-}
-
-.st-self-update-copy:hover {
-  border-color: var(--st-line-2);
-  color: var(--st-ink);
-}
-
-.st-self-update-code {
-  margin: 0;
-  padding: 7px 9px;
-  font-size: 11px;
-  line-height: 1.45;
-  color: var(--st-ink);
-  white-space: pre-wrap;
-  word-break: break-all;
-}
-
 @media (prefers-reduced-motion: reduce) {
+  .st-self-update-card.is-busy::before {
+    animation: none;
+    background: var(--st-brand);
+  }
   .st-self-update-chevron,
   .st-self-update-summary,
   .st-self-update-refresh,
@@ -1758,13 +1449,6 @@ onUnmounted(() => {
   .st-self-update-more-toggle,
   .st-self-update-copy {
     min-height: 36px;
-  }
-  .st-self-update-stages {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .st-self-update-step {
-    flex-direction: column;
-    gap: 2px;
   }
 }
 </style>

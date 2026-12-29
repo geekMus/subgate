@@ -1,0 +1,93 @@
+/* ---------------------------------------------------------------------------
+   Shared syntax highlight tokens for code/log/diff/rule viewers.
+   Defines --cv-* fallbacks so public-page components (which use --pub-*)
+   render cleanly in both light and dark themes without importing web/style.css.
+   ------------------------------------------------------------------------- */
+
+:root {
+  --cv-ink: var(--st-ink, var(--pub-ink, #0b1220));
+  --cv-ink-2: var(--st-ink-2, var(--pub-ink-2, #3d4b60));
+  --cv-ink-3: var(--st-ink-3, var(--pub-muted, #5f6e82));
+  --cv-brand: var(--st-brand-text, var(--pub-accent-strong, #1d4ed8));
+  --cv-info: var(--st-info, var(--pub-info, #0369a1));
+  --cv-ok: var(--st-ok, var(--pub-ok, #047857));
+  --cv-warn: var(--st-warn, var(--pub-warn, #92400e));
+  --cv-danger: var(--st-danger, var(--pub-danger, #be123c));
+  --cv-cyan: var(--st-cyan, #0e7490);
+  --cv-teal: var(--st-teal, #0f766e);
+  --cv-violet: var(--st-violet, #7c3aed);
+  --cv-ok-soft: var(--st-ok-soft, var(--pub-ok-soft, rgba(5, 150, 105, 0.12)));
+  --cv-warn-soft: var(--st-warn-soft, var(--pub-warn-soft, rgba(217, 119, 6, 0.12)));
+  --cv-danger-soft: var(--st-danger-soft, var(--pub-danger-soft, rgba(225, 29, 72, 0.1)));
+  --cv-brand-soft: var(--st-brand-soft, var(--pub-accent-fog, rgba(37, 99, 235, 0.1)));
+}
+
+.dark {
+  --cv-cyan: var(--st-cyan, #67e8f9);
+  --cv-teal: var(--st-teal, #5eead4);
+  --cv-violet: var(--st-violet, #c4b5fd);
+}
+
+.st-tok-time {
+  color: var(--cv-ink-3);
+}
+
+.st-tok-comment {
+  color: var(--cv-ink-3);
+  font-style: italic;
+}
+
+.st-tok-section {
+  color: var(--cv-brand);
+  font-weight: 600;
+}
+
+.st-tok-keyword {
+  color: var(--cv-brand);
+  font-weight: 600;
+}
+
+.st-tok-key {
+  color: var(--cv-violet);
+  font-weight: 500;
+}
+
+.st-tok-operator {
+  color: var(--cv-ink-3);
+}
+
+.st-tok-flag {
+  color: var(--cv-info);
+}
+
+.st-tok-url {
+  color: var(--cv-cyan);
+}
+
+.st-tok-string {
+  color: var(--cv-teal);
+}
+
+.st-tok-number {
+  color: var(--cv-violet);
+}
+
+.st-tok-level-info {
+  color: var(--cv-info);
+  font-weight: 600;
+}
+
+.st-tok-level-success {
+  color: var(--cv-ok);
+  font-weight: 600;
+}
+
+.st-tok-level-warn {
+  color: var(--cv-warn);
+  font-weight: 600;
+}
+
+.st-tok-level-error {
+  color: var(--cv-danger);
+  font-weight: 600;
+}

@@ -1,3 +1,5 @@
+@import "../../codeTokens.css";
+
 /* Shared rule inspection workbench and report styles.
    Works on both the admin console (--st-* tokens) and the public page (--pub-* tokens). */
 
@@ -1313,50 +1315,88 @@
   line-height: 1.5;
 }
 
-.ri-entry-list {
+.ri-entry-code {
   display: flex;
   flex-direction: column;
-  gap: 7px;
-}
-
-.ri-entry-item {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  min-width: 0;
-  padding: 9px 11px;
+  overflow: hidden;
   border: 1px solid var(--ri-line);
-  border-left: 3px solid var(--ri-line);
-  border-radius: 11px;
-  background: var(--ri-bg-soft);
+  border-radius: 10px;
+  background: var(--ri-bg);
 }
 
-.ri-entry-item[data-role="proxy"] {
+.ri-entry-row {
+  display: flex;
+  align-items: stretch;
+  min-width: 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--ri-line) 70%, transparent);
+  transition: background-color 120ms ease;
+}
+
+.ri-entry-row:last-child {
+  border-bottom: 0;
+}
+
+.ri-entry-row:hover {
+  background: color-mix(in srgb, var(--ri-brand-soft) 45%, transparent);
+}
+
+.ri-entry-row.is-disabled {
+  opacity: 0.62;
+}
+
+.ri-entry-gutter {
+  flex: none;
+  width: 42px;
+  padding: 7px 8px 7px 6px;
+  border-right: 1px solid var(--ri-line);
+  border-left: 3px solid var(--ri-line);
+  background: var(--ri-bg-soft);
+  color: var(--ri-muted);
+  font-family: var(--ri-mono);
+  font-size: 10.5px;
+  line-height: 1.5;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.ri-entry-row[data-role="proxy"] .ri-entry-gutter {
   border-left-color: var(--ri-brand);
 }
 
-.ri-entry-item[data-role="direct"] {
+.ri-entry-row[data-role="direct"] .ri-entry-gutter {
   border-left-color: var(--ri-ok);
 }
 
-.ri-entry-item[data-role="reject"] {
+.ri-entry-row[data-role="reject"] .ri-entry-gutter {
   border-left-color: var(--ri-danger);
+}
+
+.ri-entry-content {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 7px 10px;
 }
 
 .ri-entry-head {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
 }
 
 .ri-entry-value {
   margin: 0;
-  color: var(--ri-ink-2);
+  color: var(--ri-ink);
   font-family: var(--ri-mono);
   font-size: 11px;
   line-height: 1.55;
   overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .ri-group-grid {

@@ -113,7 +113,7 @@ const loadAlert = computed(() => {
         : t("无法读取节点脱敏设置");
   const hint =
     statusError.value && /404/.test(statusError.value)
-      ? t("后端服务可能仍在运行旧版本，请重新构建并重启 Subgate 后端后再试。")
+      ? t("后端服务可能仍为旧版本，请更新并重启 Subgate 服务后再试。")
       : "";
   return { title, message: messages.join(" | "), hint };
 });
@@ -469,7 +469,7 @@ onBeforeUnmount(() => {
         <p v-else-if="saveError" class="nm-field-error">{{ saveError }}</p>
         <p v-else-if="showingInternalFallbackNotice" class="st-hint">
           {{
-            t("当前未填公网地址，将自动回退内网基址（{url}）：仅内网可用，公网客户端无法使用。", {
+            t("当前未填写后端访问地址，将自动回退为内网回调地址（{url}）：仅同内网/容器网络内的转换后端可用，外部转换后端无法回调。", {
               url: status?.internalFallbackUrl ?? "",
             })
           }}

@@ -38,6 +38,7 @@ import {
   ruleStatusLabel,
 } from "../../ruleCenterUi";
 import UiCollapse from "../ui/UiCollapse.vue";
+import { tokenizeRuleLine } from "../ui/logCodeHighlight";
 import "./rule-inspect.css";
 
 const props = defineProps<{
@@ -651,20 +652,34 @@ function entryTags(tags?: string[]): string[] {
         </div>
 
         <p v-if="!visibleEntries.length" class="ri-empty-note">{{ t("没有匹配的规则明细") }}</p>
-        <div v-else class="ri-entry-list">
-          <div v-for="entry in visibleEntries" :key="entry.id" class="ri-entry-item" :data-role="entry.role">
-            <div class="ri-entry-head">
-              <span class="ri-badge" :class="entryKindBadgeClass(entry.kind)">
-                {{ entryKindDesc(entry.kind) }}
-              </span>
-              <span class="ri-chip">{{ t("目标") }}: {{ entry.target || t("无") }}</span>
-              <span class="ri-chip">{{ roleLabel(entry.role) }}</span>
-              <span v-if="!entry.enabled" class="ri-badge ri-badge--muted">
-                {{ t("已停用") }}
-              </span>
-              <span v-for="tag in entryTags(entry.tags)" :key="tag" class="ri-chip">{{ tag }}</span>
+        <div v-else class="ri-entry-code">
+          <div
+            v-for="(entry, idx) in visibleEntries"
+            :key="entry.id"
+            class="ri-entry-row"
+            :data-role="entry.role"
+            :class="{ 'is-disabled': !entry.enabled }"
+          >
+            <span class="ri-entry-gutter" aria-hidden="true">{{ idx + 1 }}</span>
+            <div class="ri-entry-content">
+              <div class="ri-entry-head">
+                <span class="ri-badge" :class="entryKindBadgeClass(entry.kind)">
+                  {{ entryKindDesc(entry.kind) }}
+                </span>
+                <span class="ri-chip">{{ entry.target || t("无") }}</span>
+                <span class="ri-chip">{{ roleLabel(entry.role) }}</span>
+                <span v-if="!entry.enabled" class="ri-badge ri-badge--muted">
+                  {{ t("已停用") }}
+                </span>
+                <span v-for="tag in entryTags(entry.tags)" :key="tag" class="ri-chip">{{ tag }}</span>
+              </div>
+              <p class="ri-entry-value">
+                <template v-for="(tok, ti) in tokenizeRuleLine(entry.value)" :key="ti">
+                  <span v-if="tok.kind !== 'plain'" :class="'st-tok-' + tok.kind">{{ tok.text }}</span>
+                  <template v-else>{{ tok.text }}</template>
+                </template>
+              </p>
             </div>
-            <p class="ri-entry-value">{{ entry.value }}</p>
           </div>
         </div>
         <div v-if="visibleEntries.length < filteredEntries.length" class="ri-more-wrap">
