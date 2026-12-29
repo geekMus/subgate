@@ -378,46 +378,60 @@ onBeforeUnmount(() => {
     fill-height
     @update:open="emit('update:open', $event)"
   >
+    <template #icon>
+      <span class="st-head-icon st-head-icon--green" aria-hidden="true">
+        <Server class="h-4 w-4" />
+      </span>
+    </template>
+
     <div class="st-nodes-dialog">
       <!-- Compact summary strip -->
       <div class="st-nodes-stats">
         <template v-if="mode === 'source'">
           <span class="st-nodes-stat">
+            <span class="st-nodes-stat-dot" aria-hidden="true" />
             <span class="st-nodes-stat-label">{{ t("总节点") }}</span>
             <strong class="mono">{{ sourceMeta.total }}</strong>
           </span>
-          <span class="st-nodes-stat">
+          <span class="st-nodes-stat is-ok">
+            <span class="st-nodes-stat-dot" aria-hidden="true" />
             <span class="st-nodes-stat-label">{{ t("Clash 支持") }}</span>
             <strong class="mono text-ok">{{ sourceMeta.supportedCount }}</strong>
           </span>
-          <span v-if="sourceMeta.infoCount > 0" class="st-nodes-stat">
+          <span v-if="sourceMeta.infoCount > 0" class="st-nodes-stat is-warn">
+            <span class="st-nodes-stat-dot" aria-hidden="true" />
             <span class="st-nodes-stat-label">{{ t("信息节点") }}</span>
             <strong class="mono text-warn">{{ sourceMeta.infoCount }}</strong>
           </span>
-          <span v-if="sourceMeta.total - sourceMeta.supportedCount > 0" class="st-nodes-stat">
+          <span v-if="sourceMeta.total - sourceMeta.supportedCount > 0" class="st-nodes-stat is-danger">
+            <span class="st-nodes-stat-dot" aria-hidden="true" />
             <span class="st-nodes-stat-label">{{ t("未支持") }}</span>
             <strong class="mono text-danger">{{ sourceMeta.total - sourceMeta.supportedCount }}</strong>
           </span>
         </template>
         <template v-else>
-          <span class="st-nodes-stat">
+          <span class="st-nodes-stat is-ok">
+            <span class="st-nodes-stat-dot" aria-hidden="true" />
             <span class="st-nodes-stat-label">{{ t("输出节点") }}</span>
             <strong class="mono text-ok">{{ profileMeta.total }}</strong>
           </span>
           <span class="st-nodes-stat">
+            <span class="st-nodes-stat-dot" aria-hidden="true" />
             <span class="st-nodes-stat-label">{{ t("原始节点") }}</span>
             <strong class="mono">{{ profileMeta.totalRaw }}</strong>
           </span>
-          <span v-if="profileMeta.filteredOutCount > 0" class="st-nodes-stat">
+          <span v-if="profileMeta.filteredOutCount > 0" class="st-nodes-stat is-warn">
+            <span class="st-nodes-stat-dot" aria-hidden="true" />
             <span class="st-nodes-stat-label">{{ t("已过滤") }}</span>
             <strong class="mono">{{ profileMeta.filteredOutCount }}</strong>
           </span>
-          <span v-if="profileMeta.dedupedCount > 0" class="st-nodes-stat">
+          <span v-if="profileMeta.dedupedCount > 0" class="st-nodes-stat is-brand">
+            <span class="st-nodes-stat-dot" aria-hidden="true" />
             <span class="st-nodes-stat-label">{{ t("已去重") }}</span>
             <strong class="mono text-brand-text">{{ profileMeta.dedupedCount }}</strong>
           </span>
         </template>
-        <span class="st-nodes-stat ml-auto">
+        <span class="st-nodes-stat ml-auto" :class="hasActiveFilter ? 'is-brand is-highlight' : ''">
           <span class="st-nodes-stat-label">{{ hasActiveFilter ? t("匹配") : t("当前") }}</span>
           <strong class="mono" :class="hasActiveFilter ? 'text-brand-text' : 'text-ink-2'">{{ filteredNodes.length }}</strong>
         </span>
@@ -649,17 +663,34 @@ onBeforeUnmount(() => {
   flex: none;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px 16px;
-  padding: 10px 12px;
-  border: 1px solid var(--st-line);
-  border-radius: 10px;
-  background: var(--st-bg-soft);
+  gap: 7px;
   font-size: 12px;
 }
 .st-nodes-stat {
   display: inline-flex;
-  align-items: baseline;
+  align-items: center;
   gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--st-line);
+  border-radius: 999px;
+  background: var(--st-bg);
+  box-shadow: var(--st-shadow-1);
+}
+.st-nodes-stat-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--st-ink-3);
+  flex: none;
+}
+.st-nodes-stat.is-ok .st-nodes-stat-dot { background: var(--st-ok); }
+.st-nodes-stat.is-warn .st-nodes-stat-dot { background: var(--st-warn); }
+.st-nodes-stat.is-danger .st-nodes-stat-dot { background: var(--st-danger); }
+.st-nodes-stat.is-brand .st-nodes-stat-dot { background: var(--st-brand); }
+.st-nodes-stat.is-highlight {
+  border-color: var(--st-brand-line);
+  background: var(--st-brand-soft);
 }
 .st-nodes-stat-label {
   color: var(--st-ink-3);

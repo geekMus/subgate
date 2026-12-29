@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { t } from "@shared/i18n";
 import type { ConverterTaskDetail, ConverterTaskSummary } from "@shared/types";
-import { CheckCircle2, CircleX, FileText, RefreshCw } from "lucide-vue-next";
+import { CheckCircle2, CircleX, FileText, RefreshCw, Terminal } from "lucide-vue-next";
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { copyToClipboard } from "../clipboard";
 import { useCopyFeedback } from "../composables/useCopyFeedback";
@@ -115,6 +115,11 @@ async function copyLogs() {
     size="xl"
     @update:open="emit('update:open', $event)"
   >
+    <template #icon>
+      <span class="st-head-icon st-head-icon--blue" aria-hidden="true">
+        <Terminal class="h-4 w-4" />
+      </span>
+    </template>
     <div class="st-task-center">
       <aside class="st-task-sidebar">
         <div class="st-task-sidebar-head">
@@ -174,7 +179,7 @@ async function copyLogs() {
           <p>{{ t("从左侧选择一条任务记录查看进度与日志") }}</p>
         </div>
         <template v-else>
-          <header class="st-task-detail-head">
+          <header class="st-task-detail-head" :class="converterTaskStatusClass(detail.status)">
             <div class="st-task-detail-title-row">
               <div class="st-task-detail-main">
                 <span class="st-task-detail-icon" :class="converterTaskStatusClass(detail.status)">
@@ -331,7 +336,7 @@ async function copyLogs() {
 .st-task-item.is-active {
   border-color: var(--st-brand-line);
   background: var(--st-brand-soft);
-  box-shadow: 0 0 0 1px var(--st-brand-line);
+  box-shadow: inset 3px 0 0 var(--st-brand), 0 0 0 1px var(--st-brand-line);
 }
 .st-task-item-icon,
 .st-task-detail-icon {
@@ -444,14 +449,52 @@ async function copyLogs() {
   margin: 0;
 }
 .st-task-detail-head {
+  position: relative;
   display: flex;
   flex: none;
   flex-direction: column;
-  gap: 6px;
-  padding: 10px 12px;
+  gap: 8px;
+  padding: 12px 13px;
+  overflow: hidden;
   border: 1px solid var(--st-line);
-  border-radius: 10px;
-  background: var(--st-bg-soft);
+  border-radius: 12px;
+  background: var(--st-bg);
+  box-shadow: var(--st-shadow-1);
+}
+.st-task-detail-head::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(220px 110px at 96% 0%, color-mix(in srgb, var(--st-ink-3) 8%, transparent), transparent 72%);
+}
+.st-task-detail-head.is-running {
+  border-color: var(--st-brand-line);
+}
+.st-task-detail-head.is-running::before {
+  background: radial-gradient(240px 120px at 96% 0%, color-mix(in srgb, var(--st-brand) 16%, transparent), transparent 72%);
+}
+.st-task-detail-head.is-success {
+  border-color: color-mix(in srgb, var(--st-ok) 30%, var(--st-line));
+}
+.st-task-detail-head.is-success::before {
+  background: radial-gradient(240px 120px at 96% 0%, color-mix(in srgb, var(--st-ok) 15%, transparent), transparent 72%);
+}
+.st-task-detail-head.is-error {
+  border-color: color-mix(in srgb, var(--st-danger) 32%, var(--st-line));
+}
+.st-task-detail-head.is-error::before {
+  background: radial-gradient(240px 120px at 96% 0%, color-mix(in srgb, var(--st-danger) 15%, transparent), transparent 72%);
+}
+.st-task-detail-head.is-queued {
+  border-color: color-mix(in srgb, var(--st-warn) 34%, var(--st-line));
+}
+.st-task-detail-head.is-queued::before {
+  background: radial-gradient(240px 120px at 96% 0%, color-mix(in srgb, var(--st-warn) 16%, transparent), transparent 72%);
+}
+.st-task-detail-head > * {
+  position: relative;
+  z-index: 1;
 }
 .st-task-detail-title-row {
   display: flex;
@@ -530,9 +573,17 @@ async function copyLogs() {
   flex: none;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px 12px;
+  gap: 6px;
   color: var(--st-ink-3);
   font-size: 11px;
+}
+.st-task-detail-foot > span {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border: 1px solid var(--st-line);
+  border-radius: 999px;
+  background: var(--st-bg-soft);
 }
 @media (max-width: 767px) {
   .st-task-center {

@@ -21,6 +21,7 @@ import {
   ShieldBan,
   Timer,
 } from "lucide-vue-next";
+import { computed } from "vue";
 import { copyToClipboard } from "../clipboard";
 import { useCopyFeedback } from "../composables/useCopyFeedback";
 import { isMaskedUrl, useStarStatus } from "../composables/useStarStatus";
@@ -37,9 +38,25 @@ import {
 import { ipGeoText } from "../ipGeo";
 import CodeViewer from "./ui/CodeViewer.vue";
 
-defineProps<{
+const props = defineProps<{
   log: RequestLogRecord;
 }>();
+
+const summaryTone = computed<"ok" | "danger" | "warn" | "brand">(() => {
+  const action = props.log.action;
+  const code = props.log.statusCode;
+  if (action === "block" || action === "error" || code >= 500) return "danger";
+  if (action === "ratelimit" || code >= 400) return "warn";
+  if (code >= 200 && code < 300) return "ok";
+  return "brand";
+});
+
+function attemptDotClass(outcome: string): string {
+  if (outcome === "success") return "is-ok";
+  if (outcome === "rate_limited") return "is-warn";
+  if (outcome === "client_error") return "";
+  return "is-err";
+}
 
 const emit = defineEmits<{
   quickBan: [payload: { type: BlacklistType; pattern: string; reason: string }];
@@ -101,7 +118,8 @@ async function copyText(text: string, label = "", key = "") {
 
 <template>
   <div v-if="log" class="log-detail">
-    <section class="log-summary" :aria-label="t('请求结果概览')">
+    <section class="log-summary" :class="`is-${summaryTone}`" :aria-label="t('请求结果概览')">
+      <div class="log-summary-bg" aria-hidden="true" />
       <div class="log-summary-tags">
         <el-tag class="st-pill st-pill--dot" :class="ACTION_META[log.action].className">
           {{ ACTION_META[log.action].label }}
@@ -190,6 +208,7 @@ async function copyText(text: string, label = "", key = "") {
       </header>
       <div class="log-card">
         <div v-for="(attempt, idx) in log.attempts" :key="idx" class="log-attempt-row">
+          <span class="log-attempt-dot" :class="attemptDotClass(attempt.outcome)" aria-hidden="true" />
           <span class="log-attempt-index mono">#{{ idx + 1 }}</span>
           <span class="log-attempt-name">{{ attempt.backendName }}</span>
           <el-tag class="st-pill st-pill--dot" :class="outcomeTone(attempt.outcome)">
@@ -534,9 +553,59 @@ async function copyText(text: string, label = "", key = "") {
 }
 
 .log-summary {
+  position: relative;
   display: grid;
-  gap: 10px;
+  gap: 11px;
   min-width: 0;
+  padding: 13px;
+  overflow: hidden;
+  border: 1px solid var(--st-line);
+  border-radius: 13px;
+  background: var(--st-bg);
+  box-shadow: var(--st-shadow-1);
+}
+.log-summary.is-ok {
+  border-color: color-mix(in srgb, var(--st-ok) 28%, var(--st-line));
+}
+.log-summary.is-danger {
+  border-color: color-mix(in srgb, var(--st-danger) 30%, var(--st-line));
+}
+.log-summary.is-warn {
+  border-color: color-mix(in srgb, var(--st-warn) 32%, var(--st-line));
+}
+.log-summary.is-brand {
+  border-color: color-mix(in srgb, var(--st-brand) 28%, var(--st-line));
+}
+.log-summary-bg {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image:
+    radial-gradient(240px 130px at 94% 0%, color-mix(in srgb, var(--st-brand) 14%, transparent), transparent 72%),
+    radial-gradient(color-mix(in srgb, var(--st-ink-3) 14%, transparent) 1px, transparent 1px);
+  background-size: 100% 100%, 16px 16px;
+  mask-image: linear-gradient(125deg, transparent 22%, rgba(0, 0, 0, 0.5) 100%);
+  -webkit-mask-image: linear-gradient(125deg, transparent 22%, rgba(0, 0, 0, 0.5) 100%);
+}
+.log-summary.is-ok .log-summary-bg {
+  background-image:
+    radial-gradient(240px 130px at 94% 0%, color-mix(in srgb, var(--st-ok) 15%, transparent), transparent 72%),
+    radial-gradient(color-mix(in srgb, var(--st-ok) 20%, transparent) 1px, transparent 1px);
+}
+.log-summary.is-danger .log-summary-bg {
+  background-image:
+    radial-gradient(240px 130px at 94% 0%, color-mix(in srgb, var(--st-danger) 15%, transparent), transparent 72%),
+    radial-gradient(color-mix(in srgb, var(--st-danger) 20%, transparent) 1px, transparent 1px);
+}
+.log-summary.is-warn .log-summary-bg {
+  background-image:
+    radial-gradient(240px 130px at 94% 0%, color-mix(in srgb, var(--st-warn) 16%, transparent), transparent 72%),
+    radial-gradient(color-mix(in srgb, var(--st-warn) 20%, transparent) 1px, transparent 1px);
+}
+.log-summary-tags,
+.log-summary .log-stat-grid {
+  position: relative;
+  z-index: 1;
 }
 .log-summary-tags {
   display: flex;
@@ -591,8 +660,9 @@ async function copyText(text: string, label = "", key = "") {
   min-width: 0;
   padding: 9px 10px;
   border: 1px solid var(--st-line);
-  border-radius: 9px;
-  background: var(--st-bg);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--st-bg) 90%, var(--st-bg-soft));
+  box-shadow: var(--st-shadow-1);
 }
 .log-stat-icon {
   display: grid;
@@ -751,6 +821,25 @@ async function copyText(text: string, label = "", key = "") {
 }
 .log-attempt-row + .log-attempt-row {
   border-top: 1px solid var(--st-line);
+}
+.log-attempt-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--st-ink-3);
+}
+.log-attempt-dot.is-ok {
+  background: var(--st-ok);
+  box-shadow: 0 0 0 3px var(--st-ok-soft);
+}
+.log-attempt-dot.is-warn {
+  background: var(--st-warn);
+  box-shadow: 0 0 0 3px var(--st-warn-soft);
+}
+.log-attempt-dot.is-err {
+  background: var(--st-danger);
+  box-shadow: 0 0 0 3px var(--st-danger-soft);
 }
 .log-attempt-index {
   flex: none;

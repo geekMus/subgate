@@ -28,6 +28,7 @@ import {
   Server,
   Settings2,
   Square,
+  Terminal,
 } from "lucide-vue-next";
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { api } from "../api";
@@ -1856,6 +1857,11 @@ onBeforeUnmount(() => {
       fill-height
       @update:open="(value) => !value && (logsDialog.open = false)"
     >
+      <template #icon>
+        <span class="st-head-icon st-head-icon--teal" aria-hidden="true">
+          <Terminal class="h-4 w-4" />
+        </span>
+      </template>
       <div v-if="logsDialog.loading" class="flex items-center gap-2 py-6 text-xs text-ink-3">
         <el-icon class="is-loading"><RefreshCw class="h-3.5 w-3.5" /></el-icon>
         {{ t("正在加载日志…") }}

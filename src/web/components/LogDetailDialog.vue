@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { t } from "@shared/i18n";
 import type { BlacklistType, RequestLogRecord } from "@shared/types";
-import { RefreshCw, ShieldBan } from "lucide-vue-next";
+import { FileText, RefreshCw, ShieldBan } from "lucide-vue-next";
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { api } from "../api";
 import { STAR_STATUS_EVENT, URL_MASK_EVENT } from "../composables/useStarStatus";
@@ -117,6 +117,11 @@ onBeforeUnmount(() => {
     @update:open="emit('update:open', $event)"
     @closed="onClosed"
   >
+    <template #icon>
+      <span class="st-head-icon st-head-icon--blue" aria-hidden="true">
+        <FileText class="h-4 w-4" />
+      </span>
+    </template>
     <div v-if="loading" class="flex items-center gap-2 text-xs text-ink-3">
       <el-icon class="is-loading"><RefreshCw class="h-3.5 w-3.5" /></el-icon>
       {{ t("正在加载请求详情...") }}

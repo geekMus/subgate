@@ -392,7 +392,9 @@ watch(
     @update:open="(val) => emit('update:open', val)"
   >
     <template #icon>
-      <History class="h-4 w-4 text-ink-2 shrink-0" />
+      <span class="st-head-icon st-head-icon--violet" aria-hidden="true">
+        <History class="h-4 w-4" />
+      </span>
     </template>
 
     <template #header-actions>
@@ -678,6 +680,7 @@ watch(
   border: 1px solid var(--st-line);
   border-radius: var(--st-r-lg);
   background: var(--st-bg-soft);
+  box-shadow: var(--st-shadow-1);
   overflow: hidden;
 }
 
@@ -868,15 +871,27 @@ watch(
 }
 
 .sg-rev-stat-add {
-  font-size: 11.5px;
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--st-ok-soft);
+  font-size: 11px;
   font-weight: 600;
-  color: var(--st-ok, #16a34a);
+  color: var(--st-ok);
 }
 
 .sg-rev-stat-del {
-  font-size: 11.5px;
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--st-danger-soft);
+  font-size: 11px;
   font-weight: 600;
-  color: var(--st-danger, #dc2626);
+  color: var(--st-danger);
 }
 
 .sg-rev-diff-legend {

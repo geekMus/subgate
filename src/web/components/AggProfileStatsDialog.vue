@@ -9,13 +9,20 @@ import type {
   ShortLinkRecord,
 } from "@shared/types";
 import {
+  BarChart3,
   Check,
+  Clock,
   Copy,
   Download,
+  Globe,
+  Layers,
+  Link2,
+  Radio,
   RefreshCw,
   RotateCcw,
   Search,
   Trash2,
+  TrendingUp,
 } from "lucide-vue-next";
 import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
 import { api } from "../api";
@@ -111,6 +118,11 @@ const viaOptions = computed(() => [
 const maxDailyCount = computed(() => {
   const list = stats.value?.dailyTrend ?? [];
   return list.reduce((max, item) => Math.max(max, item.count), 1);
+});
+
+const peakDailyRaw = computed(() => {
+  const list = stats.value?.dailyTrend ?? [];
+  return list.reduce((max, item) => Math.max(max, item.count), 0);
 });
 
 const viaTotal = computed(() =>
@@ -487,20 +499,41 @@ function exportLogs(): void {
     size="xl"
     @update:open="emit('update:open', $event)"
   >
+    <template #icon>
+      <span class="st-head-icon st-head-icon--violet" aria-hidden="true">
+        <BarChart3 class="h-4 w-4" />
+      </span>
+    </template>
+
     <div v-if="profile" class="st-agg-stats-dialog">
       <!-- 4-cell KPI strip -->
       <div class="st-agg-stats-kpis">
-        <div class="st-agg-stats-kpi">
-          <span class="st-agg-stats-kpi-label">{{ t("订阅状态") }}</span>
-          <strong class="text-[1.1rem] font-bold leading-tight text-ink">
+        <div class="st-agg-stats-kpi" :class="directEnabled ? 'is-green' : ''">
+          <div class="st-agg-kpi-head">
+            <span class="st-agg-stats-kpi-label">{{ t("订阅状态") }}</span>
+            <span
+              class="st-head-icon st-agg-kpi-icon"
+              :class="directEnabled ? 'st-head-icon--green' : ''"
+              aria-hidden="true"
+            >
+              <Radio class="h-3.5 w-3.5" />
+            </span>
+          </div>
+          <strong class="inline-flex items-center gap-1.5 text-[1.05rem] font-bold leading-tight text-ink">
+            <span v-if="directEnabled" class="st-agg-live-dot" aria-hidden="true" />
             {{ directEnabled ? t("启用中") : t("已停用") }}
           </strong>
           <span class="text-[11px] text-ink-3">
             {{ profile.ruleConfigUrl ? t("已启用默认规则") : t("直接聚合输出") }}
           </span>
         </div>
-        <div class="st-agg-stats-kpi">
-          <span class="st-agg-stats-kpi-label">{{ t("累计拉取") }}</span>
+        <div class="st-agg-stats-kpi is-blue">
+          <div class="st-agg-kpi-head">
+            <span class="st-agg-stats-kpi-label">{{ t("累计拉取") }}</span>
+            <span class="st-head-icon st-head-icon--blue st-agg-kpi-icon" aria-hidden="true">
+              <TrendingUp class="h-3.5 w-3.5" />
+            </span>
+          </div>
           <strong class="mono text-[1.25rem] font-bold leading-tight text-ink">
             {{ stats?.totalAccessCount ?? profile.accessCount }}
           </strong>
@@ -508,8 +541,13 @@ function exportLogs(): void {
             {{ t("近 24 小时 {day} · 近 7 天 {week}", { day: stats?.access24h ?? 0, week: stats?.access7d ?? 0 }) }}
           </span>
         </div>
-        <div class="st-agg-stats-kpi">
-          <span class="st-agg-stats-kpi-label">{{ t("独立访问 IP") }}</span>
+        <div class="st-agg-stats-kpi is-violet">
+          <div class="st-agg-kpi-head">
+            <span class="st-agg-stats-kpi-label">{{ t("独立访问 IP") }}</span>
+            <span class="st-head-icon st-head-icon--violet st-agg-kpi-icon" aria-hidden="true">
+              <Globe class="h-3.5 w-3.5" />
+            </span>
+          </div>
           <strong class="mono text-[1.25rem] font-bold leading-tight text-ink">
             {{ stats?.uniqueIps7d ?? 0 }}
           </strong>
@@ -517,8 +555,13 @@ function exportLogs(): void {
             {{ t("累计 {total} 个", { total: stats?.uniqueIpsTotal ?? 0 }) }}
           </span>
         </div>
-        <div class="st-agg-stats-kpi">
-          <span class="st-agg-stats-kpi-label">{{ t("最近订阅时间") }}</span>
+        <div class="st-agg-stats-kpi is-amber">
+          <div class="st-agg-kpi-head">
+            <span class="st-agg-stats-kpi-label">{{ t("最近订阅时间") }}</span>
+            <span class="st-head-icon st-head-icon--amber st-agg-kpi-icon" aria-hidden="true">
+              <Clock class="h-3.5 w-3.5" />
+            </span>
+          </div>
           <strong class="mono text-[13px] font-semibold leading-snug text-ink">
             {{ (stats?.lastAccessAt ?? profile.lastAccessAt) ? formatFullTime(stats?.lastAccessAt ?? profile.lastAccessAt!) : t("尚未订阅") }}
           </strong>
@@ -553,6 +596,9 @@ function exportLogs(): void {
         <section class="st-agg-stats-panel">
           <div class="st-agg-stats-panel-head">
             <div class="flex flex-wrap items-center gap-2">
+              <span class="st-head-icon st-head-icon--blue st-agg-panel-icon" aria-hidden="true">
+                <Link2 class="h-3.5 w-3.5" />
+              </span>
               <span class="text-xs font-semibold text-ink">{{ t("匿名订阅链接") }}</span>
               <el-tag
                 class="st-pill st-pill--dot st-pill--compact"
@@ -606,7 +652,10 @@ function exportLogs(): void {
         <!-- Legacy short links (only shown when historical records exist) -->
         <section v-if="stats && stats.shortLinks.length > 0" class="st-agg-stats-panel">
           <div class="st-agg-stats-panel-head">
-            <span class="text-xs font-semibold text-ink">
+            <span class="inline-flex items-center gap-2 text-xs font-semibold text-ink">
+              <span class="st-head-icon st-head-icon--amber st-agg-panel-icon" aria-hidden="true">
+                <Link2 class="h-3.5 w-3.5" />
+              </span>
               {{ t("历史短链 ({active}/{total})", { active: stats.activeShortLinkCount, total: stats.totalShortLinkCount }) }}
             </span>
             <UiButton
@@ -675,7 +724,12 @@ function exportLogs(): void {
         <section v-if="stats" class="grid grid-cols-1 gap-3 md:grid-cols-2">
           <div class="st-agg-stats-panel st-agg-stats-panel--flex">
             <div class="st-agg-stats-panel-head">
-              <span class="text-xs font-semibold text-ink">{{ t("近 7 天订阅趋势") }}</span>
+              <span class="inline-flex items-center gap-2 text-xs font-semibold text-ink">
+                <span class="st-head-icon st-head-icon--blue st-agg-panel-icon" aria-hidden="true">
+                  <BarChart3 class="h-3.5 w-3.5" />
+                </span>
+                {{ t("近 7 天订阅趋势") }}
+              </span>
               <span class="mono text-[11px] text-ink-3">{{ t("近 7 天 {count} 次", { count: stats.access7d }) }}</span>
             </div>
             <div class="st-agg-trend">
@@ -683,6 +737,7 @@ function exportLogs(): void {
                 v-for="item in stats.dailyTrend"
                 :key="item.date"
                 class="st-agg-trend-col"
+                :class="{ 'is-peak': peakDailyRaw > 0 && item.count === peakDailyRaw }"
                 :title="`${item.date}: ${item.count}`"
               >
                 <span class="mono st-agg-trend-val">{{ item.count > 0 ? item.count : "" }}</span>
@@ -699,7 +754,12 @@ function exportLogs(): void {
 
           <div class="st-agg-stats-panel st-agg-stats-panel--flex">
             <div class="st-agg-stats-panel-head">
-              <span class="text-xs font-semibold text-ink">{{ t("格式与方式分布") }}</span>
+              <span class="inline-flex items-center gap-2 text-xs font-semibold text-ink">
+                <span class="st-head-icon st-head-icon--teal st-agg-panel-icon" aria-hidden="true">
+                  <Layers class="h-3.5 w-3.5" />
+                </span>
+                {{ t("格式与方式分布") }}
+              </span>
             </div>
             <div class="st-dist-sections">
               <div class="st-dist-group">
@@ -815,6 +875,12 @@ function exportLogs(): void {
 
         <template v-else>
           <div class="st-agg-code-log" role="region" :aria-label="t('订阅日志')">
+            <div class="st-agg-code-bar">
+              <span class="st-agg-code-bar-title">{{ t("订阅日志") }}</span>
+              <span class="mono st-agg-code-bar-meta">
+                {{ t("共 {total} 条 · 当前页 {shown} 条", { total: logsData.total, shown: logsData.items.length }) }}
+              </span>
+            </div>
             <div class="st-agg-code-head" aria-hidden="true">
               <span class="st-agg-code-col-num">#</span>
               <span class="st-agg-code-col-time">{{ t("订阅时间") }}</span>
@@ -1007,31 +1073,80 @@ function exportLogs(): void {
   display: grid;
   flex: none;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  border: 1px solid var(--st-line);
-  border-radius: 12px;
-  background: var(--st-bg-soft);
-  overflow: hidden;
+  gap: 9px;
 }
 .st-agg-stats-kpi {
+  position: relative;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
   min-width: 0;
-  padding: 12px 14px;
-  border-right: 1px solid var(--st-line);
+  padding: 11px 13px;
+  overflow: hidden;
+  border: 1px solid var(--st-line);
+  border-radius: 12px;
+  background: var(--st-bg);
+  box-shadow: var(--st-shadow-1);
 }
-.st-agg-stats-kpi:last-child {
-  border-right: 0;
+.st-agg-stats-kpi::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(125px 72px at 96% 4%, color-mix(in srgb, var(--st-ink-3) 8%, transparent), transparent 72%);
+}
+.st-agg-stats-kpi.is-green::before {
+  background: radial-gradient(135px 78px at 96% 4%, color-mix(in srgb, var(--st-ok) 15%, transparent), transparent 72%);
+}
+.st-agg-stats-kpi.is-blue::before {
+  background: radial-gradient(135px 78px at 96% 4%, color-mix(in srgb, var(--st-brand) 15%, transparent), transparent 72%);
+}
+.st-agg-stats-kpi.is-violet::before {
+  background: radial-gradient(135px 78px at 96% 4%, color-mix(in srgb, var(--st-violet) 15%, transparent), transparent 72%);
+}
+.st-agg-stats-kpi.is-amber::before {
+  background: radial-gradient(135px 78px at 96% 4%, color-mix(in srgb, var(--st-warn) 16%, transparent), transparent 72%);
+}
+.st-agg-stats-kpi > * {
+  position: relative;
+  z-index: 1;
+}
+.st-agg-kpi-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.st-agg-kpi-icon,
+.st-agg-panel-icon {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+}
+.st-agg-live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--st-ok);
+  box-shadow: 0 0 0 3px var(--st-ok-soft);
+  flex: none;
+  animation: st-agg-pulse 2s ease-in-out infinite;
+}
+@keyframes st-agg-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
 }
 .st-agg-stats-kpi-label {
   color: var(--st-ink-3);
-  font-size: 11.5px;
+  font-size: 11px;
+  font-weight: 500;
 }
 .st-agg-stats-panel {
   padding: 13px 15px;
   border: 1px solid var(--st-line);
   border-radius: 12px;
   background: var(--st-bg);
+  box-shadow: var(--st-shadow-1);
 }
 .st-agg-stats-panel--flex {
   display: flex;
@@ -1050,10 +1165,11 @@ function exportLogs(): void {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 7px 8px 7px 11px;
+  padding: 8px 9px 8px 12px;
   border: 1px solid var(--st-line);
+  border-left: 3px solid color-mix(in srgb, var(--st-brand) 60%, transparent);
   border-radius: 9px;
-  background: var(--st-bg-soft);
+  background: color-mix(in srgb, var(--st-bg-soft) 72%, var(--st-bg));
 }
 .st-agg-loading-box {
   display: flex;
@@ -1101,12 +1217,13 @@ function exportLogs(): void {
 }
 /* 7-day vertical bar chart with explicit track height */
 .st-agg-trend {
+  position: relative;
   display: grid;
   flex: 1 1 auto;
   align-items: end;
   grid-template-columns: repeat(7, minmax(0, 1fr));
   gap: 8px;
-  padding-top: 4px;
+  padding-top: 8px;
 }
 .st-agg-trend-col {
   display: flex;
@@ -1121,13 +1238,23 @@ function exportLogs(): void {
   font-size: 10.5px;
   line-height: 1;
 }
+.st-agg-trend-col.is-peak .st-agg-trend-val {
+  color: var(--st-brand-text);
+  font-weight: 700;
+}
 .st-agg-trend-track {
   position: relative;
   width: 100%;
-  max-width: 28px;
-  height: 84px;
-  border-radius: 6px;
-  background: var(--st-bg-soft);
+  max-width: 30px;
+  height: 92px;
+  border-radius: 7px;
+  background:
+    repeating-linear-gradient(
+      to top,
+      color-mix(in srgb, var(--st-line) 55%, transparent) 0 1px,
+      transparent 1px 23px
+    ),
+    var(--st-bg-soft);
   overflow: hidden;
 }
 .st-agg-trend-bar {
@@ -1135,9 +1262,20 @@ function exportLogs(): void {
   right: 0;
   bottom: 0;
   left: 0;
-  border-radius: 6px;
-  background: linear-gradient(180deg, var(--st-brand), var(--st-violet));
-  transition: height 240ms var(--st-ease);
+  border-radius: 7px 7px 4px 4px;
+  background: linear-gradient(180deg, var(--st-brand), color-mix(in srgb, var(--st-violet) 82%, var(--st-brand)));
+  opacity: 0.85;
+  transition: height 240ms var(--st-ease), opacity 160ms var(--st-ease), filter 160ms var(--st-ease);
+}
+.st-agg-trend-col.is-peak .st-agg-trend-bar {
+  opacity: 1;
+  box-shadow: 0 -2px 10px color-mix(in srgb, var(--st-brand) 35%, transparent);
+}
+@media (hover: hover) and (pointer: fine) {
+  .st-agg-trend-col:hover .st-agg-trend-bar {
+    opacity: 1;
+    filter: brightness(1.06);
+  }
 }
 .st-agg-trend-date {
   color: var(--st-ink-3);
@@ -1235,6 +1373,26 @@ function exportLogs(): void {
   font-size: 11.5px;
   text-align: center;
 }
+.st-agg-code-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 11px;
+  border-bottom: 1px solid var(--st-line);
+  background: color-mix(in srgb, var(--st-bg-soft) 85%, var(--st-bg));
+  font-family: var(--st-font-body);
+}
+.st-agg-code-bar-title {
+  color: var(--st-ink-2);
+  font-size: 11px;
+  font-weight: 600;
+}
+.st-agg-code-bar-meta {
+  color: var(--st-ink-3);
+  font-size: 11px;
+}
 .st-agg-code-log {
   display: flex;
   flex: 1 1 0;
@@ -1245,6 +1403,7 @@ function exportLogs(): void {
   border: 1px solid var(--st-line);
   border-radius: 10px;
   background: color-mix(in srgb, var(--st-bg-soft) 45%, var(--st-bg));
+  box-shadow: var(--st-shadow-1);
   font-family: var(--st-font-mono);
   font-size: 11.5px;
   line-height: 1.55;
@@ -1287,6 +1446,7 @@ function exportLogs(): void {
 }
 .st-agg-code-row {
   border-bottom: 1px solid color-mix(in srgb, var(--st-line) 55%, transparent);
+  box-shadow: inset 3px 0 0 transparent;
 }
 .st-agg-code-row:last-child {
   border-bottom: 0;
@@ -1294,10 +1454,15 @@ function exportLogs(): void {
 .st-agg-code-row:hover {
   background: color-mix(in srgb, var(--st-brand-soft) 45%, transparent);
 }
+.st-agg-code-row.is-success {
+  box-shadow: inset 3px 0 0 color-mix(in srgb, var(--st-ok) 65%, transparent);
+}
 .st-agg-code-row.is-error {
+  box-shadow: inset 3px 0 0 var(--st-danger);
   background: color-mix(in srgb, var(--st-danger-soft) 50%, transparent);
 }
 .st-agg-code-row.is-warn {
+  box-shadow: inset 3px 0 0 var(--st-warn);
   background: color-mix(in srgb, var(--st-warn-soft) 42%, transparent);
 }
 .st-agg-code-gutter {
@@ -1435,15 +1600,21 @@ function exportLogs(): void {
     border: 0;
     border-bottom: 1px solid var(--st-line);
     border-radius: 0;
+    box-shadow: inset 3px 0 0 transparent;
     background: transparent;
+  }
+  .st-agg-code-card.is-success {
+    box-shadow: inset 3px 0 0 color-mix(in srgb, var(--st-ok) 65%, transparent);
   }
   .st-agg-code-card:last-child {
     border-bottom: 0;
   }
   .st-agg-code-card.is-error {
+    box-shadow: inset 3px 0 0 var(--st-danger);
     background: color-mix(in srgb, var(--st-danger-soft) 45%, var(--st-bg));
   }
   .st-agg-code-card.is-warn {
+    box-shadow: inset 3px 0 0 var(--st-warn);
     background: color-mix(in srgb, var(--st-warn-soft) 38%, var(--st-bg));
   }
   .st-agg-code-card-head {
@@ -1477,16 +1648,15 @@ function exportLogs(): void {
 @media (max-width: 767px) {
   .st-agg-stats-kpis {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
   }
-  .st-agg-stats-kpi {
-    border-right: 0;
-    border-bottom: 1px solid var(--st-line);
+}
+@media (prefers-reduced-motion: reduce) {
+  .st-agg-live-dot {
+    animation: none;
   }
-  .st-agg-stats-kpi:nth-child(odd) {
-    border-right: 1px solid var(--st-line);
-  }
-  .st-agg-stats-kpi:nth-last-child(-n + 2) {
-    border-bottom: 0;
+  .st-agg-trend-bar {
+    transition: none;
   }
 }
 @media (max-width: 639px) {

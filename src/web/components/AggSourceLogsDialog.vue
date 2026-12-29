@@ -1,7 +1,18 @@
 <script setup lang="ts">
 import { t } from "@shared/i18n";
 import type { AggSourceRefreshLogItem, AggSourceView } from "@shared/types";
-import { Check, ChevronDown, Copy, FileText, RefreshCw } from "lucide-vue-next";
+import {
+  Activity,
+  AlertTriangle,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  Clock,
+  Copy,
+  FileText,
+  RefreshCw,
+  Timer,
+} from "lucide-vue-next";
 import { computed, ref, watch } from "vue";
 import { api } from "../api";
 import { copyToClipboard } from "../clipboard";
@@ -42,6 +53,37 @@ let reqSeq = 0;
 const dialogTitle = computed(() =>
   props.source ? t("抓取日志 · {name}", { name: props.source.name }) : t("抓取日志"),
 );
+
+const successRate = computed<number | null>(() => {
+  if (total.value <= 0) return null;
+  const okCount = Math.max(0, total.value - failedTotal.value);
+  return Math.round((okCount / total.value) * 100);
+});
+
+const successRateText = computed(() => (successRate.value === null ? "—" : `${successRate.value}%`));
+
+const successRateTone = computed<"green" | "amber" | "rose" | "blue">(() => {
+  if (successRate.value === null) return "blue";
+  if (successRate.value >= 95) return "green";
+  if (successRate.value >= 70) return "amber";
+  return "rose";
+});
+
+const avgDurationText = computed(() => {
+  const durations = items.value
+    .map((item) => item.durationMs)
+    .filter((ms) => Number.isFinite(ms) && ms >= 0);
+  if (!durations.length) return "—";
+  const avg = Math.round(durations.reduce((sum, ms) => sum + ms, 0) / durations.length);
+  return `${avg} ms`;
+});
+
+const latestAttempt = computed(() => items.value[0] ?? null);
+
+const latestTone = computed<"green" | "rose" | "blue">(() => {
+  if (!latestAttempt.value) return "blue";
+  return latestAttempt.value.outcome === "ok" ? "green" : "rose";
+});
 
 function endpointLabel(kind: string): string {
   return kind === "internal" ? t("内网") : t("公网");
@@ -185,7 +227,81 @@ watch(failedOnly, () => {
     fill-height
     @update:open="(v) => emit('update:open', v)"
   >
+    <template #icon>
+      <span class="st-head-icon st-head-icon--cyan" aria-hidden="true">
+        <FileText class="h-4 w-4" />
+      </span>
+    </template>
+
     <div class="st-agg-shell">
+      <!-- 4-cell health KPI strip -->
+      <div class="st-src-kpis">
+        <div class="st-src-kpi is-blue">
+          <div class="st-src-kpi-head">
+            <span class="st-src-kpi-label">{{ t("总抓取次数") }}</span>
+            <span class="st-head-icon st-head-icon--blue st-src-kpi-icon" aria-hidden="true">
+              <Activity class="h-3.5 w-3.5" />
+            </span>
+          </div>
+          <strong class="st-src-kpi-val mono">{{ total }}</strong>
+          <span class="st-src-kpi-sub">{{ t("已加载 {count} 条", { count: items.length }) }}</span>
+        </div>
+
+        <div class="st-src-kpi" :class="'is-' + successRateTone">
+          <div class="st-src-kpi-head">
+            <span class="st-src-kpi-label">{{ t("成功率") }}</span>
+            <span
+              class="st-head-icon st-src-kpi-icon"
+              :class="'st-head-icon--' + successRateTone"
+              aria-hidden="true"
+            >
+              <CheckCircle2 v-if="successRateTone === 'green' || successRateTone === 'blue'" class="h-3.5 w-3.5" />
+              <AlertTriangle v-else class="h-3.5 w-3.5" />
+            </span>
+          </div>
+          <strong class="st-src-kpi-val mono">{{ successRateText }}</strong>
+          <span class="st-src-kpi-sub">
+            {{ failedTotal > 0 ? t("失败 {count} 条", { count: failedTotal }) : t("无失败") }}
+          </span>
+        </div>
+
+        <div class="st-src-kpi is-violet">
+          <div class="st-src-kpi-head">
+            <span class="st-src-kpi-label">{{ t("平均耗时") }}</span>
+            <span class="st-head-icon st-head-icon--violet st-src-kpi-icon" aria-hidden="true">
+              <Timer class="h-3.5 w-3.5" />
+            </span>
+          </div>
+          <strong class="st-src-kpi-val mono">{{ avgDurationText }}</strong>
+          <span class="st-src-kpi-sub">
+            {{ items.length > 0 ? t("最近 {count} 次均值", { count: items.length }) : "—" }}
+          </span>
+        </div>
+
+        <div class="st-src-kpi" :class="'is-' + latestTone">
+          <div class="st-src-kpi-head">
+            <span class="st-src-kpi-label">{{ t("最近一次") }}</span>
+            <span
+              class="st-head-icon st-src-kpi-icon"
+              :class="'st-head-icon--' + latestTone"
+              aria-hidden="true"
+            >
+              <Clock class="h-3.5 w-3.5" />
+            </span>
+          </div>
+          <strong class="st-src-kpi-val st-src-kpi-val--compact">
+            <template v-if="latestAttempt">
+              <span>{{ latestAttempt.outcome === "ok" ? t("成功") : t("失败") }}</span>
+              <span v-if="latestAttempt.httpStatus" class="mono st-src-kpi-http">{{ latestAttempt.httpStatus }}</span>
+            </template>
+            <template v-else>—</template>
+          </strong>
+          <span class="st-src-kpi-sub" :title="latestAttempt ? formatFullTime(latestAttempt.ts) : undefined">
+            {{ latestAttempt ? formatTime(latestAttempt.ts) : "—" }}
+          </span>
+        </div>
+      </div>
+
       <!-- Toolbar -->
       <div class="st-agg-toolbar">
         <div class="flex flex-wrap items-center gap-2 text-[12px]">
@@ -518,9 +634,118 @@ watch(failedOnly, () => {
 .st-agg-shell {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 11px;
   min-height: 0;
   flex: 1;
+}
+
+.st-src-kpis {
+  display: grid;
+  flex: none;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 9px;
+}
+
+.st-src-kpi {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  padding: 11px 12px;
+  overflow: hidden;
+  border: 1px solid var(--st-line);
+  border-radius: 12px;
+  background: var(--st-bg);
+  box-shadow: var(--st-shadow-1);
+}
+
+.st-src-kpi::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(120px 70px at 96% 4%, color-mix(in srgb, var(--st-ink-3) 8%, transparent), transparent 72%);
+}
+
+.st-src-kpi.is-blue::before {
+  background: radial-gradient(130px 75px at 96% 4%, color-mix(in srgb, var(--st-brand) 14%, transparent), transparent 72%);
+}
+
+.st-src-kpi.is-green::before {
+  background: radial-gradient(130px 75px at 96% 4%, color-mix(in srgb, var(--st-ok) 14%, transparent), transparent 72%);
+}
+
+.st-src-kpi.is-amber::before {
+  background: radial-gradient(130px 75px at 96% 4%, color-mix(in srgb, var(--st-warn) 15%, transparent), transparent 72%);
+}
+
+.st-src-kpi.is-rose::before {
+  background: radial-gradient(130px 75px at 96% 4%, color-mix(in srgb, var(--st-danger) 15%, transparent), transparent 72%);
+}
+
+.st-src-kpi.is-violet::before {
+  background: radial-gradient(130px 75px at 96% 4%, color-mix(in srgb, var(--st-violet) 14%, transparent), transparent 72%);
+}
+
+.st-src-kpi-head,
+.st-src-kpi-val,
+.st-src-kpi-sub {
+  position: relative;
+  z-index: 1;
+}
+
+.st-src-kpi-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.st-src-kpi-label {
+  color: var(--st-ink-3);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.st-src-kpi-icon {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+}
+
+.st-src-kpi-val {
+  color: var(--st-ink);
+  font-size: 19px;
+  font-weight: 700;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+}
+
+.st-src-kpi-val--compact {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 15px;
+}
+
+.st-src-kpi-http {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--st-bg-soft);
+  border: 1px solid var(--st-line);
+  color: var(--st-ink-2);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.st-src-kpi-sub {
+  color: var(--st-ink-3);
+  font-size: 11px;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .st-agg-toolbar {
@@ -621,10 +846,23 @@ watch(failedOnly, () => {
 
 .st-src-code-entry {
   border-bottom: 1px solid color-mix(in srgb, var(--st-line) 60%, transparent);
+  box-shadow: inset 3px 0 0 transparent;
 }
 
 .st-src-code-entry:last-child {
   border-bottom: 0;
+}
+
+.st-src-code-entry.is-success {
+  box-shadow: inset 3px 0 0 color-mix(in srgb, var(--st-ok) 65%, transparent);
+}
+
+.st-src-code-entry.is-error {
+  box-shadow: inset 3px 0 0 var(--st-danger);
+}
+
+.st-src-code-entry.is-warn {
+  box-shadow: inset 3px 0 0 var(--st-warn);
 }
 
 .st-src-code-entry.is-error .st-src-code-row {
@@ -640,7 +878,7 @@ watch(failedOnly, () => {
 }
 
 .st-src-code-entry.is-expanded .st-src-code-row {
-  background: color-mix(in srgb, var(--st-bg-soft) 75%, var(--st-bg));
+  background: color-mix(in srgb, var(--st-bg-soft) 78%, var(--st-bg));
 }
 
 .st-src-code-gutter {
@@ -782,16 +1020,17 @@ watch(failedOnly, () => {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 10px 14px 12px 48px;
+  padding: 11px 14px 12px 48px;
   border-top: 1px solid var(--st-line);
-  background: color-mix(in srgb, var(--st-bg-soft) 55%, var(--st-bg));
+  border-left: 3px solid color-mix(in srgb, var(--st-brand) 45%, transparent);
+  background: color-mix(in srgb, var(--st-bg-soft) 62%, var(--st-bg));
   font-family: var(--st-font-body);
 }
 
 .st-detail-meta {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px 16px;
+  gap: 6px 8px;
   font-size: 11.5px;
   color: var(--st-ink-2);
 }
@@ -800,6 +1039,10 @@ watch(failedOnly, () => {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  padding: 3px 9px;
+  border: 1px solid var(--st-line);
+  border-radius: 999px;
+  background: var(--st-bg);
 }
 
 .st-detail-chip-label {
@@ -809,6 +1052,13 @@ watch(failedOnly, () => {
 /* Tablet & Mobile (<=1023px): borderless divider rows inside outer container */
 .st-src-code-mobile {
   display: none;
+}
+
+@media (max-width: 767px) {
+  .st-src-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
 }
 
 @media (max-width: 1023px) {
@@ -832,7 +1082,12 @@ watch(failedOnly, () => {
     gap: 7px;
     padding: 11px 12px;
     border-bottom: 1px solid var(--st-line);
+    box-shadow: inset 3px 0 0 transparent;
     background: transparent;
+  }
+
+  .st-src-mrow.is-success {
+    box-shadow: inset 3px 0 0 color-mix(in srgb, var(--st-ok) 65%, transparent);
   }
 
   .st-src-mrow:last-child {
@@ -840,10 +1095,12 @@ watch(failedOnly, () => {
   }
 
   .st-src-mrow.is-error {
+    box-shadow: inset 3px 0 0 var(--st-danger);
     background: color-mix(in srgb, var(--st-danger-soft) 40%, transparent);
   }
 
   .st-src-mrow.is-warn {
+    box-shadow: inset 3px 0 0 var(--st-warn);
     background: color-mix(in srgb, var(--st-warn-soft) 32%, transparent);
   }
 
