@@ -75,7 +75,6 @@ pub struct CatalogItem {
 #[serde(rename_all = "camelCase", default)]
 pub struct Catalog {
     pub schema_version: u32,
-    pub version: String,
     pub updated_at: u64,
     pub items: Vec<CatalogItem>,
 }
@@ -86,7 +85,6 @@ pub struct Catalog {
 pub struct ChannelSnapshot {
     pub channel: String,
     pub branch: String,
-    pub version: String,
     pub fetched_at: u64,
     pub items: Vec<CatalogItem>,
     /// 拉取/校验失败时的最近错误；成功时为空。
@@ -97,7 +95,6 @@ pub struct ChannelSnapshot {
 
 #[derive(Debug, Clone, Default)]
 struct ChannelCache {
-    version: String,
     etag: Option<String>,
     items: Vec<CatalogItem>,
     contents: BTreeMap<String, String>,
@@ -387,7 +384,6 @@ async fn refresh_channel(
     entry.last_check = Some(Instant::now());
     match new_state {
         Some((catalog, contents)) => {
-            entry.version = catalog.version.clone();
             entry.items = catalog.items.clone();
             entry.contents = contents;
             entry.etag = next_etag;
@@ -412,7 +408,6 @@ pub fn snapshot(settings: &crate::models::RuntimeSettings) -> Vec<ChannelSnapsho
     out.push(ChannelSnapshot {
         channel: Channel::Stable.as_str().to_string(),
         branch: STABLE_BRANCH.to_string(),
-        version: stable.version.clone(),
         fetched_at: stable.fetched_at,
         items: stable.items.clone(),
         error: stable.last_error.clone(),
@@ -423,7 +418,6 @@ pub fn snapshot(settings: &crate::models::RuntimeSettings) -> Vec<ChannelSnapsho
         out.push(ChannelSnapshot {
             channel: Channel::Test.as_str().to_string(),
             branch: TEST_BRANCH.to_string(),
-            version: test.version.clone(),
             fetched_at: test.fetched_at,
             items: test.items.clone(),
             error: test.last_error.clone(),
@@ -527,7 +521,6 @@ fn snapshot_from_embedded(settings: &crate::models::RuntimeSettings) -> Vec<Chan
     let stable = ChannelSnapshot {
         channel: Channel::Stable.as_str().to_string(),
         branch: STABLE_BRANCH.to_string(),
-        version: catalog.version.clone(),
         fetched_at: 0,
         items: catalog.items.clone(),
         error: None,
@@ -538,7 +531,6 @@ fn snapshot_from_embedded(settings: &crate::models::RuntimeSettings) -> Vec<Chan
         out.push(ChannelSnapshot {
             channel: Channel::Test.as_str().to_string(),
             branch: TEST_BRANCH.to_string(),
-            version: String::new(),
             fetched_at: 0,
             items: Vec::new(),
             error: Some("尚未拉取测试通道".into()),
@@ -847,7 +839,6 @@ mod tests {
     fn catalog_validation_rejects_bad_items() {
         let mut catalog = Catalog {
             schema_version: CATALOG_SCHEMA_VERSION,
-            version: "1".into(),
             updated_at: 0,
             items: vec![item("ok", &"1".repeat(64))],
         };
