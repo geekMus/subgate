@@ -68,7 +68,8 @@ async function refresh(): Promise<void> {
   error.value = "";
   try {
     const next = await api.refreshProjectRules();
-    report.value = { ...(report.value as ProjectRulesReport), ...next };
+    // 首次失败时 report 可能为 null，直接展开会丢 enabled/source 等元字段
+    report.value = report.value ? { ...report.value, ...next } : next;
     emit("notify", t("项目规则已刷新"), "ok");
   } catch (err) {
     error.value = err instanceof ApiError ? err.message : String(err);
@@ -124,6 +125,10 @@ onMounted(load);
     </div>
 
     <p v-if="error" class="sg-pr-alert" role="alert">{{ error }}</p>
+
+    <p v-if="report && report.enabled === false" class="sg-pr-hint">
+      {{ t("项目规则目录未启用，请在设置中开启后再试。") }}
+    </p>
 
     <p v-if="loading && !report" class="sg-pr-hint">{{ t("正在读取项目规则…") }}</p>
 

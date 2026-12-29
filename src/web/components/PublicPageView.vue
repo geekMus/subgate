@@ -1011,8 +1011,18 @@ async function openProjectRulePicker(): Promise<void> {
   projectRuleLoading.value = true;
   projectRuleError.value = "";
   try {
-    const res = await api.publicProjectRules();
-    projectRuleOptions.value = res.items ?? [];
+    // 公开页运行在管理端口，必须走管理端接口（/api/public/* 只在公网端口注册）
+    const res = await api.projectRules();
+    const stable = (res.channels ?? []).find((item) => item.channel === "stable");
+    projectRuleOptions.value = (stable?.items ?? []).map((item) => ({
+      id: item.id,
+      label: item.label,
+      description: item.description,
+      chapter: "stable",
+      channelLabel: t("正式版"),
+      url: `/__sg/rules/${item.id}.ini`,
+      tags: item.tags ?? [],
+    }));
     projectRuleOpen.value = true;
   } catch (err) {
     projectRuleError.value = err instanceof Error ? err.message : String(err);
@@ -1024,7 +1034,7 @@ async function openProjectRulePicker(): Promise<void> {
 
 function insertProjectRule(opt: ProjectRuleOption): void {
   const group = activeGroup.value?.name || t("项目规则");
-  const url = opt.url.startsWith("http") ? opt.url : window.location.origin + opt.url;
+  const url = opt.url; // 统一保存相对路径，避免与管理端口 origin 拼成错误地址
   const normalize = (value: string) => (value || "").trim().replace(/\/+$/, "");
   if (form.remoteConfigs.some((item) => normalize(item.url) === normalize(url))) {
     projectRuleOpen.value = false;
@@ -2670,7 +2680,7 @@ onMounted(() => {
                     </UiButton>
                   </div>
                 </header>
-                <div v-if="projectRuleOpen" class="mt-2 rounded-lg border border-white/10 p-2">
+                <div v-if="projectRuleOpen" class="mt-2 rounded-lg border p-2" style="border-color: var(--st-line); background: var(--st-bg-soft)">
                   <div class="flex items-center justify-between gap-2">
                     <span class="text-[12px] font-medium">{{ t("选择要导入的项目规则") }}</span>
                     <button type="button" class="text-[12px] opacity-70 hover:opacity-100" @click="projectRuleOpen = false">
@@ -2680,7 +2690,7 @@ onMounted(() => {
                   <p v-if="projectRuleError" class="mt-1 text-[12px] text-red-500">{{ projectRuleError }}</p>
                   <ul v-else class="mt-1 flex flex-col gap-1">
                     <li v-for="opt in projectRuleOptions" :key="opt.chapter + '-' + opt.id">
-                      <button type="button" class="flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left hover:bg-white/5" @click="insertProjectRule(opt)">
+                      <button type="button" class="flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left hover:opacity-90" @click="insertProjectRule(opt)">
                         <span class="shrink-0 rounded-full bg-blue-500/15 px-2 py-0.5 text-[11px] font-semibold text-blue-400">{{ opt.channelLabel }}</span>
                         <span class="min-w-0">
                           <span class="block break-words text-[13px] font-medium">{{ opt.label }}</span>

@@ -601,6 +601,7 @@ export const part28: Record<string, string> = {
   "已耗时 {sec} 秒 · 第 {n} 次重连，服务恢复后将自动显示最终结果。": "Elapsed {sec}s · reconnect attempt {n}; the final result appears once the service is back.",
   "正在切换容器，管理后台会短暂断开，恢复后自动继续。": "Switching containers; the console disconnects briefly and resumes automatically.",
   "该规则已在规则配置中": "This rule is already in the rule configurations",
+  "项目规则目录未启用，请在设置中开启后再试。": "The project rule catalog is disabled; enable it in settings and retry.",
   "从项目规则导入": "Import from project rules",
   "选择要导入的项目规则": "Choose a project rule to import",
   "暂无可导入的项目规则": "No project rules available to import",
