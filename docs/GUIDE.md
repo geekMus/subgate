@@ -86,7 +86,7 @@
 | 防护与设置 | `blacklist`、`short-links`、`settings`（`/remote-config-import`）、`network/proxy-check`、`node-mask/status`（`/tasks/{id}`） |
 | Star 验证 | `star/status`、`star/device/start`、`star/device/poll`、`star/refresh`、`star/reset`、`star/avatar`、`subscription-url-mask` |
 | 后端与转换器 | `backends`（`/{id}/probe`、`/weight-suggestions`）、`backend/status`、`routing`、`cache`、`converters/*` |
-| 规则中心 | `rules`（`/{id}/publish`、`/{id}/public-config`、`/restore-preset`、`/sources`、`/parse`、`/validate`、`/preview`、`/inspect`） |
+| 规则中心 | `rules`（`/{id}/publish`、`/{id}/public-config`、`/{id}/export`、`/import`、`/restore-preset`、`/sources`、`/parse`、`/validate`、`/preview`、`/inspect`）、`remote-config-presets`（`/{id}`） |
 | 聚合订阅 | `aggregation/sources/*`、`aggregation/profiles/*`（含 `nodes`/`stats`/`logs`/`short-links`/`reset-token`） |
 | 运维 | `config/export`、`config/import`、`alerts/settings`、`alerts/test`、`version/check`、`version/self-update/*`（`capability`/`status`/`start`）、`ip-geo`、`region-diagnostics` |
 
