@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { t } from "@shared/i18n";
+import { buildAbsolutePublicUrl, normalizeBaseUrl } from "@shared/urlScheme";
 import { ruleAwareDisplayUrl } from "@shared/remoteConfig";
 import type { RuntimeSettings, ShortLinkRecord, ShortLinkUpdateInput } from "@shared/types";
 import {
@@ -182,9 +183,7 @@ let loadSeq = 0;
 let clockTimer: number | undefined;
 
 const publicBase = computed(() =>
-  (settings.value?.publicBaseUrl || settings.value?.shortLinkPublicBaseUrl || "")
-    .trim()
-    .replace(/\/+$/, ""),
+  normalizeBaseUrl(settings.value?.publicBaseUrl || settings.value?.shortLinkPublicBaseUrl),
 );
 
 const emptyText = computed(() =>
@@ -234,11 +233,11 @@ function remainingText(link: ShortLinkRecord): string {
 }
 
 function shortUrlOf(link: ShortLinkRecord): string {
-  return `${publicBase.value}/d/${link.code}`;
+  return buildAbsolutePublicUrl(`/d/${link.code}`, publicBase.value);
 }
 
 function targetUrlOf(link: ShortLinkRecord): string {
-  return `${publicBase.value}${link.targetPath}`;
+  return buildAbsolutePublicUrl(link.targetPath, publicBase.value);
 }
 
 function targetDisplayUrlOf(link: ShortLinkRecord): string {

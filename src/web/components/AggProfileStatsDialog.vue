@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { t } from "@shared/i18n";
+import { buildAbsolutePublicUrl, normalizeBaseUrl } from "@shared/urlScheme";
 import type {
   AggProfileAccessLog,
   AggProfileLogsResponse,
@@ -80,7 +81,7 @@ let statsSeq = 0;
 let logsSeq = 0;
 let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 
-const normalizedBaseUrl = computed(() => props.publicBaseUrl.trim().replace(/\/+$/, ""));
+const normalizedBaseUrl = computed(() => normalizeBaseUrl(props.publicBaseUrl));
 const hasPublicBase = computed(() => Boolean(normalizedBaseUrl.value));
 
 const hasLegacyShortLinks = computed(
@@ -125,7 +126,7 @@ const directEnabled = computed(() => stats.value?.directLinkEnabled ?? props.pro
 const directFullUrl = computed(() => {
   const path = stats.value?.directLink ?? props.profile?.link ?? "";
   if (!path) return "";
-  return normalizedBaseUrl.value ? `${normalizedBaseUrl.value}${path}` : path;
+  return buildAbsolutePublicUrl(path, normalizedBaseUrl.value);
 });
 
 function percentOf(count: number, total: number): number {
@@ -203,8 +204,7 @@ function shortLinkTypeLabel(link: ShortLinkRecord): string {
 }
 
 function shortLinkFullUrl(link: ShortLinkRecord): string {
-  const path = `/d/${link.code}`;
-  return normalizedBaseUrl.value ? `${normalizedBaseUrl.value}${path}` : path;
+  return buildAbsolutePublicUrl(`/d/${link.code}`, normalizedBaseUrl.value);
 }
 
 function formatShortDate(ymd: string): string {

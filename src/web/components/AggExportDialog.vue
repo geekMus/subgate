@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { isCustomProtocolUrl, watchClientImportFallback } from "@shared/clientImport";
 import { t } from "@shared/i18n";
+import { buildAbsolutePublicUrl, normalizeBaseUrl } from "@shared/urlScheme";
 import { isInternalRuleUrl, sameRuleConfigUrl } from "@shared/remoteConfig";
 import type { AggOutputFormat, AggProfileView, RemoteConfigItem } from "@shared/types";
 import {
@@ -46,7 +47,7 @@ const { isCopied, markCopied, clearCopyFeedback } = useCopyFeedback();
 const selectedFormat = ref<AggOutputFormat>("auto");
 const selectedRule = ref("");
 
-const normalizedBaseUrl = computed(() => props.publicBaseUrl.trim().replace(/\/+$/, ""));
+const normalizedBaseUrl = computed(() => normalizeBaseUrl(props.publicBaseUrl));
 const hasPublicBase = computed(() => Boolean(normalizedBaseUrl.value));
 
 interface ExportOption {
@@ -127,7 +128,7 @@ const activePath = computed(() => {
 
 const activeUrl = computed(() =>
   hasPublicBase.value && activePath.value && (!props.publicConvertEnabled || hasRule.value)
-    ? `${normalizedBaseUrl.value}${activePath.value}`
+    ? buildAbsolutePublicUrl(activePath.value, normalizedBaseUrl.value)
     : "",
 );
 

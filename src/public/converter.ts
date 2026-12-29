@@ -1,4 +1,5 @@
 import { t } from "@shared/i18n";
+import { normalizeSourceUrls } from "@shared/urlScheme";
 import type { RemoteConfigTag } from "@shared/types";
 export interface ConverterForm {
   sourceSubUrl: string;
@@ -198,20 +199,16 @@ export function validateConverterForm(form: ConverterForm): FormErrors {
   return errors;
 }
 
-export function sourceUrlsForForm(raw: string): string {
-  return raw
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .join("|");
+export function sourceUrlsForForm(raw: string, preferredBaseUrl?: string): string {
+  return normalizeSourceUrls(raw, preferredBaseUrl);
 }
 
 /** Build a same-site /sub?... link; the backend is always the current gateway. */
-export function buildSubPath(form: ConverterForm): string {
+export function buildSubPath(form: ConverterForm, preferredBaseUrl?: string): string {
   const option = targetOptionByKey(form.targetKey);
   const params: Array<[string, string]> = [["target", option.target]];
   if (option.ver) params.push(["ver", option.ver]);
-  params.push(["url", sourceUrlsForForm(form.sourceSubUrl)]);
+  params.push(["url", sourceUrlsForForm(form.sourceSubUrl, preferredBaseUrl)]);
 
   const config = (form.remoteConfig ?? "").trim();
   if (config) params.push(["config", config]);
@@ -270,7 +267,7 @@ export function parseSubPath(raw: string): ConverterForm {
   if (!trimmed) throw new Error(t("请粘贴订阅转换链接"));
   let parsed: URL;
   try {
-    parsed = new URL(trimmed, "http://subgate.local");
+    parsed = new URL(trimmed, "https://subgate.local");
   } catch {
     throw new Error(t("链接格式不正确，请粘贴完整的 /sub?... 链接"));
   }

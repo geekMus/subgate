@@ -1767,8 +1767,14 @@ async fn public_converter_config(State(state): State<AppState>) -> Response {
         ""
     };
     let short_link_effective = short_link_disabled_reason.is_empty();
+    let public_base_url = if !settings.public_base_url.trim().is_empty() {
+        settings.public_base_url.trim()
+    } else {
+        settings.short_link_public_base_url.trim()
+    };
     let mut res = Json(serde_json::json!({
         "brandName": settings.brand_name,
+        "publicBaseUrl": public_base_url,
         "brandIcon": settings.brand_icon,
         "defaultSubscriptionName": crate::naming::render(
             &settings.default_subscription_name,
