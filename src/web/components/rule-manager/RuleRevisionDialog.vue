@@ -16,6 +16,7 @@ import { computed, reactive, ref, watch } from "vue";
 import { api } from "../../api";
 import { formatBytes, formatFullTime, formatTime } from "../../format";
 import { ruleStatusLabel } from "../../ruleCenterUi";
+import CodeViewer, { type CodeViewerLine } from "../ui/CodeViewer.vue";
 import ConfirmDialog from "../ui/ConfirmDialog.vue";
 import EmptyState from "../ui/EmptyState.vue";
 import UiButton from "../ui/UiButton.vue";
@@ -266,6 +267,28 @@ const displayRows = computed<DiffDisplayRow[]>(() => {
   }
   return rows;
 });
+
+const selectedSnapshotJson = computed(() =>
+  selectedDetail.value ? comparableRuleJson(selectedDetail.value.snapshot) : "",
+);
+
+const diffViewerLines = computed<CodeViewerLine[]>(() =>
+  displayRows.value.map((row) => {
+    if (row.type === "ellipsis") {
+      return {
+        kind: "ellipsis",
+        text: t("… 已折叠 {count} 行未变更内容 …", { count: row.hiddenCount ?? 0 }),
+      };
+    }
+    const line = row.line!;
+    return {
+      kind: line.kind === "add" ? "add" : line.kind === "remove" ? "del" : "normal",
+      oldNum: line.oldNum,
+      newNum: line.newNum,
+      text: line.text,
+    };
+  }),
+);
 
 function clearCache() {
   for (const key of Object.keys(detailCache)) {
@@ -565,30 +588,22 @@ watch(
             <span>{{ t("所选快照与当前规则内容一致，无行级差异") }}</span>
           </div>
 
-          <div v-else class="sg-rev-diff-scroll">
-            <div class="sg-rev-diff-code mono">
-              <template v-for="row in displayRows" :key="row.key">
-                <div v-if="row.type === 'ellipsis'" class="sg-rev-diff-ellipsis">
-                  {{ t("… 已折叠 {count} 行未变更内容 …", { count: row.hiddenCount ?? 0 }) }}
-                </div>
-                <div
-                  v-else-if="row.line"
-                  class="sg-rev-diff-line"
-                  :class="{
-                    'sg-rev-diff-line--add': row.line.kind === 'add',
-                    'sg-rev-diff-line--del': row.line.kind === 'remove',
-                  }"
-                >
-                  <span class="sg-rev-diff-num">{{ row.line.oldNum ?? "" }}</span>
-                  <span class="sg-rev-diff-num">{{ row.line.newNum ?? "" }}</span>
-                  <span class="sg-rev-diff-sign">
-                    {{ row.line.kind === "add" ? "+" : row.line.kind === "remove" ? "-" : " " }}
-                  </span>
-                  <span class="sg-rev-diff-text">{{ row.line.text }}</span>
-                </div>
-              </template>
-            </div>
-          </div>
+          <CodeViewer
+            v-else
+            class="sg-rev-cv"
+            :lines="diffViewerLines"
+            language="json"
+            diff-mode
+            height-mode="fill"
+            :show-header="true"
+            :title="t('JSON 差异')"
+            lang-badge="diff"
+            :copy-text="selectedSnapshotJson"
+            :copy-label="t('复制快照')"
+            hide-count
+            @copied="emit('notify', t('已复制到剪贴板'), 'ok')"
+            @copy-error="emit('notify', t('复制失败，请手动复制'), 'err')"
+          />
         </section>
       </div>
     </div>
@@ -622,8 +637,10 @@ watch(
 <style scoped>
 .sg-rev-root {
   display: flex;
+  flex: 1 1 auto;
   flex-direction: column;
-  min-height: 320px;
+  min-height: 0;
+  height: clamp(380px, calc(min(94dvh, 860px) - 188px), 700px);
 }
 
 .sg-rev-state {
@@ -645,9 +662,11 @@ watch(
 
 .sg-rev-grid {
   display: grid;
+  flex: 1 1 0;
+  min-height: 0;
   grid-template-columns: minmax(270px, 330px) minmax(0, 1fr);
   gap: 14px;
-  align-items: start;
+  align-items: stretch;
 }
 
 .sg-rev-list-pane,
@@ -655,6 +674,7 @@ watch(
   display: flex;
   flex-direction: column;
   min-width: 0;
+  min-height: 0;
   border: 1px solid var(--st-line);
   border-radius: var(--st-r-lg);
   background: var(--st-bg-soft);
@@ -688,8 +708,9 @@ watch(
 
 .sg-rev-list {
   display: flex;
+  flex: 1 1 0;
+  min-height: 0;
   flex-direction: column;
-  max-height: 500px;
   overflow-y: auto;
 }
 
@@ -870,81 +891,28 @@ watch(
   color: var(--st-ink-3);
 }
 
-.sg-rev-diff-scroll {
-  max-height: 460px;
-  overflow: auto;
-  background: var(--st-bg);
-}
-
-.sg-rev-diff-code {
-  min-width: max-content;
-  font-size: 11.5px;
-  line-height: 1.55;
-}
-
-.sg-rev-diff-line {
-  display: grid;
-  grid-template-columns: 38px 38px 18px minmax(0, 1fr);
-  align-items: baseline;
-  padding: 0 10px 0 6px;
-  white-space: pre;
-}
-
-.sg-rev-diff-line--add {
-  background: color-mix(in srgb, var(--st-ok, #16a34a) 13%, transparent);
-}
-
-.sg-rev-diff-line--del {
-  background: color-mix(in srgb, var(--st-danger, #dc2626) 13%, transparent);
-}
-
-.sg-rev-diff-num {
-  padding-right: 6px;
-  text-align: right;
-  color: var(--st-ink-3);
-  opacity: 0.65;
-  user-select: none;
-}
-
-.sg-rev-diff-sign {
-  text-align: center;
-  font-weight: 700;
-  user-select: none;
-}
-
-.sg-rev-diff-line--add .sg-rev-diff-sign {
-  color: var(--st-ok, #16a34a);
-}
-
-.sg-rev-diff-line--del .sg-rev-diff-sign {
-  color: var(--st-danger, #dc2626);
-}
-
-.sg-rev-diff-text {
-  color: var(--st-ink);
-}
-
-.sg-rev-diff-ellipsis {
-  padding: 4px 12px;
-  background: var(--st-bg-soft);
-  border-top: 1px dashed var(--st-line);
-  border-bottom: 1px dashed var(--st-line);
-  color: var(--st-ink-3);
-  font-size: 11px;
-  text-align: center;
+.sg-rev-cv {
+  border: 0;
+  border-radius: 0;
 }
 
 @media (max-width: 899px) {
+  .sg-rev-root {
+    height: auto;
+    min-height: 320px;
+  }
+
   .sg-rev-grid {
     grid-template-columns: minmax(0, 1fr);
     gap: 12px;
   }
 
   .sg-rev-list {
-    max-height: 260px;
+    flex: none;
+    max-height: 240px;
   }
 
-  .sg-rev-diff-scroll {
+  .sg-rev-cv :deep(.st-cv-body) {
     max-height: 360px;
   }
 

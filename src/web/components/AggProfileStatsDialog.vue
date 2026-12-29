@@ -780,10 +780,11 @@ function exportLogs(): void {
             variant="quiet"
             size="sm"
             :disabled="logsData.items.length === 0"
+            :title="t('导出当前页订阅日志（JSON）')"
             @click="exportLogs"
           >
             <Download class="h-3.5 w-3.5" />
-            {{ t("导出日志") }}
+            {{ t("导出当前页") }}
           </UiButton>
           <UiButton
             variant="danger-quiet"
@@ -1398,36 +1399,6 @@ function exportLogs(): void {
   font-weight: 600;
   line-height: 1.5;
 }
-.st-tok-time {
-  color: var(--st-ink-3);
-}
-.st-tok-level-info {
-  color: var(--st-info);
-  font-weight: 600;
-}
-.st-tok-level-success {
-  color: var(--st-ok);
-  font-weight: 600;
-}
-.st-tok-level-warn {
-  color: var(--st-warn);
-  font-weight: 600;
-}
-.st-tok-level-error {
-  color: var(--st-danger);
-  font-weight: 600;
-}
-.st-tok-url {
-  color: var(--st-cyan);
-  overflow-wrap: anywhere;
-  word-break: break-all;
-}
-.st-tok-string {
-  color: var(--st-teal);
-}
-.st-tok-number {
-  color: var(--st-violet);
-}
 .st-agg-code-cards {
   display: none;
 }
@@ -1449,20 +1420,24 @@ function exportLogs(): void {
     display: flex;
     flex: 1 1 0;
     flex-direction: column;
-    gap: 8px;
+    gap: 0;
     min-height: 0;
     overflow-y: auto;
     overflow-x: hidden;
-    padding: 8px;
+    padding: 0;
   }
   .st-agg-code-card {
     display: flex;
     flex-direction: column;
     gap: 5px;
-    padding: 9px 10px;
-    border: 1px solid var(--st-line);
-    border-radius: 8px;
-    background: var(--st-bg);
+    padding: 10px 12px;
+    border: 0;
+    border-bottom: 1px solid var(--st-line);
+    border-radius: 0;
+    background: transparent;
+  }
+  .st-agg-code-card:last-child {
+    border-bottom: 0;
   }
   .st-agg-code-card.is-error {
     background: color-mix(in srgb, var(--st-danger-soft) 45%, var(--st-bg));

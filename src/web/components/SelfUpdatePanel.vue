@@ -2,10 +2,8 @@
 import { t } from "@shared/i18n";
 import type { SelfUpdateCapability, SelfUpdateStatus } from "@shared/types";
 import {
-  Check,
   CheckCircle2,
   ChevronDown,
-  Copy,
   Loader2,
   RefreshCw,
   RotateCcw,
@@ -17,6 +15,7 @@ import { computed, onUnmounted, ref, watch } from "vue";
 import { ApiError, api } from "../api";
 import { formatVersionLabel } from "../project";
 import DockerSocketGuide from "./DockerSocketGuide.vue";
+import CodeViewer from "./ui/CodeViewer.vue";
 import ConfirmDialog from "./ui/ConfirmDialog.vue";
 import UiButton from "./ui/UiButton.vue";
 
@@ -796,37 +795,29 @@ onUnmounted(() => {
                         <span>{{ t("手动更新命令") }}</span>
                       </div>
 
-                      <div class="st-self-update-cmd">
-                        <div class="st-self-update-cmd-bar">
-                          <span class="st-self-update-cmd-label">Docker Compose</span>
-                          <button
-                            type="button"
-                            class="st-self-update-copy"
-                            @click="copyCommand('compose', capability.manualCommands.compose)"
-                          >
-                            <Check v-if="copiedKey === 'compose'" class="h-3 w-3" />
-                            <Copy v-else class="h-3 w-3" />
-                            <span>{{ copiedKey === "compose" ? t("已复制") : t("复制") }}</span>
-                          </button>
-                        </div>
-                        <pre class="st-self-update-code mono">{{ capability.manualCommands.compose }}</pre>
-                      </div>
+                      <CodeViewer
+                        :code="capability.manualCommands.compose"
+                        language="shell"
+                        title="Docker Compose"
+                        lang-badge="sh"
+                        height-mode="auto"
+                        :show-line-numbers="false"
+                        :copied="copiedKey === 'compose'"
+                        external-copy
+                        @copy="copyCommand('compose', capability.manualCommands.compose)"
+                      />
 
-                      <div class="st-self-update-cmd">
-                        <div class="st-self-update-cmd-bar">
-                          <span class="st-self-update-cmd-label">Docker CLI</span>
-                          <button
-                            type="button"
-                            class="st-self-update-copy"
-                            @click="copyCommand('dockerRun', capability.manualCommands.dockerRun)"
-                          >
-                            <Check v-if="copiedKey === 'dockerRun'" class="h-3 w-3" />
-                            <Copy v-else class="h-3 w-3" />
-                            <span>{{ copiedKey === "dockerRun" ? t("已复制") : t("复制") }}</span>
-                          </button>
-                        </div>
-                        <pre class="st-self-update-code mono">{{ capability.manualCommands.dockerRun }}</pre>
-                      </div>
+                      <CodeViewer
+                        :code="capability.manualCommands.dockerRun"
+                        language="shell"
+                        title="Docker CLI"
+                        lang-badge="sh"
+                        height-mode="auto"
+                        :show-line-numbers="false"
+                        :copied="copiedKey === 'dockerRun'"
+                        external-copy
+                        @copy="copyCommand('dockerRun', capability.manualCommands.dockerRun)"
+                      />
                     </div>
                   </div>
                 </div>
@@ -1207,7 +1198,7 @@ onUnmounted(() => {
 .st-self-update-manual {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
 }
 
 .st-self-update-manual-head {
@@ -1217,58 +1208,6 @@ onUnmounted(() => {
   font-size: 11.5px;
   font-weight: 600;
   color: var(--st-ink-2);
-}
-
-.st-self-update-cmd {
-  border: 1px solid var(--st-line);
-  border-radius: 8px;
-  background: var(--st-bg);
-  overflow: hidden;
-}
-
-.st-self-update-cmd-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 4px 9px;
-  border-bottom: 1px solid var(--st-line);
-  background: color-mix(in srgb, var(--st-bg-soft) 70%, var(--st-bg));
-}
-
-.st-self-update-cmd-label {
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--st-ink-3);
-}
-
-.st-self-update-copy {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 3px 8px;
-  min-height: 26px;
-  border-radius: 6px;
-  border: 1px solid var(--st-line);
-  background: var(--st-bg);
-  color: var(--st-ink-2);
-  font-size: 11px;
-  cursor: pointer;
-}
-
-.st-self-update-copy:hover {
-  border-color: var(--st-line-2);
-  color: var(--st-ink);
-}
-
-.st-self-update-code {
-  margin: 0;
-  padding: 7px 9px;
-  font-size: 11px;
-  line-height: 1.45;
-  color: var(--st-ink);
-  white-space: pre-wrap;
-  word-break: break-all;
 }
 
 @media (prefers-reduced-motion: reduce) {

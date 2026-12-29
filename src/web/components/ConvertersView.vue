@@ -58,6 +58,8 @@ import ConverterDockerFields from "./ConverterDockerFields.vue";
 import ConverterTaskCenter from "./ConverterTaskCenter.vue";
 import DockerSocketGuide from "./DockerSocketGuide.vue";
 import EmptyState from "./ui/EmptyState.vue";
+import LogCodeViewer from "./ui/LogCodeViewer.vue";
+import { parseRawLogLines } from "./ui/logCodeHighlight";
 import UiButton from "./ui/UiButton.vue";
 import UiCollapse from "./ui/UiCollapse.vue";
 import UiConfirmPopover from "./ui/UiConfirmPopover.vue";
@@ -758,9 +760,12 @@ const logsDialog = reactive({
   open: false,
   title: "",
   text: "",
+  error: "",
   loading: false,
   instanceId: null as number | null,
 });
+
+const containerLogLines = computed(() => parseRawLogLines(logsDialog.text));
 
 async function instanceAction(inst: ConverterInstanceView, action: string) {
   const key = inst.id + ":" + action;
@@ -837,11 +842,13 @@ async function changeInterval(inst: ConverterInstanceView, value: number | undef
 
 async function loadLogs(instanceId: number) {
   logsDialog.loading = true;
+  logsDialog.error = "";
   try {
     const res = await api.converterLogs(instanceId, 300);
-    logsDialog.text = res.logs || t("（暂无日志输出）");
+    logsDialog.text = res.logs || "";
   } catch (err) {
-    logsDialog.text = t("读取日志失败：{reason}", { reason: errMessage(err) });
+    logsDialog.text = "";
+    logsDialog.error = t("读取日志失败：{reason}", { reason: errMessage(err) });
   } finally {
     logsDialog.loading = false;
   }
@@ -853,6 +860,7 @@ function viewLogs(inst: ConverterInstanceView) {
   logsDialog.title = t("容器日志 · {name}", { name: inst.name });
   logsDialog.instanceId = inst.id;
   logsDialog.text = "";
+  logsDialog.error = "";
   void loadLogs(inst.id);
 }
 
@@ -1844,27 +1852,36 @@ onBeforeUnmount(() => {
       :open="logsDialog.open"
       :title="logsDialog.title"
       :description="t('最近 300 行容器输出（stdout / stderr）')"
-      size="lg"
+      size="xl"
+      fill-height
       @update:open="(value) => !value && (logsDialog.open = false)"
     >
-      <div v-if="logsDialog.loading" class="flex items-center gap-2 text-xs text-ink-3">
+      <div v-if="logsDialog.loading" class="flex items-center gap-2 py-6 text-xs text-ink-3">
         <el-icon class="is-loading"><RefreshCw class="h-3.5 w-3.5" /></el-icon>
-        {{ t("正在加载日志...") }}
+        {{ t("正在加载日志…") }}
       </div>
-      <pre v-else class="st-code-block whitespace-pre-wrap break-all text-[11px]">{{ logsDialog.text }}</pre>
+      <div
+        v-else-if="logsDialog.error"
+        class="rounded-field border border-danger/30 bg-danger-soft px-3 py-2 text-xs text-danger"
+        role="alert"
+      >
+        {{ logsDialog.error }}
+      </div>
+      <LogCodeViewer
+        v-else
+        :lines="containerLogLines"
+        :title="t('容器日志')"
+        :empty-text="t('暂无日志输出')"
+        :show-level="false"
+        :show-auto-scroll="false"
+        :live="false"
+        :auto-scroll="false"
+        :copied="isCopied(LOGS_COPY_KEY)"
+        :active-key="logsDialog.instanceId"
+        :open="logsDialog.open"
+        @copy="copyLogs"
+      />
       <template #footer>
-        <UiButton
-          :disabled="logsDialog.loading || !logsDialog.text"
-          variant="quiet"
-          size="sm"
-          class="st-copy-compact"
-          :class="{ 'is-copied': isCopied(LOGS_COPY_KEY) }"
-          @click="copyLogs"
-        >
-          <Check v-if="isCopied(LOGS_COPY_KEY)" class="h-3.5 w-3.5" />
-          <Copy v-else class="h-3.5 w-3.5" />
-          {{ isCopied(LOGS_COPY_KEY) ? t("已复制") : t("复制日志") }}
-        </UiButton>
         <UiButton :loading="logsDialog.loading" variant="quiet" size="sm" @click="refreshLogs">
           <RefreshCw v-if="!logsDialog.loading" class="h-3.5 w-3.5" />
           {{ t("刷新") }}
