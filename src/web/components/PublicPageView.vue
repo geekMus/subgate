@@ -1992,7 +1992,7 @@ function buildImportDrafts(groups: RemoteConfigTransferGroup[]): ImportGroupDraf
     sourceGroup: group.name,
     destinationMode: "original",
     customDestination: "",
-    expanded: groupIndex === 0,
+    expanded: false,
     items: group.items.map((item, itemIndex) => ({
       key: `import-item-${groupIndex}-${itemIndex}`,
       label: item.label,
@@ -2039,10 +2039,6 @@ async function loadImportFile(file: File) {
   }
 }
 
-interface ImportPresetOption extends RemoteConfigPresetItem {
-  value: string;
-}
-
 const REMOTE_CONFIG_PRESET_PREFIX = "/api/admin/remote-config-presets/";
 const remoteConfigPresets = ref<RemoteConfigPresetItem[]>([]);
 const remoteConfigPresetsLoading = ref(false);
@@ -2071,37 +2067,17 @@ async function ensureRemoteConfigPresets(force = false): Promise<void> {
   return remoteConfigPresetsPromise;
 }
 
-async function queryImportPresetSuggestions(
-  queryString: string,
-  cb: (suggestions: ImportPresetOption[]) => void,
-): Promise<void> {
-  await ensureRemoteConfigPresets();
-  const list: ImportPresetOption[] = remoteConfigPresets.value.map((item) => ({
-    ...item,
-    value: item.url,
-  }));
-  const q = queryString.trim().toLowerCase();
-  if (!q || list.some((item) => item.url.toLowerCase() === q)) {
-    cb(list);
-    return;
-  }
-  cb(
-    list.filter(
-      (item) =>
-        item.label.toLowerCase().includes(q) ||
-        item.description.toLowerCase().includes(q) ||
-        item.id.toLowerCase().includes(q) ||
-        item.url.toLowerCase().includes(q),
-    ),
-  );
+function findImportPresetByUrl(url: string): RemoteConfigPresetItem | undefined {
+  const trimmed = (url ?? "").trim();
+  if (!trimmed) return undefined;
+  return remoteConfigPresets.value.find((item) => item.url === trimmed);
 }
 
-function onSelectImportPreset(raw: Record<string, unknown>): void {
-  const opt = raw as Partial<ImportPresetOption>;
-  if (!opt?.url) return;
-  importUrl.value = opt.url;
-  importError.value = "";
-}
+const customImportUrl = computed(() => {
+  const trimmed = importUrl.value.trim();
+  if (!trimmed) return "";
+  return findImportPresetByUrl(trimmed) ? "" : trimmed;
+});
 
 async function loadImportFromUrl() {
   if (importUrlLoading.value) return;
@@ -3912,19 +3888,26 @@ onMounted(() => {
           role="list"
           :aria-label="t('导入步骤')"
         >
-          <div
+          <button
+            type="button"
             class="st-transfer-step"
-            :class="{ 'is-active': importStep === 'pick', 'is-done': importStep === 'preview' }"
+            :class="{ 'is-active': importStep === 'pick', 'is-done': importStep === 'preview', 'is-clickable': importStep === 'preview' }"
             role="listitem"
             :aria-current="importStep === 'pick' ? 'step' : undefined"
+            :disabled="importStep !== 'preview'"
+            @click="importStep === 'preview' && backToImportPick()"
           >
             <span class="st-transfer-step-index">
               <Check v-if="importStep === 'preview'" class="h-3 w-3" aria-hidden="true" />
               <template v-else>1</template>
             </span>
             <span>{{ t("选择来源") }}</span>
-          </div>
-          <span class="st-transfer-step-line" aria-hidden="true"></span>
+          </button>
+          <span
+            class="st-transfer-step-line"
+            :class="{ 'is-done': importStep === 'preview' }"
+            aria-hidden="true"
+          ></span>
           <div
             class="st-transfer-step"
             :class="{ 'is-active': importStep === 'preview' }"
@@ -3980,51 +3963,94 @@ onMounted(() => {
               aria-labelledby="import-tab-url"
               class="st-import-pick-panel"
             >
-              <div class="st-import-paste">
-                <label class="st-label" for="remote-config-import-url">{{ t("规则配置地址") }}</label>
-                <ElAutocomplete
+              <div class="st-import-panel-card">
+                <div class="st-import-panel-head">
+                  <label class="st-label !m-0" for="remote-config-import-url">{{ t("规则配置地址") }}</label>
+                  <div v-if="remoteConfigPresetsLoading" class="st-import-preset-status" role="status" aria-live="polite">
+                    <Loader2 class="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    <span>{{ t("正在加载项目预设…") }}</span>
+                  </div>
+                  <div v-else-if="remoteConfigPresetsError" class="st-import-preset-status is-error" role="status">
+                    <span>{{ t("项目预设加载失败，仍可直接输入远程地址。") }}</span>
+                    <button type="button" class="st-import-preset-retry" @click="ensureRemoteConfigPresets(true)">
+                      {{ t("重试") }}
+                    </button>
+                  </div>
+                  <span v-else-if="remoteConfigPresets.length" class="st-import-preset-count">
+                    {{ t("{count} 个预设", { count: remoteConfigPresets.length }) }}
+                  </span>
+                </div>
+
+                <el-select
                   id="remote-config-import-url"
                   v-model="importUrl"
-                  class="w-full"
-                  popper-class="st-rc-url-popper"
-                  :fetch-suggestions="queryImportPresetSuggestions"
-                  :trigger-on-focus="true"
+                  class="st-el-select st-import-url-select w-full"
+                  popper-class="st-rc-url-popper st-import-url-popper"
+                  fit-input-width
+                  filterable
+                  allow-create
+                  default-first-option
+                  clearable
+                  :loading="remoteConfigPresetsLoading"
                   :show-arrow="false"
                   :offset="POPUP_OFFSET"
-                  maxlength="1024"
                   :placeholder="t('选择项目预设，或输入远程 JSON 地址')"
                   :aria-label="t('规则配置导入地址')"
-                  autocomplete="off"
-                  spellcheck="false"
-                  clearable
-                  @select="onSelectImportPreset"
+                  @change="importError = ''"
+                  @visible-change="(vis: boolean) => vis && ensureRemoteConfigPresets()"
                   @keyup.enter="loadImportFromUrl"
                 >
                   <template #prefix>
                     <Loader2 v-if="remoteConfigPresetsLoading" class="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                     <Link2 v-else class="h-3.5 w-3.5" aria-hidden="true" />
                   </template>
-                  <template #default="{ item }">
+                  <template #label="{ value }">
+                    <span class="st-import-url-selected">
+                      <span
+                        class="st-rc-url-opt-badge"
+                        :class="findImportPresetByUrl(value) ? 'is-stable' : 'is-user'"
+                      >
+                        {{ findImportPresetByUrl(value) ? t("来自仓库") : t("自定义地址") }}
+                      </span>
+                      <span
+                        class="st-import-url-selected-text"
+                        :class="{ mono: !findImportPresetByUrl(value) }"
+                      >
+                        {{ findImportPresetByUrl(value)?.label || value }}
+                      </span>
+                    </span>
+                  </template>
+                  <el-option
+                    v-if="customImportUrl"
+                    :label="customImportUrl"
+                    :value="customImportUrl"
+                  >
                     <div class="st-rc-url-opt">
                       <div class="st-rc-url-opt-head">
-                        <span class="st-rc-url-opt-badge is-stable">{{ t("来自仓库") }}</span>
-                        <span class="st-rc-url-opt-label">{{ item.label }}</span>
+                        <span class="st-rc-url-opt-badge is-user">{{ t("自定义地址") }}</span>
+                        <span class="st-rc-url-opt-label mono">{{ customImportUrl }}</span>
                       </div>
-                      <span class="st-rc-url-opt-path mono">{{ item.url }}</span>
                     </div>
-                  </template>
-                </ElAutocomplete>
-                <div v-if="remoteConfigPresetsLoading" class="st-import-preset-status" role="status" aria-live="polite">
-                  <Loader2 class="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                  <span>{{ t("正在加载项目预设…") }}</span>
-                </div>
-                <div v-else-if="remoteConfigPresetsError" class="st-import-preset-status is-error" role="status">
-                  <span>{{ t("项目预设加载失败，仍可直接输入远程地址。") }}</span>
-                  <button type="button" class="st-import-preset-retry" @click="ensureRemoteConfigPresets(true)">
-                    {{ t("重试") }}
-                  </button>
-                </div>
-                <p v-else class="st-hint">
+                  </el-option>
+                  <el-option-group v-if="remoteConfigPresets.length" :label="t('项目预设')">
+                    <el-option
+                      v-for="item in remoteConfigPresets"
+                      :key="item.url"
+                      :label="item.label"
+                      :value="item.url"
+                    >
+                      <div class="st-rc-url-opt">
+                        <div class="st-rc-url-opt-head">
+                          <span class="st-rc-url-opt-badge is-stable">{{ t("来自仓库") }}</span>
+                          <span class="st-rc-url-opt-label">{{ item.label }}</span>
+                        </div>
+                        <span class="st-rc-url-opt-path mono">{{ item.url }}</span>
+                      </div>
+                    </el-option>
+                  </el-option-group>
+                </el-select>
+
+                <p class="st-hint !m-0">
                   {{ t("点击输入框可选用项目预设，也可粘贴远程 JSON 地址；读取后会先进入预览，保存后生效。") }}
                 </p>
               </div>
@@ -4256,6 +4282,13 @@ onMounted(() => {
                 <div class="st-import-capacity-row">
                   <span class="st-import-capacity-label">{{ t("导入后总数") }}</span>
                   <span class="st-import-capacity-value">{{ importPlan.projected }} / {{ REMOTE_CONFIG_MAX_ITEMS }}</span>
+                </div>
+                <div class="st-import-capacity-track" aria-hidden="true">
+                  <span
+                    class="st-import-capacity-fill"
+                    :class="importPlan.projected > REMOTE_CONFIG_MAX_ITEMS ? 'is-error' : importPlan.projected / REMOTE_CONFIG_MAX_ITEMS > 0.85 ? 'is-warn' : 'is-ok'"
+                    :style="{ width: `${Math.min(100, Math.round((importPlan.projected / REMOTE_CONFIG_MAX_ITEMS) * 100))}%` }"
+                  />
                 </div>
                 <p v-if="importPlan.projected > REMOTE_CONFIG_MAX_ITEMS" class="st-field-error" role="alert">
                   {{ t("导入后将超过最多 {count} 项（当前 {current} 项，预计 {projected} 项），请减少选中项或使用跳过/覆盖。", { count: REMOTE_CONFIG_MAX_ITEMS, current: form.remoteConfigs.length, projected: importPlan.projected }) }}
@@ -5850,17 +5883,31 @@ onMounted(() => {
   align-items: center;
   gap: 10px;
   min-width: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--st-line);
+  border-radius: 11px;
+  background: var(--st-bg-soft);
 }
 .st-transfer-step {
   display: inline-flex;
   align-items: center;
   gap: 7px;
   min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
   color: var(--st-ink-3);
+  font: inherit;
   font-size: 12px;
   font-weight: 600;
   line-height: 1.4;
   white-space: nowrap;
+}
+.st-transfer-step.is-clickable {
+  cursor: pointer;
+}
+.st-transfer-step.is-clickable:hover {
+  color: var(--st-ink);
 }
 .st-transfer-step-index {
   display: grid;
@@ -5894,10 +5941,16 @@ onMounted(() => {
   color: var(--st-brand-text);
 }
 .st-transfer-step-line {
-  flex: 0 1 42px;
+  flex: 1 1 36px;
+  max-width: 64px;
   min-width: 16px;
-  height: 1px;
+  height: 1.5px;
+  border-radius: 999px;
   background: var(--st-line);
+  transition: background-color var(--st-t-fast) var(--st-ease);
+}
+.st-transfer-step-line.is-done {
+  background: var(--st-brand);
 }
 .st-transfer-summary {
   display: flex;
@@ -6238,13 +6291,18 @@ onMounted(() => {
   color: var(--st-danger);
 }
 .st-import-summary {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 12px 14px;
-  border: 1px solid var(--st-line);
+  padding: 13px 15px;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--st-brand) 22%, var(--st-line));
   border-radius: 12px;
-  background: var(--st-bg-soft);
+  background:
+    radial-gradient(240px 110px at 96% 0%, color-mix(in srgb, var(--st-brand) 12%, transparent), transparent 72%),
+    var(--st-bg);
+  box-shadow: var(--st-shadow-1);
 }
 .st-import-summary-head {
   display: flex;
@@ -6322,12 +6380,14 @@ onMounted(() => {
   opacity: 0.55;
 }
 .st-transfer-shell--import {
+  gap: 14px;
   height: auto;
   min-height: 0;
   overflow: visible;
 }
 .st-transfer-shell--import.is-preview {
-  height: clamp(460px, 64dvh, 580px);
+  height: auto;
+  max-height: min(70dvh, 640px);
   overflow: hidden;
 }
 .st-transfer-shell--import > .st-transfer-steps {
@@ -6335,18 +6395,19 @@ onMounted(() => {
 }
 .st-transfer-shell--import > .st-transfer-empty {
   display: flex;
-  flex: 1 1 0;
+  flex: none;
   align-items: center;
   justify-content: center;
-  min-height: 0;
+  min-height: 140px;
 }
 .st-import-workspace {
   display: grid;
-  flex: 1 1 0;
-  grid-template-columns: minmax(0, 1fr) 252px;
-  gap: 12px;
+  flex: 1 1 auto;
+  grid-template-columns: minmax(0, 1fr) 264px;
+  gap: 14px;
   min-width: 0;
   min-height: 0;
+  align-items: start;
 }
 .st-import-main {
   display: flex;
@@ -6356,7 +6417,8 @@ onMounted(() => {
   min-height: 0;
 }
 .st-import-main .st-transfer-scroll {
-  flex: 1 1 auto;
+  flex: none;
+  max-height: min(44dvh, 380px);
   min-height: 0;
 }
 .st-import-side {
@@ -6371,12 +6433,13 @@ onMounted(() => {
 .st-import-side-card {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 9px;
   min-width: 0;
-  padding: 12px;
+  padding: 13px;
   border: 1px solid var(--st-line);
   border-radius: 12px;
-  background: var(--st-bg-soft);
+  background: var(--st-bg);
+  box-shadow: var(--st-shadow-1);
 }
 .st-import-side-card-head h4 {
   margin: 0;
@@ -6471,11 +6534,33 @@ onMounted(() => {
 .st-import-capacity {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 12px;
+  gap: 7px;
+  padding: 13px;
   border: 1px solid var(--st-line);
   border-radius: 12px;
   background: var(--st-bg);
+  box-shadow: var(--st-shadow-1);
+}
+.st-import-capacity-track {
+  height: 5px;
+  border-radius: 999px;
+  background: var(--st-bg-sink);
+  overflow: hidden;
+}
+.st-import-capacity-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  transition: width 220ms var(--st-ease);
+}
+.st-import-capacity-fill.is-ok {
+  background: linear-gradient(90deg, var(--st-ok), var(--st-teal));
+}
+.st-import-capacity-fill.is-warn {
+  background: var(--st-warn);
+}
+.st-import-capacity-fill.is-error {
+  background: var(--st-danger);
 }
 .st-import-capacity.is-error {
   border-color: color-mix(in srgb, var(--st-danger) 35%, var(--st-line));
@@ -6556,7 +6641,7 @@ onMounted(() => {
   display: flex;
   flex: none;
   flex-direction: column;
-  gap: 12px;
+  gap: 14px;
   min-width: 0;
   min-height: 0;
   overflow: visible;
@@ -6658,12 +6743,16 @@ onMounted(() => {
   justify-content: center;
   gap: 8px;
   min-height: 196px;
-  padding: 26px 16px;
+  padding: 28px 18px;
   border: 1.5px dashed var(--st-line-2);
   border-radius: 14px;
-  background: var(--st-bg-soft);
+  background:
+    radial-gradient(color-mix(in srgb, var(--st-brand) 14%, transparent) 1px, transparent 1px),
+    var(--st-bg-soft);
+  background-size: 16px 16px;
   text-align: center;
   cursor: pointer;
+  box-shadow: var(--st-shadow-1);
   transition:
     border-color var(--st-t-fast) var(--st-ease),
     background-color var(--st-t-fast) var(--st-ease),
@@ -6725,14 +6814,62 @@ onMounted(() => {
   font-weight: 600;
   line-height: 1;
 }
-.st-import-paste {
+.st-import-panel-card {
   display: flex;
   flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid var(--st-line);
+  border-radius: 14px;
+  background:
+    radial-gradient(240px 100px at 96% 0%, color-mix(in srgb, var(--st-brand) 9%, transparent), transparent 72%),
+    var(--st-bg);
+  box-shadow: var(--st-shadow-1);
+}
+.st-import-panel-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+}
+.st-import-preset-count {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border: 1px solid var(--st-brand-line);
+  border-radius: 999px;
+  background: var(--st-brand-soft);
+  color: var(--st-brand-text);
+  font-size: 11px;
+  font-weight: 600;
+}
+.st-import-url-select :deep(.el-select__wrapper) {
+  min-height: 40px;
+  border-radius: 10px;
+  box-shadow: 0 0 0 1px var(--st-line-2) inset;
+}
+.st-import-url-select :deep(.el-select__wrapper.is-focused) {
+  box-shadow:
+    0 0 0 1px var(--st-brand) inset,
+    0 0 0 3px var(--st-brand-soft);
+}
+.st-import-url-selected {
+  display: inline-flex;
+  align-items: center;
   gap: 6px;
   min-width: 0;
+  max-width: 100%;
 }
-.st-import-paste .st-hint {
-  margin: 0;
+.st-import-url-selected-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--st-ink);
+  font-size: 13px;
 }
 .st-import-textarea :deep(.el-textarea__inner) {
   min-height: 228px !important;
@@ -7660,7 +7797,12 @@ onMounted(() => {
     padding: 8px 10px;
   }
   .st-transfer-shell--import.is-preview {
-    height: min(68dvh, 480px);
+    height: auto;
+    max-height: none;
+    overflow: visible;
+  }
+  .st-import-main .st-transfer-scroll {
+    max-height: min(46dvh, 360px);
   }
   .st-transfer-drop {
     min-height: 176px;

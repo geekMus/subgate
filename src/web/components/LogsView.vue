@@ -5,6 +5,7 @@ import {
   ChevronRight,
   Eye,
   Inbox,
+  MapPin,
   RefreshCw,
   Search,
   ShieldBan,
@@ -699,14 +700,15 @@ onBeforeUnmount(() => {
           <span class="hidden whitespace-nowrap sm:inline">{{ formatTime(row.ts) }}</span>
         </template>
         <template #cell-ip="{ row }">
-          <div class="mono break-all text-[12.5px] font-medium text-ink">{{ row.clientIp }}</div>
-          <div
+          <div class="mono break-all text-[13px] font-bold text-ink">{{ row.clientIp }}</div>
+          <span
             v-if="ipGeoText(row.clientIp)"
-            class="mt-0.5 truncate text-[11px] text-ink-3"
+            class="st-ip-geo-pill mt-1"
             :title="ipGeoText(row.clientIp)"
           >
-            {{ ipGeoText(row.clientIp) }}
-          </div>
+            <MapPin class="h-3 w-3 shrink-0" aria-hidden="true" />
+            <span>{{ ipGeoText(row.clientIp) }}</span>
+          </span>
         </template>
         <template #cell-status="{ row }">
           <div class="st-table-status">
@@ -812,11 +814,14 @@ onBeforeUnmount(() => {
               <ChevronRight class="h-4 w-4 shrink-0" aria-hidden="true" />
             </template>
             <template #subtitle>
-              <span class="block truncate">
-                <span class="mono font-semibold text-ink-2">{{ row.clientIp }}</span>
-                <span v-if="ipGeoText(row.clientIp)"> · {{ ipGeoText(row.clientIp) }}</span>
-                <span v-if="row.failover" class="font-medium text-warn"> · {{ t("切换×{count}", { count: row.attemptCount }) }}</span>
-                <span v-if="cacheMeta(row.cacheStatus)"> · {{ cacheMeta(row.cacheStatus)!.label }}</span>
+              <span class="flex flex-wrap items-center gap-1.5">
+                <span class="mono text-[12.5px] font-bold text-ink">{{ row.clientIp }}</span>
+                <span v-if="ipGeoText(row.clientIp)" class="st-ip-geo-pill">
+                  <MapPin class="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                  <span>{{ ipGeoText(row.clientIp) }}</span>
+                </span>
+                <span v-if="row.failover" class="font-medium text-warn">· {{ t("切换×{count}", { count: row.attemptCount }) }}</span>
+                <span v-if="cacheMeta(row.cacheStatus)">· {{ cacheMeta(row.cacheStatus)!.label }}</span>
               </span>
             </template>
             <div class="st-mcard-request">
@@ -878,3 +883,26 @@ onBeforeUnmount(() => {
     </template>
   </div>
 </template>
+
+<style scoped>
+.st-ip-geo-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 100%;
+  height: 20px;
+  padding: 0 7px;
+  border: 1px solid color-mix(in srgb, var(--st-teal) 26%, transparent);
+  border-radius: 999px;
+  background: var(--st-teal-soft);
+  color: var(--st-teal);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+}
+.st-ip-geo-pill span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+</style>

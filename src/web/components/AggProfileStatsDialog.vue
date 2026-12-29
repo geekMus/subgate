@@ -22,6 +22,7 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
+  Smartphone,
   Trash2,
   TrendingUp,
 } from "lucide-vue-next";
@@ -172,11 +173,11 @@ function viaColorClass(via: string): string {
 function viaPillClass(via: string): string {
   switch (via) {
     case "short_link":
-      return "st-pill--accent";
+      return "is-brand";
     case "convert":
-      return "st-pill--ok";
+      return "is-ok";
     default:
-      return "";
+      return "is-violet";
   }
 }
 
@@ -892,24 +893,27 @@ function exportLogs(): void {
 
                 <div class="st-ledger-main">
                   <div class="st-ledger-primary">
-                    <span class="st-ledger-ua" :title="row.userAgent || undefined">
-                      {{ row.userAgent || t("未知客户端") }}
+                    <span class="st-ledger-ip mono">{{ row.clientIp || "—" }}</span>
+                    <span v-if="ipGeoText(row.clientIp)" class="st-ledger-geo-pill">
+                      <MapPin class="h-3 w-3 shrink-0" aria-hidden="true" />
+                      <span>{{ ipGeoText(row.clientIp) }}</span>
                     </span>
                     <div class="st-ledger-tags">
-                      <el-tag class="st-pill st-pill--compact" :class="viaPillClass(row.via)">
+                      <span class="st-ledger-via" :class="viaPillClass(row.via)">
                         {{ viaLabel(row.via) }}
-                      </el-tag>
-                      <span class="st-ledger-fmt mono">{{ (row.format || "auto").toUpperCase() }}</span>
+                      </span>
+                      <span class="st-ledger-fmt mono" :class="formatColorClass(row.format || 'auto', 0)">
+                        {{ (row.format || "auto").toUpperCase() }}
+                      </span>
                       <span v-if="row.shortCode" class="st-ledger-short mono">/d/{{ row.shortCode }}</span>
                     </div>
                   </div>
                   <div class="st-ledger-sub">
-                    <span class="st-ledger-ip mono">{{ row.clientIp || "—" }}</span>
-                    <span v-if="ipGeoText(row.clientIp)" class="st-ledger-geo">
-                      <MapPin class="h-3 w-3 shrink-0" aria-hidden="true" />
-                      <span>{{ ipGeoText(row.clientIp) }}</span>
+                    <span class="st-ledger-device" :title="row.userAgent || undefined">
+                      <Smartphone class="h-3 w-3 shrink-0" aria-hidden="true" />
+                      <span>{{ row.userAgent || t("未知客户端") }}</span>
                     </span>
-                    <span v-if="row.ruleUrl" class="st-ledger-rule" :title="row.ruleUrl">
+                    <span v-if="row.ruleUrl" class="st-ledger-rule-pill" :title="row.ruleUrl">
                       <Link2 class="h-3 w-3 shrink-0" aria-hidden="true" />
                       <span class="mono">{{ row.ruleUrl }}</span>
                     </span>
@@ -1416,7 +1420,7 @@ function exportLogs(): void {
 .st-ledger-main {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
   min-width: 0;
 }
 .st-ledger-primary {
@@ -1426,16 +1430,33 @@ function exportLogs(): void {
   gap: 6px 8px;
   min-width: 0;
 }
-.st-ledger-ua {
-  min-width: 0;
-  max-width: 100%;
+.st-ledger-ip {
   color: var(--st-ink);
-  font-size: 12.5px;
+  font-size: 13.5px;
+  font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+  word-break: break-all;
+}
+.st-ledger-geo-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid color-mix(in srgb, var(--st-teal) 28%, transparent);
+  border-radius: 999px;
+  background: var(--st-teal-soft);
+  color: var(--st-teal);
+  font-size: 11.5px;
   font-weight: 600;
-  line-height: 1.35;
+  line-height: 1;
+  white-space: nowrap;
+}
+.st-ledger-geo-pill span {
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .st-ledger-tags {
   display: inline-flex;
@@ -1443,49 +1464,111 @@ function exportLogs(): void {
   align-items: center;
   gap: 5px;
 }
+.st-ledger-via {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  background: var(--st-bg-soft);
+  color: var(--st-ink-2);
+}
+.st-ledger-via.is-brand {
+  background: var(--st-brand-soft);
+  color: var(--st-brand-text);
+}
+.st-ledger-via.is-ok {
+  background: var(--st-ok-soft);
+  color: var(--st-ok);
+}
+.st-ledger-via.is-violet {
+  background: var(--st-violet-soft);
+  color: var(--st-violet);
+}
 .st-ledger-fmt {
   display: inline-flex;
   align-items: center;
-  height: 19px;
+  height: 20px;
   padding: 0 6px;
   border: 1px solid var(--st-line);
   border-radius: 5px;
   background: var(--st-bg-soft);
-  color: var(--st-teal);
+  color: var(--st-ink-2);
   font-size: 10px;
   font-weight: 700;
 }
-.st-ledger-short {
+.st-ledger-fmt.is-brand {
+  border-color: var(--st-brand-line);
+  background: var(--st-brand-soft);
   color: var(--st-brand-text);
-  font-size: 11px;
-  font-weight: 500;
+}
+.st-ledger-fmt.is-violet {
+  border-color: color-mix(in srgb, var(--st-violet) 28%, transparent);
+  background: var(--st-violet-soft);
+  color: var(--st-violet);
+}
+.st-ledger-fmt.is-ok {
+  border-color: color-mix(in srgb, var(--st-ok) 28%, transparent);
+  background: var(--st-ok-soft);
+  color: var(--st-ok);
+}
+.st-ledger-fmt.is-cyan {
+  border-color: color-mix(in srgb, var(--st-cyan) 28%, transparent);
+  background: var(--st-cyan-soft);
+  color: var(--st-cyan);
+}
+.st-ledger-fmt.is-warn {
+  border-color: color-mix(in srgb, var(--st-warn) 28%, transparent);
+  background: var(--st-warn-soft);
+  color: var(--st-warn);
+}
+.st-ledger-short {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 5px;
+  background: var(--st-brand-soft);
+  color: var(--st-brand-text);
+  font-size: 10.5px;
+  font-weight: 600;
 }
 .st-ledger-sub {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 5px 10px;
+  gap: 5px 7px;
   min-width: 0;
-  font-size: 11.5px;
+  font-size: 11px;
   color: var(--st-ink-3);
 }
-.st-ledger-ip {
-  color: var(--st-ink-2);
-}
-.st-ledger-geo,
-.st-ledger-rule {
+.st-ledger-device,
+.st-ledger-rule-pill {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: 4px;
   min-width: 0;
+  max-width: 100%;
+  height: 21px;
+  padding: 0 7px;
+  border: 1px solid var(--st-line);
+  border-radius: 6px;
+  background: var(--st-bg-soft);
+  color: var(--st-ink-2);
 }
-.st-ledger-rule {
-  max-width: 320px;
-}
-.st-ledger-rule span {
+.st-ledger-device span,
+.st-ledger-rule-pill span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.st-ledger-rule-pill {
+  max-width: 280px;
+  border-color: color-mix(in srgb, var(--st-brand) 20%, var(--st-line));
+  background: color-mix(in srgb, var(--st-brand-soft) 45%, var(--st-bg));
+  color: var(--st-brand-text);
 }
 .st-ledger-side {
   display: flex;
@@ -1521,11 +1604,7 @@ function exportLogs(): void {
   .st-ledger-status-col {
     justify-content: flex-start;
   }
-  .st-ledger-ua {
-    white-space: normal;
-    word-break: break-word;
-  }
-  .st-ledger-rule {
+  .st-ledger-rule-pill {
     max-width: 100%;
   }
   .st-ledger-side {

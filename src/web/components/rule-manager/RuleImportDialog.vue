@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { FileUp, Link2, Sparkles } from "lucide-vue-next";
+import { FileJson, FileUp, Link2, Sparkles, Upload } from "lucide-vue-next";
 import { t } from "@shared/i18n";
 import type { ProjectRulesReport, RuleDetail, RuleSummary } from "@shared/types";
 import {
@@ -196,6 +196,11 @@ function onDropFile(event: DragEvent): void {
     :description="t('从项目预设、远程链接或本地 JSON 导入，生成新草稿且不覆盖已有规则。')"
     @update:open="(val) => !val && closeDialog()"
   >
+    <template #icon>
+      <span class="st-head-icon st-head-icon--blue" aria-hidden="true">
+        <Upload class="h-4 w-4" />
+      </span>
+    </template>
     <div class="sg-imp">
       <div class="sg-imp-tabs" role="tablist" :aria-label="t('导入方式')">
         <button
@@ -250,24 +255,26 @@ function onDropFile(event: DragEvent): void {
       </div>
 
       <div v-else-if="activeTab === 'url'" class="sg-imp-panel" role="tabpanel">
-        <label class="st-label" for="sg-rule-import-url">{{ t("规则 JSON 地址") }}</label>
-        <el-input
-          id="sg-rule-import-url"
-          v-model="importUrl"
-          class="mono"
-          spellcheck="false"
-          clearable
-          placeholder="https://example.com/subgate-rule.json"
-          :aria-label="t('规则 JSON 地址')"
-          @keyup.enter="submitUrlImport"
-        >
-          <template #prefix>
-            <Link2 class="h-3.5 w-3.5" aria-hidden="true" />
-          </template>
-        </el-input>
-        <p class="sg-imp-subhint">
-          {{ t("支持本页「导出规则」生成的 JSON 规则文件（不超过 2 MB），导入后生成新草稿。") }}
-        </p>
+        <div class="sg-imp-panel-card">
+          <label class="st-label !m-0" for="sg-rule-import-url">{{ t("规则 JSON 地址") }}</label>
+          <el-input
+            id="sg-rule-import-url"
+            v-model="importUrl"
+            class="mono sg-imp-url-input"
+            spellcheck="false"
+            clearable
+            placeholder="https://example.com/subgate-rule.json"
+            :aria-label="t('规则 JSON 地址')"
+            @keyup.enter="submitUrlImport"
+          >
+            <template #prefix>
+              <Link2 class="h-3.5 w-3.5" aria-hidden="true" />
+            </template>
+          </el-input>
+          <p class="sg-imp-subhint">
+            {{ t("支持本页「导出规则」生成的 JSON 规则文件（不超过 2 MB），导入后生成新草稿。") }}
+          </p>
+        </div>
       </div>
 
       <div v-else class="sg-imp-panel" role="tabpanel">
@@ -287,11 +294,17 @@ function onDropFile(event: DragEvent): void {
             class="sr-only"
             @change="onFileChange"
           />
-          <FileUp class="sg-imp-drop-icon h-6 w-6" aria-hidden="true" />
+          <span class="sg-imp-drop-icon-box" aria-hidden="true">
+            <FileJson class="h-5 w-5" />
+          </span>
           <p class="sg-imp-drop-title">
             {{ fileImporting ? t("正在导入…") : t("拖拽 JSON 文件到此处，或点击选择文件") }}
           </p>
           <p class="sg-imp-subhint">{{ t("仅支持「导出规则」生成的 JSON 规则文件，大小不超过 2 MB") }}</p>
+          <span class="sg-imp-drop-action">
+            <Upload class="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{{ t("选择 JSON 文件") }}</span>
+          </span>
         </div>
       </div>
 
@@ -319,7 +332,7 @@ function onDropFile(event: DragEvent): void {
 .sg-imp {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 14px;
   height: auto;
   min-height: 0;
   overflow: visible;
@@ -328,8 +341,8 @@ function onDropFile(event: DragEvent): void {
   flex: none;
   display: flex;
   gap: 6px;
-  padding: 4px;
-  border-radius: 10px;
+  padding: 5px;
+  border-radius: 12px;
   background: var(--st-bg-soft);
   border: 1px solid var(--st-line);
 }
@@ -339,25 +352,26 @@ function onDropFile(event: DragEvent): void {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  min-height: 36px;
-  padding: 0 10px;
+  min-height: 38px;
+  padding: 0 12px;
   border: 1px solid transparent;
-  border-radius: 8px;
+  border-radius: 9px;
   background: transparent;
-  color: var(--st-ink-2);
+  color: var(--st-ink-3);
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
-  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
 }
 .sg-imp-tab:hover {
   color: var(--st-ink);
 }
 .sg-imp-tab.is-active {
   background: var(--st-bg);
-  color: var(--st-ink);
-  border-color: var(--st-line);
-  box-shadow: var(--st-shadow-1, 0 1px 2px rgba(0, 0, 0, 0.05));
+  color: var(--st-brand-text);
+  border-color: var(--st-brand-line);
+  font-weight: 600;
+  box-shadow: var(--st-shadow-1);
 }
 .sg-imp-panel {
   display: flex;
@@ -366,6 +380,22 @@ function onDropFile(event: DragEvent): void {
   gap: 10px;
   min-height: 0;
   overflow: visible;
+}
+.sg-imp-panel-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px;
+  border: 1px solid var(--st-line);
+  border-radius: 14px;
+  background:
+    radial-gradient(240px 100px at 96% 0%, color-mix(in srgb, var(--st-brand) 9%, transparent), transparent 72%),
+    var(--st-bg);
+  box-shadow: var(--st-shadow-1);
+}
+.sg-imp-url-input :deep(.el-input__wrapper) {
+  min-height: 40px;
+  border-radius: 10px;
 }
 .sg-imp-subhint {
   margin: 0;
@@ -378,23 +408,49 @@ function onDropFile(event: DragEvent): void {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  min-height: 184px;
-  padding: 24px 16px;
+  gap: 8px;
+  min-height: 196px;
+  padding: 28px 18px;
   border: 1.5px dashed var(--st-line-2);
-  border-radius: 12px;
-  background: var(--st-bg-soft);
+  border-radius: 14px;
+  background:
+    radial-gradient(color-mix(in srgb, var(--st-brand) 14%, transparent) 1px, transparent 1px),
+    var(--st-bg-soft);
+  background-size: 16px 16px;
   text-align: center;
   cursor: pointer;
-  transition: border-color 140ms ease, background-color 140ms ease;
+  box-shadow: var(--st-shadow-1);
+  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
 }
 .sg-imp-dropzone:hover,
 .sg-imp-dropzone.is-drag {
   border-color: var(--st-brand);
-  background: var(--st-brand-soft);
+  background-color: var(--st-brand-soft);
 }
-.sg-imp-drop-icon {
-  color: var(--st-brand);
+.sg-imp-drop-icon-box {
+  display: inline-grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  border: 1px solid var(--st-brand-line);
+  border-radius: 14px;
+  background: var(--st-bg);
+  color: var(--st-brand-text);
+  box-shadow: var(--st-shadow-1);
+}
+.sg-imp-drop-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  margin-top: 4px;
+  padding: 0 14px;
+  border: 1px solid var(--st-brand-line);
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--st-bg) 82%, var(--st-brand-soft));
+  color: var(--st-brand-text);
+  font-size: 12px;
+  font-weight: 600;
 }
 .sg-imp-drop-title {
   margin: 0;

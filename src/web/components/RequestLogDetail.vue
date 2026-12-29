@@ -16,6 +16,7 @@ import {
   Layers,
   Link2,
   Lock,
+  MapPin,
   Server,
   Settings2,
   ShieldBan,
@@ -303,8 +304,11 @@ async function copyText(text: string, label = "", key = "") {
           <div class="log-info-item">
             <dt>{{ t("客户端 IP") }}</dt>
             <dd>
-              <span class="mono">{{ log.clientIp }}</span>
-              <span v-if="ipGeoText(log.clientIp)" class="log-geo">{{ ipGeoText(log.clientIp) }}</span>
+              <span class="mono font-semibold text-ink">{{ log.clientIp }}</span>
+              <span v-if="ipGeoText(log.clientIp)" class="log-geo">
+                <MapPin class="h-3 w-3 shrink-0" aria-hidden="true" />
+                <span>{{ ipGeoText(log.clientIp) }}</span>
+              </span>
             </dd>
           </div>
           <div class="log-info-item">
@@ -964,9 +968,20 @@ async function copyText(text: string, label = "", key = "") {
   grid-column: 1 / -1;
 }
 .log-geo {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 20px;
   margin-left: 6px;
-  color: var(--st-ink-3);
+  padding: 0 7px;
+  border: 1px solid color-mix(in srgb, var(--st-teal) 26%, transparent);
+  border-radius: 999px;
+  background: var(--st-teal-soft);
+  color: var(--st-teal);
   font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  vertical-align: middle;
 }
 
 .log-copy-btn {

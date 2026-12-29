@@ -844,4 +844,6 @@ export const part28: Record<string, string> = {
   "抓取成功": "Fetch succeeded",
   "第 {attempt} 次尝试": "Attempt #{attempt}",
   "未知客户端": "Unknown client",
+  "自定义地址": "Custom URL",
+  "{count} 个预设": "{count} presets",
 };
