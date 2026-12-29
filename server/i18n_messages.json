@@ -4830,5 +4830,9 @@
   {
     "zh": "项目规则来源无效（支持 auto / mirror / self_hosted / custom）",
     "en": "Invalid project rule source (auto / mirror / self_hosted / custom)"
+  },
+  {
+    "zh": "规则总体积过大：{total_bytes} 字节",
+    "en": "Total rule size is too large: {total_bytes} bytes"
   }
 ]

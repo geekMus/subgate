@@ -21,6 +21,8 @@ pub const TEST_BRANCH: &str = "dev";
 /// 测试版路由后缀：`<id>--dev`（不用 `@`，避免被 URL 编码器吃掉）。
 pub const TEST_SUFFIX: &str = "--dev";
 pub const MAX_RULE_BYTES: usize = 2 * 1024 * 1024;
+/// 单次刷新全部规则文件的总体积上限，避免一次刷新拉取过多内容。
+pub const MAX_TOTAL_RULE_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_CATALOG_BYTES: usize = 512 * 1024;
 pub const DEFAULT_TTL_SECS: u64 = 1800;
 pub const MIN_TTL_SECS: u64 = 60;
@@ -365,6 +367,7 @@ async fn refresh_channel(
             serde_json::from_str(&body).map_err(|err| format!("catalog 解析失败：{err}"))?;
         valid_catalog(&catalog)?;
         let mut contents = BTreeMap::new();
+        let mut total_bytes = 0usize;
         for item in &catalog.items {
             let file_url = rule_url(settings, channel, &item.file);
             let (content, _) = fetch_text(client, &file_url, MAX_RULE_BYTES, None).await?;
@@ -372,6 +375,10 @@ async fn refresh_channel(
                 format!("规则文件未返回内容：{}", item.file)
             })?;
             verify_item(item, &content)?;
+            total_bytes += content.len();
+            if total_bytes > MAX_TOTAL_RULE_BYTES {
+                return Err(format!("规则总体积过大：{total_bytes} 字节"));
+            }
             contents.insert(item.id.clone(), content);
         }
         new_state = Some((catalog, contents));
@@ -513,7 +520,17 @@ pub fn is_known_route(path: &str) -> bool {
     let Some((id, _)) = split_route_id(path.trim_end_matches(".ini")) else {
         return false;
     };
-    embedded_catalog().items.iter().any(|item| item.id == id)
+    if embedded_catalog().items.iter().any(|item| item.id == id) {
+        return true;
+    }
+    // 远程目录新增的条目（尚未进入内嵌清单）同样允许加入规则配置。
+    let guard = cache().lock().unwrap_or_else(|e| e.into_inner());
+    guard
+        .stable
+        .items
+        .iter()
+        .chain(guard.test.items.iter())
+        .any(|item| item.id == id)
 }
 
 fn snapshot_from_embedded(settings: &crate::models::RuntimeSettings) -> Vec<ChannelSnapshot> {
