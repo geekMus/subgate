@@ -561,6 +561,16 @@ pub fn report(settings: &crate::models::RuntimeSettings) -> Vec<ChannelSnapshot>
     }
 }
 
+/// 本地预设规则是否仍是「未改动」状态：未改动时允许远程项目规则接管，
+/// 一旦用户改过内容就永远以本地为准，避免远程覆盖用户编辑。
+pub fn dynamic_rule_is_untouched(rule: &crate::rule_center::DynamicRule) -> bool {
+    static DEFAULT_INI: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let default_ini = DEFAULT_INI.get_or_init(|| {
+        crate::rule_center::render_ini(&crate::rule_center::default_dynamic_rule())
+    });
+    crate::rule_center::render_ini(rule) == *default_ini
+}
+
 fn resolve_with_embedded(
     settings: &crate::models::RuntimeSettings,
     route: &str,
