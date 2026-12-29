@@ -2830,6 +2830,14 @@ pub fn build_admin_router(state: AppState) -> Router {
             post(admin::fetch_remote_config_import),
         )
         .route(
+            "/api/admin/remote-config-presets",
+            get(admin::list_remote_config_presets),
+        )
+        .route(
+            "/api/admin/remote-config-presets/{id}",
+            get(admin::get_remote_config_preset),
+        )
+        .route(
             "/api/admin/star/status",
             get(crate::star_gate::status_handler),
         )
@@ -8983,6 +8991,75 @@ rules:
             "https://example.com/a1.ini"
         );
         assert_eq!(state.get_settings().remote_configs.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn admin_remote_config_presets_list_fetch_and_import_flow() {
+        let (_state, _public_base, admin_base, client) = test_admin_state().await;
+        let auth = |req: reqwest::RequestBuilder| req.bearer_auth("test-admin-secret");
+
+        // Unauthenticated request must be rejected.
+        let unauth = client
+            .get(format!("{admin_base}/api/admin/remote-config-presets"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+        // Authenticated list returns the embedded CM / ACL preset pack.
+        let list_res = auth(client.get(format!("{admin_base}/api/admin/remote-config-presets")))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(list_res.status(), StatusCode::OK);
+        let list_json: serde_json::Value = list_res.json().await.unwrap();
+        let items = list_json["items"].as_array().expect("items array");
+        assert!(!items.is_empty());
+        let first = &items[0];
+        assert_eq!(first["id"], "cm-acl-rule-configs");
+        assert_eq!(first["format"], "subgate.remote-configs");
+        assert_eq!(first["kind"], "repo");
+        let preset_url = first["url"].as_str().expect("preset url");
+        assert_eq!(preset_url, "/api/admin/remote-config-presets/cm-acl-rule-configs");
+
+        // Direct fetch returns valid subgate.remote-configs JSON.
+        let content_res = auth(client.get(format!("{admin_base}{preset_url}")))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(content_res.status(), StatusCode::OK);
+        let content_json: serde_json::Value = content_res.json().await.unwrap();
+        assert_eq!(content_json["format"], "subgate.remote-configs");
+        assert!(!content_json["groups"].as_array().unwrap().is_empty());
+
+        // Traversal and unknown IDs must be rejected with 404.
+        for bad in ["unknown-preset", "..%2Fcatalog.json", "presets%2Fsubgate"] {
+            let bad_res = auth(client.get(format!("{admin_base}/api/admin/remote-config-presets/{bad}")))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(bad_res.status(), StatusCode::NOT_FOUND, "bad id={bad}");
+        }
+
+        // Importing via /api/admin/settings/remote-config-import accepts the preset URL directly.
+        let import_res = auth(client.post(format!("{admin_base}/api/admin/settings/remote-config-import")))
+            .json(&json!({ "url": preset_url }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(import_res.status(), StatusCode::OK);
+        let import_json: serde_json::Value = import_res.json().await.unwrap();
+        let text = import_json["text"].as_str().expect("import text");
+        let parsed: serde_json::Value = serde_json::from_str(text).expect("valid preset json");
+        assert_eq!(parsed["format"], "subgate.remote-configs");
+
+        // Unknown preset URL through import endpoint returns 404.
+        let bad_import = auth(client.post(format!("{admin_base}/api/admin/settings/remote-config-import")))
+            .json(&json!({ "url": "/api/admin/remote-config-presets/../catalog.json" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_import.status(), StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]

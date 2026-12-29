@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Copy, RefreshCw } from "lucide-vue-next";
+import { Copy, Loader2, RefreshCw } from "lucide-vue-next";
 import { t } from "@shared/i18n";
 import type { ProjectRulesReport } from "@shared/types";
 import type { MergedPresetCard } from "./presetMatch";
@@ -38,6 +38,7 @@ const emit = defineEmits<{
         variant="quiet"
         size="sm"
         :loading="refreshing"
+        :disabled="loading || refreshing"
         :title="t('立即刷新')"
         @click="emit('refresh')"
       >
@@ -49,9 +50,27 @@ const emit = defineEmits<{
     <p v-if="report && report.enabled === false" class="sg-preset-empty">
       {{ t("项目规则目录未启用，请在设置中开启后再试。") }}
     </p>
-    <p v-else-if="loading && !report" class="sg-preset-empty">
-      {{ t("正在读取项目规则…") }}
-    </p>
+    <div
+      v-else-if="(loading || refreshing) && !cards.length"
+      class="sg-preset-loading"
+      role="status"
+      aria-live="polite"
+    >
+      <div class="sg-preset-loading-head">
+        <Loader2 class="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+        <span>{{ t("正在读取项目规则…") }}</span>
+      </div>
+      <div v-for="n in 2" :key="n" class="sg-preset-skeleton" aria-hidden="true">
+        <div class="sg-preset-skeleton-copy">
+          <span class="sg-preset-skeleton-bar is-title" />
+          <span class="sg-preset-skeleton-bar is-desc" />
+        </div>
+        <div class="sg-preset-skeleton-actions">
+          <span class="sg-preset-skeleton-pill" />
+          <span class="sg-preset-skeleton-pill is-wide" />
+        </div>
+      </div>
+    </div>
     <p v-else-if="!cards.length" class="sg-preset-empty">
       {{ t("尚未拉取到项目规则，点击「立即刷新」重试。") }}
     </p>
@@ -171,6 +190,67 @@ const emit = defineEmits<{
   font-size: 12px;
   line-height: 1.5;
   color: var(--st-ink-3);
+}
+.sg-preset-loading {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.sg-preset-loading-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--st-ink-3);
+}
+.sg-preset-skeleton {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--st-line);
+  border-radius: 10px;
+  background: var(--st-bg-soft);
+}
+.sg-preset-skeleton-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  flex: 1;
+  min-width: 0;
+}
+.sg-preset-skeleton-bar,
+.sg-preset-skeleton-pill {
+  display: block;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--st-line) 70%, var(--st-bg));
+  animation: sg-preset-pulse 1.4s ease-in-out infinite;
+}
+.sg-preset-skeleton-bar.is-title {
+  width: 44%;
+  height: 14px;
+}
+.sg-preset-skeleton-bar.is-desc {
+  width: 78%;
+  height: 11px;
+}
+.sg-preset-skeleton-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.sg-preset-skeleton-pill {
+  width: 56px;
+  height: 28px;
+}
+.sg-preset-skeleton-pill.is-wide {
+  width: 76px;
+}
+@keyframes sg-preset-pulse {
+  0%, 100% { opacity: 0.55; }
+  50% { opacity: 1; }
 }
 .sg-preset-empty {
   margin: 0;

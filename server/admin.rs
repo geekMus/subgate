@@ -1777,6 +1777,93 @@ pub async fn get_settings(State(state): State<AppState>, headers: HeaderMap) -> 
 
 const REMOTE_CONFIG_IMPORT_MAX_BYTES: usize = 4 * 1024 * 1024;
 
+const REMOTE_CONFIG_PRESET_URL_PREFIX: &str = "/api/admin/remote-config-presets/";
+const EMBEDDED_CM_ACL_REMOTE_CONFIGS: &str =
+    include_str!("../rules/cm-acl-rule-configs.json");
+
+struct RemoteConfigPresetSpec {
+    id: &'static str,
+    label: &'static str,
+    description: &'static str,
+    format: &'static str,
+    kind: &'static str,
+    content: &'static str,
+}
+
+const REMOTE_CONFIG_PRESETS: &[RemoteConfigPresetSpec] = &[RemoteConfigPresetSpec {
+    id: "cm-acl-rule-configs",
+    label: "CM / ACL 预设规则包",
+    description: "项目仓库内置的 CM 与 ACL4SSR 常用规则配置合集",
+    format: "subgate.remote-configs",
+    kind: "repo",
+    content: EMBEDDED_CM_ACL_REMOTE_CONFIGS,
+}];
+
+fn resolve_remote_config_preset_by_id(raw_id: &str) -> Option<&'static RemoteConfigPresetSpec> {
+    let trimmed = raw_id.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains("..")
+    {
+        return None;
+    }
+    let normalized = trimmed.strip_suffix(".json").unwrap_or(trimmed);
+    REMOTE_CONFIG_PRESETS
+        .iter()
+        .find(|spec| spec.id == normalized)
+}
+
+fn resolve_remote_config_preset_by_url(raw_url: &str) -> Option<&'static RemoteConfigPresetSpec> {
+    let suffix = raw_url.trim().strip_prefix(REMOTE_CONFIG_PRESET_URL_PREFIX)?;
+    resolve_remote_config_preset_by_id(suffix)
+}
+
+pub async fn list_remote_config_presets(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    if let Some(r) = require_auth(&headers, &state) {
+        return r;
+    }
+    let items: Vec<serde_json::Value> = REMOTE_CONFIG_PRESETS
+        .iter()
+        .map(|spec| {
+            json!({
+                "id": spec.id,
+                "label": crate::i18n::localize(spec.label),
+                "description": crate::i18n::localize(spec.description),
+                "url": format!("{REMOTE_CONFIG_PRESET_URL_PREFIX}{}", spec.id),
+                "format": spec.format,
+                "kind": spec.kind,
+            })
+        })
+        .collect();
+    Json(json!({ "items": items })).into_response()
+}
+
+pub async fn get_remote_config_preset(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    if let Some(r) = require_auth(&headers, &state) {
+        return r;
+    }
+    let Some(spec) = resolve_remote_config_preset_by_id(&id) else {
+        return err_response(StatusCode::NOT_FOUND, "未找到该预设规则配置");
+    };
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "application/json; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        spec.content,
+    )
+        .into_response()
+}
+
 #[derive(Deserialize)]
 pub struct RemoteConfigImportFetchRequest {
     pub url: String,
@@ -1796,6 +1883,12 @@ pub async fn fetch_remote_config_import(
     let raw = body.url.trim();
     if raw.is_empty() {
         return err_response(StatusCode::BAD_REQUEST, "请填写规则配置导入地址");
+    }
+    if raw.starts_with(REMOTE_CONFIG_PRESET_URL_PREFIX) {
+        return match resolve_remote_config_preset_by_url(raw) {
+            Some(spec) => Json(json!({ "text": spec.content })).into_response(),
+            None => err_response(StatusCode::NOT_FOUND, "未找到该预设规则配置"),
+        };
     }
     let url = match state.outbound.validate_target(raw) {
         Ok(url) => url,

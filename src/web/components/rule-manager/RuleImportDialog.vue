@@ -85,7 +85,7 @@ watch(
     if (!open) return;
     errorMessage.value = "";
     dragActive.value = false;
-    if (!presetReport.value && !presetLoading.value) {
+    if (!presetLoading.value) {
       void loadPresets();
     }
   },

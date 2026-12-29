@@ -4922,5 +4922,17 @@
   {
     "zh": "{base_label}（测试版）",
     "en": "{base_label} (Test)"
+  },
+  {
+    "zh": "未找到该预设规则配置",
+    "en": "Remote config preset not found"
+  },
+  {
+    "zh": "CM / ACL 预设规则包",
+    "en": "CM / ACL Preset Rule Pack"
+  },
+  {
+    "zh": "项目仓库内置的 CM 与 ACL4SSR 常用规则配置合集",
+    "en": "Built-in CM and ACL4SSR rule configuration collection from the repository"
   }
 ]

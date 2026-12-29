@@ -562,6 +562,15 @@ export interface RuntimeSettings {
 }
 
 /** GitHub Star 验证配置（Device Flow；仅保留可选的 Client ID / 仓库覆盖）。 */
+export interface RemoteConfigPresetItem {
+  id: string;
+  label: string;
+  description: string;
+  url: string;
+  format: string;
+  kind: string;
+}
+
 export interface StarGateSettings {
   clientId: string;
   repo: string;

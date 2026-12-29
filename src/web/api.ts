@@ -46,6 +46,7 @@ import type {
   NodeMaskTask,
   PaginatedResponse,
   RegionDiagnosticEntry,
+  RemoteConfigPresetItem,
   RequestLogRecord,
   RuleDetail,
   RuleDraftInput,
@@ -250,6 +251,8 @@ export const api = {
   nodeMaskTask: (id: number) => request<NodeMaskTask>(`/api/admin/node-mask/tasks/${id}`),
 
   getSettings: () => request<RuntimeSettings>("/api/admin/settings"),
+  remoteConfigPresets: () =>
+    request<{ items: RemoteConfigPresetItem[] }>("/api/admin/remote-config-presets"),
   fetchRemoteConfigImport: (url: string) =>
     request<{ text: string }>("/api/admin/settings/remote-config-import", {
       method: "POST",

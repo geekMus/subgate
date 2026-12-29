@@ -748,4 +748,11 @@ export const part28: Record<string, string> = {
   "错误详情": "Error Details",
   "自动换行": "Wrap Lines",
   "复制全部": "Copy All",
+  "加载项目预设失败": "Failed to load project presets",
+  "请选择项目预设或填写 http(s) 开头的规则配置地址": "Choose a project preset or enter a rule config URL starting with http(s)",
+  "选择项目预设，或输入远程 JSON 地址": "Choose a project preset, or enter a remote JSON URL",
+  "项目来源": "Project Preset",
+  "正在加载项目预设…": "Loading project presets…",
+  "项目预设加载失败，仍可直接输入远程地址。": "Failed to load project presets. You can still enter a remote URL manually.",
+  "点击输入框可选用项目预设，也可粘贴远程 JSON 地址；读取后会先进入预览，保存后生效。": "Click the input to pick a project preset or paste a remote JSON URL; items open in preview first and take effect after saving.",
 };

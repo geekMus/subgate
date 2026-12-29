@@ -21,7 +21,7 @@ import {
   type RemoteConfigTransferGroup,
   type RemoteConfigTransferItem,
 } from "@shared/remoteConfigTransfer";
-import type { ProjectRulesReport, RemoteConfigItem, RemoteConfigTag, RuleInspection, RuleSummary, RuntimeSettings } from "@shared/types";
+import type { ProjectRulesReport, RemoteConfigItem, RemoteConfigPresetItem, RemoteConfigTag, RuleInspection, RuleSummary, RuntimeSettings } from "@shared/types";
 import type { UploadFile } from "element-plus";
 import { ElAutocomplete } from "element-plus/es/components/autocomplete/index";
 import "element-plus/es/components/autocomplete/style/css";
@@ -46,6 +46,7 @@ import {
   Info,
   Layers,
   Link2,
+  Loader2,
   PackageOpen,
   Palette,
   Pencil,
@@ -2039,12 +2040,77 @@ async function loadImportFile(file: File) {
   }
 }
 
+interface ImportPresetOption extends RemoteConfigPresetItem {
+  value: string;
+}
+
+const REMOTE_CONFIG_PRESET_PREFIX = "/api/admin/remote-config-presets/";
+const remoteConfigPresets = ref<RemoteConfigPresetItem[]>([]);
+const remoteConfigPresetsLoading = ref(false);
+const remoteConfigPresetsLoaded = ref(false);
+const remoteConfigPresetsError = ref("");
+let remoteConfigPresetsPromise: Promise<void> | null = null;
+
+async function ensureRemoteConfigPresets(force = false): Promise<void> {
+  if (remoteConfigPresetsLoaded.value && !force) return;
+  if (remoteConfigPresetsPromise) return remoteConfigPresetsPromise;
+  remoteConfigPresetsLoading.value = true;
+  remoteConfigPresetsError.value = "";
+  remoteConfigPresetsPromise = (async () => {
+    try {
+      const res = await api.remoteConfigPresets();
+      remoteConfigPresets.value = Array.isArray(res.items) ? res.items : [];
+      remoteConfigPresetsLoaded.value = true;
+    } catch (err) {
+      remoteConfigPresetsError.value =
+        err instanceof Error ? err.message : t("加载项目预设失败");
+    } finally {
+      remoteConfigPresetsLoading.value = false;
+      remoteConfigPresetsPromise = null;
+    }
+  })();
+  return remoteConfigPresetsPromise;
+}
+
+async function queryImportPresetSuggestions(
+  queryString: string,
+  cb: (suggestions: ImportPresetOption[]) => void,
+): Promise<void> {
+  await ensureRemoteConfigPresets();
+  const list: ImportPresetOption[] = remoteConfigPresets.value.map((item) => ({
+    ...item,
+    value: item.url,
+  }));
+  const q = queryString.trim().toLowerCase();
+  if (!q || list.some((item) => item.url.toLowerCase() === q)) {
+    cb(list);
+    return;
+  }
+  cb(
+    list.filter(
+      (item) =>
+        item.label.toLowerCase().includes(q) ||
+        item.description.toLowerCase().includes(q) ||
+        item.id.toLowerCase().includes(q) ||
+        item.url.toLowerCase().includes(q),
+    ),
+  );
+}
+
+function onSelectImportPreset(raw: Record<string, unknown>): void {
+  const opt = raw as Partial<ImportPresetOption>;
+  if (!opt?.url) return;
+  importUrl.value = opt.url;
+  importError.value = "";
+}
+
 async function loadImportFromUrl() {
   if (importUrlLoading.value) return;
   importError.value = "";
   const raw = importUrl.value.trim();
-  if (!/^https?:\/\//i.test(raw)) {
-    importError.value = t("请填写 http(s) 开头的规则配置地址");
+  const isPresetUrl = raw.startsWith(REMOTE_CONFIG_PRESET_PREFIX);
+  if (!isPresetUrl && !/^https?:\/\//i.test(raw)) {
+    importError.value = t("请选择项目预设或填写 http(s) 开头的规则配置地址");
     return;
   }
   importUrlLoading.value = true;
@@ -2104,6 +2170,7 @@ function openImportDialog() {
   resetImportState();
   importDialogOpen.value = true;
   importFileInput.value = null;
+  void ensureRemoteConfigPresets();
 }
 
 function closeImportDialog() {
@@ -3918,21 +3985,49 @@ onMounted(() => {
             >
               <div class="st-import-paste">
                 <label class="st-label" for="remote-config-import-url">{{ t("规则配置地址") }}</label>
-                <el-input
+                <ElAutocomplete
                   id="remote-config-import-url"
                   v-model="importUrl"
-                  class="mono st-import-url-input"
+                  class="mono st-import-url-input w-full"
+                  popper-class="st-rc-url-popper"
+                  :fetch-suggestions="queryImportPresetSuggestions"
+                  :trigger-on-focus="true"
+                  :show-arrow="false"
+                  :offset="POPUP_OFFSET"
+                  clearable
                   spellcheck="false"
-                  placeholder="https://example.com/subgate-remote-configs.json"
+                  :placeholder="t('选择项目预设，或输入远程 JSON 地址')"
                   :aria-label="t('规则配置导入地址')"
+                  @select="onSelectImportPreset"
                   @keyup.enter="loadImportFromUrl"
                 >
                   <template #prefix>
-                    <Link2 class="h-3.5 w-3.5" />
+                    <Loader2 v-if="remoteConfigPresetsLoading" class="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    <Link2 v-else class="h-3.5 w-3.5" aria-hidden="true" />
                   </template>
-                </el-input>
-                <p class="st-hint">
-                  {{ t("仅支持 Subgate 导出格式；读取后会先进入预览，保存后生效。") }}
+                  <template #default="{ item }">
+                    <div class="st-rc-url-opt">
+                      <div class="st-rc-url-opt-head">
+                        <span class="st-rc-url-opt-badge is-stable">{{ t("项目来源") }}</span>
+                        <span class="st-rc-url-opt-label">{{ item.label }}</span>
+                      </div>
+                      <span v-if="item.description" class="st-rc-url-opt-desc">{{ item.description }}</span>
+                      <span class="st-rc-url-opt-path mono">{{ item.url }}</span>
+                    </div>
+                  </template>
+                </ElAutocomplete>
+                <div v-if="remoteConfigPresetsLoading" class="st-import-preset-status" role="status" aria-live="polite">
+                  <Loader2 class="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  <span>{{ t("正在加载项目预设…") }}</span>
+                </div>
+                <div v-else-if="remoteConfigPresetsError" class="st-import-preset-status is-error" role="status">
+                  <span>{{ t("项目预设加载失败，仍可直接输入远程地址。") }}</span>
+                  <button type="button" class="st-import-preset-retry" @click="ensureRemoteConfigPresets(true)">
+                    {{ t("重试") }}
+                  </button>
+                </div>
+                <p v-else class="st-hint">
+                  {{ t("点击输入框可选用项目预设，也可粘贴远程 JSON 地址；读取后会先进入预览，保存后生效。") }}
                 </p>
               </div>
               <p v-if="importError" class="st-field-error st-import-error" role="alert">{{ importError }}</p>
@@ -6635,6 +6730,31 @@ onMounted(() => {
   font-family: var(--st-font-mono);
   font-size: 12px;
 }
+.st-import-preset-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--st-ink-3);
+}
+.st-import-preset-status.is-error {
+  color: var(--st-warn);
+}
+.st-import-preset-retry {
+  padding: 0 6px;
+  border: 1px solid var(--st-line);
+  border-radius: 6px;
+  background: var(--st-bg);
+  color: var(--st-ink-2);
+  font-size: 11.5px;
+  line-height: 1.6;
+  cursor: pointer;
+}
+.st-import-preset-retry:hover {
+  border-color: var(--st-line-2);
+  color: var(--st-ink);
+}
 .st-import-error {
   margin: 0;
   padding: 8px 10px;
@@ -7835,6 +7955,14 @@ onMounted(() => {
   font-size: 13px;
   font-weight: 500;
   color: var(--st-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.st-rc-url-popper .st-rc-url-opt-desc {
+  font-size: 11.5px;
+  color: var(--st-ink-3);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
