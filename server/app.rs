@@ -2124,16 +2124,23 @@ async fn public_fallback_handler(
             &state.get_settings(),
             path.trim_start_matches(crate::rule_center::RULE_ROUTE_PREFIX),
         ) {
+            // 白名单必须按「请求路径解析出的 id/通道」判定，不能用降级后的实际内容通道：
+            // 测试通道与正式版一致时内容会降级为 stable，但仍要按 --dev 的归属做鉴权。
+            let (requested_id, requested_channel) = crate::project_rules::split_route_id(
+                path.trim_start_matches(crate::rule_center::RULE_ROUTE_PREFIX)
+                    .trim_end_matches(".ini"),
+            )
+            .unwrap_or((project_rule.id.clone(), project_rule.channel));
             let referenced = state.get_settings().remote_configs.iter().any(|item| {
-                crate::project_rules::url_matches_route(&item.url, &project_rule.id, project_rule.channel)
+                crate::project_rules::url_matches_route(&item.url, &requested_id, requested_channel)
             }) || crate::aggregation::list_profiles(&state.db)
                 .ok()
                 .is_some_and(|profiles| {
                     profiles.iter().any(|p| {
                         crate::project_rules::url_matches_route(
                             &p.rule_config_url,
-                            &project_rule.id,
-                            project_rule.channel,
+                            &requested_id,
+                            requested_channel,
                         )
                     })
                 });

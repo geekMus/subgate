@@ -244,21 +244,30 @@ fn token_matches(original: &str, lower_ascii: &str, token: &PreparedToken) -> bo
 /// aliases > weak signals such as ISO codes, cities and airport codes.
 pub fn classify_name(text: &str) -> Option<NameRegionMatch> {
     let prepared = prepared_regions();
-    // 港澳台优先于「中国」：旗帜或名称里明确写了香港/台湾/澳门时，
-    // 即使同时带 🇨🇳 或「中国」也归入各自的分组，避免被中国大陆吞掉。
     let lower = text.to_ascii_lowercase();
-    for token in &prepared.china_subdivision {
-        if token_matches(text, &lower, token) {
+    let flag_region = first_flag_pair(text).and_then(|pair| prepared.by_flag.get(&pair));
+    // 国旗优先：只有「没有国旗」或「国旗就是中国」时，才允许按港澳台细化；
+    // 避免 🇺🇸 美国 香港中转 这类节点被误判成香港。
+    if flag_region.is_none() || flag_region.is_some_and(|region| region.iso2 == "CN") {
+        let subdivision_flag = flag_region.filter(|region| is_china_subdivision(&region.iso2));
+        if let Some(region) = subdivision_flag {
             return Some(NameRegionMatch {
-                region: token.region,
+                region,
                 strength: MatchStrength::Strong,
-                via_flag: false,
+                via_flag: true,
             });
         }
+        for token in &prepared.china_subdivision {
+            if token_matches(text, &lower, token) {
+                return Some(NameRegionMatch {
+                    region: token.region,
+                    strength: MatchStrength::Strong,
+                    via_flag: false,
+                });
+            }
+        }
     }
-    if let Some(pair) = first_flag_pair(text)
-        && let Some(region) = prepared.by_flag.get(&pair)
-    {
+    if let Some(region) = flag_region {
         return Some(NameRegionMatch {
             region,
             strength: MatchStrength::Strong,
@@ -354,6 +363,20 @@ mod tests {
         assert_eq!(iso_of("新加坡 02"), Some("SG"));
         assert_eq!(iso_of("土耳其 伊斯坦布尔"), Some("TR"));
         assert_eq!(iso_of("印度 孟买"), Some("IN"));
+    }
+
+    #[test]
+    fn other_country_flag_beats_china_subdivision_words() {
+        assert_eq!(iso_of("🇺🇸 美国 香港中转"), Some("US"));
+        assert_eq!(iso_of("🇯🇵 日本 台湾专线"), Some("JP"));
+        assert_eq!(iso_of("🇸🇬 新加坡 澳门入口"), Some("SG"));
+    }
+
+    #[test]
+    fn traditional_and_city_tokens_belong_to_china_subdivisions() {
+        assert_eq!(iso_of("中國澳門 01"), Some("MO"));
+        assert_eq!(iso_of("中国台北 01"), Some("TW"));
+        assert_eq!(iso_of("🇨🇳 香港 01"), Some("HK"));
     }
 
     #[test]

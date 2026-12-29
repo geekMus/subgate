@@ -168,7 +168,6 @@ watch(
       <p class="st-version-update-title">
         {{ info.checkBasis === "digest" ? t("发现镜像更新") : t("发现新版本") }}
         <span v-if="info.checkBasis !== 'digest' && latestLabel" class="mono">{{ latestLabel }}</span>
-        <span v-else-if="latestLabel" class="mono">{{ latestLabel }}</span>
       </p>
       <p class="st-version-update-text">
         {{

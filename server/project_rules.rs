@@ -225,8 +225,9 @@ pub fn normalize_source(raw: &str) -> Result<String, String> {
     let value = raw.trim().to_ascii_lowercase();
     match value.as_str() {
         "" | "auto" => Ok("auto".to_string()),
-        "mirror" | "self_hosted" | "custom" => Ok(value),
-        _ => Err("项目规则来源无效（支持 auto / mirror / self_hosted / custom）".into()),
+        "custom" => Ok(value),
+        "mirror" | "self_hosted" => Ok("auto".to_string()),
+        _ => Err("项目规则来源无效（支持 auto / custom）".into()),
     }
 }
 
@@ -321,8 +322,24 @@ fn valid_catalog(catalog: &Catalog) -> Result<(), String> {
         if !crate::rule_center::is_valid_rule_id(id) {
             return Err(format!("catalog 条目 id 非法：{}", item.id));
         }
-        if item.file.trim().is_empty() || item.file.contains("..") {
+        let file = item.file.trim();
+        if file.is_empty()
+            || file.contains("..")
+            || file.contains('?')
+            || file.contains('#')
+            || file.contains('\\')
+            || file.chars().any(char::is_control)
+        {
             return Err(format!("catalog 条目 file 非法：{}", item.file));
+        }
+        if catalog
+            .items
+            .iter()
+            .filter(|other| other.id == item.id)
+            .count()
+            > 1
+        {
+            return Err(format!("catalog 条目 id 重复：{}", item.id));
         }
         if item.sha256.len() != 64 || !item.sha256.chars().all(|c| c.is_ascii_hexdigit()) {
             return Err(format!("catalog 条目 sha256 非法：{}", item.id));

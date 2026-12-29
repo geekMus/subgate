@@ -619,6 +619,9 @@ fn decide_node(
         (Some(name), Some(geo)) => {
             if name.iso2 == geo.iso2 {
                 (Some(name), name_source, false)
+            } else if regions::is_china_subdivision(&name.iso2) && geo.iso2 == "CN" {
+                // 国内中转机常见 geo == CN，但名字明确写了港澳台：保留名字，避免被吞进中国
+                (Some(name), name_source, true)
             } else if cfg.conflict == ConflictPolicy::GeoFirst
                 || name_strength != Some(regions::MatchStrength::Strong)
                 // 名字写的是「中国」但归属地是港澳台时，以归属地为准，避免港澳台被并入中国大陆
