@@ -597,6 +597,7 @@ export const part28: Record<string, string> = {
   "准备更新": "Preparing",
   "检查容器环境": "Inspecting container",
   "拉取目标镜像": "Pulling target image",
+  "{sec}s": "{sec}s",
   "测试版": "Test channel",
   "正式版": "Stable channel",
   "尚未同步": "Not synced yet",
