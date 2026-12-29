@@ -72,6 +72,7 @@ import UiConfirmPopover from "./ui/UiConfirmPopover.vue";
 import DraftSaveBar from "./ui/DraftSaveBar.vue";
 import EmptyState from "./ui/EmptyState.vue";
 import UiButton from "./ui/UiButton.vue";
+import ProjectRulesPanel from "./ProjectRulesPanel.vue";
 import UiDialog from "./ui/UiDialog.vue";
 import UiPageLoading from "./ui/UiPageLoading.vue";
 import UiSelect from "./ui/UiSelect.vue";
@@ -1570,6 +1571,8 @@ onBeforeUnmount(() => {
           </div>
         </div>
       </section>
+
+      <ProjectRulesPanel @notify="(message, kind) => emit('notify', message, kind ?? 'ok')" />
 
       <section class="st-card sg-lib-card">
         <div class="sg-lib-toolbar-wrap">

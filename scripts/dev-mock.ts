@@ -315,6 +315,63 @@ const server = Bun.serve({
     if (pathname === "/api/admin/login" && method === "POST") {
       return json({ authenticated: true, authRequired: false, expiresAt: null, version: "v2026.12.27.1" });
     }
+    if (pathname === "/api/admin/project-rules") {
+      return json({
+        enabled: true,
+        source: "auto",
+        includeTest: true,
+        ttlSecs: 1800,
+        applied: [["subgate-default", "stable"]],
+        testMatchesStable: false,
+        channels: [
+          {
+            channel: "stable",
+            branch: "main",
+            fetchedAt: Date.now(),
+            error: null,
+            stale: false,
+            items: [
+              {
+                id: "subgate-default",
+                label: "基于 CM_Online_Full_CF 动态增强规则",
+                description: "CM_Online_Full_CF 静态基座加网关动态调整的预设规则",
+                file: "presets/subgate-online-full-cf.ini",
+                sha256: "ad0357e67855234eafafe30e3afe693b34ba22879709cc65179b99a835789d3d",
+                kind: "full",
+                tags: [{ text: "推荐", color: "#2563eb" }],
+              },
+            ],
+          },
+          {
+            channel: "test",
+            branch: "dev",
+            fetchedAt: Date.now() - 120000,
+            error: null,
+            stale: false,
+            items: [
+              {
+                id: "subgate-default",
+                label: "基于 CM_Online_Full_CF 动态增强规则（测试版）",
+                description: "dev 分支最新规则，用于线上环境验证",
+                file: "presets/subgate-online-full-cf.ini",
+                sha256: "9f2c11aa77b0c4d73e5f8a0b1c2d3e4f5061728394a5b6c7d8e9f0011223344",
+                kind: "full",
+                tags: [{ text: "测试", color: "#d97706" }],
+              },
+            ],
+          },
+        ],
+      });
+    }
+    if (pathname === "/api/admin/project-rules/refresh") {
+      return json({ ok: true });
+    }
+    if (
+      pathname === "/api/admin/project-rules/apply" ||
+      pathname === "/api/admin/project-rules/remove"
+    ) {
+      return json({ url: "/__sg/rules/subgate-default.ini", added: true, removed: true });
+    }
     if (pathname === "/api/admin/stats") {
       return json({
         windowHours: 24,

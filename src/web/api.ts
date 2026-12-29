@@ -78,6 +78,7 @@ import type {
   SubscriptionInsight,
   SelfUpdateCapability,
   SelfUpdateStatus,
+  ProjectRulesReport,
   VersionCheckResponse,
   WeightSuggestionsResponse,
 } from "@shared/types";
@@ -477,6 +478,19 @@ export const api = {
     return request<SelfUpdateCapability>(`/api/admin/version/self-update/capability${query}`);
   },
   selfUpdateStatus: () => request<SelfUpdateStatus>("/api/admin/version/self-update/status"),
+  projectRules: () => request<ProjectRulesReport>("/api/admin/project-rules"),
+  refreshProjectRules: () =>
+    request<ProjectRulesReport>("/api/admin/project-rules/refresh", { method: "POST" }),
+  applyProjectRule: (id: string, channel: string) =>
+    request<{ url: string; added: boolean }>("/api/admin/project-rules/apply", {
+      method: "POST",
+      body: JSON.stringify({ id, channel }),
+    }),
+  removeProjectRule: (id: string, channel: string) =>
+    request<{ removed: boolean }>("/api/admin/project-rules/remove", {
+      method: "POST",
+      body: JSON.stringify({ id, channel }),
+    }),
   startSelfUpdate: () =>
     request<SelfUpdateStatus>("/api/admin/version/self-update/start", { method: "POST" }),
   converterCatalog: () => request<ConverterCatalogResponse>("/api/admin/converters/catalog"),

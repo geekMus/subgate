@@ -1042,6 +1042,35 @@ export interface SelfUpdateStep {
   message: string;
 }
 
+export interface ProjectRuleItem {
+  id: string;
+  label: string;
+  description: string;
+  file: string;
+  sha256: string;
+  kind: string;
+  tags: RemoteConfigTag[];
+}
+
+export interface ProjectRuleChannel {
+  channel: string;
+  branch: string;
+  fetchedAt: number;
+  items: ProjectRuleItem[];
+  error?: string | null;
+  stale: boolean;
+}
+
+export interface ProjectRulesReport {
+  enabled: boolean;
+  source: string;
+  includeTest: boolean;
+  ttlSecs: number;
+  channels: ProjectRuleChannel[];
+  applied: [string, string][];
+  testMatchesStable: boolean;
+}
+
 export interface SelfUpdateStatus {
   phase: string;
   /** 本轮更新唯一标识，用于页面按轮次展示进度 */
