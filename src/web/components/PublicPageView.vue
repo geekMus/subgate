@@ -3907,7 +3907,7 @@ onMounted(() => {
       <template #icon>
         <span class="st-transfer-dialog-icon st-transfer-dialog-icon--import"><Upload class="h-4 w-4" /></span>
       </template>
-      <div class="st-transfer-shell">
+      <div class="st-transfer-shell st-transfer-shell--import">
         <div
           class="st-transfer-steps"
           role="list"
@@ -3988,16 +3988,18 @@ onMounted(() => {
                 <ElAutocomplete
                   id="remote-config-import-url"
                   v-model="importUrl"
-                  class="mono st-import-url-input w-full"
+                  class="w-full"
                   popper-class="st-rc-url-popper"
                   :fetch-suggestions="queryImportPresetSuggestions"
                   :trigger-on-focus="true"
                   :show-arrow="false"
                   :offset="POPUP_OFFSET"
-                  clearable
-                  spellcheck="false"
+                  maxlength="1024"
                   :placeholder="t('选择项目预设，或输入远程 JSON 地址')"
                   :aria-label="t('规则配置导入地址')"
+                  autocomplete="off"
+                  spellcheck="false"
+                  clearable
                   @select="onSelectImportPreset"
                   @keyup.enter="loadImportFromUrl"
                 >
@@ -4008,10 +4010,9 @@ onMounted(() => {
                   <template #default="{ item }">
                     <div class="st-rc-url-opt">
                       <div class="st-rc-url-opt-head">
-                        <span class="st-rc-url-opt-badge is-stable">{{ t("项目来源") }}</span>
+                        <span class="st-rc-url-opt-badge is-stable">{{ t("来自仓库") }}</span>
                         <span class="st-rc-url-opt-label">{{ item.label }}</span>
                       </div>
-                      <span v-if="item.description" class="st-rc-url-opt-desc">{{ item.description }}</span>
                       <span class="st-rc-url-opt-path mono">{{ item.url }}</span>
                     </div>
                   </template>
@@ -6325,12 +6326,28 @@ onMounted(() => {
 .st-import-stat.is-zero {
   opacity: 0.55;
 }
+.st-transfer-shell--import {
+  height: clamp(460px, 64dvh, 580px);
+  min-height: 0;
+  overflow: hidden;
+}
+.st-transfer-shell--import > .st-transfer-steps {
+  flex: none;
+}
+.st-transfer-shell--import > .st-transfer-empty {
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  justify-content: center;
+  min-height: 0;
+}
 .st-import-workspace {
   display: grid;
+  flex: 1 1 0;
   grid-template-columns: minmax(0, 1fr) 252px;
   gap: 12px;
-  height: clamp(380px, 58dvh, 560px);
   min-width: 0;
+  min-height: 0;
 }
 .st-import-main {
   display: flex;
@@ -6538,9 +6555,11 @@ onMounted(() => {
 }
 .st-import-pick {
   display: flex;
+  flex: 1 1 0;
   flex-direction: column;
   gap: 12px;
   min-width: 0;
+  min-height: 0;
 }
 .st-import-source-tabs {
   display: grid;
@@ -6621,8 +6640,9 @@ onMounted(() => {
   line-height: 1.4;
 }
 .st-import-pick-stage {
-  height: 320px;
+  flex: 1 1 0;
   min-width: 0;
+  min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
 }
@@ -6723,12 +6743,6 @@ onMounted(() => {
   font-family: var(--st-font-mono);
   font-size: 12px;
   line-height: 1.55;
-}
-.st-import-url-input :deep(.el-input__wrapper) {
-  min-height: 38px;
-  border-radius: 10px;
-  font-family: var(--st-font-mono);
-  font-size: 12px;
 }
 .st-import-preset-status {
   display: inline-flex;
@@ -7648,8 +7662,8 @@ onMounted(() => {
     min-height: 52px;
     padding: 8px 10px;
   }
-  .st-import-pick-stage {
-    height: 240px;
+  .st-transfer-shell--import {
+    height: min(68dvh, 480px);
   }
   .st-transfer-drop {
     min-height: 200px;
@@ -7955,14 +7969,6 @@ onMounted(() => {
   font-size: 13px;
   font-weight: 500;
   color: var(--st-ink);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.st-rc-url-popper .st-rc-url-opt-desc {
-  font-size: 11.5px;
-  color: var(--st-ink-3);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

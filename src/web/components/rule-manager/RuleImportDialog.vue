@@ -320,8 +320,12 @@ function onDropFile(event: DragEvent): void {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  height: 400px;
+  min-height: 0;
+  overflow: hidden;
 }
 .sg-imp-tabs {
+  flex: none;
   display: flex;
   gap: 6px;
   padding: 4px;
@@ -357,8 +361,12 @@ function onDropFile(event: DragEvent): void {
 }
 .sg-imp-panel {
   display: flex;
+  flex: 1 1 0;
   flex-direction: column;
   gap: 10px;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
 }
 .sg-imp-subhint {
   margin: 0;
@@ -368,11 +376,12 @@ function onDropFile(event: DragEvent): void {
 }
 .sg-imp-dropzone {
   display: flex;
+  flex: 1 1 auto;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 6px;
-  min-height: 160px;
+  min-height: 200px;
   padding: 24px 16px;
   border: 1.5px dashed var(--st-line-strong, var(--st-line));
   border-radius: 12px;
@@ -396,6 +405,7 @@ function onDropFile(event: DragEvent): void {
   color: var(--st-ink);
 }
 .sg-imp-error {
+  flex: none;
   margin: 0;
   padding: 8px 10px;
   border-radius: 8px;
@@ -405,6 +415,9 @@ function onDropFile(event: DragEvent): void {
   line-height: 1.45;
 }
 @media (max-width: 639px) {
+  .sg-imp {
+    height: min(62dvh, 380px);
+  }
   .sg-imp-tabs {
     flex-direction: column;
   }

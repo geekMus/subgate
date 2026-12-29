@@ -9020,10 +9020,18 @@ rules:
         assert_eq!(first["format"], "subgate.remote-configs");
         assert_eq!(first["kind"], "repo");
         let preset_url = first["url"].as_str().expect("preset url");
-        assert_eq!(preset_url, "/api/admin/remote-config-presets/cm-acl-rule-configs");
+        assert_eq!(
+            preset_url,
+            "https://raw.githubusercontent.com/geekMus/subgate/main/rules/cm-acl-rule-configs.json"
+        );
+        assert_eq!(
+            admin::remote_config_preset_raw_url("https://mirror.example.com/fork/subgate/", "rules/cm-acl-rule-configs.json"),
+            "https://mirror.example.com/fork/subgate/main/rules/cm-acl-rule-configs.json"
+        );
 
-        // Direct fetch returns valid subgate.remote-configs JSON.
-        let content_res = auth(client.get(format!("{admin_base}{preset_url}")))
+        // Internal authenticated endpoint returns valid subgate.remote-configs JSON for offline fallback.
+        let internal_url = "/api/admin/remote-config-presets/cm-acl-rule-configs";
+        let content_res = auth(client.get(format!("{admin_base}{internal_url}")))
             .send()
             .await
             .unwrap();
@@ -9041,9 +9049,9 @@ rules:
             assert_eq!(bad_res.status(), StatusCode::NOT_FOUND, "bad id={bad}");
         }
 
-        // Importing via /api/admin/settings/remote-config-import accepts the preset URL directly.
+        // Importing via /api/admin/settings/remote-config-import still supports the internal fallback URL.
         let import_res = auth(client.post(format!("{admin_base}/api/admin/settings/remote-config-import")))
-            .json(&json!({ "url": preset_url }))
+            .json(&json!({ "url": internal_url }))
             .send()
             .await
             .unwrap();

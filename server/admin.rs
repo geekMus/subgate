@@ -1778,11 +1778,15 @@ pub async fn get_settings(State(state): State<AppState>, headers: HeaderMap) -> 
 const REMOTE_CONFIG_IMPORT_MAX_BYTES: usize = 4 * 1024 * 1024;
 
 const REMOTE_CONFIG_PRESET_URL_PREFIX: &str = "/api/admin/remote-config-presets/";
+const REMOTE_CONFIG_PRESET_RAW_BASE_ENV: &str = "REMOTE_CONFIG_PRESET_RAW_BASE";
+const REMOTE_CONFIG_PRESET_DEFAULT_RAW_BASE: &str = crate::project_rules::DEFAULT_SOURCE_BASE;
+const REMOTE_CONFIG_PRESET_DEFAULT_BRANCH: &str = crate::project_rules::STABLE_BRANCH;
 const EMBEDDED_CM_ACL_REMOTE_CONFIGS: &str =
     include_str!("../rules/cm-acl-rule-configs.json");
 
 struct RemoteConfigPresetSpec {
     id: &'static str,
+    file: &'static str,
     label: &'static str,
     description: &'static str,
     format: &'static str,
@@ -1792,12 +1796,43 @@ struct RemoteConfigPresetSpec {
 
 const REMOTE_CONFIG_PRESETS: &[RemoteConfigPresetSpec] = &[RemoteConfigPresetSpec {
     id: "cm-acl-rule-configs",
+    file: "rules/cm-acl-rule-configs.json",
     label: "CM / ACL 预设规则包",
     description: "项目仓库内置的 CM 与 ACL4SSR 常用规则配置合集",
     format: "subgate.remote-configs",
     kind: "repo",
     content: EMBEDDED_CM_ACL_REMOTE_CONFIGS,
 }];
+
+fn normalize_raw_base(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+        Some(trimmed.to_string())
+    } else {
+        None
+    }
+}
+
+fn remote_config_preset_raw_base(settings: &RuntimeSettings) -> String {
+    if let Ok(env_base) = std::env::var(REMOTE_CONFIG_PRESET_RAW_BASE_ENV)
+        && let Some(valid) = normalize_raw_base(&env_base)
+    {
+        return valid;
+    }
+    if let Some(valid) = normalize_raw_base(&settings.project_rules_custom_base_url) {
+        return valid;
+    }
+    REMOTE_CONFIG_PRESET_DEFAULT_RAW_BASE.to_string()
+}
+
+pub(crate) fn remote_config_preset_raw_url(base: &str, file: &str) -> String {
+    format!(
+        "{}/{}/{}",
+        base.trim_end_matches('/'),
+        REMOTE_CONFIG_PRESET_DEFAULT_BRANCH,
+        file.trim_start_matches('/')
+    )
+}
 
 fn resolve_remote_config_preset_by_id(raw_id: &str) -> Option<&'static RemoteConfigPresetSpec> {
     let trimmed = raw_id.trim();
@@ -1826,6 +1861,8 @@ pub async fn list_remote_config_presets(
     if let Some(r) = require_auth(&headers, &state) {
         return r;
     }
+    let settings = state.get_settings();
+    let raw_base = remote_config_preset_raw_base(&settings);
     let items: Vec<serde_json::Value> = REMOTE_CONFIG_PRESETS
         .iter()
         .map(|spec| {
@@ -1833,7 +1870,7 @@ pub async fn list_remote_config_presets(
                 "id": spec.id,
                 "label": crate::i18n::localize(spec.label),
                 "description": crate::i18n::localize(spec.description),
-                "url": format!("{REMOTE_CONFIG_PRESET_URL_PREFIX}{}", spec.id),
+                "url": remote_config_preset_raw_url(&raw_base, spec.file),
                 "format": spec.format,
                 "kind": spec.kind,
             })
