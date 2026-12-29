@@ -21,5 +21,5 @@
 - **双端口隔离**：公网口仅暴露公开转换接口与公开页；管理页面、`/api/admin/*`、`/metrics` 与 `/readconf` 等管理路径在公网口返回 404/403。
 - **落库加密**：订阅链接、短链目标、聚合源与 Star 会话通过数据库同目录 `db.key`（`0600`）以 AES-256-GCM 加密保存；后端 Token 与 TOTP 密钥优先使用 `SUBGATE_SECRET_KEY` 加密（未配置时由 `db.key` 兜底）；日志不保存节点内容与完整响应。
 - **可信代理**：仅当直连来源命中可信代理列表（默认 `127.0.0.1,::1`）时才采信转发头。
-- **出站 SSRF 防护**：原订阅、聚合源、Webhook 与规则抓取统一走 `OutboundClient`，校协议并固定 DNS 解析，重定向逐跳校验（最多 5 跳），默认拒绝回环、私网、CGNAT、链路本地、保留段与云元数据地址（允许域名解析出的代理 Fake-IP `198.18.0.0/15` / `fdfe:dcba:9876::/48`，但拒绝 URL 字面量填写）。仅 `SSRF_ALLOW_PRIVATE_NETWORKS=true` 放行回环/私网（元数据与链路本地始终禁止）。
+- **出站 SSRF 防护**：原订阅、聚合源、Webhook 与规则抓取统一走 `OutboundClient`，校协议并固定 DNS 解析，重定向逐跳校验（最多 5 跳），默认拒绝回环、私网、CGNAT、链路本地、保留段与云元数据地址（默认允许域名解析出的代理 Fake-IP `198.18.0.0/15` / `fdfe:dcba:9876::/48`，可通过 `SUBGATE_ALLOW_FAKE_IP=false` 关闭，且始终拒绝 URL 字面量填写）。仅 `SSRF_ALLOW_PRIVATE_NETWORKS=true` 放行回环/私网（元数据与链路本地始终禁止）。
 - **Docker 权限**：挂载 `docker.sock` 等同宿主机 root 权限，仅限可信环境使用，严禁将 Docker API 或代理端口暴露到公网。

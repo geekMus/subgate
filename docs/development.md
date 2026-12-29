@@ -35,7 +35,7 @@ bun run dev
 | `bun run check:i18n` / `check:workflows` | i18n 完整性与工作流规则校验 |
 | `bun run check:rust` | `cargo clippy --all-targets -- -D warnings` |
 | `bun run check` | i18n + workflows + typecheck + build:web |
-| `bun run test` | `cargo test` |
+| `bun run test` | `cargo test`（前端单测运行 `bun test tests`；根目录裸跑 `bun test` 会扫到 `target/bench/` 下第三方 vendored 测试，需带 `tests` 路径限定） |
 
 > `rust-embed` 在编译期嵌入 `dist/web` 与 `dist/public`，干净检出须先运行 `bun run build:web` 再跑 `cargo test` 或 `cargo build`。
 
@@ -60,7 +60,8 @@ bun run check && bun run check:rust && bun run test
 | `src/web/` | 管理后台 Vue 3 页面、组件与样式 |
 | `src/public/` | 公开转换页 Vue 3 独立应用 |
 | `src/shared/` | 前后端共享类型、i18n 与 Markdown 渲染 |
-| `scripts/` | 开发启动与 `check-i18n` / `check-workflows` 校验脚本与前端单测（如 `test-url-scheme.ts`） |
+| `scripts/` | 开发启动与 `check-i18n` / `check-workflows` 校验脚本（含 `test-url-scheme.ts`） |
+| `tests/` | 前端单元测试（`bun test tests`，如 `log-code-highlight.test.ts`、`rule-preset-match.test.ts`） |
 | `docs/` | 部署、使用、规则引擎、Star 验证与运维文档 |
 
 ## 5. 分支与提交

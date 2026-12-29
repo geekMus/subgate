@@ -16,7 +16,7 @@ Subgate 默认在管理端对订阅地址进行**保留域名打码**（数据�
 生效公式：`实际脱敏 = maskSubscriptionUrls || !isStarVerified`
 
 - 默认 `maskSubscriptionUrls = true`，关闭开关（`PUT /api/admin/subscription-url-mask` 或 `PUT /api/admin/settings`）未完成 Star 验证直接返回 **403**；解除验证或取消 Star 后立即恢复打码。
-- 打码覆盖范围：概览排行 `topSubIds`、订阅统计、请求日志（含实时 SSE 与 `matchedRuleValue`）、短链目标、聚合源地址、`url`/`sub_id` 黑名单（含配置导出）。保留协议、域名与无害参数名，敏感路径与参数值替换为 `•••`。
+- 打码覆盖范围：概览排行 `topSubIds`、订阅统计、请求日志（含实时 SSE 与 `matchedRuleValue`）、短链目标、聚合源地址与订阅源抓取日志（日志表仅落库打码地址，读取 `GET /api/admin/aggregation/sources/{id}/logs` 时按 `effective_masked` 动态返回打码或关联订阅源解密后的完整地址，历史与新建日志同时生效且不回写明文）、`url`/`sub_id` 黑名单（含配置导出）。保留协议、域名与无害参数名，敏感路径与参数值替换为 `•••`。
 - 落库加密：首次启动在数据库同目录生成 `db.key`（`0600`），AES-256-GCM 密文格式 `enc:v1:<nonce>:<ciphertext>`；密钥损坏或不可读写时拒绝启动。**迁移备份必须同时保留 `db.key`**。
 - 检索变化：日志 URL 搜索改为完整地址精确匹配（哈希索引），关键词搜索不再扫描加密 URL 字段。
 
