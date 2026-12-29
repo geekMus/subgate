@@ -178,7 +178,6 @@ export const part09: Record<string, string> = {
   "冲突": "Conflicts",
   "未识别": "Unmatched",
   "归属地查询": "Geo Lookups",
-  "缓存命中": "Cache Hits",
   "降级": "Degraded",
   "是": "Yes",
   "否": "No",

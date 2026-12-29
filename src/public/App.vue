@@ -1520,7 +1520,7 @@ onMounted(async () => {
                     <div class="pub-label-row">
                       <label class="pub-label" for="source-url">{{ t("订阅链接") }}</label>
                       <span class="pub-label-hint">
-                        {{ t("每行一个链接，或用") }} <code>|</code> {{ t("分隔") }}
+                        {{ t("每行一个链接，或用 {sep} 分隔", { sep: "|" }) }}
                       </span>
                     </div>
                     <PubTextarea
@@ -1673,7 +1673,7 @@ onMounted(async () => {
                           </template>
                           <el-option
                             v-if="remoteConfigCustom"
-                            :label="internalRuleId(remoteConfigCustom) ? `rule:${internalRuleId(remoteConfigCustom)}` : remoteConfigCustom"
+                            :label="internalRuleId(remoteConfigCustom) ? t('内部规则引用 · {id}', { id: internalRuleId(remoteConfigCustom)! }) : remoteConfigCustom"
                             :value="remoteConfigCustom"
                           />
                           <el-option-group
@@ -2569,7 +2569,7 @@ onMounted(async () => {
         {{ parseError }}
       </el-text>
       <el-text type="info" size="small" class="pub-hint">
-        {{ t("不支持解析") }} <code>/d/&lt;code&gt;</code> {{ t("短链，以免暴露原始订阅链接。") }}
+        {{ t("不支持解析 /d/<code> 短链，以免暴露原始订阅链接。") }}
       </el-text>
       <template #footer>
         <el-button @click="closeParse()">{{ t("取消") }}</el-button>

@@ -22,6 +22,11 @@ const props = withDefaults(
     title?: string;
     emptyText?: string;
     autoScroll?: boolean;
+    showAutoScroll?: boolean;
+    showLevel?: boolean;
+    live?: boolean;
+    heightMode?: "fill" | "auto" | "capped";
+    maxHeight?: string;
     copied?: boolean;
     wrapDefault?: boolean;
     activeKey?: string | number | null;
@@ -31,6 +36,11 @@ const props = withDefaults(
     title: "",
     emptyText: "",
     autoScroll: true,
+    showAutoScroll: true,
+    showLevel: true,
+    live: true,
+    heightMode: "fill",
+    maxHeight: "",
     copied: false,
     wrapDefault: false,
     activeKey: null,
@@ -46,17 +56,25 @@ const emit = defineEmits<{
 const wrapLines = ref(props.wrapDefault);
 const bodyEl = ref<HTMLElement | null>(null);
 
+watch(
+  () => props.wrapDefault,
+  (val) => {
+    wrapLines.value = val;
+  },
+);
+
 interface RenderedLogLine {
   num: number;
   timeLabel: string;
-  levelNorm: "info" | "success" | "warn" | "error";
+  levelNorm: "info" | "success" | "warn" | "error" | "none";
   levelTag: string;
   tokens: LogToken[];
 }
 
 const renderedLines = computed<RenderedLogLine[]>(() =>
   props.lines.map((line, index) => {
-    const levelNorm = normalizeLogLevel(line.level);
+    const hasLevel = Boolean(line.level && line.level.trim());
+    const levelNorm = hasLevel ? normalizeLogLevel(line.level) : "none";
     let timeLabel = "";
     if (typeof line.at === "number" && Number.isFinite(line.at)) {
       timeLabel = formatClock(line.at);
@@ -67,13 +85,23 @@ const renderedLines = computed<RenderedLogLine[]>(() =>
       num: index + 1,
       timeLabel,
       levelNorm,
-      levelTag: formatLogLevelTag(line.level),
+      levelTag: hasLevel ? formatLogLevelTag(line.level) : "",
       tokens: tokenizeLogLine(line.text),
     };
   }),
 );
 
 const gutterDigits = computed(() => Math.max(2, String(props.lines.length || 1).length));
+
+const bodyStyle = computed(() => {
+  const style: Record<string, string> = {
+    "--st-log-gutter-ch": `${gutterDigits.value + 2}ch`,
+  };
+  if (props.heightMode === "capped" && props.maxHeight) {
+    style.maxHeight = props.maxHeight;
+  }
+  return style;
+});
 
 function scrollToBottom(): void {
   const el = bodyEl.value;
@@ -87,11 +115,12 @@ watch(
     await nextTick();
     scrollToBottom();
   },
+  { immediate: true },
 );
 
 function onScroll(): void {
   const el = bodyEl.value;
-  if (!el || !props.autoScroll) return;
+  if (!el || !props.autoScroll || !props.showAutoScroll) return;
   if (el.scrollHeight - el.scrollTop - el.clientHeight > 32) {
     emit("update:autoScroll", false);
   }
@@ -107,7 +136,7 @@ function toggleAutoScroll(): void {
 </script>
 
 <template>
-  <div class="st-code-log">
+  <div class="st-code-log" :class="'is-mode-' + heightMode">
     <div class="st-code-log-head">
       <span class="st-code-log-title">
         <FileText class="h-3.5 w-3.5" aria-hidden="true" />
@@ -115,6 +144,7 @@ function toggleAutoScroll(): void {
         <span class="st-code-log-count">{{ t("{count} 行", { count: lines.length }) }}</span>
       </span>
       <span class="st-code-log-actions">
+        <slot name="head-actions" />
         <el-button
           native-type="button"
           text
@@ -127,6 +157,7 @@ function toggleAutoScroll(): void {
           {{ t("自动换行") }}
         </el-button>
         <el-button
+          v-if="showAutoScroll"
           native-type="button"
           text
           class="st-code-log-btn"
@@ -157,30 +188,37 @@ function toggleAutoScroll(): void {
       ref="bodyEl"
       class="st-code-log-body"
       :class="{ 'is-wrap': wrapLines }"
-      :style="{ '--st-log-gutter-ch': `${gutterDigits + 2}ch` }"
-      role="log"
-      aria-live="polite"
+      :style="bodyStyle"
+      :role="live ? 'log' : undefined"
+      :aria-live="live ? 'polite' : undefined"
       @scroll.passive="onScroll"
     >
       <p v-if="lines.length === 0" class="st-code-log-empty">
-        {{ emptyText || t("等待日志输出...") }}
+        {{ emptyText || t("等待日志输出…") }}
       </p>
       <div v-else class="st-code-log-rows">
         <div
           v-for="row in renderedLines"
           :key="row.num"
           class="st-code-log-row"
-          :class="'is-' + row.levelNorm"
+          :class="row.levelNorm !== 'none' ? 'is-' + row.levelNorm : ''"
         >
           <span class="st-code-log-gutter" aria-hidden="true">{{ row.num }}</span>
           <span class="st-code-log-code">
             <span v-if="row.timeLabel" class="st-tok-time">{{ row.timeLabel }}</span>
-            <span class="st-code-level" :class="'is-' + row.levelNorm">{{ row.levelTag }}</span>
+            <span
+              v-if="showLevel && row.levelTag"
+              class="st-code-level"
+              :class="'is-' + row.levelNorm"
+            >{{ row.levelTag }}</span>
             <span class="st-code-msg">
-              <template v-for="(tok, ti) in row.tokens" :key="ti">
-                <span v-if="tok.kind !== 'plain'" :class="'st-tok-' + tok.kind">{{ tok.text }}</span>
-                <template v-else>{{ tok.text }}</template>
+              <template v-if="row.tokens.length">
+                <template v-for="(tok, ti) in row.tokens" :key="ti">
+                  <span v-if="tok.kind !== 'plain'" :class="'st-tok-' + tok.kind">{{ tok.text }}</span>
+                  <template v-else>{{ tok.text }}</template>
+                </template>
               </template>
+              <template v-else>&nbsp;</template>
             </span>
           </span>
         </div>
@@ -200,6 +238,11 @@ function toggleAutoScroll(): void {
   border: 1px solid var(--st-line);
   border-radius: 10px;
   background: var(--st-bg);
+}
+
+.st-code-log.is-mode-auto,
+.st-code-log.is-mode-capped {
+  flex: none;
 }
 
 .st-code-log-head {
@@ -300,6 +343,12 @@ function toggleAutoScroll(): void {
   font-variant-numeric: tabular-nums;
 }
 
+.st-code-log.is-mode-auto .st-code-log-body,
+.st-code-log.is-mode-capped .st-code-log-body {
+  flex: none;
+  min-height: auto;
+}
+
 .st-code-log-body.is-wrap {
   overflow-x: hidden;
 }
@@ -323,7 +372,7 @@ function toggleAutoScroll(): void {
 
 .st-code-log-row {
   display: flex;
-  align-items: baseline;
+  align-items: stretch;
   min-width: 100%;
 }
 
@@ -364,6 +413,7 @@ function toggleAutoScroll(): void {
   align-items: baseline;
   gap: 8px;
   min-width: 0;
+  min-height: 1.65em;
   flex: 1 1 auto;
   padding: 0 12px;
   white-space: pre;
@@ -383,7 +433,6 @@ function toggleAutoScroll(): void {
 
 .st-tok-time {
   flex: none;
-  color: var(--st-ink-3);
 }
 
 .st-code-level {
@@ -423,46 +472,21 @@ function toggleAutoScroll(): void {
   color: var(--st-ink);
 }
 
-.st-tok-level-info {
-  color: var(--st-info);
-  font-weight: 600;
-}
-
-.st-tok-level-success {
-  color: var(--st-ok);
-  font-weight: 600;
-}
-
-.st-tok-level-warn {
-  color: var(--st-warn);
-  font-weight: 600;
-}
-
-.st-tok-level-error {
-  color: var(--st-danger);
-  font-weight: 600;
-}
-
-.st-tok-url {
-  color: var(--st-cyan);
-}
-
-.st-tok-string {
-  color: var(--st-teal);
-}
-
-.st-tok-number {
-  color: var(--st-violet);
-}
-
 @media (max-width: 767px) {
-  .st-code-log {
+  .st-code-log.is-mode-fill {
     flex: none;
   }
-  .st-code-log-body {
+  .st-code-log.is-mode-fill .st-code-log-body {
     flex: none;
     height: clamp(320px, 46dvh, 460px);
     min-height: 280px;
+  }
+}
+
+@media (max-width: 639px) {
+  .st-code-log-btn {
+    min-height: 30px;
+    padding: 0 9px;
   }
 }
 </style>

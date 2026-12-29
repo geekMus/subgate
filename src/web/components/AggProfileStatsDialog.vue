@@ -614,7 +614,7 @@ function exportLogs(): void {
               @click="clearShortLinksOpen = true"
             >
               <Trash2 class="h-3.5 w-3.5" />
-              {{ t("全部撤销") }}
+              {{ t("撤销全部短链") }}
             </UiButton>
           </div>
           <div class="st-agg-short-list">
@@ -663,7 +663,7 @@ function exportLogs(): void {
                   @click="pendingDeleteLink = link"
                 >
                   <Trash2 class="h-3.5 w-3.5" />
-                  {{ t("撤销") }}
+                  {{ t("撤销短链") }}
                 </UiButton>
               </div>
             </div>
@@ -947,7 +947,7 @@ function exportLogs(): void {
     :open="clearShortLinksOpen"
     :title="t('撤销全部短链')"
     :message="profile ? t('确认撤销「{name}」名下的全部 {count} 个短链吗？撤销后均立即失效。', { name: profile.name, count: stats?.totalShortLinkCount ?? 0 }) : ''"
-    :confirm-label="t('全部撤销')"
+    :confirm-label="t('撤销全部短链')"
     :loading="clearingShortLinks"
     @update:open="(val) => !val && (clearShortLinksOpen = false)"
     @confirm="confirmClearShortLinks"
@@ -1260,7 +1260,7 @@ function exportLogs(): void {
   border-bottom: 1px solid var(--st-line);
   background: var(--st-bg-soft);
   color: var(--st-ink-3);
-  font-family: var(--st-font-sans, inherit);
+  font-family: var(--st-font-body);
   font-size: 11px;
   font-weight: 600;
 }
@@ -1338,7 +1338,7 @@ function exportLogs(): void {
   color: var(--st-ink);
 }
 .st-agg-code-geo {
-  font-family: var(--st-font-sans, inherit);
+  font-family: var(--st-font-body);
   font-size: 10.5px;
   color: var(--st-ink-3);
   word-break: break-word;

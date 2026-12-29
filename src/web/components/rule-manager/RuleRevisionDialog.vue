@@ -668,7 +668,7 @@ watch(
   gap: 8px;
   padding: 10px 12px;
   border-bottom: 1px solid var(--st-line);
-  background: var(--st-surface);
+  background: var(--st-bg);
 }
 
 .sg-rev-pane-head--wrap {
@@ -710,11 +710,11 @@ watch(
 }
 
 .sg-rev-item:hover {
-  background: var(--st-surface);
+  background: var(--st-bg);
 }
 
 .sg-rev-item.is-selected {
-  background: color-mix(in srgb, var(--st-brand) 9%, var(--st-surface));
+  background: color-mix(in srgb, var(--st-brand) 9%, var(--st-bg));
   box-shadow: inset 3px 0 0 var(--st-brand);
 }
 
@@ -753,7 +753,7 @@ watch(
 }
 
 .sg-rev-badge--status {
-  background: var(--st-surface);
+  background: var(--st-bg);
   border: 1px solid var(--st-line);
   color: var(--st-ink-2);
 }
@@ -786,7 +786,7 @@ watch(
   padding: 0 9px;
   border: 1px solid var(--st-line);
   border-radius: var(--st-r-md);
-  background: var(--st-surface);
+  background: var(--st-bg);
   color: var(--st-ink-2);
   font-size: 11.5px;
   font-weight: 500;
@@ -873,7 +873,7 @@ watch(
 .sg-rev-diff-scroll {
   max-height: 460px;
   overflow: auto;
-  background: var(--st-surface);
+  background: var(--st-bg);
 }
 
 .sg-rev-diff-code {

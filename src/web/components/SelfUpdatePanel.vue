@@ -573,7 +573,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <section class="st-self-update-card" aria-label="Container Self-Update">
+  <section class="st-self-update-card" :aria-label="t('容器自更新')">
     <!-- 紧凑摘要行：始终可见，点击平滑展开/收起（更新中自动锁定展开） -->
     <button
       type="button"
@@ -855,7 +855,7 @@ onUnmounted(() => {
   margin-top: 14px;
   border-radius: 12px;
   border: 1px solid var(--st-line);
-  background: color-mix(in srgb, var(--st-surface-2) 60%, var(--st-surface));
+  background: color-mix(in srgb, var(--st-bg-soft) 60%, var(--st-bg));
   overflow: hidden;
 }
 
@@ -875,7 +875,7 @@ onUnmounted(() => {
 }
 
 .st-self-update-summary:hover:not(.is-locked) {
-  background: color-mix(in srgb, var(--st-surface-2) 78%, var(--st-surface));
+  background: color-mix(in srgb, var(--st-bg-soft) 78%, var(--st-bg));
 }
 
 .st-self-update-summary.is-locked {
@@ -936,7 +936,7 @@ onUnmounted(() => {
 }
 
 .st-self-update-lock-icon {
-  color: var(--st-accent);
+  color: var(--st-brand);
 }
 
 .st-self-update-alert {
@@ -963,7 +963,7 @@ onUnmounted(() => {
   padding: 8px 10px;
   border-radius: 9px;
   border: 1px solid color-mix(in srgb, var(--st-warn) 32%, transparent);
-  background: color-mix(in srgb, var(--st-warn) 10%, var(--st-surface));
+  background: color-mix(in srgb, var(--st-warn) 10%, var(--st-bg));
   color: var(--st-ink-2);
   font-size: 12px;
   line-height: 1.5;
@@ -975,9 +975,9 @@ onUnmounted(() => {
   gap: 8px;
   padding: 8px 10px;
   border-radius: 9px;
-  border: 1px solid color-mix(in srgb, var(--st-err) 30%, transparent);
-  background: color-mix(in srgb, var(--st-err) 7%, var(--st-surface));
-  color: var(--st-err);
+  border: 1px solid color-mix(in srgb, var(--st-danger) 30%, transparent);
+  background: color-mix(in srgb, var(--st-danger) 7%, var(--st-bg));
+  color: var(--st-danger);
   font-size: 12px;
   line-height: 1.5;
 }
@@ -989,22 +989,22 @@ onUnmounted(() => {
   padding: 10px 12px;
   border-radius: 9px;
   border: 1px solid var(--st-line);
-  background: var(--st-surface);
+  background: var(--st-bg);
 }
 
 .st-self-update-progress--ok {
   border-color: color-mix(in srgb, var(--st-ok) 35%, transparent);
-  background: color-mix(in srgb, var(--st-ok) 6%, var(--st-surface));
+  background: color-mix(in srgb, var(--st-ok) 6%, var(--st-bg));
 }
 
 .st-self-update-progress--warn {
   border-color: color-mix(in srgb, var(--st-warn) 35%, transparent);
-  background: color-mix(in srgb, var(--st-warn) 7%, var(--st-surface));
+  background: color-mix(in srgb, var(--st-warn) 7%, var(--st-bg));
 }
 
 .st-self-update-progress--err {
-  border-color: color-mix(in srgb, var(--st-err) 32%, transparent);
-  background: color-mix(in srgb, var(--st-err) 6%, var(--st-surface));
+  border-color: color-mix(in srgb, var(--st-danger) 32%, transparent);
+  background: color-mix(in srgb, var(--st-danger) 6%, var(--st-bg));
 }
 
 .st-self-update-progress-head {
@@ -1025,7 +1025,7 @@ onUnmounted(() => {
 }
 
 .st-self-update-spinner {
-  color: var(--st-accent);
+  color: var(--st-brand);
 }
 
 .st-self-update-elapsed {
@@ -1038,7 +1038,7 @@ onUnmounted(() => {
   margin: 0;
   font-size: 12px;
   line-height: 1.5;
-  color: var(--st-err);
+  color: var(--st-danger);
   word-break: break-word;
 }
 
@@ -1062,7 +1062,7 @@ onUnmounted(() => {
   padding: 3px 8px;
   border-radius: 6px;
   border: 1px solid var(--st-line);
-  background: var(--st-surface);
+  background: var(--st-bg);
   font-size: 11.5px;
   max-width: 100%;
 }
@@ -1109,7 +1109,7 @@ onUnmounted(() => {
   min-height: 30px;
   border-radius: 7px;
   border: 1px solid var(--st-line);
-  background: var(--st-surface);
+  background: var(--st-bg);
   color: var(--st-ink-2);
   font-size: 12px;
   cursor: pointer;
@@ -1167,7 +1167,7 @@ onUnmounted(() => {
   padding: 5px 8px;
   border-radius: 7px;
   border: 1px solid var(--st-line);
-  background: var(--st-surface);
+  background: var(--st-bg);
   font-size: 11.5px;
 }
 
@@ -1185,7 +1185,7 @@ onUnmounted(() => {
   margin: 0;
   padding: 6px 9px;
   border-radius: 8px;
-  background: color-mix(in srgb, var(--st-warn) 10%, var(--st-surface));
+  background: color-mix(in srgb, var(--st-warn) 10%, var(--st-bg));
   border: 1px solid color-mix(in srgb, var(--st-warn) 26%, transparent);
   font-size: 11.5px;
   line-height: 1.45;
@@ -1222,7 +1222,7 @@ onUnmounted(() => {
 .st-self-update-cmd {
   border: 1px solid var(--st-line);
   border-radius: 8px;
-  background: var(--st-surface);
+  background: var(--st-bg);
   overflow: hidden;
 }
 
@@ -1233,7 +1233,7 @@ onUnmounted(() => {
   gap: 8px;
   padding: 4px 9px;
   border-bottom: 1px solid var(--st-line);
-  background: color-mix(in srgb, var(--st-surface-2) 70%, var(--st-surface));
+  background: color-mix(in srgb, var(--st-bg-soft) 70%, var(--st-bg));
 }
 
 .st-self-update-cmd-label {
@@ -1250,7 +1250,7 @@ onUnmounted(() => {
   min-height: 26px;
   border-radius: 6px;
   border: 1px solid var(--st-line);
-  background: var(--st-surface);
+  background: var(--st-bg);
   color: var(--st-ink-2);
   font-size: 11px;
   cursor: pointer;

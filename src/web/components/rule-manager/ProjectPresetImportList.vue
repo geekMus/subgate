@@ -48,7 +48,7 @@ const emit = defineEmits<{
     </div>
 
     <p v-if="report && report.enabled === false" class="sg-preset-empty">
-      {{ t("项目规则目录未启用，请在设置中开启后再试。") }}
+      {{ t("项目规则目录未启用（由环境变量 PROJECT_RULES_ENABLED 控制），无法读取仓库预设。") }}
     </p>
     <div
       v-else-if="(loading || refreshing) && !cards.length"

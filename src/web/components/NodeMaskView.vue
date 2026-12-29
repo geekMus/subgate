@@ -469,7 +469,7 @@ onBeforeUnmount(() => {
         <p v-else-if="saveError" class="nm-field-error">{{ saveError }}</p>
         <p v-else-if="showingInternalFallbackNotice" class="st-hint">
           {{
-            t("当前未填公网地址，将自动回退内网基址（{url}）：仅内网可用，公网客户端无法使用。", {
+            t("当前未填写后端访问地址，将自动回退为内网回调地址（{url}）：仅同内网/容器网络内的转换后端可用，外部转换后端无法回调。", {
               url: status?.internalFallbackUrl ?? "",
             })
           }}

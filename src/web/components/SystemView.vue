@@ -80,7 +80,7 @@ function selfCheckOverallLabel(overall: "ok" | "warn" | "fail"): string {
 function selfCheckItemLabel(level: SelfCheckLevel): string {
   if (level === "ok") return t("通过");
   if (level === "warn") return t("警告");
-  if (level === "fail") return t("异常");
+  if (level === "fail") return t("未通过");
   return t("已跳过");
 }
 

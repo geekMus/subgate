@@ -383,7 +383,7 @@ function onDropFile(event: DragEvent): void {
   gap: 6px;
   min-height: 200px;
   padding: 24px 16px;
-  border: 1.5px dashed var(--st-line-strong, var(--st-line));
+  border: 1.5px dashed var(--st-line-2);
   border-radius: 12px;
   background: var(--st-bg-soft);
   text-align: center;

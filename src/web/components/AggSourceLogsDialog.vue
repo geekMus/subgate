@@ -168,7 +168,7 @@ watch(failedOnly, () => {
   <UiDialog
     :open="open"
     :title="dialogTitle"
-    :description="t('展示最近 7 天内最多 200 条订阅抓取与重试记录，URL 已脱敏处理。')"
+    :description="t('展示最近 7 天内最多 200 条订阅抓取与重试记录（请求地址跟随全局脱敏开关显示）。')"
     size="xl"
     fill-height
     @update:open="(v) => emit('update:open', v)"
@@ -579,7 +579,7 @@ watch(failedOnly, () => {
   overflow-x: hidden;
   border: 1px solid var(--st-line);
   border-radius: 12px;
-  background: var(--st-surface);
+  background: var(--st-bg);
 }
 
 .st-agg-table {
@@ -820,7 +820,7 @@ watch(failedOnly, () => {
   padding: 8px 10px;
   border: 1px solid var(--st-line);
   border-radius: 8px;
-  background: var(--st-surface);
+  background: var(--st-bg);
 }
 
 .st-detail-block--err {
@@ -867,7 +867,7 @@ watch(failedOnly, () => {
 
 .st-detail-copy-btn--err {
   border-color: color-mix(in srgb, var(--st-danger) 32%, var(--st-line));
-  background: var(--st-surface);
+  background: var(--st-bg);
   color: var(--st-danger);
 }
 
@@ -925,7 +925,7 @@ watch(failedOnly, () => {
   padding: 12px;
   border: 1px solid var(--st-line);
   border-radius: 12px;
-  background: var(--st-surface);
+  background: var(--st-bg);
 }
 
 .st-card-head {
@@ -1053,7 +1053,7 @@ watch(failedOnly, () => {
   padding: 0 10px;
   border: 1px solid color-mix(in srgb, var(--st-danger) 30%, var(--st-line));
   border-radius: 8px;
-  background: var(--st-surface);
+  background: var(--st-bg);
   color: var(--st-danger);
   font-size: 11.5px;
   font-weight: 500;

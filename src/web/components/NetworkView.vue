@@ -454,7 +454,7 @@ onMounted(() => {
                   <p v-if="proxyCheckError" class="st-field-error" role="alert">{{ proxyCheckError }}</p>
                   <template v-else-if="proxyCheckResult">
                     <p class="st-network-check-head">
-                      {{ t("出口（使用未保存的设置）") }} · {{ proxyCheckModeLabel }}
+                      {{ dirty ? t("出口检测（基于未保存草稿）") : t("出口检测（当前已保存设置）") }} · {{ proxyCheckModeLabel }}
                     </p>
                     <div v-if="proxyCheckResult.exit.ok" class="st-network-exit">
                       <span class="st-network-exit-label">{{ t("出口 IP") }}</span>

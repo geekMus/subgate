@@ -70,7 +70,7 @@ const tabs = computed<GuideClientTab[]>(() => [
       t("打开 Shadowrocket（小火箭），点击首页右上角「+」按钮。"),
       t("将「类型」选为「Subscribe（订阅）」，在「URL」栏粘贴链接并点击右上角「完成」。"),
     ],
-    tip: t("也可直接点击「扫码订阅」扫描页面二维码快速添加。"),
+    tip: t("也可直接扫描页面上的二维码快速添加。"),
   },
   {
     key: "singbox",

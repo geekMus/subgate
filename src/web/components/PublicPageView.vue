@@ -2010,7 +2010,7 @@ function buildImportDrafts(groups: RemoteConfigTransferGroup[]): ImportGroupDraf
 function parseImportText() {
   const text = importPasteText.value.trim();
   if (!text) {
-    importError.value = t("请选择文件或粘贴 JSON 内容");
+    importError.value = t("请选择 JSON 文件或填写远程导入地址");
     return;
   }
   const result = parseRemoteConfigTransferText(text);
@@ -3267,7 +3267,7 @@ onMounted(() => {
                       />
                     </div>
                     <p class="st-hint">
-                      {{ t("访问 /d/&lt;code&gt; 会直接走本站 /sub 的转换、防护、缓存和日志流程，日志里会同时记录短码与完整链接。") }}
+                      {{ t("访问 /d/<code> 会直接走本站 /sub 的转换、防护、缓存和日志流程，日志里会同时记录短码与完整链接。") }}
                     </p>
                   </div>
                 </section>
@@ -3418,7 +3418,7 @@ onMounted(() => {
             {{ t("规则地址由系统生成，可调整分组、名称、标签、顺序与默认标记。") }}
           </p>
           <p v-else-if="projectRuleDisabled" class="st-hint mt-1">
-            {{ t("项目规则目录未启用，暂不显示来自仓库的预设地址；可在设置中开启，或直接输入规则地址。") }}
+            {{ t("项目规则目录未启用（由环境变量 PROJECT_RULES_ENABLED 控制），暂不显示来自仓库的预设地址；可直接输入规则地址。") }}
           </p>
           <p v-else-if="projectRuleError" class="st-hint mt-1">
             {{ t("加载来自仓库的预设地址失败，可直接输入规则地址。") }}
@@ -3608,7 +3608,7 @@ onMounted(() => {
                 <span class="st-export-metric-sep" aria-hidden="true"></span>
                 <div class="st-export-metric">
                   <span class="st-export-metric-label">{{ t("规则配置项") }}</span>
-                  <span class="st-export-metric-value">{{ exportSelected.length }}<small> / {{ form.remoteConfigs.length }}</small></span>
+                  <span class="st-export-metric-value">{{ exportSelected.length }}<small> / {{ exportableIndexes.length }}</small></span>
                 </div>
               </div>
               <p class="st-export-hero-note">
@@ -3622,7 +3622,7 @@ onMounted(() => {
                 variant="quiet"
                 size="sm"
                 class="st-export-select-btn"
-                :disabled="exportSelected.length === form.remoteConfigs.length"
+                :disabled="exportSelected.length === exportableIndexes.length"
                 @click="selectAllExport"
               >
                 <CheckCheck class="h-3.5 w-3.5" aria-hidden="true" />
@@ -3661,7 +3661,7 @@ onMounted(() => {
           <div class="st-transfer-listbar st-export-toolbar">
             <div class="st-transfer-listbar-title st-export-toolbar-title">
               <span>{{ t("选择导出内容") }}</span>
-              <span class="st-transfer-listbar-meta">{{ t("{groups} 个分组 · {items} 项规则配置", { groups: exportTree.length, items: form.remoteConfigs.length }) }}</span>
+              <span class="st-transfer-listbar-meta">{{ t("{groups} 个分组 · {items} 项可导出（托管规则不参与导出）", { groups: exportTree.length, items: exportableIndexes.length }) }}</span>
             </div>
             <div class="st-transfer-listbar-actions st-export-toolbar-actions">
               <UiButton type="button" variant="ghost" size="sm" @click="expandAllExport">
@@ -3807,7 +3807,7 @@ onMounted(() => {
             <el-input
               id="dynamic-rule-search"
               v-model="dynamicRulePickerQuery"
-              :placeholder="t('按名称、说明或地址搜索')"
+              :placeholder="t('按名称或说明搜索')"
               clearable
               :prefix-icon="Search"
               @keydown.enter.prevent

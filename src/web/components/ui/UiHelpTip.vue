@@ -105,7 +105,7 @@ const hintText = computed(() =>
       <header v-if="title || pinned" class="st-help-pop-head">
         <div class="st-help-pop-title">
           <CircleHelp class="h-3.5 w-3.5 shrink-0 text-brand-text" aria-hidden="true" />
-          <span>{{ title || label || t("说明") }}</span>
+          <span>{{ title || label || t("帮助说明") }}</span>
         </div>
         <div v-if="pinned" class="st-help-pop-pin-bar">
           <span class="st-help-pin-badge">
