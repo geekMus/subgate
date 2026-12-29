@@ -7749,7 +7749,8 @@ onMounted(() => {
 
 <style>
 .st-rc-url-popper.el-popper {
-  border-color: var(--st-line);
+  max-width: calc(100vw - 24px);
+  border-color: var(--st-line-2);
   border-radius: 10px;
   background: var(--st-bg);
   box-shadow: var(--st-shadow-2);
@@ -7767,7 +7768,7 @@ onMounted(() => {
 
 .st-rc-url-popper .el-autocomplete-suggestion li:hover,
 .st-rc-url-popper .el-autocomplete-suggestion li.highlighted {
-  background: var(--st-bg-soft);
+  background: color-mix(in srgb, var(--st-ink) 8%, var(--st-bg));
 }
 
 .st-rc-url-popper .st-rc-url-opt {
@@ -7786,6 +7787,7 @@ onMounted(() => {
 }
 
 .st-rc-url-popper .st-rc-url-opt-label {
+  min-width: 0;
   font-size: 13px;
   font-weight: 500;
   color: var(--st-ink);
@@ -7796,7 +7798,7 @@ onMounted(() => {
 
 .st-rc-url-popper .st-rc-url-opt-path {
   font-size: 11.5px;
-  color: var(--st-ink-3);
+  color: var(--st-ink-2);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

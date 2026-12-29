@@ -345,6 +345,10 @@ onMounted(load);
     align-items: flex-start;
     flex-direction: column;
   }
+  .sg-pr-item-main {
+    flex: 0 0 auto;
+    width: 100%;
+  }
   .sg-pr-item-actions {
     width: 100%;
     justify-content: flex-start;
