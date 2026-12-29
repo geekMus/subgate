@@ -65,7 +65,7 @@
 
 **常用细节**：
 - **默认订阅命名**：模板默认 `{date}-{time}`（`Asia/Shanghai` 实时计算，可选 `{brand}` 占位符），可在「公开服务配置 → 站点品牌」修改；订阅响应不附加扩展名，统一写入 `content-disposition` 与 `profile-title`，聚合分组直接使用分组名。
-- **规则中心**：内置可编辑可恢复的「基于 CM_Online_Full_CF 动态增强规则」（ID `subgate-default`）；CM/ACL 静态包可从 `docs/cm-acl-rule-configs.json` 批量导入。详见 [RULE_ENGINE.md](RULE_ENGINE.md)。
+- **规则中心**：内置可编辑可恢复的「基于 CM_Online_Full_CF 动态增强规则」（ID `subgate-default`）；CM/ACL 静态包可从 `rules/cm-acl-rule-configs.json` 批量导入。详见 [RULE_ENGINE.md](RULE_ENGINE.md)。
 - **公开页快检与本地预设**：生成前可「先检查」上游连通性、节点数、协议分布、策略组/规则数与样本；结果只在本页展示，不落库。预设与最近记录仅保存在浏览器 localStorage，不包含订阅源链接。
 - **规则版本历史**：每次发布或恢复前自动保存快照，每个规则最多保留 20 版；可查看行级差异并恢复为草稿，恢复后需重新发布。
 - **访问上限**：短链与聚合分组可设置最大访问次数（留空不限）；达到上限返回 410，停用或过期优先返回 404。
