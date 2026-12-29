@@ -30,4 +30,6 @@ bun run test
 
 ## 4. 提 PR
 
-从最新 `dev` 开发，补充回归测试，按 [PR 模板](.github/PULL_REQUEST_TEMPLATE.md) 如实说明变更、验证结果（视觉改动附截图）与未验证项。安全漏洞请按 [SECURITY.md](SECURITY.md) 私密报告。
+从最新 `dev` 开发，补充回归测试，按 [PR 模板](.github/PULL_REQUEST_TEMPLATE.md) 如实说明变更、验证结果（视觉改动附截图）与未验证项。
+
+模板里每一行都要处理：适用的勾选，确因场景不适用的写明原因，不要留空模板或只写标题；验证情况只写实际跑过的命令与结果。完整规范见 [AGENTS.md](AGENTS.md) 的「Pull Request 规范」。安全漏洞请按 [SECURITY.md](SECURITY.md) 私密报告。
