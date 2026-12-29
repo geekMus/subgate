@@ -1268,14 +1268,40 @@ pub fn extract_recreate_networks(old_inspect: &Value) -> NetworkEndpointPlan {
     (primary, extras)
 }
 
-/// Resolves the immutable image reference (`target_image_id`, `sha256:...`) used when creating
-/// the recreated container so mutable tags cannot drift between digest verification and creation.
+/// Validates that `target_image_id` is a well-formed immutable image ID (`sha256:...`).
 pub fn resolve_recreate_image_ref(target_image_id: Option<&str>) -> Result<String, String> {
     let trimmed = target_image_id.map(str::trim).unwrap_or_default();
     if trimmed.is_empty() || !is_hex_image_id(trimmed) {
         return Err("更新状态缺少已校验的不可变目标镜像 ID，已中止重建".to_string());
     }
     Ok(trimmed.to_string())
+}
+
+/// Verifies that the local image referenced by `target_image` (a pullable official tag) still
+/// resolves to `expected_image_id`, then returns the pullable tag for `Config.Image`.
+/// This prevents TOCTOU tag drift while keeping `Config.Image` a valid tag for external tools.
+pub fn verify_recreate_image_tag(
+    target_image: &str,
+    expected_image_id: Option<&str>,
+    inspected_tag_image: &Value,
+) -> Result<String, String> {
+    let trimmed_target = target_image.trim();
+    validate_official_image(trimmed_target).map_err(str::to_string)?;
+    let expected = resolve_recreate_image_ref(expected_image_id)?;
+    let actual = inspected_tag_image
+        .get("Id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or_default();
+    if actual.is_empty() || !is_hex_image_id(actual) {
+        return Err("无法读取目标镜像标签对应的本地镜像 ID，已中止重建".to_string());
+    }
+    if !actual.eq_ignore_ascii_case(&expected) {
+        return Err(
+            "目标镜像标签指向的镜像 ID 与校验值不一致（标签可能已被重推），已中止重建".to_string(),
+        );
+    }
+    Ok(trimmed_target.to_string())
 }
 
 /// Reconstructs the Docker container create payload from the old container's inspect output,
@@ -2226,7 +2252,7 @@ async fn run_self_update_helper_inner(
         }
     };
 
-    let create_image_ref = match resolve_recreate_image_ref(status.target_image_id.as_deref()) {
+    let expected_image_id = match resolve_recreate_image_ref(status.target_image_id.as_deref()) {
         Ok(id) => id,
         Err(err) => {
             status.error = Some(err.clone());
@@ -2237,7 +2263,7 @@ async fn run_self_update_helper_inner(
     };
 
     let health_urls = build_dual_port_health_targets_for_inspect(&old_inspect);
-    let mut new_spec = match build_recreated_container_spec(&old_inspect, &create_image_ref) {
+    let mut new_spec = match build_recreated_container_spec(&old_inspect, &target_image) {
         Ok(spec) => spec,
         Err(err) => {
             status.error = Some(err.clone());
@@ -2347,6 +2373,17 @@ async fn run_self_update_helper_inner(
         let _ = write_state_atomic(state_path, &status);
         id
     } else {
+        let verified_tag = match docker.inspect_image(&target_image).await {
+            Ok(tag_info) => {
+                verify_recreate_image_tag(&target_image, Some(&expected_image_id), &tag_info)
+            }
+            Err(err) => Err(format!("校验目标镜像标签失败：{err}")),
+        };
+        if let Err(err) = verified_tag {
+            perform_rollback(&docker, &http, state_path, db_path, &mut status, &err, &health_urls)
+                .await;
+            return 0;
+        }
         status.push_step("creating", format!("正在使用 {target_image} 创建新容器 {old_name}"));
         let _ = write_state_atomic(state_path, &status);
         match docker.create_container(Some(&old_name), &new_spec).await {
@@ -4563,16 +4600,28 @@ mod tests {
     }
 
     #[test]
-    fn recreate_container_uses_immutable_target_image_id_not_mutable_tag() {
-        let image_id = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-        let resolved = resolve_recreate_image_ref(Some(image_id)).unwrap();
-        assert_eq!(resolved, image_id);
-        assert!(resolve_recreate_image_ref(Some("ghcr.io/geekmus/subgate:latest")).is_err());
-        assert!(resolve_recreate_image_ref(None).is_err());
+    fn recreate_container_verifies_tag_id_and_keeps_pullable_tag_in_spec() {
+        let tag = "ghcr.io/geekmus/subgate:latest";
+        let expected_id = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let drifted_id = "sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+
+        let matching_inspect = json!({ "Id": expected_id });
+        let verified = verify_recreate_image_tag(tag, Some(expected_id), &matching_inspect).unwrap();
+        assert_eq!(verified, tag);
 
         let old = sample_old_inspect();
-        let spec = build_recreated_container_spec(&old, &resolved).unwrap();
-        assert_eq!(spec.get("Image").and_then(Value::as_str), Some(image_id));
+        let spec = build_recreated_container_spec(&old, &verified).unwrap();
+        assert_eq!(spec.get("Image").and_then(Value::as_str), Some(tag));
+
+        // Drifted tag (re-pushed in window) must fail verification and trigger rollback
+        let drifted_inspect = json!({ "Id": drifted_id });
+        let err = verify_recreate_image_tag(tag, Some(expected_id), &drifted_inspect).unwrap_err();
+        assert!(err.contains("不一致"), "unexpected err: {err}");
+
+        // Missing or non-hex expected ID / inspect ID must fail
+        assert!(verify_recreate_image_tag(tag, None, &matching_inspect).is_err());
+        assert!(verify_recreate_image_tag(tag, Some(expected_id), &json!({})).is_err());
+        assert!(verify_recreate_image_tag(expected_id, Some(expected_id), &matching_inspect).is_err());
     }
 
     #[test]

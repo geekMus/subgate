@@ -4682,5 +4682,17 @@
   {
     "zh": "订阅抓取总超时",
     "en": "Subscription fetch exceeded total timeout"
+  },
+  {
+    "zh": "无法读取目标镜像标签对应的本地镜像 ID，已中止重建",
+    "en": "Unable to read local image ID for target tag; container recreation aborted"
+  },
+  {
+    "zh": "目标镜像标签指向的镜像 ID 与校验值不一致（标签可能已被重推），已中止重建",
+    "en": "Target image tag ID does not match verified digest (tag may have been re-pushed); container recreation aborted"
+  },
+  {
+    "zh": "校验目标镜像标签失败：{err}",
+    "en": "Failed to verify target image tag: {err}"
   }
 ]
