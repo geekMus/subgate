@@ -596,6 +596,7 @@ export const part28: Record<string, string> = {
   "空闲": "Idle",
   "准备更新": "Preparing",
   "检查容器环境": "Inspecting container",
+  "拉取目标镜像": "Pulling target image",
   "停止旧容器": "Stopping old container",
   "备份旧容器": "Backing up old container",
   "创建新容器": "Creating new container",

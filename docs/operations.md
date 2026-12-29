@@ -34,3 +34,27 @@
   2. 正式发布 job 必须具备 `main` 分支保护；`cleanup-obsolete-workflow-runs.yml` 仅限 `schedule` 与 `workflow_dispatch`。
   3. 顶层必须配置并发隔离：`group: ${{ github.workflow }}-${{ github.ref }}`、`cancel-in-progress: true`。
   4. 修改后执行 `bun run check:workflows` 验证。
+
+## 6. 项目规则目录与自更新
+
+### 6.1 项目规则目录（远程规则）
+
+| 项 | 说明 |
+| --- | --- |
+| 目录 | `rules/`（`catalog.json` 清单 + `presets/*.ini` 本体，唯一真相源） |
+| 通道 | `main` → 正式版（stable）；`dev` → 测试版（test） |
+| 路由 | `/__sg/rules/<id>.ini`（正式版）、`/__sg/rules/<id>--dev.ini`（测试版） |
+| 校验 | 规则内容 sha256（按 LF 归一化）必须与 `catalog.json` 一致；单文件 ≤ 2MB，单次刷新总量 ≤ 16MB |
+| 缓存 | TTL 默认 1800s + ETag；失败保留旧缓存并标记 `stale`，从未成功过则回落编译期内嵌副本 |
+| 接口 | `GET /api/admin/project-rules`、`POST /api/admin/project-rules/refresh`、`POST /api/admin/project-rules/apply`、`POST /api/admin/project-rules/remove`、`GET /api/public/project-rules`（仅正式版） |
+
+环境变量：`PROJECT_RULES_ENABLED`、`PROJECT_RULES_SOURCE`（auto / mirror / self_hosted / custom）、`PROJECT_RULES_CUSTOM_BASE_URL`（仅 http/https，拒绝回环与内网）、`PROJECT_RULES_INCLUDE_TEST`、`PROJECT_RULES_TTL_SECS`。
+
+发布流程：修改 `rules/presets/*.ini` → 同步 `rules/catalog.json` 的 `sha256` 与 `updatedAt` → `cargo test`（会校验哈希一致）→ 合入 `main` 后正式版自动生效，无需发版。
+
+### 6.2 容器自更新进度
+
+- 进度按轮次展示：进行中的更新刷新页面后自动接管并继续轮询；已结束（完成 / 回滚 / 失败）的进度与历史刷新后不再显示。
+- 阶段顺序：准备 → 备份数据库 → 拉取镜像 → 停止旧容器 → 备份旧容器 → 创建新容器 → 启动 → 健康检查 → 完成。
+- 阶段状态来自后端真实 `phase`（含显式 `backing_up` / `pulling`），前端不再依赖步骤文本猜测。
+
