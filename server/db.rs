@@ -156,6 +156,26 @@ fn settings_pairs(settings: &RuntimeSettings) -> Vec<(&'static str, String)> {
             serde_json::to_string(&settings.builtin_fetch_mode).unwrap(),
         ),
         (
+            "projectRulesEnabled",
+            serde_json::to_string(&settings.project_rules_enabled).unwrap(),
+        ),
+        (
+            "projectRulesSource",
+            serde_json::to_string(&settings.project_rules_source).unwrap(),
+        ),
+        (
+            "projectRulesCustomBaseUrl",
+            serde_json::to_string(&settings.project_rules_custom_base_url).unwrap(),
+        ),
+        (
+            "projectRulesIncludeTest",
+            serde_json::to_string(&settings.project_rules_include_test).unwrap(),
+        ),
+        (
+            "projectRulesTtlSecs",
+            serde_json::to_string(&settings.project_rules_ttl_secs).unwrap(),
+        ),
+        (
             "regionPolicyGeoFallback",
             serde_json::to_string(&settings.region_policy_geo_fallback).unwrap(),
         ),
@@ -3347,6 +3367,31 @@ impl GuardDatabase {
                 &map,
                 "builtinFetchMode",
                 defaults.builtin_fetch_mode.clone(),
+            ),
+            project_rules_enabled: parse_field(
+                &map,
+                "projectRulesEnabled",
+                defaults.project_rules_enabled,
+            ),
+            project_rules_source: parse_field(
+                &map,
+                "projectRulesSource",
+                defaults.project_rules_source.clone(),
+            ),
+            project_rules_custom_base_url: parse_field(
+                &map,
+                "projectRulesCustomBaseUrl",
+                defaults.project_rules_custom_base_url.clone(),
+            ),
+            project_rules_include_test: parse_field(
+                &map,
+                "projectRulesIncludeTest",
+                defaults.project_rules_include_test,
+            ),
+            project_rules_ttl_secs: parse_field(
+                &map,
+                "projectRulesTtlSecs",
+                defaults.project_rules_ttl_secs,
             ),
             region_policy_geo_fallback: parse_field(
                 &map,

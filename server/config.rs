@@ -167,6 +167,19 @@ impl ServerConfig {
                 .into(),
                 geo_local_db_path: env_var("GEO_LOCAL_DB_PATH").unwrap_or_default(),
                 public_base_url: env_var("PUBLIC_BASE_URL").unwrap_or_default(),
+                project_rules_enabled: parse_bool("PROJECT_RULES_ENABLED", true),
+                project_rules_source: env_var("PROJECT_RULES_SOURCE")
+                    .unwrap_or_else(|| "auto".into())
+                    .to_ascii_lowercase(),
+                project_rules_custom_base_url: env_var("PROJECT_RULES_CUSTOM_BASE_URL")
+                    .unwrap_or_default(),
+                project_rules_include_test: parse_bool("PROJECT_RULES_INCLUDE_TEST", true),
+                project_rules_ttl_secs: parse_u64(
+                    "PROJECT_RULES_TTL_SECS",
+                    crate::project_rules::DEFAULT_TTL_SECS,
+                    crate::project_rules::MIN_TTL_SECS,
+                    crate::project_rules::MAX_TTL_SECS,
+                ),
                 builtin_rules_enabled: parse_bool("BUILTIN_RULES_ENABLED", true),
                 builtin_fetch_mode: match env_var("BUILTIN_FETCH_MODE")
                     .unwrap_or_default()

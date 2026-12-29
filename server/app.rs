@@ -2086,6 +2086,40 @@ async fn public_fallback_handler(
                 return res;
             }
         }
+        if let Some(project_rule) = crate::project_rules::resolve_or_embedded(
+            &state.get_settings(),
+            path.trim_start_matches(crate::rule_center::RULE_ROUTE_PREFIX),
+        ) {
+            let etag = project_rule.etag.clone();
+            let not_modified = headers
+                .get(header::IF_NONE_MATCH)
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|value| value.split(',').any(|part| part.trim() == etag || part.trim() == "*"));
+            if not_modified {
+                let mut res = Response::builder()
+                    .status(StatusCode::NOT_MODIFIED)
+                    .header(header::ETAG, etag)
+                    .header(header::CACHE_CONTROL, "public, max-age=60")
+                    .body(Body::empty())
+                    .unwrap();
+                apply_security_headers(res.headers_mut(), false);
+                return res;
+            }
+            let head_only = method == Method::HEAD;
+            let mut res = Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+                .header(header::CACHE_CONTROL, "public, max-age=60")
+                .header(header::ETAG, etag)
+                .body(if head_only {
+                    Body::empty()
+                } else {
+                    Body::from(project_rule.content)
+                })
+                .unwrap();
+            apply_security_headers(res.headers_mut(), false);
+            return res;
+        }
         return public_error_response(&method, &headers, StatusCode::NOT_FOUND, &state);
     }
 
@@ -2669,6 +2703,10 @@ pub fn build_public_router(state: AppState) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
         .route("/api/public/config", get(public_converter_config))
+        .route(
+            "/api/public/project-rules",
+            get(crate::project_rules::public_catalog_handler),
+        )
         .route("/api/public/short-links", post(create_public_short_link))
         .route("/api/public/preview", post(public_preview_handler))
         .route(
@@ -2962,6 +3000,22 @@ pub fn build_admin_router(state: AppState) -> Router {
             "/api/admin/rules/{id}/public-config",
             post(crate::rule_center::add_rule_public_handler)
                 .delete(crate::rule_center::remove_rule_public_handler),
+        )
+        .route(
+            "/api/admin/project-rules",
+            get(crate::project_rules::admin_list_handler),
+        )
+        .route(
+            "/api/admin/project-rules/refresh",
+            post(crate::project_rules::admin_refresh_handler),
+        )
+        .route(
+            "/api/admin/project-rules/apply",
+            post(crate::project_rules::admin_apply_handler),
+        )
+        .route(
+            "/api/admin/project-rules/remove",
+            post(crate::project_rules::admin_remove_handler),
         )
         .route(
             "/api/admin/config/export",

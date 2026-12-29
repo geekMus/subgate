@@ -4726,5 +4726,109 @@
   {
     "zh": "读取本地镜像摘要失败：{err}",
     "en": "Failed to read local image digest: {err}"
+  },
+  {
+    "zh": "catalog 条目过多",
+    "en": "Catalog contains too many items"
+  },
+  {
+    "zh": "catalog 条目 id 非法：{}",
+    "en": "Invalid catalog item id: {}"
+  },
+  {
+    "zh": "catalog 条目 file 非法：{}",
+    "en": "Invalid catalog item file: {}"
+  },
+  {
+    "zh": "catalog 条目 sha256 非法：{}",
+    "en": "Invalid catalog item sha256: {}"
+  },
+  {
+    "zh": "规则文件过大：{} 字节",
+    "en": "Rule file is too large: {} bytes"
+  },
+  {
+    "zh": "规则 sha256 不匹配：{}（期望 {}，实际 {}）",
+    "en": "Rule sha256 mismatch: {} (expected {}, actual {})"
+  },
+  {
+    "zh": "读取响应失败：{}",
+    "en": "Failed to read response: {}"
+  },
+  {
+    "zh": "响应体过大：{} 字节",
+    "en": "Response body is too large: {} bytes"
+  },
+  {
+    "zh": "响应不是合法 UTF-8",
+    "en": "Response is not valid UTF-8"
+  },
+  {
+    "zh": "catalog 解析失败：{err}",
+    "en": "Failed to parse catalog: {err}"
+  },
+  {
+    "zh": "规则文件未返回内容：{}",
+    "en": "Rule file returned no content: {}"
+  },
+  {
+    "zh": "尚未拉取测试通道",
+    "en": "Test channel has not been fetched yet"
+  },
+  {
+    "zh": "项目规则目录未启用",
+    "en": "Project rule catalog is disabled"
+  },
+  {
+    "zh": "测试版",
+    "en": "Test"
+  },
+  {
+    "zh": "正式版",
+    "en": "Stable"
+  },
+  {
+    "zh": "项目规则通道无效",
+    "en": "Invalid project rule channel"
+  },
+  {
+    "zh": "项目规则不存在",
+    "en": "Project rule not found"
+  },
+  {
+    "zh": "当前未启用测试通道",
+    "en": "Test channel is not enabled"
+  },
+  {
+    "zh": "{label}（测试版）",
+    "en": "{label} (test)"
+  },
+  {
+    "zh": "项目规则",
+    "en": "Project rules"
+  },
+  {
+    "zh": "测试",
+    "en": "Test"
+  },
+  {
+    "zh": "正式",
+    "en": "Stable"
+  },
+  {
+    "zh": "catalog schemaVersion 不受支持：{}（期望 {}）",
+    "en": "Unsupported catalog schemaVersion: {} (expected {})"
+  },
+  {
+    "zh": "catalog 未包含任何规则条目",
+    "en": "Catalog contains no rule items"
+  },
+  {
+    "zh": "HTTP {}",
+    "en": "HTTP {}"
+  },
+  {
+    "zh": "项目规则来源无效（支持 auto / mirror / self_hosted / custom）",
+    "en": "Invalid project rule source (auto / mirror / self_hosted / custom)"
   }
 ]

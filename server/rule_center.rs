@@ -3342,7 +3342,7 @@ fn err_response(status: StatusCode, msg: &str) -> Response {
         .into_response()
 }
 
-fn persist_rule_settings(state: &AppState, mut next: RuntimeSettings) -> Result<(), String> {
+pub(crate) fn persist_rule_settings(state: &AppState, mut next: RuntimeSettings) -> Result<(), String> {
     state
         .db
         .save_settings_preserving_star_gate(&next)

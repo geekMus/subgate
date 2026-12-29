@@ -588,7 +588,8 @@ pub fn normalize_remote_configs(
             && (builtin_rule.is_some()
                 || dynamic_rule_id.is_some()
                 || crate::builtin_rules::rule_from_route_path(url).is_some()
-                || crate::rule_center::dynamic_rule_id_from_route_path(url).is_some())
+                || crate::rule_center::dynamic_rule_id_from_route_path(url).is_some()
+                || crate::project_rules::is_known_route(url))
             || url::Url::parse(url).is_ok_and(|parsed| {
                 matches!(parsed.scheme(), "http" | "https") && parsed.host_str().is_some()
             });
@@ -708,6 +709,16 @@ pub struct RuntimeSettings {
     pub builtin_rules_enabled: bool,
     /// 内置规则静态基座的拉取方式：auto / self_hosted / mirror
     pub builtin_fetch_mode: String,
+    /// 是否启用项目规则目录（读取 main / dev 远程规则目录）
+    pub project_rules_enabled: bool,
+    /// 项目规则来源：auto / mirror / self_hosted / custom
+    pub project_rules_source: String,
+    /// 自定义项目规则目录基址（source=custom 时生效）
+    pub project_rules_custom_base_url: String,
+    /// 是否同时拉取并可应用 dev（测试版）通道
+    pub project_rules_include_test: bool,
+    /// 项目规则目录缓存有效期（秒）
+    pub project_rules_ttl_secs: u64,
     /// 节点名称无法判断地区时是否使用服务器 IP 归属地补位
     pub region_policy_geo_fallback: bool,
     /// 名称信号与服务器归属地冲突时的处理策略：name_first / geo_first
@@ -781,6 +792,11 @@ impl Default for RuntimeSettings {
             public_base_url: String::new(),
             builtin_rules_enabled: true,
             builtin_fetch_mode: "auto".into(),
+            project_rules_enabled: true,
+            project_rules_source: "auto".into(),
+            project_rules_custom_base_url: String::new(),
+            project_rules_include_test: true,
+            project_rules_ttl_secs: crate::project_rules::DEFAULT_TTL_SECS,
             region_policy_geo_fallback: true,
             region_policy_conflict: "name_first".into(),
             region_priority: Vec::new(),

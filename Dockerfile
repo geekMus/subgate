@@ -27,6 +27,7 @@ RUN mkdir -p server && for dep in \
     && cargo build --release --locked
 
 COPY server ./server
+COPY rules ./rules
 COPY --from=web-builder /app/dist/web ./dist/web
 COPY --from=web-builder /app/dist/public ./dist/public
 
