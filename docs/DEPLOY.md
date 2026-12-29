@@ -68,6 +68,7 @@ services:
 在后台点击版本号打开「版本信息」弹窗即可检查并触发容器自更新（首次从不包含该能力的旧版本升级，需先按 5.2 手动升级一次）：
 
 - **前提与权限**：仅支持官方镜像 `ghcr.io/geekmus/subgate` 的标签通道（`:latest` 或日期标签）、单副本运行且 `/data` 已持久化挂载。直连本机需要读写挂载 `/var/run/docker.sock`（等同宿主机 root 权限）；如使用受限 `docker-socket-proxy`，最小权限集合为 `CONTAINERS=1`、`IMAGES=1`、`NETWORKS=1`、`DISTRIBUTION=1`、`POST=1`、`ALLOW_START=1`、`ALLOW_STOP=1`、`ALLOW_RESTARTS=1`、`VERSION=1`、`PING=1`（健康检查已改为更新助手通过共享容器网络或 `host` 回环直连 `/healthz`，常规部署保持 `EXEC=0` 即可；仅 `network_mode: none` 回退路径需要 `EXEC=1`），否则会在停旧容器前以 `HTTP 403` 快速失败；**`docker-socket-proxy` / TCP Docker API 仅应绑定受信任内网且不要在 `DOCKER_API_URL` 中嵌入 `user:pass@` 明文凭据**（`tcp://` 按明文 HTTP 通信，如需跨机通信请使用内网隔离或 HTTPS/mTLS；若 URL 含凭据，助手会通过 `/data` 下的 `0600` 临时文件传递并在终态清理，不写入容器环境变量）。未挂载 Docker 时不影响核心订阅转换，可直接按弹窗中的手动命令升级。
+- **避免使用第三方面板「更新镜像」**：升级请使用 Subgate 后台的「一键更新」或宿主机 `docker compose` 命令，不要使用第三方面板（如 DPanel 等）自带的镜像更新功能（部分面板在重建容器时会同时传入重复的 `Binds`/`Mounts` 触发 `Duplicate mount point`，或误将镜像 ID 当作镜像名拉取）。
 - **Compose 镜像标签漂移**：单副本 Docker Compose 允许通过二次确认执行一键更新，但该操作只重建运行中的容器，不会自动改写宿主机上的 `docker-compose.yml`。如原 compose 文件固定了旧日期标签，更新后请同步修改文件，或在 `:latest` 通道下使用 `docker compose up -d --pull always`，避免后续 `docker compose up -d` 将版本回退。
 - **在线备份与助手容器**：更新前主实例会通过 SQLite `VACUUM INTO` 生成 `/data/self-update-backup-<ts>.db`（失败立即阻断更新），随后使用目标新镜像启动一次性助手容器 `subgate-self-update-helper-<ts>`（`RestartPolicy: on-failure:3`，`AutoRemove: false`，状态持久化在 `/data/self-update.json`）。更新完成且确认稳定后，可按需清理已退出的 helper 容器：
   ```bash
