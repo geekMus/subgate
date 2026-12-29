@@ -375,7 +375,6 @@ onBeforeUnmount(() => {
     :title="title"
     :description="dialogDescription"
     size="xl"
-    fill-height
     @update:open="emit('update:open', $event)"
   >
     <template #icon>
@@ -551,7 +550,7 @@ onBeforeUnmount(() => {
             :row-key="nodeRowKey"
             :row-class="nodeRowClass"
             :label="title"
-            :fill="true"
+            :fill="false"
             table-class="st-nodes-data-table"
           >
             <template #cell-name="{ row }">
@@ -751,11 +750,11 @@ onBeforeUnmount(() => {
 }
 .st-nodes-state {
   display: flex;
-  flex: 1 1 auto;
+  flex: none;
   align-items: center;
   justify-content: center;
   gap: 8px;
-  min-height: 220px;
+  min-height: 160px;
   border: 1px dashed var(--st-line);
   border-radius: 10px;
   color: var(--st-ink-3);
@@ -763,10 +762,10 @@ onBeforeUnmount(() => {
 }
 .st-nodes-empty {
   display: flex;
-  flex: 1 1 auto;
+  flex: none;
   align-items: center;
   justify-content: center;
-  min-height: 220px;
+  min-height: 160px;
   padding: 20px 16px;
   border: 1px dashed var(--st-line);
   border-radius: 10px;
@@ -774,14 +773,15 @@ onBeforeUnmount(() => {
 }
 .st-nodes-table-card {
   display: flex;
-  flex: 1 1 auto;
+  flex: none;
   flex-direction: column;
   min-width: 0;
-  min-height: 0;
+  max-height: min(52dvh, 460px);
   border: 1px solid var(--st-line);
   border-radius: 10px;
   background: var(--st-bg);
-  overflow: hidden;
+  overflow-y: auto;
+  overflow-x: hidden;
 }
 .st-nodes-regions-block {
   flex: none;
@@ -838,26 +838,15 @@ onBeforeUnmount(() => {
   flex: none;
   padding-top: 2px;
 }
-@media (min-width: 640px) and (min-height: 580px) {
-  .st-nodes-dialog {
-    flex: 1 1 auto;
-    height: 100%;
-    min-height: 0;
-  }
-  .st-nodes-table-card {
-    flex: 1 1 0;
-  }
-}
 @media (min-width: 640px) and (max-height: 579px) {
   .st-nodes-table-card {
-    flex: none;
-    height: clamp(240px, 58vh, 360px);
+    max-height: clamp(200px, 50vh, 340px);
   }
 }
 @media (max-width: 639px) {
   .st-nodes-stats {
-    gap: 6px 12px;
-    padding: 8px 10px;
+    gap: 6px;
+    padding: 0;
   }
   .st-nodes-regions-wrap::before,
   .st-nodes-regions-wrap::after {

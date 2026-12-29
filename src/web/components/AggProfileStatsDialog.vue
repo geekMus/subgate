@@ -17,6 +17,7 @@ import {
   Globe,
   Layers,
   Link2,
+  MapPin,
   Radio,
   RefreshCw,
   RotateCcw,
@@ -32,7 +33,7 @@ import { useCopyFeedback } from "../composables/useCopyFeedback";
 import { formatFullTime, formatTime } from "../format";
 import ConfirmDialog from "./ui/ConfirmDialog.vue";
 import EmptyState from "./ui/EmptyState.vue";
-import { httpStatusTone, tokenizeLogLine } from "./ui/logCodeHighlight";
+import { httpStatusTone } from "./ui/logCodeHighlight";
 import UiButton from "./ui/UiButton.vue";
 import UiDialog from "./ui/UiDialog.vue";
 import UiPagination from "./ui/UiPagination.vue";
@@ -459,12 +460,6 @@ async function confirmClearLogs() {
   }
 }
 
-const logLineOffset = computed(() => (logsPage.value - 1) * logsPageSize.value);
-
-function logLineNumber(index: number): number {
-  return logLineOffset.value + index + 1;
-}
-
 function formatStatusLabel(status: number): string {
   return Number.isFinite(status) && status > 0 ? String(status) : "—";
 }
@@ -874,114 +869,59 @@ function exportLogs(): void {
         </div>
 
         <template v-else>
-          <div class="st-agg-code-log" role="region" :aria-label="t('订阅日志')">
-            <div class="st-agg-code-bar">
-              <span class="st-agg-code-bar-title">{{ t("订阅日志") }}</span>
-              <span class="mono st-agg-code-bar-meta">
+          <div class="st-ledger" role="region" :aria-label="t('订阅日志')">
+            <div class="st-ledger-bar">
+              <span class="st-ledger-bar-title">{{ t("订阅日志") }}</span>
+              <span class="mono st-ledger-bar-meta">
                 {{ t("共 {total} 条 · 当前页 {shown} 条", { total: logsData.total, shown: logsData.items.length }) }}
               </span>
             </div>
-            <div class="st-agg-code-head" aria-hidden="true">
-              <span class="st-agg-code-col-num">#</span>
-              <span class="st-agg-code-col-time">{{ t("订阅时间") }}</span>
-              <span class="st-agg-code-col-status">{{ t("状态") }}</span>
-              <span class="st-agg-code-col-via">{{ t("访问方式") }}</span>
-              <span class="st-agg-code-col-fmt">{{ t("格式") }}</span>
-              <span class="st-agg-code-col-ip">{{ t("客户端 IP") }}</span>
-              <span class="st-agg-code-col-nodes">{{ t("节点") }}</span>
-              <span class="st-agg-code-col-detail">{{ t("客户端与规则") }}</span>
-            </div>
 
-            <div class="st-agg-code-body">
-              <div
-                v-for="(row, index) in logsData.items"
+            <ul class="st-ledger-list">
+              <li
+                v-for="row in logsData.items"
                 :key="row.id"
-                class="st-agg-code-row"
+                class="st-ledger-row"
                 :class="'is-' + httpStatusTone(row.status)"
               >
-                <span class="st-agg-code-gutter" aria-hidden="true">{{ logLineNumber(index) }}</span>
-                <span class="st-agg-code-cell st-agg-code-col-time st-tok-time">{{ formatFullTime(row.ts) }}</span>
-                <span class="st-agg-code-cell st-agg-code-col-status">
-                  <span class="st-code-status" :class="'is-' + httpStatusTone(row.status)">
+                <div class="st-ledger-status-col">
+                  <span class="st-ledger-status mono" :class="'is-' + httpStatusTone(row.status)">
                     {{ formatStatusLabel(row.status) }}
                   </span>
-                </span>
-                <span class="st-agg-code-cell st-agg-code-col-via">
-                  <span class="st-agg-code-via-wrap">
-                    <el-tag class="st-pill st-pill--compact" :class="viaPillClass(row.via)">
-                      {{ viaLabel(row.via) }}
-                    </el-tag>
-                    <span v-if="row.shortCode" class="st-tok-url">/d/{{ row.shortCode }}</span>
-                  </span>
-                </span>
-                <span class="st-agg-code-cell st-agg-code-col-fmt">
-                  <span class="st-code-fmt">{{ (row.format || "auto").toUpperCase() }}</span>
-                </span>
-                <span class="st-agg-code-cell st-agg-code-col-ip">
-                  <span class="st-agg-code-ip">{{ row.clientIp || "—" }}</span>
-                  <span v-if="ipGeoText(row.clientIp)" class="st-agg-code-geo">{{ ipGeoText(row.clientIp) }}</span>
-                </span>
-                <span class="st-agg-code-cell st-agg-code-col-nodes st-tok-number">
-                  {{ row.nodeCount }}
-                </span>
-                <span class="st-agg-code-cell st-agg-code-col-detail">
-                  <span v-if="row.userAgent" class="st-agg-code-line">
-                    <template v-for="(tok, ti) in tokenizeLogLine(row.userAgent)" :key="ti">
-                      <span v-if="tok.kind !== 'plain'" :class="'st-tok-' + tok.kind">{{ tok.text }}</span>
-                      <template v-else>{{ tok.text }}</template>
-                    </template>
-                  </span>
-                  <span v-else class="st-tok-time">—</span>
-                  <span v-if="row.ruleUrl" class="st-agg-code-rule">
-                    <template v-for="(tok, ti) in tokenizeLogLine(row.ruleUrl)" :key="'r' + ti">
-                      <span v-if="tok.kind !== 'plain'" :class="'st-tok-' + tok.kind">{{ tok.text }}</span>
-                      <template v-else>{{ tok.text }}</template>
-                    </template>
-                  </span>
-                </span>
-              </div>
-            </div>
+                </div>
 
-            <div class="st-agg-code-cards">
-              <article
-                v-for="(row, index) in logsData.items"
-                :key="'m-' + row.id"
-                class="st-agg-code-card"
-                :class="'is-' + httpStatusTone(row.status)"
-              >
-                <div class="st-agg-code-card-head">
-                  <span class="st-agg-code-card-num" aria-hidden="true">#{{ logLineNumber(index) }}</span>
-                  <span class="st-tok-time">{{ formatFullTime(row.ts) }}</span>
-                  <span class="st-code-status" :class="'is-' + httpStatusTone(row.status)">
-                    {{ formatStatusLabel(row.status) }}
-                  </span>
-                  <span class="st-tok-number st-agg-code-card-nodes">
-                    {{ t("{count} 节点", { count: row.nodeCount }) }}
-                  </span>
+                <div class="st-ledger-main">
+                  <div class="st-ledger-primary">
+                    <span class="st-ledger-ua" :title="row.userAgent || undefined">
+                      {{ row.userAgent || t("未知客户端") }}
+                    </span>
+                    <div class="st-ledger-tags">
+                      <el-tag class="st-pill st-pill--compact" :class="viaPillClass(row.via)">
+                        {{ viaLabel(row.via) }}
+                      </el-tag>
+                      <span class="st-ledger-fmt mono">{{ (row.format || "auto").toUpperCase() }}</span>
+                      <span v-if="row.shortCode" class="st-ledger-short mono">/d/{{ row.shortCode }}</span>
+                    </div>
+                  </div>
+                  <div class="st-ledger-sub">
+                    <span class="st-ledger-ip mono">{{ row.clientIp || "—" }}</span>
+                    <span v-if="ipGeoText(row.clientIp)" class="st-ledger-geo">
+                      <MapPin class="h-3 w-3 shrink-0" aria-hidden="true" />
+                      <span>{{ ipGeoText(row.clientIp) }}</span>
+                    </span>
+                    <span v-if="row.ruleUrl" class="st-ledger-rule" :title="row.ruleUrl">
+                      <Link2 class="h-3 w-3 shrink-0" aria-hidden="true" />
+                      <span class="mono">{{ row.ruleUrl }}</span>
+                    </span>
+                  </div>
                 </div>
-                <div class="st-agg-code-card-meta">
-                  <el-tag class="st-pill st-pill--compact" :class="viaPillClass(row.via)">{{ viaLabel(row.via) }}</el-tag>
-                  <span class="st-code-fmt">{{ (row.format || "auto").toUpperCase() }}</span>
-                  <span v-if="row.shortCode" class="st-tok-url">/d/{{ row.shortCode }}</span>
+
+                <div class="st-ledger-side">
+                  <span class="st-ledger-nodes mono">{{ t("{count} 节点", { count: row.nodeCount }) }}</span>
+                  <span class="st-ledger-time" :title="formatFullTime(row.ts)">{{ formatTime(row.ts) }}</span>
                 </div>
-                <div class="st-agg-code-card-line">
-                  <span class="st-agg-code-ip">{{ row.clientIp || "—" }}</span>
-                  <span v-if="ipGeoText(row.clientIp)" class="st-agg-code-geo"> · {{ ipGeoText(row.clientIp) }}</span>
-                </div>
-                <div v-if="row.ruleUrl" class="st-agg-code-card-line">
-                  <template v-for="(tok, ti) in tokenizeLogLine(row.ruleUrl)" :key="'mr' + ti">
-                    <span v-if="tok.kind !== 'plain'" :class="'st-tok-' + tok.kind">{{ tok.text }}</span>
-                    <template v-else>{{ tok.text }}</template>
-                  </template>
-                </div>
-                <div v-if="row.userAgent" class="st-agg-code-card-line st-agg-code-card-ua">
-                  <template v-for="(tok, ti) in tokenizeLogLine(row.userAgent)" :key="'mu' + ti">
-                    <span v-if="tok.kind !== 'plain'" :class="'st-tok-' + tok.kind">{{ tok.text }}</span>
-                    <template v-else>{{ tok.text }}</template>
-                  </template>
-                </div>
-              </article>
-            </div>
+              </li>
+            </ul>
           </div>
 
           <div class="flex-none pt-0.5">
@@ -1047,27 +987,25 @@ function exportLogs(): void {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  height: clamp(500px, 68dvh, 660px);
+  height: auto;
   min-width: 0;
   min-height: 0;
-  overflow: hidden;
+  overflow: visible;
 }
 .st-agg-stats-pane {
-  flex: 1 1 0;
+  flex: none;
   min-width: 0;
   min-height: 0;
-  overflow-y: auto;
-  overflow-x: hidden;
-  padding-right: 2px;
+  overflow: visible;
 }
 .st-agg-logs-pane {
   display: flex;
-  flex: 1 1 0;
+  flex: none;
   flex-direction: column;
   gap: 10px;
   min-width: 0;
   min-height: 0;
-  overflow: hidden;
+  overflow: visible;
 }
 .st-agg-stats-kpis {
   display: grid;
@@ -1173,11 +1111,11 @@ function exportLogs(): void {
 }
 .st-agg-loading-box {
   display: flex;
-  flex: 1 1 0;
+  flex: none;
   align-items: center;
   justify-content: center;
   gap: 8px;
-  min-height: 0;
+  min-height: 120px;
   border: 1px dashed var(--st-line);
   border-radius: 10px;
   background: var(--st-bg-soft);
@@ -1186,10 +1124,10 @@ function exportLogs(): void {
 }
 .st-agg-logs-empty {
   display: flex;
-  flex: 1 1 0;
+  flex: none;
   align-items: center;
   justify-content: center;
-  min-height: 0;
+  min-height: 140px;
   padding: 20px 16px;
   border: 1px dashed var(--st-line);
   border-radius: 10px;
@@ -1373,276 +1311,227 @@ function exportLogs(): void {
   font-size: 11.5px;
   text-align: center;
 }
-.st-agg-code-bar {
+.st-ledger {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--st-line);
+  border-radius: 12px;
+  background: var(--st-bg);
+  box-shadow: var(--st-shadow-1);
+}
+.st-ledger-bar {
   display: flex;
   flex: none;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 6px 11px;
+  padding: 8px 13px;
   border-bottom: 1px solid var(--st-line);
-  background: color-mix(in srgb, var(--st-bg-soft) 85%, var(--st-bg));
-  font-family: var(--st-font-body);
+  background: color-mix(in srgb, var(--st-bg-soft) 88%, var(--st-bg));
 }
-.st-agg-code-bar-title {
+.st-ledger-bar-title {
   color: var(--st-ink-2);
-  font-size: 11px;
-  font-weight: 600;
-}
-.st-agg-code-bar-meta {
-  color: var(--st-ink-3);
-  font-size: 11px;
-}
-.st-agg-code-log {
-  display: flex;
-  flex: 1 1 0;
-  flex-direction: column;
-  min-width: 0;
-  min-height: 0;
-  overflow: hidden;
-  border: 1px solid var(--st-line);
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--st-bg-soft) 45%, var(--st-bg));
-  box-shadow: var(--st-shadow-1);
-  font-family: var(--st-font-mono);
   font-size: 11.5px;
-  line-height: 1.55;
-  font-variant-numeric: tabular-nums;
-}
-.st-agg-code-head,
-.st-agg-code-row {
-  display: grid;
-  grid-template-columns: 44px 144px 54px 112px 66px 136px 52px minmax(0, 1fr);
-  align-items: start;
-  min-width: 0;
-}
-.st-agg-code-head {
-  flex: none;
-  border-bottom: 1px solid var(--st-line);
-  background: var(--st-bg-soft);
-  color: var(--st-ink-3);
-  font-family: var(--st-font-body);
-  font-size: 11px;
   font-weight: 600;
 }
-.st-agg-code-head > span {
-  padding: 7px 8px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.st-ledger-bar-meta {
+  color: var(--st-ink-3);
+  font-size: 11px;
 }
-.st-agg-code-head > .st-agg-code-col-num {
-  text-align: right;
-  border-right: 1px solid var(--st-line);
-}
-.st-agg-code-head > .st-agg-code-col-nodes {
-  text-align: right;
-}
-.st-agg-code-body {
-  flex: 1 1 0;
-  min-height: 0;
+.st-ledger-list {
+  display: flex;
+  flex-direction: column;
+  max-height: min(46dvh, 400px);
+  margin: 0;
+  padding: 0;
+  list-style: none;
   overflow-y: auto;
   overflow-x: hidden;
 }
-.st-agg-code-row {
-  border-bottom: 1px solid color-mix(in srgb, var(--st-line) 55%, transparent);
+.st-ledger-row {
+  display: grid;
+  grid-template-columns: 54px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 14px;
+  border-bottom: 1px solid color-mix(in srgb, var(--st-line) 72%, transparent);
   box-shadow: inset 3px 0 0 transparent;
+  transition: background-color var(--st-t-fast) var(--st-ease);
 }
-.st-agg-code-row:last-child {
+.st-ledger-row:last-child {
   border-bottom: 0;
 }
-.st-agg-code-row:hover {
-  background: color-mix(in srgb, var(--st-brand-soft) 45%, transparent);
+.st-ledger-row.is-success {
+  box-shadow: inset 3px 0 0 color-mix(in srgb, var(--st-ok) 68%, transparent);
 }
-.st-agg-code-row.is-success {
-  box-shadow: inset 3px 0 0 color-mix(in srgb, var(--st-ok) 65%, transparent);
-}
-.st-agg-code-row.is-error {
-  box-shadow: inset 3px 0 0 var(--st-danger);
-  background: color-mix(in srgb, var(--st-danger-soft) 50%, transparent);
-}
-.st-agg-code-row.is-warn {
+.st-ledger-row.is-warn {
   box-shadow: inset 3px 0 0 var(--st-warn);
-  background: color-mix(in srgb, var(--st-warn-soft) 42%, transparent);
+  background: color-mix(in srgb, var(--st-warn-soft) 24%, transparent);
 }
-.st-agg-code-gutter {
-  align-self: stretch;
-  padding: 6px 8px;
-  border-right: 1px solid var(--st-line);
-  background: var(--st-bg-soft);
-  color: var(--st-ink-3);
-  text-align: right;
-  user-select: none;
-  -webkit-user-select: none;
+.st-ledger-row.is-error {
+  box-shadow: inset 3px 0 0 var(--st-danger);
+  background: color-mix(in srgb, var(--st-danger-soft) 28%, transparent);
 }
-.st-agg-code-cell {
-  min-width: 0;
-  padding: 6px 8px;
-  color: var(--st-ink);
+@media (hover: hover) and (pointer: fine) {
+  .st-ledger-row:hover {
+    background: color-mix(in srgb, var(--st-bg-soft) 72%, var(--st-bg));
+  }
 }
-.st-agg-code-col-time {
-  white-space: nowrap;
-}
-.st-agg-code-col-via {
+.st-ledger-status-col {
   display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.st-agg-code-via-wrap {
-  display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 4px;
-  min-width: 0;
+  justify-content: center;
 }
-.st-agg-code-col-ip {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  word-break: break-all;
-}
-.st-agg-code-ip {
-  color: var(--st-ink);
-}
-.st-agg-code-geo {
-  font-family: var(--st-font-body);
-  font-size: 10.5px;
-  color: var(--st-ink-3);
-  word-break: break-word;
-}
-.st-agg-code-col-nodes {
-  text-align: right;
-  white-space: nowrap;
-}
-.st-agg-code-col-detail {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  word-break: break-word;
-}
-.st-agg-code-line,
-.st-agg-code-rule {
-  min-width: 0;
-  overflow-wrap: anywhere;
-  word-break: break-word;
-}
-.st-code-status {
+.st-ledger-status {
   display: inline-flex;
   align-items: center;
-  padding: 0 5px;
-  border-radius: 4px;
-  font-size: 10.5px;
-  font-weight: 600;
-  line-height: 1.5;
+  justify-content: center;
+  min-width: 44px;
+  height: 26px;
+  padding: 0 7px;
+  border-radius: 8px;
+  font-size: 11.5px;
+  font-weight: 700;
+  background: var(--st-bg-soft);
+  color: var(--st-ink-2);
 }
-.st-code-status.is-success {
+.st-ledger-status.is-success {
   background: var(--st-ok-soft);
   color: var(--st-ok);
 }
-.st-code-status.is-warn {
+.st-ledger-status.is-warn {
   background: var(--st-warn-soft);
   color: var(--st-warn);
 }
-.st-code-status.is-error {
+.st-ledger-status.is-error {
   background: var(--st-danger-soft);
   color: var(--st-danger);
 }
-.st-code-status.is-info {
+.st-ledger-status.is-info {
   background: var(--st-info-soft);
   color: var(--st-info);
 }
-.st-code-fmt {
+.st-ledger-main {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+.st-ledger-primary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
+}
+.st-ledger-ua {
+  min-width: 0;
+  max-width: 100%;
+  color: var(--st-ink);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.st-ledger-tags {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+.st-ledger-fmt {
   display: inline-flex;
   align-items: center;
-  padding: 0 5px;
+  height: 19px;
+  padding: 0 6px;
   border: 1px solid var(--st-line);
-  border-radius: 4px;
+  border-radius: 5px;
   background: var(--st-bg-soft);
   color: var(--st-teal);
   font-size: 10px;
+  font-weight: 700;
+}
+.st-ledger-short {
+  color: var(--st-brand-text);
+  font-size: 11px;
+  font-weight: 500;
+}
+.st-ledger-sub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 10px;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--st-ink-3);
+}
+.st-ledger-ip {
+  color: var(--st-ink-2);
+}
+.st-ledger-geo,
+.st-ledger-rule {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+}
+.st-ledger-rule {
+  max-width: 320px;
+}
+.st-ledger-rule span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.st-ledger-side {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  flex: none;
+}
+.st-ledger-nodes {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--st-line);
+  border-radius: 999px;
+  background: var(--st-bg-soft);
+  color: var(--st-ink);
+  font-size: 11px;
   font-weight: 600;
-  line-height: 1.5;
+  white-space: nowrap;
 }
-.st-agg-code-cards {
-  display: none;
-}
-@media (max-width: 1023px) {
-  .st-agg-code-head,
-  .st-agg-code-row {
-    grid-template-columns: 38px 132px 48px 96px 58px 116px 46px minmax(0, 1fr);
-  }
+.st-ledger-time {
+  color: var(--st-ink-3);
+  font-size: 11px;
+  white-space: nowrap;
 }
 @media (max-width: 639px) {
-  .st-agg-stats-dialog {
-    height: min(74dvh, 580px);
+  .st-ledger-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 7px;
+    padding: 11px 12px;
   }
-  .st-agg-code-head,
-  .st-agg-code-body {
-    display: none;
+  .st-ledger-status-col {
+    justify-content: flex-start;
   }
-  .st-agg-code-cards {
-    display: flex;
-    flex: 1 1 0;
-    flex-direction: column;
-    gap: 0;
-    min-height: 0;
-    overflow-y: auto;
-    overflow-x: hidden;
-    padding: 0;
-  }
-  .st-agg-code-card {
-    display: flex;
-    flex-direction: column;
-    gap: 5px;
-    padding: 10px 12px;
-    border: 0;
-    border-bottom: 1px solid var(--st-line);
-    border-radius: 0;
-    box-shadow: inset 3px 0 0 transparent;
-    background: transparent;
-  }
-  .st-agg-code-card.is-success {
-    box-shadow: inset 3px 0 0 color-mix(in srgb, var(--st-ok) 65%, transparent);
-  }
-  .st-agg-code-card:last-child {
-    border-bottom: 0;
-  }
-  .st-agg-code-card.is-error {
-    box-shadow: inset 3px 0 0 var(--st-danger);
-    background: color-mix(in srgb, var(--st-danger-soft) 45%, var(--st-bg));
-  }
-  .st-agg-code-card.is-warn {
-    box-shadow: inset 3px 0 0 var(--st-warn);
-    background: color-mix(in srgb, var(--st-warn-soft) 38%, var(--st-bg));
-  }
-  .st-agg-code-card-head {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 6px;
-  }
-  .st-agg-code-card-num {
-    color: var(--st-ink-3);
-    user-select: none;
-  }
-  .st-agg-code-card-nodes {
-    margin-left: auto;
-  }
-  .st-agg-code-card-meta {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 6px;
-  }
-  .st-agg-code-card-line {
-    min-width: 0;
-    overflow-wrap: anywhere;
+  .st-ledger-ua {
+    white-space: normal;
     word-break: break-word;
   }
-  .st-agg-code-card-ua {
-    color: var(--st-ink-2);
+  .st-ledger-rule {
+    max-width: 100%;
+  }
+  .st-ledger-side {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
   }
 }
 @media (max-width: 767px) {

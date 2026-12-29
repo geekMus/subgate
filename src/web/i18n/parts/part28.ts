@@ -841,4 +841,7 @@ export const part28: Record<string, string> = {
   "活跃周期": "Active window",
   "已用 {percent}%": "{percent}% used",
   "共 {total} 条 · 当前页 {shown} 条": "{total} total · showing {shown}",
+  "抓取成功": "Fetch succeeded",
+  "第 {attempt} 次尝试": "Attempt #{attempt}",
+  "未知客户端": "Unknown client",
 };

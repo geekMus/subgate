@@ -1854,7 +1854,6 @@ onBeforeUnmount(() => {
       :title="logsDialog.title"
       :description="t('最近 300 行容器输出（stdout / stderr）')"
       size="xl"
-      fill-height
       @update:open="(value) => !value && (logsDialog.open = false)"
     >
       <template #icon>
@@ -1878,6 +1877,8 @@ onBeforeUnmount(() => {
         :lines="containerLogLines"
         :title="t('容器日志')"
         :empty-text="t('暂无日志输出')"
+        height-mode="capped"
+        max-height="min(56dvh, 500px)"
         :show-level="false"
         :show-auto-scroll="false"
         :live="false"

@@ -145,31 +145,28 @@ function toggleAutoScroll(): void {
       </span>
       <span class="st-code-log-actions">
         <slot name="head-actions" />
-        <el-button
-          native-type="button"
-          text
+        <button
+          type="button"
           class="st-code-log-btn"
           :class="{ 'is-on': wrapLines }"
           :aria-pressed="wrapLines"
           @click="wrapLines = !wrapLines"
         >
           <WrapText class="h-3 w-3" aria-hidden="true" />
-          {{ t("自动换行") }}
-        </el-button>
-        <el-button
+          <span>{{ t("自动换行") }}</span>
+        </button>
+        <button
           v-if="showAutoScroll"
-          native-type="button"
-          text
+          type="button"
           class="st-code-log-btn"
           :class="{ 'is-on': autoScroll }"
           :aria-pressed="autoScroll"
           @click="toggleAutoScroll"
         >
-          {{ t("自动滚动") }}
-        </el-button>
-        <el-button
-          native-type="button"
-          text
+          <span>{{ t("自动滚动") }}</span>
+        </button>
+        <button
+          type="button"
           class="st-code-log-btn"
           :class="{ 'is-copied': copied }"
           :title="copied ? t('已复制') : t('复制全部')"
@@ -179,8 +176,8 @@ function toggleAutoScroll(): void {
         >
           <Check v-if="copied" class="h-3 w-3" aria-hidden="true" />
           <Copy v-else class="h-3 w-3" aria-hidden="true" />
-          {{ copied ? t("已复制") : t("复制全部") }}
-        </el-button>
+          <span>{{ copied ? t("已复制") : t("复制全部") }}</span>
+        </button>
       </span>
     </div>
 
@@ -285,39 +282,82 @@ function toggleAutoScroll(): void {
   align-items: center;
   gap: 4px;
   height: 24px;
-  margin-left: 0;
+  margin: 0;
   padding: 0 8px;
   border: 1px solid var(--st-line);
   border-radius: 6px;
   background: var(--st-bg);
   color: var(--st-ink-2);
+  font-family: inherit;
   font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
   cursor: pointer;
+  white-space: nowrap;
   transition:
     background-color var(--st-t-fast) var(--st-ease),
     color var(--st-t-fast) var(--st-ease),
-    border-color var(--st-t-fast) var(--st-ease);
+    border-color var(--st-t-fast) var(--st-ease),
+    box-shadow var(--st-t-fast) var(--st-ease),
+    transform 90ms ease;
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .st-code-log-btn:hover:not(:disabled) {
+  .st-code-log-btn:hover:not(:disabled):not(.is-on):not(.is-copied) {
     border-color: var(--st-line-2);
-    background: var(--st-bg-soft);
+    background: color-mix(in srgb, var(--st-ink) 6%, var(--st-bg));
     color: var(--st-ink);
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
   }
 }
 
+.st-code-log-btn:active:not(:disabled):not(.is-on):not(.is-copied) {
+  border-color: var(--st-line-2);
+  background: color-mix(in srgb, var(--st-ink) 11%, var(--st-bg));
+  color: var(--st-ink);
+  transform: translateY(0.5px) scale(0.97);
+}
+
 .st-code-log-btn.is-on {
-  border-color: var(--st-brand-line);
-  background: var(--st-brand-soft);
-  color: var(--st-brand-text);
+  border-color: var(--st-brand);
+  background: var(--st-brand);
+  color: var(--st-brand-ink);
+  font-weight: 600;
+  box-shadow: 0 1px 3px color-mix(in srgb, var(--st-brand) 32%, transparent);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .st-code-log-btn.is-on:hover:not(:disabled) {
+    border-color: color-mix(in srgb, var(--st-brand) 86%, var(--st-ink));
+    background: color-mix(in srgb, var(--st-brand) 86%, var(--st-ink));
+    color: var(--st-brand-ink);
+  }
+}
+
+.st-code-log-btn.is-on:active:not(:disabled) {
+  border-color: color-mix(in srgb, var(--st-brand) 78%, var(--st-ink));
+  background: color-mix(in srgb, var(--st-brand) 78%, var(--st-ink));
+  color: var(--st-brand-ink);
+  transform: translateY(0.5px) scale(0.97);
 }
 
 .st-code-log-btn.is-copied,
 .st-code-log-btn.is-copied svg {
-  border-color: color-mix(in srgb, var(--st-ok) 35%, var(--st-line));
+  border-color: color-mix(in srgb, var(--st-ok) 45%, var(--st-line));
   background: var(--st-ok-soft);
   color: var(--st-ok);
+  font-weight: 600;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .st-code-log-btn.is-copied:hover:not(:disabled) {
+    border-color: color-mix(in srgb, var(--st-ok) 58%, var(--st-line));
+    background: color-mix(in srgb, var(--st-ok) 18%, var(--st-bg));
+  }
+}
+
+.st-code-log-btn.is-copied:active:not(:disabled) {
+  transform: translateY(0.5px) scale(0.97);
 }
 
 .st-code-log-btn:disabled {
@@ -480,6 +520,13 @@ function toggleAutoScroll(): void {
     flex: none;
     height: clamp(320px, 46dvh, 460px);
     min-height: 280px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .st-code-log-btn {
+    transition: none;
+    transform: none !important;
   }
 }
 

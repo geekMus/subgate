@@ -12,15 +12,15 @@ import {
   FileText,
   RefreshCw,
   Timer,
+  XCircle,
 } from "lucide-vue-next";
 import { computed, ref, watch } from "vue";
 import { api } from "../api";
 import { copyToClipboard } from "../clipboard";
 import { useCopyFeedback } from "../composables/useCopyFeedback";
 import { formatFullTime, formatTime } from "../format";
-import CodeViewer from "./ui/CodeViewer.vue";
 import EmptyState from "./ui/EmptyState.vue";
-import { httpStatusTone, tokenizeLogLine } from "./ui/logCodeHighlight";
+import { httpStatusTone } from "./ui/logCodeHighlight";
 import UiButton from "./ui/UiButton.vue";
 import UiDialog from "./ui/UiDialog.vue";
 import UiSwitch from "./ui/UiSwitch.vue";
@@ -224,7 +224,6 @@ watch(failedOnly, () => {
     :title="dialogTitle"
     :description="t('展示最近 7 天内最多 200 条订阅抓取与重试记录（请求地址跟随全局脱敏开关显示）。')"
     size="xl"
-    fill-height
     @update:open="(v) => emit('update:open', v)"
   >
     <template #icon>
@@ -360,111 +359,89 @@ watch(failedOnly, () => {
         />
       </div>
 
-      <!-- Content: unified code-log visual language -->
-      <div v-else class="st-agg-content">
-        <div class="st-src-code-log" role="region" :aria-label="t('抓取日志')">
-          <!-- Desktop (>1023px) -->
-          <div class="st-src-code-head" aria-hidden="true">
-            <span>#</span>
-            <span>{{ t("时间") }}</span>
-            <span>{{ t("结果") }}</span>
-            <span>{{ t("端点") }}</span>
-            <span>{{ t("尝试") }}</span>
-            <span>{{ t("HTTP") }}</span>
-            <span class="st-src-align-r">{{ t("耗时") }}</span>
-            <span>{{ t("详情 / 错误") }}</span>
-            <span class="st-src-align-r">{{ t("操作") }}</span>
-          </div>
+      <!-- Content: vertical fetch trace timeline -->
+      <div v-else class="st-trace-scroll" role="region" :aria-label="t('抓取日志')">
+        <ol class="st-trace-timeline">
+          <li
+            v-for="row in items"
+            :key="row.id"
+            class="st-trace-item"
+            :class="['is-' + rowTone(row), { 'is-expanded': isExpanded(row.id) }]"
+          >
+            <div class="st-trace-axis" aria-hidden="true">
+              <span class="st-trace-node" :class="'is-' + rowTone(row)">
+                <CheckCircle2 v-if="row.outcome === 'ok' && rowTone(row) === 'success'" class="h-3.5 w-3.5" />
+                <AlertTriangle v-else-if="rowTone(row) === 'warn'" class="h-3.5 w-3.5" />
+                <XCircle v-else class="h-3.5 w-3.5" />
+              </span>
+            </div>
 
-          <div class="st-src-code-body">
-            <div
-              v-for="(row, index) in items"
-              :key="row.id"
-              class="st-src-code-entry"
-              :class="['is-' + rowTone(row), { 'is-expanded': isExpanded(row.id) }]"
-            >
-              <div class="st-src-code-row">
-                <span class="st-src-code-gutter" aria-hidden="true">{{ index + 1 }}</span>
-                <span class="st-src-code-cell st-tok-time" :title="formatFullTime(row.ts)">
-                  {{ formatTime(row.ts) }}
-                </span>
-                <span class="st-src-code-cell">
-                  <span
-                    class="st-src-status"
-                    :class="row.outcome === 'ok' ? 'is-success' : 'is-error'"
-                  >
-                    {{ row.outcome === "ok" ? t("成功") : t("失败") }}
+            <article class="st-trace-card" :class="'is-' + rowTone(row)">
+              <div class="st-trace-head">
+                <div class="st-trace-title-group">
+                  <span class="st-trace-title" :class="'is-' + rowTone(row)">
+                    {{ row.outcome === "ok" ? t("抓取成功") : errorKindLabel(row.errorKind) }}
                   </span>
-                </span>
-                <span class="st-src-code-cell">
+                  <span v-if="row.httpStatus != null && row.httpStatus > 0" class="st-trace-http mono" :class="'is-' + statusPillTone(row)">
+                    HTTP {{ row.httpStatus }}
+                  </span>
                   <span class="st-pill st-pill--compact" :class="row.endpointKind === 'internal' ? 'st-pill--accent' : ''">
                     {{ endpointLabel(row.endpointKind) }}
                   </span>
-                </span>
-                <span class="st-src-code-cell st-tok-number">#{{ row.attempt }}</span>
-                <span class="st-src-code-cell">
-                  <span class="st-src-status" :class="'is-' + statusPillTone(row)">
-                    {{ row.httpStatus ?? "—" }}
+                  <span class="st-trace-attempt">
+                    {{ t("第 {attempt} 次尝试", { attempt: row.attempt }) }}
                   </span>
-                </span>
-                <span class="st-src-code-cell st-src-align-r st-tok-number">
-                  {{ row.durationMs }} ms
-                </span>
-                <span class="st-src-code-cell st-src-code-summary" @click="toggleExpand(row.id)">
-                  <template v-if="row.outcome !== 'ok'">
-                    <span class="st-src-err-kind">{{ errorKindLabel(row.errorKind) }}</span>
-                    <span class="st-src-summary-text">
-                      <template v-for="(tok, ti) in tokenizeLogLine(row.errorDetail || t('未知错误'))" :key="ti">
-                        <span v-if="tok.kind !== 'plain'" :class="'st-tok-' + tok.kind">{{ tok.text }}</span>
-                        <template v-else>{{ tok.text }}</template>
-                      </template>
-                    </span>
-                  </template>
-                  <template v-else>
-                    <span class="st-src-summary-text">
-                      <template v-if="row.maskedUrl">
-                        <template v-for="(tok, ti) in tokenizeLogLine(row.maskedUrl)" :key="ti">
-                          <span v-if="tok.kind !== 'plain'" :class="'st-tok-' + tok.kind">{{ tok.text }}</span>
-                          <template v-else>{{ tok.text }}</template>
-                        </template>
-                      </template>
-                      <template v-else>—</template>
-                    </span>
-                    <span class="st-src-summary-meta">
-                      {{ t("节点") }} {{ row.nodeCount }} · {{ formatBytes(row.responseBytes) }}
-                    </span>
-                  </template>
-                </span>
-                <span class="st-src-code-cell st-src-actions">
-                  <button
-                    v-if="row.maskedUrl"
-                    type="button"
-                    class="st-log-icon-btn"
-                    :class="{ 'is-copied': isCopied(`agg-log-url:${row.id}`) }"
-                    :title="isCopied(`agg-log-url:${row.id}`) ? t('已复制') : t('复制地址')"
-                    :aria-label="isCopied(`agg-log-url:${row.id}`) ? t('已复制') : t('复制地址')"
-                    @click="copyUrl(row)"
-                  >
-                    <Check v-if="isCopied(`agg-log-url:${row.id}`)" class="h-3.5 w-3.5" />
-                    <Copy v-else class="h-3.5 w-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    class="st-log-expand-btn"
-                    :aria-expanded="isExpanded(row.id)"
-                    @click="toggleExpand(row.id)"
-                  >
-                    <span>{{ isExpanded(row.id) ? t("收起") : t("展开") }}</span>
-                    <ChevronDown
-                      class="h-3.5 w-3.5 transition-transform"
-                      :class="{ 'rotate-180': isExpanded(row.id) }"
-                    />
-                  </button>
-                </span>
+                </div>
+
+                <div class="st-trace-meta-right">
+                  <span class="st-trace-duration mono">{{ row.durationMs }} ms</span>
+                  <span class="st-trace-time" :title="formatFullTime(row.ts)">{{ formatTime(row.ts) }}</span>
+                  <div class="st-trace-actions">
+                    <button
+                      v-if="row.maskedUrl"
+                      type="button"
+                      class="st-trace-icon-btn"
+                      :class="{ 'is-copied': isCopied(`agg-log-url:${row.id}`) }"
+                      :title="isCopied(`agg-log-url:${row.id}`) ? t('已复制') : t('复制地址')"
+                      :aria-label="isCopied(`agg-log-url:${row.id}`) ? t('已复制') : t('复制地址')"
+                      @click="copyUrl(row)"
+                    >
+                      <Check v-if="isCopied(`agg-log-url:${row.id}`)" class="h-3.5 w-3.5" />
+                      <Copy v-else class="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      class="st-trace-expand-btn"
+                      :class="{ 'is-open': isExpanded(row.id) }"
+                      :aria-expanded="isExpanded(row.id)"
+                      @click="toggleExpand(row.id)"
+                    >
+                      <span>{{ isExpanded(row.id) ? t("收起") : t("详情") }}</span>
+                      <ChevronDown
+                        class="h-3.5 w-3.5 transition-transform"
+                        :class="{ 'rotate-180': isExpanded(row.id) }"
+                      />
+                    </button>
+                  </div>
+                </div>
               </div>
 
-              <!-- Expanded detail panel with compact CodeViewer blocks -->
-              <div v-if="isExpanded(row.id)" class="st-agg-detail-panel">
+              <!-- Compact summary row -->
+              <div v-if="!isExpanded(row.id)" class="st-trace-summary" @click="toggleExpand(row.id)">
+                <template v-if="row.outcome === 'ok'">
+                  <span class="st-trace-url mono">{{ row.maskedUrl || "—" }}</span>
+                  <span class="st-trace-facts">
+                    <span class="st-trace-fact">{{ t("{count} 节点", { count: row.nodeCount }) }}</span>
+                    <span v-if="row.responseBytes > 0" class="st-trace-fact mono">{{ formatBytes(row.responseBytes) }}</span>
+                  </span>
+                </template>
+                <div v-else class="st-trace-err-preview">
+                  {{ row.errorDetail || t("未知错误") }}
+                </div>
+              </div>
+
+              <!-- Expanded detail drawer -->
+              <div v-else class="st-trace-detail">
                 <div class="st-detail-meta">
                   <span class="st-detail-chip">
                     <span class="st-detail-chip-label">{{ t("完整时间") }}</span>
@@ -480,119 +457,43 @@ watch(failedOnly, () => {
                   </span>
                 </div>
 
-                <CodeViewer
-                  v-if="row.maskedUrl"
-                  :code="row.maskedUrl"
-                  language="log"
-                  :title="t('请求地址')"
-                  height-mode="auto"
-                  :show-line-numbers="false"
-                  hide-count
-                  wrap-default
-                  external-copy
-                  :copied="isCopied(`agg-log-url:${row.id}`)"
-                  :copy-label="t('复制地址')"
-                  @copy="copyUrl(row)"
-                />
-
-                <CodeViewer
-                  v-if="row.outcome !== 'ok'"
-                  :code="row.errorDetail || t('未知错误')"
-                  language="log"
-                  tone="error"
-                  :title="`${t('错误详情')} · ${errorKindLabel(row.errorKind)}`"
-                  height-mode="auto"
-                  :show-line-numbers="false"
-                  hide-count
-                  wrap-default
-                  external-copy
-                  :copied="isCopied(`agg-log-err:${row.id}`)"
-                  :copy-label="t('复制错误')"
-                  @copy="copyError(row)"
-                />
-              </div>
-            </div>
-          </div>
-
-          <!-- Tablet & Mobile (<=1023px): borderless divider rows inside outer container -->
-          <div class="st-src-code-mobile">
-            <article
-              v-for="(row, index) in items"
-              :key="'m-' + row.id"
-              class="st-src-mrow"
-              :class="'is-' + rowTone(row)"
-            >
-              <div class="st-src-mrow-head">
-                <span class="st-src-mrow-num" aria-hidden="true">#{{ index + 1 }}</span>
-                <span class="st-tok-time" :title="formatFullTime(row.ts)">{{ formatTime(row.ts) }}</span>
-                <span
-                  class="st-src-status"
-                  :class="row.outcome === 'ok' ? 'is-success' : 'is-error'"
-                >
-                  {{ row.outcome === "ok" ? t("成功") : t("失败") }}
-                </span>
-                <span class="st-src-status ml-auto" :class="'is-' + statusPillTone(row)">
-                  {{ t("HTTP") }} {{ row.httpStatus ?? "—" }}
-                </span>
-              </div>
-
-              <div class="st-src-mrow-meta">
-                <span class="st-pill st-pill--compact" :class="row.endpointKind === 'internal' ? 'st-pill--accent' : ''">
-                  {{ endpointLabel(row.endpointKind) }}
-                </span>
-                <span class="st-tok-number">#{{ row.attempt }}</span>
-                <span class="st-tok-number">{{ row.durationMs }} ms</span>
-                <span v-if="row.outcome === 'ok'" class="st-src-mrow-fact">
-                  {{ t("节点") }} {{ row.nodeCount }}
-                </span>
-                <span v-if="row.outcome === 'ok' && row.responseBytes > 0" class="st-src-mrow-fact">
-                  {{ formatBytes(row.responseBytes) }}
-                </span>
-              </div>
-
-              <div v-if="row.maskedUrl" class="st-src-mrow-line">
-                <span class="st-src-mrow-text">
-                  <template v-for="(tok, ti) in tokenizeLogLine(row.maskedUrl)" :key="ti">
-                    <span v-if="tok.kind !== 'plain'" :class="'st-tok-' + tok.kind">{{ tok.text }}</span>
-                    <template v-else>{{ tok.text }}</template>
-                  </template>
-                </span>
-                <button
-                  type="button"
-                  class="st-src-mrow-btn"
-                  :class="{ 'is-copied': isCopied(`agg-log-url:${row.id}`) }"
-                  @click="copyUrl(row)"
-                >
-                  <Check v-if="isCopied(`agg-log-url:${row.id}`)" class="h-3.5 w-3.5" />
-                  <Copy v-else class="h-3.5 w-3.5" />
-                  <span>{{ isCopied(`agg-log-url:${row.id}`) ? t("已复制") : t("复制地址") }}</span>
-                </button>
-              </div>
-
-              <div v-if="row.outcome !== 'ok'" class="st-src-mrow-err">
-                <div class="st-src-mrow-err-head">
-                  <span class="st-src-err-kind">{{ errorKindLabel(row.errorKind) }}</span>
-                  <button
-                    type="button"
-                    class="st-src-mrow-btn st-src-mrow-btn--err"
-                    :class="{ 'is-copied': isCopied(`agg-log-err:${row.id}`) }"
-                    @click="copyError(row)"
-                  >
-                    <Check v-if="isCopied(`agg-log-err:${row.id}`)" class="h-3.5 w-3.5" />
-                    <Copy v-else class="h-3.5 w-3.5" />
-                    <span>{{ isCopied(`agg-log-err:${row.id}`) ? t("已复制") : t("复制错误") }}</span>
-                  </button>
+                <div v-if="row.maskedUrl" class="st-trace-box">
+                  <div class="st-trace-box-head">
+                    <span>{{ t("请求地址") }}</span>
+                    <button
+                      type="button"
+                      class="st-trace-box-btn"
+                      :class="{ 'is-copied': isCopied(`agg-log-url:${row.id}`) }"
+                      @click="copyUrl(row)"
+                    >
+                      <Check v-if="isCopied(`agg-log-url:${row.id}`)" class="h-3.5 w-3.5" />
+                      <Copy v-else class="h-3.5 w-3.5" />
+                      <span>{{ isCopied(`agg-log-url:${row.id}`) ? t("已复制") : t("复制地址") }}</span>
+                    </button>
+                  </div>
+                  <p class="st-trace-box-text mono">{{ row.maskedUrl }}</p>
                 </div>
-                <p class="st-src-mrow-err-text">
-                  <template v-for="(tok, ti) in tokenizeLogLine(row.errorDetail || t('未知错误'))" :key="ti">
-                    <span v-if="tok.kind !== 'plain'" :class="'st-tok-' + tok.kind">{{ tok.text }}</span>
-                    <template v-else>{{ tok.text }}</template>
-                  </template>
-                </p>
+
+                <div v-if="row.outcome !== 'ok'" class="st-trace-box is-error">
+                  <div class="st-trace-box-head">
+                    <span>{{ t("错误详情") }} · {{ errorKindLabel(row.errorKind) }}</span>
+                    <button
+                      type="button"
+                      class="st-trace-box-btn is-error"
+                      :class="{ 'is-copied': isCopied(`agg-log-err:${row.id}`) }"
+                      @click="copyError(row)"
+                    >
+                      <Check v-if="isCopied(`agg-log-err:${row.id}`)" class="h-3.5 w-3.5" />
+                      <Copy v-else class="h-3.5 w-3.5" />
+                      <span>{{ isCopied(`agg-log-err:${row.id}`) ? t("已复制") : t("复制错误") }}</span>
+                    </button>
+                  </div>
+                  <p class="st-trace-box-text mono">{{ row.errorDetail || t("未知错误") }}</p>
+                </div>
               </div>
             </article>
-          </div>
-        </div>
+          </li>
+        </ol>
       </div>
     </div>
 
@@ -774,257 +675,304 @@ watch(failedOnly, () => {
 }
 
 .st-agg-state {
-  flex: 1;
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 32px 16px;
+  padding: 28px 16px;
+  border: 1px dashed var(--st-line);
+  border-radius: 12px;
+  background: var(--st-bg-soft);
 }
 
-.st-agg-content {
-  flex: 1;
-  min-height: 0;
+.st-trace-scroll {
+  max-height: min(54dvh, 460px);
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 2px 4px 2px 0;
+}
+
+.st-trace-timeline {
   display: flex;
   flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
 
-.st-src-code-log {
-  display: flex;
-  flex: 1 1 0;
-  flex-direction: column;
-  min-width: 0;
-  min-height: 0;
-  overflow: hidden;
-  border: 1px solid var(--st-line);
-  border-radius: 10px;
-  background: var(--st-bg);
-  font-family: var(--st-font-mono);
-  font-size: 11.5px;
-  line-height: 1.55;
-  font-variant-numeric: tabular-nums;
-}
-
-.st-src-code-head,
-.st-src-code-row {
+.st-trace-item {
   display: grid;
-  grid-template-columns: 40px 104px 58px 58px 46px 56px 70px minmax(0, 1fr) 108px;
+  grid-template-columns: 24px minmax(0, 1fr);
+  gap: 10px;
   align-items: stretch;
   min-width: 0;
 }
 
-.st-src-code-head {
-  flex: none;
-  padding: 7px 0;
-  border-bottom: 1px solid var(--st-line);
-  background: var(--st-bg-soft);
-  color: var(--st-ink-3);
-  font-family: var(--st-font-body);
-  font-size: 11px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.st-src-code-head > span {
-  padding: 0 8px;
-}
-
-.st-src-code-head > span:first-child {
-  text-align: right;
-}
-
-.st-src-align-r {
-  text-align: right;
-  justify-content: flex-end;
-}
-
-.st-src-code-body {
-  flex: 1 1 0;
-  min-height: 0;
-  overflow-y: auto;
-  overflow-x: hidden;
-}
-
-.st-src-code-entry {
-  border-bottom: 1px solid color-mix(in srgb, var(--st-line) 60%, transparent);
-  box-shadow: inset 3px 0 0 transparent;
-}
-
-.st-src-code-entry:last-child {
-  border-bottom: 0;
-}
-
-.st-src-code-entry.is-success {
-  box-shadow: inset 3px 0 0 color-mix(in srgb, var(--st-ok) 65%, transparent);
-}
-
-.st-src-code-entry.is-error {
-  box-shadow: inset 3px 0 0 var(--st-danger);
-}
-
-.st-src-code-entry.is-warn {
-  box-shadow: inset 3px 0 0 var(--st-warn);
-}
-
-.st-src-code-entry.is-error .st-src-code-row {
-  background: color-mix(in srgb, var(--st-danger-soft) 45%, transparent);
-}
-
-.st-src-code-entry.is-warn .st-src-code-row {
-  background: color-mix(in srgb, var(--st-warn-soft) 38%, transparent);
-}
-
-.st-src-code-row:hover {
-  background: color-mix(in srgb, var(--st-brand-soft) 45%, transparent);
-}
-
-.st-src-code-entry.is-expanded .st-src-code-row {
-  background: color-mix(in srgb, var(--st-bg-soft) 78%, var(--st-bg));
-}
-
-.st-src-code-gutter {
-  padding: 8px;
-  border-right: 1px solid var(--st-line);
-  background: var(--st-bg-soft);
-  color: var(--st-ink-3);
-  text-align: right;
-  user-select: none;
-  -webkit-user-select: none;
-}
-
-.st-src-code-cell {
+.st-trace-axis {
+  position: relative;
   display: flex;
-  align-items: center;
-  min-width: 0;
-  padding: 7px 8px;
-  color: var(--st-ink);
-  white-space: nowrap;
+  justify-content: center;
 }
 
-.st-src-code-summary {
-  gap: 8px;
-  cursor: pointer;
-  overflow: hidden;
+.st-trace-axis::before {
+  content: "";
+  position: absolute;
+  top: 26px;
+  bottom: -14px;
+  left: 50%;
+  width: 1.5px;
+  transform: translateX(-50%);
+  background: var(--st-line);
 }
 
-.st-src-err-kind {
-  flex: none;
-  color: var(--st-danger);
-  font-family: var(--st-font-body);
-  font-size: 11px;
-  font-weight: 600;
-  white-space: nowrap;
+.st-trace-item:last-child .st-trace-axis::before {
+  display: none;
 }
 
-.st-src-summary-text {
-  min-width: 0;
-  flex: 1 1 auto;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.st-src-summary-meta {
-  flex: none;
+.st-trace-node {
+  position: relative;
+  z-index: 1;
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  margin-top: 10px;
+  border: 1px solid var(--st-line);
+  border-radius: 999px;
+  background: var(--st-bg);
   color: var(--st-ink-3);
-  font-size: 11px;
-  white-space: nowrap;
 }
 
-.st-src-status {
-  display: inline-flex;
-  align-items: center;
-  padding: 0 5px;
-  border-radius: 4px;
-  font-size: 10.5px;
-  font-weight: 600;
-  line-height: 1.5;
-  white-space: nowrap;
-}
-
-.st-src-status.is-success {
+.st-trace-node.is-success {
+  border-color: color-mix(in srgb, var(--st-ok) 36%, var(--st-line));
   background: var(--st-ok-soft);
   color: var(--st-ok);
 }
 
-.st-src-status.is-warn {
+.st-trace-node.is-warn {
+  border-color: color-mix(in srgb, var(--st-warn) 38%, var(--st-line));
   background: var(--st-warn-soft);
   color: var(--st-warn);
 }
 
-.st-src-status.is-error {
+.st-trace-node.is-error {
+  border-color: color-mix(in srgb, var(--st-danger) 38%, var(--st-line));
   background: var(--st-danger-soft);
   color: var(--st-danger);
 }
 
-.st-src-status.is-info {
-  background: var(--st-info-soft);
-  color: var(--st-info);
+.st-trace-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 11px 13px;
+  border: 1px solid var(--st-line);
+  border-radius: 12px;
+  background: var(--st-bg);
+  box-shadow: var(--st-shadow-1);
+  transition: border-color var(--st-t-fast) var(--st-ease), background-color var(--st-t-fast) var(--st-ease);
 }
 
-.st-src-actions {
-  justify-content: flex-end;
+.st-trace-card.is-error {
+  border-color: color-mix(in srgb, var(--st-danger) 28%, var(--st-line));
+  background: color-mix(in srgb, var(--st-danger-soft) 18%, var(--st-bg));
+}
+
+.st-trace-card.is-warn {
+  border-color: color-mix(in srgb, var(--st-warn) 28%, var(--st-line));
+}
+
+.st-trace-item.is-expanded .st-trace-card {
+  border-color: var(--st-brand-line);
+}
+
+.st-trace-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+}
+
+.st-trace-title-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 6px;
+  min-width: 0;
 }
 
-.st-log-icon-btn {
+.st-trace-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--st-ink);
+}
+
+.st-trace-title.is-success { color: var(--st-ok); }
+.st-trace-title.is-warn { color: var(--st-warn); }
+.st-trace-title.is-error { color: var(--st-danger); }
+
+.st-trace-http {
   display: inline-flex;
-  flex: none;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.45;
+  background: var(--st-bg-soft);
+  color: var(--st-ink-2);
+}
+
+.st-trace-http.is-success { background: var(--st-ok-soft); color: var(--st-ok); }
+.st-trace-http.is-warn { background: var(--st-warn-soft); color: var(--st-warn); }
+.st-trace-http.is-error { background: var(--st-danger-soft); color: var(--st-danger); }
+.st-trace-http.is-info { background: var(--st-info-soft); color: var(--st-info); }
+
+.st-trace-attempt {
+  color: var(--st-ink-3);
+  font-size: 11px;
+}
+
+.st-trace-meta-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.st-trace-duration {
+  padding: 1px 7px;
+  border: 1px solid var(--st-line);
+  border-radius: 999px;
+  background: var(--st-bg-soft);
+  color: var(--st-ink-2);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.st-trace-time {
+  color: var(--st-ink-3);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.st-trace-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.st-trace-icon-btn {
+  display: inline-flex;
   align-items: center;
   justify-content: center;
   width: 26px;
   height: 26px;
   border: 1px solid var(--st-line);
-  border-radius: 6px;
+  border-radius: 7px;
   background: var(--st-bg);
   color: var(--st-ink-2);
   cursor: pointer;
-  transition: border-color 140ms ease, color 140ms ease, background-color 140ms ease;
+  transition: border-color var(--st-t-fast) var(--st-ease), background-color var(--st-t-fast) var(--st-ease), color var(--st-t-fast) var(--st-ease);
 }
 
-.st-log-icon-btn:hover {
-  border-color: var(--st-line-2);
-  color: var(--st-ink);
-}
-
-.st-log-icon-btn.is-copied {
-  border-color: color-mix(in srgb, var(--st-ok) 35%, var(--st-line));
-  background: var(--st-ok-soft);
-  color: var(--st-ok);
-}
-
-.st-log-expand-btn {
+.st-trace-expand-btn {
   display: inline-flex;
-  flex: none;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
   height: 26px;
   padding: 0 8px;
   border: 1px solid var(--st-line);
-  border-radius: 6px;
+  border-radius: 7px;
   background: var(--st-bg);
   color: var(--st-ink-2);
-  font-family: var(--st-font-body);
   font-size: 11px;
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
-  transition: border-color 140ms ease, color 140ms ease, background-color 140ms ease;
+  transition: border-color var(--st-t-fast) var(--st-ease), background-color var(--st-t-fast) var(--st-ease), color var(--st-t-fast) var(--st-ease);
 }
 
-.st-log-expand-btn:hover {
-  border-color: var(--st-line-2);
-  color: var(--st-ink);
+.st-trace-expand-btn.is-open {
+  border-color: var(--st-brand-line);
+  background: var(--st-brand-soft);
+  color: var(--st-brand-text);
 }
 
-.st-agg-detail-panel {
+@media (hover: hover) and (pointer: fine) {
+  .st-trace-icon-btn:hover,
+  .st-trace-expand-btn:hover:not(.is-open) {
+    border-color: var(--st-line-2);
+    background: var(--st-bg-soft);
+    color: var(--st-ink);
+  }
+}
+
+.st-trace-icon-btn.is-copied {
+  border-color: color-mix(in srgb, var(--st-ok) 38%, var(--st-line));
+  background: var(--st-ok-soft);
+  color: var(--st-ok);
+}
+
+.st-trace-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  cursor: pointer;
+  min-width: 0;
+}
+
+.st-trace-url {
+  flex: 1 1 200px;
+  min-width: 0;
+  color: var(--st-ink-2);
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.st-trace-facts {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.st-trace-fact {
+  padding: 1px 7px;
+  border-radius: 6px;
+  background: var(--st-bg-soft);
+  color: var(--st-ink-2);
+  font-size: 11px;
+}
+
+.st-trace-err-preview {
+  width: 100%;
+  padding: 6px 9px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--st-danger-soft) 55%, var(--st-bg));
+  color: var(--st-danger);
+  font-family: var(--st-font-mono);
+  font-size: 11.5px;
+  line-height: 1.45;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-all;
+}
+
+.st-trace-detail {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 11px 14px 12px 48px;
-  border-top: 1px solid var(--st-line);
-  border-left: 3px solid color-mix(in srgb, var(--st-brand) 45%, transparent);
-  background: color-mix(in srgb, var(--st-bg-soft) 62%, var(--st-bg));
-  font-family: var(--st-font-body);
+  gap: 9px;
+  padding-top: 9px;
+  border-top: 1px dashed var(--st-line);
 }
 
 .st-detail-meta {
@@ -1042,16 +990,80 @@ watch(failedOnly, () => {
   padding: 3px 9px;
   border: 1px solid var(--st-line);
   border-radius: 999px;
-  background: var(--st-bg);
+  background: var(--st-bg-soft);
 }
 
 .st-detail-chip-label {
   color: var(--st-ink-3);
 }
 
-/* Tablet & Mobile (<=1023px): borderless divider rows inside outer container */
-.st-src-code-mobile {
-  display: none;
+.st-trace-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 11px;
+  border: 1px solid var(--st-line);
+  border-radius: 9px;
+  background: var(--st-bg-soft);
+}
+
+.st-trace-box.is-error {
+  border-color: color-mix(in srgb, var(--st-danger) 30%, var(--st-line));
+  background: color-mix(in srgb, var(--st-danger-soft) 52%, var(--st-bg));
+}
+
+.st-trace-box-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--st-ink-2);
+}
+
+.st-trace-box.is-error .st-trace-box-head {
+  color: var(--st-danger);
+}
+
+.st-trace-box-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid var(--st-line);
+  border-radius: 6px;
+  background: var(--st-bg);
+  color: var(--st-ink-2);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.st-trace-box-btn.is-error {
+  border-color: color-mix(in srgb, var(--st-danger) 32%, var(--st-line));
+  color: var(--st-danger);
+}
+
+.st-trace-box-btn.is-copied {
+  border-color: color-mix(in srgb, var(--st-ok) 38%, var(--st-line));
+  background: var(--st-ok-soft);
+  color: var(--st-ok);
+}
+
+.st-trace-box-text {
+  margin: 0;
+  color: var(--st-ink);
+  font-size: 11.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-all;
+  overflow-wrap: anywhere;
+}
+
+.st-trace-box.is-error .st-trace-box-text {
+  color: var(--st-danger);
 }
 
 @media (max-width: 767px) {
@@ -1061,138 +1073,55 @@ watch(failedOnly, () => {
   }
 }
 
-@media (max-width: 1023px) {
-  .st-src-code-head,
-  .st-src-code-body {
-    display: none;
+@media (max-width: 639px) {
+  .st-trace-timeline {
+    gap: 0;
+    border: 1px solid var(--st-line);
+    border-radius: 12px;
+    background: var(--st-bg);
+    overflow: hidden;
   }
 
-  .st-src-code-mobile {
-    display: flex;
-    flex: 1 1 0;
-    flex-direction: column;
-    min-height: 0;
-    overflow-y: auto;
-    overflow-x: hidden;
-  }
-
-  .st-src-mrow {
-    display: flex;
-    flex-direction: column;
-    gap: 7px;
-    padding: 11px 12px;
+  .st-trace-item {
+    display: block;
     border-bottom: 1px solid var(--st-line);
-    box-shadow: inset 3px 0 0 transparent;
-    background: transparent;
   }
 
-  .st-src-mrow.is-success {
-    box-shadow: inset 3px 0 0 color-mix(in srgb, var(--st-ok) 65%, transparent);
-  }
-
-  .st-src-mrow:last-child {
+  .st-trace-item:last-child {
     border-bottom: 0;
   }
 
-  .st-src-mrow.is-error {
-    box-shadow: inset 3px 0 0 var(--st-danger);
-    background: color-mix(in srgb, var(--st-danger-soft) 40%, transparent);
+  .st-trace-axis {
+    display: none;
   }
 
-  .st-src-mrow.is-warn {
+  .st-trace-card {
+    border: 0;
+    border-radius: 0;
+    box-shadow: inset 3px 0 0 transparent;
+  }
+
+  .st-trace-card.is-success {
+    box-shadow: inset 3px 0 0 color-mix(in srgb, var(--st-ok) 72%, transparent);
+  }
+
+  .st-trace-card.is-warn {
     box-shadow: inset 3px 0 0 var(--st-warn);
-    background: color-mix(in srgb, var(--st-warn-soft) 32%, transparent);
   }
 
-  .st-src-mrow-head {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 6px;
+  .st-trace-card.is-error {
+    box-shadow: inset 3px 0 0 var(--st-danger);
   }
 
-  .st-src-mrow-num {
-    color: var(--st-ink-3);
-    user-select: none;
+  .st-trace-icon-btn {
+    width: 34px;
+    height: 34px;
   }
 
-  .st-src-mrow-meta {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 6px 10px;
-  }
-
-  .st-src-mrow-fact {
-    color: var(--st-ink-2);
-    font-size: 11px;
-  }
-
-  .st-src-mrow-line {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-
-  .st-src-mrow-text {
-    font-size: 11.5px;
-    line-height: 1.5;
-    word-break: break-all;
-    overflow-wrap: anywhere;
-  }
-
-  .st-src-mrow-err {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    padding-top: 6px;
-    border-top: 1px dashed color-mix(in srgb, var(--st-danger) 30%, var(--st-line));
-  }
-
-  .st-src-mrow-err-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-  }
-
-  .st-src-mrow-err-text {
-    margin: 0;
-    font-size: 11.5px;
-    line-height: 1.55;
-    white-space: pre-wrap;
-    word-break: break-all;
-    overflow-wrap: anywhere;
-    color: var(--st-danger);
-  }
-
-  .st-src-mrow-btn {
-    display: inline-flex;
-    align-self: flex-start;
-    align-items: center;
-    justify-content: center;
-    gap: 5px;
+  .st-trace-expand-btn,
+  .st-trace-box-btn {
     min-height: 34px;
     padding: 0 11px;
-    border: 1px solid var(--st-line);
-    border-radius: 7px;
-    background: var(--st-bg);
-    color: var(--st-ink-2);
-    font-family: var(--st-font-body);
-    font-size: 12px;
-    font-weight: 500;
-    cursor: pointer;
-  }
-
-  .st-src-mrow-btn--err {
-    border-color: color-mix(in srgb, var(--st-danger) 32%, var(--st-line));
-    color: var(--st-danger);
-  }
-
-  .st-src-mrow-btn.is-copied {
-    border-color: color-mix(in srgb, var(--st-ok) 35%, var(--st-line));
-    background: var(--st-ok-soft);
-    color: var(--st-ok);
   }
 }
 

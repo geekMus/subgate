@@ -227,8 +227,9 @@ const versionTransitionText = computed(() => {
   return "";
 });
 
-const summaryIconTone = computed<"busy" | "ok" | "err" | "warn" | "idle">(() => {
+const cardTone = computed<"actionable" | "busy" | "ok" | "err" | "warn" | "idle">(() => {
   if (isBusy.value) return "busy";
+  if (capability.value?.available && props.updateAvailable) return "actionable";
   if (showProgress.value && status.value?.phase === "committed") return "ok";
   if (showProgress.value && (status.value?.phase === "failed" || status.value?.phase === "corrupted")) {
     return "err";
@@ -239,6 +240,8 @@ const summaryIconTone = computed<"busy" | "ok" | "err" | "warn" | "idle">(() => 
   if (capability.value && !capability.value.dockerConnected && capability.value.inContainer) return "warn";
   return "idle";
 });
+
+const summaryIconTone = computed<"busy" | "actionable" | "ok" | "err" | "warn" | "idle">(() => cardTone.value);
 
 const summaryReason = computed(() => {
   if (isBusy.value) {
@@ -586,7 +589,11 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <section class="st-self-update-card" :class="{ 'is-busy': isBusy }" :aria-label="t('容器自更新')">
+  <section
+    class="st-self-update-card"
+    :class="[`is-${cardTone}`, { 'is-busy': isBusy }]"
+    :aria-label="t('容器自更新')"
+  >
     <!-- 紧凑摘要行：始终可见，点击平滑展开/收起（更新中自动锁定展开） -->
     <button
       type="button"
@@ -599,6 +606,7 @@ onUnmounted(() => {
     >
       <span class="st-su-icon-tile" :class="`is-${summaryIconTone}`" aria-hidden="true">
         <Loader2 v-if="summaryIconTone === 'busy'" class="h-4 w-4 animate-spin" />
+        <Sparkles v-else-if="summaryIconTone === 'actionable'" class="h-4 w-4" />
         <CheckCircle2 v-else-if="summaryIconTone === 'ok'" class="h-4 w-4" />
         <ShieldAlert v-else-if="summaryIconTone === 'err' || summaryIconTone === 'warn'" class="h-4 w-4" />
         <Server v-else class="h-4 w-4" />
@@ -619,14 +627,15 @@ onUnmounted(() => {
       </div>
       <span
         v-if="!isLockedExpanded"
-        class="st-self-update-chevron-wrap"
+        class="st-su-toggle-pill"
+        :class="{ 'is-open': effectiveExpanded }"
         :aria-label="effectiveExpanded ? t('收起') : t('展开')"
       >
         <span class="st-self-update-chevron-label">
           {{ effectiveExpanded ? t("收起") : t("展开") }}
         </span>
         <ChevronDown
-          class="st-self-update-chevron h-4 w-4 shrink-0"
+          class="st-self-update-chevron h-3.5 w-3.5 shrink-0"
           :class="{ 'is-open': effectiveExpanded }"
         />
       </span>
@@ -715,22 +724,11 @@ onUnmounted(() => {
               </p>
             </div>
 
-            <div class="st-self-update-meta">
-              <span v-if="versionTransitionText" class="st-self-update-chip">
-                <span class="st-self-update-chip-k">{{ t("版本变更") }}</span>
-                <span class="st-self-update-chip-v mono">{{ versionTransitionText }}</span>
-              </span>
-              <span v-if="capability.targetImage" class="st-self-update-chip">
-                <span class="st-self-update-chip-k">{{ t("目标镜像") }}</span>
-                <span class="st-self-update-chip-v mono">{{ capability.targetImage }}</span>
-              </span>
-              <span class="st-self-update-chip">
-                <span class="st-self-update-chip-k">{{ t("运行模式") }}</span>
-                <span class="st-self-update-chip-v">{{ modeLabel }}</span>
-              </span>
-            </div>
-
-            <div class="st-self-update-action-row">
+            <!-- 第一层：核心操作区（最突出主动作） -->
+            <div
+              class="st-su-action-panel"
+              :class="{ 'is-actionable': capability.available && (updateAvailable || isBusy) }"
+            >
               <div class="st-self-update-action-primary">
                 <UiButton
                   v-if="capability.available && (updateAvailable || isBusy)"
@@ -749,8 +747,12 @@ onUnmounted(() => {
                         : t("更新容器")
                   }}
                 </UiButton>
-                <span v-else-if="capability.available" class="st-self-update-action-hint">
-                  {{ t("当前容器已满足一键更新条件，检测到新版本后可在此直接更新。") }}
+                <span v-else-if="capability.available" class="st-self-update-action-hint is-ready">
+                  <CheckCircle2 class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>{{ t("当前容器已满足一键更新条件，检测到新版本后可在此直接更新。") }}</span>
+                </span>
+                <span v-else class="st-self-update-action-hint">
+                  {{ summaryReason }}
                 </span>
               </div>
 
@@ -763,6 +765,22 @@ onUnmounted(() => {
                 <RefreshCw class="h-3.5 w-3.5" :class="{ 'animate-spin': loading }" />
                 <span>{{ t("重新检测") }}</span>
               </button>
+            </div>
+
+            <!-- 第二层：结构化规格网格 -->
+            <div class="st-su-specs">
+              <div class="st-su-spec">
+                <span class="st-su-spec-k">{{ t("运行模式") }}</span>
+                <span class="st-su-spec-v">{{ modeLabel }}</span>
+              </div>
+              <div v-if="versionTransitionText" class="st-su-spec">
+                <span class="st-su-spec-k">{{ t("版本变更") }}</span>
+                <span class="st-su-spec-v mono" :title="versionTransitionText">{{ versionTransitionText }}</span>
+              </div>
+              <div v-if="capability.targetImage" class="st-su-spec">
+                <span class="st-su-spec-k">{{ t("目标镜像") }}</span>
+                <span class="st-su-spec-v mono" :title="capability.targetImage">{{ capability.targetImage }}</span>
+              </div>
             </div>
 
             <!-- 第二层：次级信息（手动命令、Docker 端点与回退提示），可二次折叠 -->
@@ -865,11 +883,45 @@ onUnmounted(() => {
 .st-self-update-card {
   position: relative;
   margin-top: 12px;
-  border-radius: 12px;
-  border: 1px solid var(--st-line);
+  border-radius: 13px;
+  border: 1px solid var(--st-line-2);
+  border-left: 3px solid var(--st-line-2);
   background: var(--st-bg);
   box-shadow: var(--st-shadow-1);
   overflow: hidden;
+}
+
+.st-self-update-card.is-actionable,
+.st-self-update-card.is-busy {
+  border-color: var(--st-brand-line);
+  border-left-color: var(--st-brand);
+  background:
+    radial-gradient(280px 120px at 96% 0%, color-mix(in srgb, var(--st-brand) 12%, transparent), transparent 72%),
+    var(--st-bg);
+}
+
+.st-self-update-card.is-ok {
+  border-color: color-mix(in srgb, var(--st-ok) 32%, var(--st-line));
+  border-left-color: var(--st-ok);
+  background:
+    radial-gradient(260px 110px at 96% 0%, color-mix(in srgb, var(--st-ok) 11%, transparent), transparent 72%),
+    var(--st-bg);
+}
+
+.st-self-update-card.is-warn {
+  border-color: color-mix(in srgb, var(--st-warn) 36%, var(--st-line));
+  border-left-color: var(--st-warn);
+  background:
+    radial-gradient(260px 110px at 96% 0%, color-mix(in srgb, var(--st-warn) 12%, transparent), transparent 72%),
+    var(--st-bg);
+}
+
+.st-self-update-card.is-err {
+  border-color: color-mix(in srgb, var(--st-danger) 36%, var(--st-line));
+  border-left-color: var(--st-danger);
+  background:
+    radial-gradient(260px 110px at 96% 0%, color-mix(in srgb, var(--st-danger) 12%, transparent), transparent 72%),
+    var(--st-bg);
 }
 
 .st-self-update-card.is-busy::before {
@@ -894,12 +946,19 @@ onUnmounted(() => {
   display: inline-grid;
   place-items: center;
   flex: none;
-  width: 34px;
-  height: 34px;
+  width: 38px;
+  height: 38px;
   border: 1px solid var(--st-line);
-  border-radius: 10px;
+  border-radius: 11px;
   background: var(--st-bg-soft);
-  color: var(--st-ink-3);
+  color: var(--st-ink-2);
+}
+
+.st-su-icon-tile.is-actionable {
+  border-color: var(--st-brand);
+  background: linear-gradient(135deg, var(--st-brand), color-mix(in srgb, var(--st-violet) 72%, var(--st-brand)));
+  color: var(--st-brand-ink);
+  box-shadow: 0 3px 10px color-mix(in srgb, var(--st-brand) 30%, transparent);
 }
 
 .st-su-icon-tile.is-busy {
@@ -909,19 +968,19 @@ onUnmounted(() => {
 }
 
 .st-su-icon-tile.is-ok {
-  border-color: color-mix(in srgb, var(--st-ok) 28%, var(--st-line));
+  border-color: color-mix(in srgb, var(--st-ok) 34%, var(--st-line));
   background: var(--st-ok-soft);
   color: var(--st-ok);
 }
 
 .st-su-icon-tile.is-warn {
-  border-color: color-mix(in srgb, var(--st-warn) 32%, var(--st-line));
+  border-color: color-mix(in srgb, var(--st-warn) 38%, var(--st-line));
   background: var(--st-warn-soft);
   color: var(--st-warn);
 }
 
 .st-su-icon-tile.is-err {
-  border-color: color-mix(in srgb, var(--st-danger) 30%, var(--st-line));
+  border-color: color-mix(in srgb, var(--st-danger) 36%, var(--st-line));
   background: var(--st-danger-soft);
   color: var(--st-danger);
 }
@@ -931,8 +990,8 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 11px;
-  padding: 11px 13px;
+  gap: 12px;
+  padding: 12px 14px;
   border: 0;
   background: transparent;
   color: inherit;
@@ -942,7 +1001,7 @@ onUnmounted(() => {
 }
 
 .st-self-update-summary:hover:not(.is-locked) {
-  background: color-mix(in srgb, var(--st-bg-soft) 78%, var(--st-bg));
+  background: color-mix(in srgb, var(--st-ink) 3%, transparent);
 }
 
 .st-self-update-summary.is-locked {
@@ -966,8 +1025,8 @@ onUnmounted(() => {
 }
 
 .st-self-update-title {
-  font-size: 13px;
-  font-weight: 600;
+  font-size: 13.5px;
+  font-weight: 700;
   color: var(--st-ink);
   flex-shrink: 0;
 }
@@ -975,19 +1034,40 @@ onUnmounted(() => {
 .st-self-update-summary-reason {
   font-size: 12px;
   line-height: 1.45;
-  color: var(--st-ink-3);
+  color: var(--st-ink-2);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.st-self-update-chevron-wrap {
+.st-su-toggle-pill {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  color: var(--st-ink-3);
-  font-size: 12px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--st-line);
+  border-radius: 999px;
+  background: var(--st-bg);
+  color: var(--st-ink-2);
+  font-size: 11.5px;
+  font-weight: 500;
   flex-shrink: 0;
+  transition:
+    border-color var(--st-t-fast) var(--st-ease),
+    background-color var(--st-t-fast) var(--st-ease),
+    color var(--st-t-fast) var(--st-ease);
+}
+
+.st-self-update-summary:hover:not(.is-locked) .st-su-toggle-pill {
+  border-color: var(--st-line-2);
+  color: var(--st-ink);
+}
+
+.st-su-toggle-pill.is-open {
+  border-color: var(--st-brand-line);
+  background: var(--st-brand-soft);
+  color: var(--st-brand-text);
 }
 
 .st-self-update-chevron-label {
@@ -1146,12 +1226,53 @@ onUnmounted(() => {
   white-space: nowrap;
 }
 
-.st-self-update-action-row {
+.st-su-action-panel {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 10px;
   flex-wrap: wrap;
+  padding: 10px 12px;
+  border: 1px solid var(--st-line);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--st-bg-soft) 72%, var(--st-bg));
+}
+
+.st-su-action-panel.is-actionable {
+  border-color: var(--st-brand-line);
+  background: color-mix(in srgb, var(--st-brand-soft) 75%, var(--st-bg));
+}
+
+.st-su-specs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+}
+
+.st-su-spec {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--st-line);
+  border-radius: 9px;
+  background: var(--st-bg);
+}
+
+.st-su-spec-k {
+  color: var(--st-ink-3);
+  font-size: 10.5px;
+  font-weight: 500;
+}
+
+.st-su-spec-v {
+  color: var(--st-ink);
+  font-size: 12px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .st-self-update-action-primary {
@@ -1163,9 +1284,17 @@ onUnmounted(() => {
 }
 
 .st-self-update-action-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   font-size: 12px;
   line-height: 1.45;
-  color: var(--st-ink-3);
+  color: var(--st-ink-2);
+}
+
+.st-self-update-action-hint.is-ready {
+  color: var(--st-ok);
+  font-weight: 500;
 }
 
 .st-self-update-refresh {

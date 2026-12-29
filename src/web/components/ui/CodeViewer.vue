@@ -387,28 +387,67 @@ function rowClass(kind: NonNullable<CodeViewerLine["kind"]>): string {
   transition:
     background-color var(--st-t-fast) var(--st-ease),
     color var(--st-t-fast) var(--st-ease),
-    border-color var(--st-t-fast) var(--st-ease);
+    border-color var(--st-t-fast) var(--st-ease),
+    box-shadow var(--st-t-fast) var(--st-ease),
+    transform 90ms ease;
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .st-cv-btn:hover:not(:disabled) {
+  .st-cv-btn:hover:not(:disabled):not(.is-on):not(.is-copied) {
     border-color: var(--st-line-2);
-    background: var(--st-bg-soft);
+    background: color-mix(in srgb, var(--st-ink) 6%, var(--st-bg));
     color: var(--st-ink);
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
   }
 }
 
+.st-cv-btn:active:not(:disabled):not(.is-on):not(.is-copied) {
+  border-color: var(--st-line-2);
+  background: color-mix(in srgb, var(--st-ink) 11%, var(--st-bg));
+  color: var(--st-ink);
+  transform: translateY(0.5px) scale(0.97);
+}
+
 .st-cv-btn.is-on {
-  border-color: var(--st-brand-line);
-  background: var(--st-brand-soft);
-  color: var(--st-brand-text);
+  border-color: var(--st-brand);
+  background: var(--st-brand);
+  color: var(--st-brand-ink);
+  font-weight: 600;
+  box-shadow: 0 1px 3px color-mix(in srgb, var(--st-brand) 32%, transparent);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .st-cv-btn.is-on:hover:not(:disabled) {
+    border-color: color-mix(in srgb, var(--st-brand) 86%, var(--st-ink));
+    background: color-mix(in srgb, var(--st-brand) 86%, var(--st-ink));
+    color: var(--st-brand-ink);
+  }
+}
+
+.st-cv-btn.is-on:active:not(:disabled) {
+  border-color: color-mix(in srgb, var(--st-brand) 78%, var(--st-ink));
+  background: color-mix(in srgb, var(--st-brand) 78%, var(--st-ink));
+  color: var(--st-brand-ink);
+  transform: translateY(0.5px) scale(0.97);
 }
 
 .st-cv-btn.is-copied,
 .st-cv-btn.is-copied svg {
-  border-color: color-mix(in srgb, var(--st-ok) 35%, var(--st-line));
+  border-color: color-mix(in srgb, var(--st-ok) 45%, var(--st-line));
   background: var(--st-ok-soft);
   color: var(--st-ok);
+  font-weight: 600;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .st-cv-btn.is-copied:hover:not(:disabled) {
+    border-color: color-mix(in srgb, var(--st-ok) 58%, var(--st-line));
+    background: color-mix(in srgb, var(--st-ok) 18%, var(--st-bg));
+  }
+}
+
+.st-cv-btn.is-copied:active:not(:disabled) {
+  transform: translateY(0.5px) scale(0.97);
 }
 
 .st-cv-btn:disabled {
@@ -580,6 +619,13 @@ function rowClass(kind: NonNullable<CodeViewerLine["kind"]>): string {
   white-space: pre-wrap;
   word-break: break-word;
   overflow-wrap: anywhere;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .st-cv-btn {
+    transition: none;
+    transform: none !important;
+  }
 }
 
 @media (max-width: 639px) {
