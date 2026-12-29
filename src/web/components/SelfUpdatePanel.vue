@@ -71,6 +71,17 @@ let lastTerminalNotifiedKey = "";
 let conflictGracePolls = 0;
 let preConflictTerminalKey = "";
 
+// 本页跟踪的更新轮次（内存态，刷新即复位）：
+// 进行中的更新自动接管，终态历史只有在“本页跟踪的那一轮”才展示，刷新后不再回放。
+const trackedRunKey = ref<number | null>(null);
+
+const showProgress = computed(() => {
+  const st = status.value;
+  if (!st || !st.phase || st.phase === "idle") return false;
+  if (!TERMINAL_PHASES.has(st.phase)) return true;
+  return trackedRunKey.value !== null && trackedRunKey.value === st.startedAt;
+});
+
 const isActivePhase = computed(() => {
   const phase = status.value?.phase;
   return Boolean(phase && !TERMINAL_PHASES.has(phase));
@@ -456,6 +467,10 @@ async function pollOnce() {
     pollFailures = 0;
     reconnecting.value = false;
     status.value = st;
+    // 进行中的更新自动接管；本页发起的更新在拿到 startedAt 后锁定到该轮次
+    if (st.startedAt && (!TERMINAL_PHASES.has(st.phase ?? "") || starting.value)) {
+      trackedRunKey.value = st.startedAt;
+    }
     nowTick.value = Date.now();
 
     if (TERMINAL_PHASES.has(st.phase)) {
@@ -742,7 +757,7 @@ onUnmounted(() => {
             </div>
 
             <div
-              v-if="status && status.phase && status.phase !== 'idle'"
+              v-if="showProgress && status"
               class="st-self-update-progress"
               :class="{
                 'st-self-update-progress--ok': status.phase === 'committed',
