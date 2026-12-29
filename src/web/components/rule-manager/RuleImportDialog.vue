@@ -2,7 +2,8 @@
 import { computed, ref, watch } from "vue";
 import { Copy, FileUp, Link2, RefreshCw, Sparkles } from "lucide-vue-next";
 import { t } from "@shared/i18n";
-import type { ProjectRuleItem, ProjectRulesReport, RuleDetail } from "@shared/types";
+import type { ProjectRuleItem, ProjectRulesReport, RuleDetail, RuleSummary } from "@shared/types";
+import { findExistingPresetRule } from "./presetMatch";
 import { api, ApiError } from "../../api";
 import { copyToClipboard } from "../../clipboard";
 import UiButton from "../ui/UiButton.vue";
@@ -10,13 +11,18 @@ import UiDialog from "../ui/UiDialog.vue";
 
 const MAX_IMPORT_BYTES = 2 * 1024 * 1024;
 
-const props = defineProps<{
-  open: boolean;
-}>();
+const props = withDefaults(
+  defineProps<{
+    open: boolean;
+    existingRules?: readonly Pick<RuleSummary, "id" | "source">[];
+  }>(),
+  { existingRules: () => [] },
+);
 
 const emit = defineEmits<{
   "update:open": [value: boolean];
   imported: [detail: RuleDetail];
+  openExisting: [ruleId: string];
   notify: [message: string, kind?: "ok" | "err"];
 }>();
 
@@ -27,6 +33,8 @@ interface MergedPresetCard {
   description: string;
   hasStable: boolean;
   hasTest: boolean;
+  existingStableId: string | null;
+  existingTestId: string | null;
 }
 
 const activeTab = ref<ImportTab>("preset");
@@ -58,12 +66,16 @@ const presetCards = computed<MergedPresetCard[]>(() => {
       description: item.description,
       hasStable: true,
       hasTest: false,
+      existingStableId: findExistingPresetRule(props.existingRules, item.id, "stable")?.id ?? null,
+      existingTestId: null,
     });
   }
   for (const item of testItems) {
+    const existingTestId = findExistingPresetRule(props.existingRules, item.id, "test")?.id ?? null;
     const existing = map.get(item.id);
     if (existing) {
       existing.hasTest = true;
+      existing.existingTestId = existingTestId;
     } else {
       map.set(item.id, {
         id: item.id,
@@ -71,6 +83,8 @@ const presetCards = computed<MergedPresetCard[]>(() => {
         description: item.description,
         hasStable: false,
         hasTest: true,
+        existingStableId: null,
+        existingTestId,
       });
     }
   }
@@ -117,6 +131,11 @@ watch(
 
 function closeDialog(): void {
   emit("update:open", false);
+}
+
+function openExistingRule(ruleId: string): void {
+  emit("openExisting", ruleId);
+  closeDialog();
 }
 
 async function importPreset(id: string, channel: "stable" | "test"): Promise<void> {
@@ -282,32 +301,65 @@ function onDropFile(event: DragEvent): void {
         <ul v-else class="sg-imp-preset-list">
           <li v-for="card in presetCards" :key="card.id" class="sg-imp-preset-card">
             <div class="sg-imp-preset-copy">
-              <div class="sg-imp-preset-title">{{ card.label }}</div>
+              <div class="sg-imp-preset-head">
+                <span class="sg-imp-preset-title">{{ card.label }}</span>
+                <span class="sg-imp-badge is-repo">{{ t("仓库") }}</span>
+                <span
+                  v-if="card.existingStableId || (!card.hasStable && card.existingTestId)"
+                  class="sg-imp-badge is-exists"
+                >
+                  {{ t("已存在") }}
+                </span>
+              </div>
               <p v-if="card.description" class="sg-imp-preset-desc">{{ card.description }}</p>
             </div>
             <div class="sg-imp-preset-actions">
-              <UiButton
-                v-if="card.hasStable"
-                type="button"
-                variant="primary"
-                size="sm"
-                class="sg-imp-act-btn"
-                :loading="busyAction === `${card.id}:stable`"
-                @click="importPreset(card.id, 'stable')"
-              >
-                {{ t("用于新建") }}
-              </UiButton>
-              <UiButton
-                v-if="card.hasTest"
-                type="button"
-                variant="quiet"
-                size="sm"
-                class="sg-imp-act-btn"
-                :loading="busyAction === `${card.id}:test`"
-                @click="importPreset(card.id, 'test')"
-              >
-                {{ t("测试版") }}
-              </UiButton>
+              <template v-if="card.hasStable">
+                <UiButton
+                  v-if="card.existingStableId"
+                  type="button"
+                  variant="quiet"
+                  size="sm"
+                  class="sg-imp-act-btn"
+                  @click="openExistingRule(card.existingStableId)"
+                >
+                  {{ t("打开已有规则") }}
+                </UiButton>
+                <UiButton
+                  v-else
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  class="sg-imp-act-btn"
+                  :loading="busyAction === `${card.id}:stable`"
+                  @click="importPreset(card.id, 'stable')"
+                >
+                  {{ t("导入") }}
+                </UiButton>
+              </template>
+              <template v-if="card.hasTest">
+                <UiButton
+                  v-if="card.existingTestId"
+                  type="button"
+                  variant="quiet"
+                  size="sm"
+                  class="sg-imp-act-btn"
+                  @click="openExistingRule(card.existingTestId)"
+                >
+                  {{ t("打开测试版") }}
+                </UiButton>
+                <UiButton
+                  v-else
+                  type="button"
+                  variant="quiet"
+                  size="sm"
+                  class="sg-imp-act-btn"
+                  :loading="busyAction === `${card.id}:test`"
+                  @click="importPreset(card.id, 'test')"
+                >
+                  {{ t("测试版") }}
+                </UiButton>
+              </template>
               <UiButton
                 type="button"
                 variant="quiet"
@@ -480,11 +532,35 @@ function onDropFile(event: DragEvent): void {
   min-width: 0;
   flex: 1 1 240px;
 }
+.sg-imp-preset-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
 .sg-imp-preset-title {
   font-size: 13.5px;
   font-weight: 600;
   color: var(--st-ink);
   word-break: break-word;
+}
+.sg-imp-badge {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  padding: 1px 7px;
+  border-radius: 999px;
+}
+.sg-imp-badge.is-repo {
+  background: var(--st-brand-soft);
+  color: var(--st-brand-text);
+}
+.sg-imp-badge.is-exists {
+  background: var(--st-ok-soft);
+  color: var(--st-ok);
 }
 .sg-imp-preset-desc {
   margin: 0;

@@ -495,14 +495,28 @@ function handleRevisionRestored(detail: RuleDetail) {
 const importDialogOpen = ref(false);
 const exportingRule = ref(false);
 
-function ruleExportFileName(): string {
-  const raw = (currentRuleId.value || draft.value.name || "draft").trim();
+function buildRuleExportFileName(id: string, name: string): string {
+  const raw = (id || name || "draft").trim();
   const slug = raw
     .toLowerCase()
     .replace(/[^a-z0-9\u4e00-\u9fa5_-]+/g, "-")
     .replace(/^-+|-+$/g, "")
     .slice(0, 48);
   return `subgate-rule-${slug || "draft"}.json`;
+}
+
+function downloadRuleExportPayload(payload: Record<string, unknown>, id: string, name: string): void {
+  const blob = new Blob([`${JSON.stringify(payload, null, 2)}\n`], {
+    type: "application/json;charset=utf-8",
+  });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = buildRuleExportFileName(id, name);
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
 }
 
 async function exportCurrentRule(): Promise<void> {
@@ -526,22 +540,33 @@ async function exportCurrentRule(): Promise<void> {
         profile: cloneData(draft.value.profile),
       };
     }
-    const blob = new Blob([`${JSON.stringify(payload, null, 2)}\n`], {
-      type: "application/json;charset=utf-8",
-    });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = ruleExportFileName();
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    URL.revokeObjectURL(url);
+    downloadRuleExportPayload(payload, currentRuleId.value, draft.value.name);
     emit("notify", t("规则已导出"), "ok");
   } catch (err) {
     emit("notify", err instanceof Error ? err.message : t("导出规则失败"), "err");
   } finally {
     exportingRule.value = false;
+  }
+}
+
+async function exportRuleBySummary(rule: RuleSummary): Promise<void> {
+  if (exportingRule.value) return;
+  exportingRule.value = true;
+  try {
+    const payload = await api.exportRule(rule.id);
+    downloadRuleExportPayload(payload, rule.id, rule.name);
+    emit("notify", t("规则已导出"), "ok");
+  } catch (err) {
+    emit("notify", err instanceof Error ? err.message : t("导出规则失败"), "err");
+  } finally {
+    exportingRule.value = false;
+  }
+}
+
+function handleOpenExistingRule(ruleId: string): void {
+  const target = rules.value.find((item) => item.id === ruleId);
+  if (target) {
+    void openRule(target, false);
   }
 }
 
@@ -1504,6 +1529,9 @@ function handleRuleCommand(command: string | number | object, rule: RuleSummary)
     case "readonly":
       void openRule(rule, true);
       break;
+    case "export":
+      void exportRuleBySummary(rule);
+      break;
     case "public-config":
       void openRulePublicDialog(rule);
       break;
@@ -1864,6 +1892,9 @@ onBeforeUnmount(() => {
                       <el-dropdown-item command="readonly">
                         <span class="sg-rule-menu-item"><Eye class="h-3.5 w-3.5" />{{ t("只读查看") }}</span>
                       </el-dropdown-item>
+                      <el-dropdown-item command="export">
+                        <span class="sg-rule-menu-item"><Download class="h-3.5 w-3.5" />{{ t("导出规则") }}</span>
+                      </el-dropdown-item>
                       <el-dropdown-item v-if="rule.status === 'published' && rule.publicUrl" command="public-config">
                         <span class="sg-rule-menu-item"><Globe class="h-3.5 w-3.5" />{{ t("规则配置分组") }}</span>
                       </el-dropdown-item>
@@ -2185,7 +2216,9 @@ onBeforeUnmount(() => {
     <!-- Rule import dialog -->
     <RuleImportDialog
       v-model:open="importDialogOpen"
+      :existing-rules="rules"
       @imported="handleRuleImported"
+      @open-existing="handleOpenExistingRule"
       @notify="(msg, tone) => emit('notify', msg, tone)"
     />
 

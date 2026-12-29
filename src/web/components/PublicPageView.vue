@@ -1006,62 +1006,97 @@ type ProjectRuleOption = {
   id: string;
   label: string;
   description: string;
-  channel: "stable" | "test";
+  sourceKind: "repo" | "user";
+  channel?: "stable" | "test";
   channelLabel: string;
   url: string;
   tags: RemoteConfigTag[];
 };
 const projectRuleOptions = ref<ProjectRuleOption[]>([]);
+const projectRuleDisabled = ref(false);
+const projectRuleError = ref("");
+let projectRulePromise: Promise<void> | null = null;
 
 async function ensureProjectRuleOptions(): Promise<void> {
-  if (projectRuleLoaded.value || projectRuleLoading.value) return;
+  if (projectRuleLoaded.value) return;
+  if (projectRulePromise) return projectRulePromise;
   projectRuleLoading.value = true;
-  try {
-    // 公开页配置运行在管理端口，走管理端接口拉取项目预设（正式版 + 必要时含测试版）
-    const res = await api.projectRules();
-    if (res.enabled === false) {
-      projectRuleOptions.value = [];
-      projectRuleLoaded.value = true;
-      return;
-    }
-    const list: ProjectRuleOption[] = [];
-    const stable = (res.channels ?? []).find((item) => item.channel === "stable");
-    for (const item of stable?.items ?? []) {
-      const url = `/__sg/rules/${item.id}.ini`;
-      list.push({
-        value: url,
-        id: item.id,
-        label: item.label,
-        description: item.description,
-        channel: "stable",
-        channelLabel: t("正式版"),
-        url,
-        tags: item.tags ?? [],
-      });
-    }
-    if (res.includeTest && !res.testMatchesStable) {
-      const test = (res.channels ?? []).find((item) => item.channel === "test");
-      for (const item of test?.items ?? []) {
-        const url = `/__sg/rules/${item.id}--dev.ini`;
+  projectRuleError.value = "";
+  projectRulePromise = (async () => {
+    try {
+      // 公开页配置运行在管理端口，走管理端接口拉取项目预设（正式版优先，必要时含测试版）
+      const res = await api.projectRules();
+      if (res.enabled === false) {
+        projectRuleDisabled.value = true;
+        projectRuleOptions.value = [];
+        projectRuleLoaded.value = true;
+        return;
+      }
+      projectRuleDisabled.value = false;
+      const list: ProjectRuleOption[] = [];
+      const stable = (res.channels ?? []).find((item) => item.channel === "stable");
+      for (const item of stable?.items ?? []) {
+        const url = `/__sg/rules/${item.id}.ini`;
         list.push({
           value: url,
           id: item.id,
           label: item.label,
           description: item.description,
-          channel: "test",
-          channelLabel: t("测试版"),
+          sourceKind: "repo",
+          channel: "stable",
+          channelLabel: t("正式版"),
           url,
           tags: item.tags ?? [],
         });
       }
+      if (res.includeTest && !res.testMatchesStable) {
+        const test = (res.channels ?? []).find((item) => item.channel === "test");
+        for (const item of test?.items ?? []) {
+          const url = `/__sg/rules/${item.id}--dev.ini`;
+          list.push({
+            value: url,
+            id: item.id,
+            label: item.label,
+            description: item.description,
+            sourceKind: "repo",
+            channel: "test",
+            channelLabel: t("测试版"),
+            url,
+            tags: item.tags ?? [],
+          });
+        }
+      }
+      projectRuleOptions.value = list;
+      projectRuleLoaded.value = true;
+    } catch (err) {
+      projectRuleError.value = err instanceof Error ? err.message : t("加载失败");
+    } finally {
+      projectRuleLoading.value = false;
+      projectRulePromise = null;
     }
-    projectRuleOptions.value = list;
-    projectRuleLoaded.value = true;
-  } catch {
-    // 预设列表加载失败时不阻塞手动输入规则地址
-  } finally {
-    projectRuleLoading.value = false;
+  })();
+  return projectRulePromise;
+}
+
+function buildRuleUrlSuggestions(): ProjectRuleOption[] {
+  const list: ProjectRuleOption[] = [...projectRuleOptions.value];
+  for (const item of form.remoteConfigs) {
+    if (item.builtinId || item.dynamicRuleId) continue;
+    const url = item.url.trim();
+    if (!url) continue;
+    if (list.some((existing) => sameRuleConfigUrl(existing.url, url))) continue;
+    list.push({
+      value: url,
+      id: url,
+      label: item.label.trim() || url,
+      description: "",
+      sourceKind: "user",
+      channelLabel: t("自配"),
+      url,
+      tags: item.tags ?? [],
+    });
   }
+  return list;
 }
 
 function isProjectRuleUsed(url: string): boolean {
@@ -1070,12 +1105,13 @@ function isProjectRuleUsed(url: string): boolean {
   );
 }
 
-function queryProjectRuleSuggestions(
+async function queryProjectRuleSuggestions(
   queryString: string,
   cb: (suggestions: ProjectRuleOption[]) => void,
-): void {
+): Promise<void> {
+  await ensureProjectRuleOptions();
   const q = queryString.trim().toLowerCase();
-  const list = projectRuleOptions.value;
+  const list = buildRuleUrlSuggestions();
   if (!q || list.some((item) => item.url.toLowerCase() === q)) {
     cb(list);
     return;
@@ -1096,7 +1132,10 @@ function onSelectProjectRulePreset(raw: Record<string, unknown>): void {
   if (!opt?.url) return;
   configForm.url = opt.url;
   if (!configForm.label.trim()) {
-    configForm.label = opt.channel === "test" ? `${opt.label}（${t("测试版")}）` : opt.label;
+    configForm.label =
+      opt.sourceKind === "repo" && opt.channel === "test"
+        ? `${opt.label}（${t("测试版")}）`
+        : opt.label;
   }
   if (!configForm.tags.length && opt.tags?.length) {
     configForm.tags = copyRemoteConfigTags(opt.tags);
@@ -3277,13 +3316,25 @@ onMounted(() => {
               <div class="st-rc-url-opt">
                 <div class="st-rc-url-opt-head">
                   <span
+                    v-if="item.sourceKind === 'repo'"
+                    class="st-rc-url-opt-badge is-stable"
+                  >
+                    {{ t("来自仓库") }}
+                  </span>
+                  <span
                     class="st-rc-url-opt-badge"
-                    :class="item.channel === 'test' ? 'is-test' : 'is-stable'"
+                    :class="
+                      item.sourceKind === 'user'
+                        ? 'is-user'
+                        : item.channel === 'test'
+                          ? 'is-test'
+                          : 'is-stable'
+                    "
                   >
                     {{ item.channelLabel }}
                   </span>
                   <span class="st-rc-url-opt-label">{{ item.label }}</span>
-                  <span v-if="isProjectRuleUsed(item.url)" class="st-rc-url-opt-badge is-used">
+                  <span v-if="item.sourceKind === 'repo' && isProjectRuleUsed(item.url)" class="st-rc-url-opt-badge is-used">
                     {{ t("已使用") }}
                   </span>
                 </div>
@@ -3293,6 +3344,15 @@ onMounted(() => {
           </ElAutocomplete>
           <p v-if="configForm.builtinId || configForm.dynamicRuleId" class="st-hint mt-1">
             {{ t("规则地址由系统生成，可调整分组、名称、标签、顺序与默认标记。") }}
+          </p>
+          <p v-else-if="projectRuleDisabled" class="st-hint mt-1">
+            {{ t("项目规则目录未启用，暂不显示来自仓库的预设地址；可在设置中开启，或直接输入规则地址。") }}
+          </p>
+          <p v-else-if="projectRuleError" class="st-hint mt-1">
+            {{ t("加载来自仓库的预设地址失败，可直接输入规则地址。") }}
+          </p>
+          <p v-else-if="projectRuleOptions.length > 0" class="st-hint mt-1">
+            {{ t("首项为来自仓库的项目预设地址，也可从已有自配中选择或直接输入。") }}
           </p>
         </div>
         <div class="st-rc-tag-editor">
@@ -7181,8 +7241,8 @@ onMounted(() => {
   }
   .st-rc-group-btn {
     min-height: 38px;
-    padding: 6px 9px;
-    align-items: flex-start;
+    padding: 7px 9px;
+    align-items: center;
   }
   .st-rc-panel {
     height: auto;
@@ -7225,9 +7285,11 @@ onMounted(() => {
     overflow-wrap: anywhere;
   }
   .st-rc-group-btn__meta {
-    margin-top: 1px;
+    margin-top: 0;
+    align-self: center;
   }
   .st-rc-group-btn__name {
+    flex: 1 1 auto;
     overflow: visible;
     text-overflow: clip;
     white-space: normal;
@@ -7823,6 +7885,11 @@ onMounted(() => {
 .st-rc-url-popper .st-rc-url-opt-badge.is-test {
   background: var(--st-warn-soft);
   color: var(--st-warn);
+}
+
+.st-rc-url-popper .st-rc-url-opt-badge.is-user {
+  background: var(--st-bg-sink);
+  color: var(--st-ink-2);
 }
 
 .st-rc-url-popper .st-rc-url-opt-badge.is-used {
