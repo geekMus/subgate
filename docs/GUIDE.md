@@ -13,10 +13,10 @@
 | `/convert`、`/getprofile`、`/getruleset`、`/render`、`/sub2clashr`、`/surge2clash`、`/qx-rewrite`、`/qx-script` | GET | subconverter 兼容路径 |
 | `/d/<code>` | GET / HEAD | 短链跳转（公开创建仅限 `/sub?...`，管理端同时支持 `/agg/<token>`） |
 | `/agg/<token>` | GET / HEAD | 私有聚合订阅（按 UA 自动识别格式，默认禁止浏览器访问，支持 `?target=`、`?format=`、`?config=` 与 `?raw=1`） |
-| `/__sg/rules/<id>.ini` | GET / HEAD | 已发布规则动态渲染（ETag / 304；仅在被公开配置或聚合分组引用时可访问） |
+| `/__sg/rules/<id>.ini`、`/__sg/rules/<id>--dev.ini` | GET / HEAD | 已发布规则动态渲染（正式版 / 测试版；ETag / 304；仅在被公开配置或聚合分组引用时可访问） |
 | `/__sg/f/<token>` | GET / HEAD | 节点脱敏请求级假订阅回调（`no-store`，不写日志） |
 | `/`、`/ui/*` | GET | 公开转换页（后台可关闭） |
-| `/api/public/config`、`/api/public/short-links`、`/api/public/preview` | GET / POST | 公开页配置、短链创建与订阅快检 |
+| `/api/public/config`、`/api/public/project-rules`、`/api/public/short-links`、`/api/public/preview` | GET / POST | 公开页配置、项目规则正式版清单、短链创建与订阅快检 |
 | `/api/public/rules/inspect/sources`、`/api/public/rules/inspect` | GET / POST | 公开页规则检验（每分钟限流 20 次） |
 | `/version`、`/healthz` | GET | 版本与健康检查 |
 
@@ -45,11 +45,14 @@
 | 规则与地区 | `GEO_MODE` / `GEO_LOCAL_DB_PATH` | `online` / 空 | 归属地模式（`online`/`local`/`auto`/`off`）与 MMDB 路径 |
 | | `REGION_POLICY_GEO_FALLBACK` / `CONFLICT` | `true` / `name_first` | 地区识别服务器 IP 补位与冲突策略（`name_first`/`geo_first`） |
 | | `REGION_PRIORITY` | 空 | 动态地区组 ISO2 优先级列表 |
+| | `PROJECT_RULES_ENABLED` / `SOURCE` / `CUSTOM_BASE_URL` | `true` / `auto` / 空 | 项目规则目录开关、来源（`auto`/`custom`；兼容旧值 `mirror`/`self_hosted` 归一为 `auto`）与自定义基址 |
+| | `PROJECT_RULES_INCLUDE_TEST` / `TTL_SECS` | `true` / `1800` | 是否拉取 `dev` 测试通道与清单缓存 TTL（秒，60–86400） |
+| | `REMOTE_CONFIG_PRESET_RAW_BASE` | 仓库 RAW 基址 | 公开服务配置预设（`cm-acl-rule-configs.json`）的仓库 RAW 基址覆盖 |
 | | `BUILTIN_RULES_ENABLED` / `BUILTIN_FETCH_MODE` | `true` / `auto` | 内置规则开关与拉取模式（`auto`/`self_hosted`/`mirror`） |
 | 其它 | `PUBLIC_BASE_URL` / `VERSION_PROVIDER` | 空 | 对外展示/分享基址与页脚版权名 |
-| | `NODE_MASK_ENABLED` / `NODE_MASK_PUBLIC_BASE_URL` | `false` / 空 | 节点脱敏开关与后端可达回调基址 |
+| | `NODE_MASK_ENABLED` / `NODE_MASK_PUBLIC_BASE_URL` / `NODE_MASK_INTERNAL_BASE_URL` | `false` / 空 / 空 | 节点脱敏开关、公开回调基址与可选内网回调基址 |
 | | `ALERT_WEBHOOK_URL` / `ALERT_COOLDOWN_SEC` | 无 / `300` | 告警 Webhook 与冷却时间 |
-| | `SSRF_ALLOW_PRIVATE_NETWORKS` | `false` | 允许服务端抓取回环/私网（元数据与链路本地始终禁止） |
+| | `SSRF_ALLOW_PRIVATE_NETWORKS` / `SUBGATE_ALLOW_FAKE_IP` | `false` / `true` | 允许服务端抓取回环/私网（元数据与链路本地始终禁止）；是否允许域名解析出 Fake-IP |
 | | `DOCKER_API_URL` / `DOCKER_HOST` / `DOCKER_NETWORK` | 空 | Docker 端点与容器网络（已挂载 socket 时优先；`docker-socket-proxy` 仅走内网，勿在 URL 中嵌入明文凭据） |
 | | `CONVERTER_AUTO_UPDATE_CHECK_SEC` | `60` | 托管转换器自动更新检查间隔（秒） |
 
@@ -58,14 +61,14 @@
 | 分组 | 页面 | 核心能力 |
 | --- | --- | --- |
 | 监控 | 运行概览 / 请求日志 | 趋势统计、缓存命中、实时日志（SSE）、详情与一键拉黑 |
-| 订阅 | 订阅统计 / 订阅源 / 聚合分组 | 按订阅汇总流量/到期；管理订阅源（内网地址优先、失败重试、抓取日志、节点查看）与聚合分组（地区重命名、隐藏流量/到期、禁止浏览器访问、规则覆盖、访问上限、统计与日志） |
-| 转换 | 后端池 / 托管转换器 / 规则管理 | 权重轮询/最快优先/固定路由/灰度/熔断/权重建议；Docker 转换器全生命周期；规则编排、检验、版本历史与回滚 |
+| 订阅 | 订阅统计 / 订阅源 / 聚合分组 | 按订阅汇总流量/到期；管理订阅源（内网地址优先、失败重试、代码视图抓取日志、节点查看）与聚合分组（地区重命名、隐藏流量/到期、禁止浏览器访问、规则覆盖、访问上限、统计与代码视图订阅日志及 JSON 导出） |
+| 转换 | 后端池 / 托管转换器 / 规则管理 | 权重轮询/最快优先/固定路由/灰度/熔断/权重建议；Docker 转换器全生命周期与代码视图日志；规则编排、统一导入导出、检验、版本历史与回滚 |
 | 安全 | 防护与日志 / 黑名单 / 节点脱敏 | 限流、自动封禁、可信代理、日志保留；六类黑名单；脱敏任务明细与还原校验 |
-| 系统 | 网络设置 / 公开服务配置 / 短链管理 / 告警通知 / 安全与维护 | 出站代理（直连/系统/代理）与出口检测；品牌与默认命名；短链（含访问上限）；Webhook；密码/TOTP/Star 验证/导入导出/存储清理/系统自检/版本 |
+| 系统 | 网络设置 / 公开服务配置 / 短链管理 / 安全与维护 | 出站代理（直连/系统/代理）与出口检测；品牌、默认命名与规则配置导入导出（支持仓库 RAW 预设下拉）；短链（含访问上限）；密码/TOTP/Star 验证/配置导入导出/存储清理/系统自检/版本 |
 
 **常用细节**：
 - **默认订阅命名**：模板默认 `{date}-{time}`（`Asia/Shanghai` 实时计算，可选 `{brand}` 占位符），可在「公开服务配置 → 站点品牌」修改；订阅响应不附加扩展名，统一写入 `content-disposition` 与 `profile-title`，聚合分组直接使用分组名。
-- **规则中心**：内置可编辑可恢复的「基于 CM_Online_Full_CF 动态增强规则」（ID `subgate-default`）；CM/ACL 静态包可从 `rules/cm-acl-rule-configs.json` 批量导入。详见 [RULE_ENGINE.md](RULE_ENGINE.md)。
+- **规则中心**：首部署自动预置「基于 CM_Online_Full_CF 动态增强规则」（ID `subgate-default`），规则管理页提供统一「导入规则」（项目预设/远程链接/本地 JSON）与列表/编辑器「导出规则」；CM/ACL 静态包可在「公开服务配置 → 导入规则配置」中直接下拉选择仓库 RAW 预设（`rules/cm-acl-rule-configs.json`）导入。详见 [RULE_ENGINE.md](RULE_ENGINE.md)。
 - **公开页快检与本地预设**：生成前可「先检查」上游连通性、节点数、协议分布、策略组/规则数与样本；结果只在本页展示，不落库。预设与最近记录仅保存在浏览器 localStorage，不包含订阅源链接。
 - **规则版本历史**：每次发布或恢复前自动保存快照，每个规则最多保留 20 版；可查看行级差异并恢复为草稿，恢复后需重新发布。
 - **访问上限**：短链与聚合分组可设置最大访问次数（留空不限）；达到上限返回 410，停用或过期优先返回 404。
@@ -86,18 +89,18 @@
 | 防护与设置 | `blacklist`、`short-links`、`settings`（`/remote-config-import`）、`network/proxy-check`、`node-mask/status`（`/tasks/{id}`） |
 | Star 验证 | `star/status`、`star/device/start`、`star/device/poll`、`star/refresh`、`star/reset`、`star/avatar`、`subscription-url-mask` |
 | 后端与转换器 | `backends`（`/{id}/probe`、`/weight-suggestions`）、`backend/status`、`routing`、`cache`、`converters/*` |
-| 规则中心 | `rules`（`/{id}/publish`、`/{id}/public-config`、`/{id}/export`、`/import`、`/restore-preset`、`/sources`、`/parse`、`/validate`、`/preview`、`/inspect`）、`remote-config-presets`（`/{id}`） |
+| 规则中心 | `rules`（`/{id}/publish`、`/{id}/public-config`、`/{id}/export`、`/{id}/revisions`、`/{id}/revisions/{rev_id}`、`/{id}/revisions/{rev_id}/restore`、`/import`、`/restore-preset`、`/sources`、`/parse`、`/validate`、`/preview`、`/inspect`、`/inspect/sources`）、`rule-postprocess/defaults`、`project-rules`（`/refresh`、`/apply`、`/remove`）、`remote-config-presets`（`/{id}`） |
 | 聚合订阅 | `aggregation/sources/*`、`aggregation/profiles/*`（含 `nodes`/`stats`/`logs`/`short-links`/`reset-token`） |
-| 运维 | `config/export`、`config/import`、`alerts/settings`、`alerts/test`、`version/check`、`version/self-update/*`（`capability`/`status`/`start`）、`ip-geo`、`region-diagnostics` |
+| 运维 | `self-check`、`config/export`、`config/import`、`alerts/settings`、`alerts/test`、`version/check`、`version/self-update/*`（`capability`/`status`/`start`）、`ip-geo`、`region-diagnostics` |
 
 ## 5. 指标与告警
 
 - **`/metrics`**（仅管理端口且需认证）：暴露构建信息、运行时间、请求计数（放行/拦截/限流/错误/切换）、缓存指标（命中/未命中/合并/旧缓存）、空节点重试与地区策略指标。
-- **告警 Webhook**：覆盖后端熔断、后端恢复、全池不可用三类事件，支持在「告警通知」页发送测试。
+- **告警 Webhook**：覆盖后端熔断、后端恢复、全池不可用三类事件，可通过 `GET/PUT /api/admin/alerts/settings` 配置（或在「安全与维护 → 配置导入导出」中同步）并调用 `POST /api/admin/alerts/test` 发送测试。
 
 ## 6. 数据与备份
 
-所有数据保存在 `DB_PATH`（SQLite，含 `settings`、`request_logs`、`backends`、`blacklist`、`short_links`、`agg_sources`、`agg_refresh_logs`、`agg_profiles`、`agg_access_logs`、`converter_instances`、`star_sessions`、`admin_audit`、`admin_remember_tokens`、`ip_geo`）。
+所有数据保存在 `DB_PATH`（SQLite，含 `settings`、`request_logs`、`backends`、`blacklist`、`short_links`、`agg_sources`、`agg_refresh_logs`、`agg_profiles`、`agg_access_logs`、`converter_instances`、`rule_revisions`、`star_sessions`、`admin_audit`、`admin_remember_tokens`、`ip_geo`）。
 
 > 备份与迁移时**必须同时保留 `subgate.db` 与同目录的 `db.key`**（及已配置的 `SUBGATE_SECRET_KEY`），否则已加密的订阅地址、Token 与 Star 会话无法解密。
 

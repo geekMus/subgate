@@ -52,7 +52,7 @@
 
 发布流程：修改 `rules/presets/*.ini` → 同步 `rules/catalog.json` 的 `sha256` 与 `updatedAt` → `cargo test`（会校验哈希一致）→ 合入 `main` 后正式版自动生效，无需发版。
 
-配置入口统一：项目规则只在 `rules/` 维护一份；规则管理页可直接「加入规则配置」，公开页规则配置编辑器提供「从项目规则导入」（只列正式版），两处都不需要手工抄写地址；`rules/cm-acl-rule-configs.json` 仅作为第三方 CM/ACL 预设的导入示例保留。
+配置入口统一：项目规则只在 `rules/` 维护一份；规则管理页通过顶部「导入规则」弹窗（「项目预设」页签）动态加载并导入，公开服务配置单项「规则地址」支持下拉选择项目预设，而「导入规则配置」弹窗通过 `GET /api/admin/remote-config-presets` 下拉选择 `rules/cm-acl-rule-configs.json` 的仓库 RAW 地址（可通过 `REMOTE_CONFIG_PRESET_RAW_BASE` 覆盖）。
 
 ### 6.2 容器自更新进度
 

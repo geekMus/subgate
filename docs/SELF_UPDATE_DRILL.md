@@ -10,7 +10,7 @@
 
 | # | 场景 | 环境要求 | 操作步骤 | 预期结果 |
 | --- | --- | --- | --- | --- |
-| 1 | **独立容器成功更新** | `[需真实 Docker]` | 启动官方日期 tag 或 `:latest` 旧版单容器（挂载 `/data` 与 `docker.sock`），在「版本信息」弹窗点「更新容器」并确认 | `POST start` 返回 `202`；依次经过 `inspecting → stopping → renaming → creating → starting → health_checking → committed`；旧容器被清理，新容器保留原端口/环境变量/网络别名与静态 IP，`HostConfig.Binds` 生效且 `HostConfig.Mounts` 为 `null`，`Config.Image` 保持可拉取标签，OCI 版本标签更新为新镜像版本，弹窗自动刷新版本号 |
+| 1 | **独立容器成功更新** | `[需真实 Docker]` | 启动官方日期 tag 或 `:latest` 旧版单容器（挂载 `/data` 与 `docker.sock`），在「版本信息」弹窗点「更新容器」并确认 | `POST start` 返回 `202`；依次经过 `inspecting → backing_up → stopping → renaming → pulling → creating → starting → health_checking → committed`；旧容器被清理，新容器保留原端口/环境变量/网络别名与静态 IP，`HostConfig.Binds` 生效且 `HostConfig.Mounts` 为 `null`，`Config.Image` 保持可拉取标签，OCI 版本标签更新为新镜像版本，弹窗自动刷新版本号 |
 | 2 | **镜像拉取失败** | `[需真实 Docker]` | 阻断 GHCR 出网或模拟拉取超时后点击更新 | 拉取阶段快速失败并返回错误，**未停止旧容器、未改动数据库**；弹窗展示错误与可复制手动命令 |
 | 3 | **创建/代理权限失败（403）** | `[需真实 Docker]` | 接入只读或禁 `POST /containers/create` 的 `docker-socket-proxy` 后触发更新 | 在停旧容器前快速失败（`HTTP 403`）；旧容器保持运行无中断；弹窗提示代理权限不足并展示手动命令 |
 | 4 | **新容器健康检查失败回滚** | `[需真实 Docker]` | 使用会启动失败或 `/healthz` 返回非 200 的测试镜像/端口异常触发切换 | 经过 `health_checking → rolling_back → rolled_back`；自动停止并删除新容器、恢复 DB 备份、将备份容器改回原名并重启、验证旧容器双端口 `/healthz` 恢复正常 |
