@@ -912,9 +912,17 @@ fn is_forbidden_error(err: &str) -> bool {
     err.contains("HTTP 403") || err.contains("HTTP 401")
 }
 
-fn mount_entry_to_host_config_mount(m: &Value) -> Option<Value> {
+/// Converts a Docker `inspect.Mounts` entry (`bind` or `volume`) into a
+/// `HostConfig.Binds` string (`"source:target"` / `"source:target:ro"` /
+/// `"source:target:rw,<prop>"`). Using `HostConfig.Binds` (and removing
+/// `HostConfig.Mounts`) matches `docker run -v` so external tools like DPanel
+/// do not emit duplicate mount definitions on rebuild.
+fn mount_entry_to_bind_spec(m: &Value) -> Option<String> {
     let mount_type = m.get("Type").and_then(Value::as_str).unwrap_or("bind");
-    let target = m.get("Destination").and_then(Value::as_str)?;
+    let target = m
+        .get("Destination")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())?;
     let read_only = !m.get("RW").and_then(Value::as_bool).unwrap_or(true);
     match mount_type {
         "volume" => {
@@ -922,38 +930,33 @@ fn mount_entry_to_host_config_mount(m: &Value) -> Option<Value> {
                 .get("Name")
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
-                .or_else(|| m.get("Source").and_then(Value::as_str))?;
-            Some(json!({
-                "Type": "volume",
-                "Source": source,
-                "Target": target,
-                "ReadOnly": read_only,
-            }))
+                .or_else(|| {
+                    m.get("Source")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                })?;
+            if read_only {
+                Some(format!("{source}:{target}:ro"))
+            } else {
+                Some(format!("{source}:{target}"))
+            }
         }
         "bind" => {
-            let source = m.get("Source").and_then(Value::as_str)?;
-            let mut obj = Map::new();
-            obj.insert("Type".into(), Value::String("bind".into()));
-            obj.insert("Source".into(), Value::String(source.into()));
-            obj.insert("Target".into(), Value::String(target.into()));
-            obj.insert("ReadOnly".into(), Value::Bool(read_only));
-            if let Some(prop) = m
+            let source = m
+                .get("Source")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())?;
+            let non_default_prop = m
                 .get("Propagation")
                 .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-            {
-                obj.insert(
-                    "BindOptions".into(),
-                    json!({ "Propagation": prop }),
-                );
+                .filter(|s| !s.is_empty() && *s != "rprivate");
+            match (read_only, non_default_prop) {
+                (true, Some(prop)) => Some(format!("{source}:{target}:ro,{prop}")),
+                (true, None) => Some(format!("{source}:{target}:ro")),
+                (false, Some(prop)) => Some(format!("{source}:{target}:rw,{prop}")),
+                (false, None) => Some(format!("{source}:{target}")),
             }
-            Some(Value::Object(obj))
         }
-        "tmpfs" => Some(json!({
-            "Type": "tmpfs",
-            "Target": target,
-            "ReadOnly": read_only,
-        })),
         _ => None,
     }
 }
@@ -1036,11 +1039,11 @@ pub fn build_helper_container_spec(
         .and_then(Value::as_str)
         .unwrap_or_default();
     let data_dir_str = normalize_mount_path(&data_dir.to_string_lossy());
-    let data_mount = find_mount_by_destination(old_inspect, &data_dir_str)
-        .and_then(mount_entry_to_host_config_mount)
+    let data_bind = find_mount_by_destination(old_inspect, &data_dir_str)
+        .and_then(mount_entry_to_bind_spec)
         .ok_or_else(|| "无法从当前容器挂载信息中定位数据目录，已拒绝启动更新助手".to_string())?;
 
-    let mut mounts = vec![data_mount];
+    let mut binds = vec![Value::String(data_bind)];
     let pass_url_via_file = docker_url_file.is_some() || docker_url_has_credentials(docker_url);
     let mut env = vec![format!("DATA_DIR={data_dir_str}")];
     if !pass_url_via_file {
@@ -1052,12 +1055,12 @@ pub fn build_helper_container_spec(
         let sock_path = docker_url
             .strip_prefix("unix://")
             .unwrap_or(crate::docker::DEFAULT_DOCKER_SOCKET);
-        let sock_mount = find_mount_by_destination(old_inspect, sock_path)
-            .and_then(mount_entry_to_host_config_mount)
+        let sock_bind = find_mount_by_destination(old_inspect, sock_path)
+            .and_then(mount_entry_to_bind_spec)
             .ok_or_else(|| {
                 "无法从当前容器挂载信息中定位 Docker socket，请检查宿主机 socket 挂载".to_string()
             })?;
-        mounts.push(sock_mount);
+        binds.push(Value::String(sock_bind));
     }
 
     // Preserve TZ if present in old container
@@ -1090,7 +1093,7 @@ pub fn build_helper_container_spec(
         "RestartPolicy".into(),
         json!({ "Name": "on-failure", "MaximumRetryCount": HELPER_MAX_RETRY_COUNT }),
     );
-    host_config.insert("Mounts".into(), Value::Array(mounts));
+    host_config.insert("Binds".into(), Value::Array(binds));
 
     let mut payload = Map::new();
     payload.insert("Image".into(), Value::String(target_image_id.to_string()));
@@ -1366,34 +1369,44 @@ pub fn build_recreated_container_spec(
     let mut host_config = old_host_config.cloned().unwrap_or_default();
     host_config.insert("AutoRemove".into(), Value::Bool(false));
 
-    // Keep HostConfig.Tmpfs options intact and avoid duplicating the same tmpfs target in HostConfig.Mounts.
-    let existing_tmpfs_targets: std::collections::HashSet<String> = host_config
+    // Keep HostConfig.Tmpfs options intact and merge any tmpfs mounts from inspect.Mounts
+    // without duplicating targets already declared in HostConfig.Tmpfs.
+    let mut existing_tmpfs_targets: std::collections::HashSet<String> = host_config
         .get("Tmpfs")
         .and_then(Value::as_object)
         .map(|map| map.keys().map(|k| normalize_mount_path(k)).collect())
         .unwrap_or_default();
 
-    // Reconstruct Mounts from inspect.Mounts so anonymous volumes, named volumes, binds, and tmpfs are preserved.
+    // Reconstruct HostConfig.Binds from inspect.Mounts (binds, named/anonymous volumes)
+    // and explicitly remove HostConfig.Mounts so the recreated container is isomorphic to
+    // `docker run -v` and does not trigger duplicate mount point errors in DPanel.
     if let Some(raw_mounts) = old_inspect.get("Mounts").and_then(Value::as_array) {
-        let converted: Vec<Value> = raw_mounts
-            .iter()
-            .filter(|m| {
-                let is_tmpfs = m.get("Type").and_then(Value::as_str) == Some("tmpfs");
-                if !is_tmpfs {
-                    return true;
+        let mut binds: Vec<Value> = Vec::new();
+        for m in raw_mounts {
+            if m.get("Type").and_then(Value::as_str) == Some("tmpfs") {
+                if let Some(dest) = m.get("Destination").and_then(Value::as_str) {
+                    let norm = normalize_mount_path(dest);
+                    if !norm.is_empty() && existing_tmpfs_targets.insert(norm) {
+                        let read_only = !m.get("RW").and_then(Value::as_bool).unwrap_or(true);
+                        let opts = if read_only { "ro" } else { "" };
+                        let tmpfs_map = host_config
+                            .entry("Tmpfs")
+                            .or_insert_with(|| Value::Object(Map::new()));
+                        if let Some(obj) = tmpfs_map.as_object_mut() {
+                            obj.insert(dest.to_string(), Value::String(opts.to_string()));
+                        }
+                    }
                 }
-                let dest = m
-                    .get("Destination")
-                    .and_then(Value::as_str)
-                    .map(normalize_mount_path)
-                    .unwrap_or_default();
-                !existing_tmpfs_targets.contains(&dest)
-            })
-            .filter_map(mount_entry_to_host_config_mount)
-            .collect();
-        if !converted.is_empty() {
-            host_config.remove("Binds");
-            host_config.insert("Mounts".into(), Value::Array(converted));
+                continue;
+            }
+            if let Some(bind_spec) = mount_entry_to_bind_spec(m) {
+                binds.push(Value::String(bind_spec));
+            }
+        }
+        host_config.remove("Mounts");
+        host_config.remove("Binds");
+        if !binds.is_empty() {
+            host_config.insert("Binds".into(), Value::Array(binds));
         }
     }
     body.insert("HostConfig".into(), Value::Object(host_config));
@@ -3610,18 +3623,20 @@ mod tests {
         );
         // Hostname matched old container ID prefix -> dropped
         assert!(spec.get("Hostname").is_none());
-        // Binds cleared in favor of Mounts; anonymous volume preserved
-        assert!(spec.pointer("/HostConfig/Binds").is_none());
-        let mounts = spec
-            .pointer("/HostConfig/Mounts")
+        // Mounts cleared in favor of Binds (`docker run -v` style); anonymous volume preserved
+        assert!(spec.pointer("/HostConfig/Mounts").is_none());
+        let binds = spec
+            .pointer("/HostConfig/Binds")
             .and_then(Value::as_array)
             .unwrap();
-        assert_eq!(mounts.len(), 3);
-        assert!(mounts.iter().any(|m| {
-            m.get("Type").and_then(Value::as_str) == Some("volume")
-                && m.get("Source").and_then(Value::as_str) == Some("anon_vol_99887766")
-                && m.get("Target").and_then(Value::as_str) == Some("/var/cache/subgate")
-        }));
+        assert_eq!(
+            binds,
+            &vec![
+                Value::String("/srv/subgate/data:/data".into()),
+                Value::String("/var/run/docker.sock:/var/run/docker.sock".into()),
+                Value::String("anon_vol_99887766:/var/cache/subgate".into()),
+            ]
+        );
         // Network alias filters out old short ID while keeping custom alias & static IP
         let aliases = spec
             .pointer("/NetworkingConfig/EndpointsConfig/subgate_net/Aliases")
@@ -3666,11 +3681,18 @@ mod tests {
             sock_spec.pointer("/HostConfig/AutoRemove").and_then(Value::as_bool),
             Some(false)
         );
-        let sock_mounts = sock_spec
-            .pointer("/HostConfig/Mounts")
+        assert!(sock_spec.pointer("/HostConfig/Mounts").is_none());
+        let sock_binds = sock_spec
+            .pointer("/HostConfig/Binds")
             .and_then(Value::as_array)
             .unwrap();
-        assert_eq!(sock_mounts.len(), 2);
+        assert_eq!(
+            sock_binds,
+            &vec![
+                Value::String("/srv/subgate/data:/data".into()),
+                Value::String("/var/run/docker.sock:/var/run/docker.sock".into()),
+            ]
+        );
 
         // Proxy mode does NOT mount docker.sock, inherits DOCKER_API_URL, and joins subgate_net
         let proxy_spec = build_helper_container_spec(
@@ -3684,11 +3706,15 @@ mod tests {
             1_700_000_000,
         )
         .unwrap();
-        let proxy_mounts = proxy_spec
-            .pointer("/HostConfig/Mounts")
+        assert!(proxy_spec.pointer("/HostConfig/Mounts").is_none());
+        let proxy_binds = proxy_spec
+            .pointer("/HostConfig/Binds")
             .and_then(Value::as_array)
             .unwrap();
-        assert_eq!(proxy_mounts.len(), 1);
+        assert_eq!(
+            proxy_binds,
+            &vec![Value::String("/srv/subgate/data:/data".into())]
+        );
         assert!(
             proxy_spec
                 .pointer("/NetworkingConfig/EndpointsConfig/subgate_net")
@@ -3840,19 +3866,101 @@ mod tests {
                 .and_then(Value::as_str),
             Some("rw,size=64m")
         );
-        let mounts = spec
-            .pointer("/HostConfig/Mounts")
+        assert!(spec.pointer("/HostConfig/Mounts").is_none());
+        let binds = spec
+            .pointer("/HostConfig/Binds")
             .and_then(Value::as_array)
             .unwrap();
-        assert!(!mounts.iter().any(|m| {
-            m.get("Type").and_then(Value::as_str) == Some("tmpfs")
-                && m.get("Target").and_then(Value::as_str) == Some("/tmp")
-        }));
+        assert!(!binds.iter().any(|b| b.as_str().unwrap_or_default().contains(":/tmp")));
         assert_eq!(
             spec.pointer("/HostConfig/NetworkMode").and_then(Value::as_str),
             Some("host")
         );
         assert!(spec.get("NetworkingConfig").is_none());
+    }
+
+    #[test]
+    fn recreate_container_spec_converts_binds_volumes_ro_and_drops_host_config_mounts() {
+        let mut old = sample_old_inspect();
+        // Simulate an older self-updated container that still carried HostConfig.Mounts
+        old["HostConfig"]["Mounts"] = json!([
+            { "Type": "bind", "Source": "/srv/subgate/data", "Target": "/data", "ReadOnly": false }
+        ]);
+        old["HostConfig"]["Tmpfs"] = json!({ "/tmp": "rw,size=64m" });
+        old["Mounts"] = json!([
+            {
+                "Type": "bind",
+                "Source": "/root/subgate",
+                "Destination": "/data",
+                "RW": true,
+                "Propagation": "rprivate"
+            },
+            {
+                "Type": "bind",
+                "Source": "/etc/localtime",
+                "Destination": "/etc/localtime",
+                "RW": false,
+                "Propagation": "rprivate"
+            },
+            {
+                "Type": "bind",
+                "Source": "/mnt/shared",
+                "Destination": "/mnt/shared",
+                "RW": true,
+                "Propagation": "rslave"
+            },
+            {
+                "Type": "volume",
+                "Name": "subgate_named_vol",
+                "Source": "/var/lib/docker/volumes/subgate_named_vol/_data",
+                "Destination": "/var/lib/named",
+                "RW": false
+            },
+            {
+                "Type": "volume",
+                "Name": "anon_vol_1234",
+                "Source": "/var/lib/docker/volumes/anon_vol_1234/_data",
+                "Destination": "/var/cache/anon",
+                "RW": true
+            },
+            {
+                "Type": "tmpfs",
+                "Destination": "/tmp",
+                "RW": true
+            },
+            {
+                "Type": "tmpfs",
+                "Destination": "/run/subgate",
+                "RW": false
+            }
+        ]);
+
+        let spec =
+            build_recreated_container_spec(&old, "ghcr.io/geekmus/subgate:latest").unwrap();
+        // HostConfig.Mounts must be absent so DPanel does not see both Binds and Mounts
+        assert!(spec.pointer("/HostConfig/Mounts").is_none());
+        let binds = spec
+            .pointer("/HostConfig/Binds")
+            .and_then(Value::as_array)
+            .unwrap();
+        assert_eq!(
+            binds,
+            &vec![
+                Value::String("/root/subgate:/data".into()),
+                Value::String("/etc/localtime:/etc/localtime:ro".into()),
+                Value::String("/mnt/shared:/mnt/shared:rw,rslave".into()),
+                Value::String("subgate_named_vol:/var/lib/named:ro".into()),
+                Value::String("anon_vol_1234:/var/cache/anon".into()),
+            ]
+        );
+        // Existing Tmpfs entry preserved; new tmpfs entry merged without duplication
+        let tmpfs = spec
+            .pointer("/HostConfig/Tmpfs")
+            .and_then(Value::as_object)
+            .unwrap();
+        assert_eq!(tmpfs.get("/tmp").and_then(Value::as_str), Some("rw,size=64m"));
+        assert_eq!(tmpfs.get("/run/subgate").and_then(Value::as_str), Some("ro"));
+        assert_eq!(tmpfs.len(), 2);
     }
 
     #[test]

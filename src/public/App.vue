@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { acceptLanguage, locale, localeTag, t } from "@shared/i18n";
+import { buildAbsolutePublicUrl, resolvePublicBaseUrl } from "@shared/urlScheme";
 import {
   ArrowLeftRight,
   Bookmark,
@@ -109,6 +110,7 @@ const RuleInspectReportDialog = defineAsyncComponent(
 interface PublicConfig {
   brandName: string;
   brandIcon: string;
+  publicBaseUrl: string;
   defaultSubscriptionName: string;
   convertEnabled: boolean;
   shortLink: {
@@ -168,6 +170,7 @@ const DEFAULT_FORM_VALUES = createDefaultForm();
 const config = reactive<PublicConfig>({
   brandName: "Subgate",
   brandIcon: "",
+  publicBaseUrl: "",
   defaultSubscriptionName: "",
   convertEnabled: true,
   shortLink: {
@@ -285,7 +288,8 @@ function blurSelectAfterPick(select: PubSelectControl | null) {
   void nextTick(() => select?.blur?.());
 }
 
-const origin = window.location.origin;
+const fallbackOrigin = window.location.origin;
+const effectiveOrigin = computed(() => resolvePublicBaseUrl(config.publicBaseUrl, fallbackOrigin));
 const brandName = computed(() => config.brandName.trim() || "Subgate");
 const brandIconSrc = computed(() => config.brandIcon.trim() || defaultBrandIcon);
 const usingDefaultBrandIcon = computed(() => !config.brandIcon.trim());
@@ -363,10 +367,10 @@ const isDefaultForm = computed(() => {
   return true;
 });
 const longStale = computed(
-  () => Boolean(longPath.value) && longPath.value !== buildSubPath(form),
+  () => Boolean(longPath.value) && longPath.value !== buildSubPath(form, effectiveOrigin.value),
 );
 const shortStale = computed(
-  () => Boolean(shortPath.value) && shortPath.value !== buildSubPath(form),
+  () => Boolean(shortPath.value) && shortPath.value !== buildSubPath(form, effectiveOrigin.value),
 );
 const shortRenewalHint = computed(() => {
   const days = shortTtlDays.value ?? config.shortLink.defaultTtlDays;
@@ -379,7 +383,7 @@ const previewVisible = computed(
   () => previewLoading.value || previewResult.value !== null || Boolean(previewError.value),
 );
 const previewStale = computed(
-  () => Boolean(previewPath.value) && previewPath.value !== buildSubPath(form),
+  () => Boolean(previewPath.value) && previewPath.value !== buildSubPath(form, effectiveOrigin.value),
 );
 const previewProtocols = computed(() => {
   const counts = previewResult.value?.protocolCounts;
@@ -755,7 +759,7 @@ async function runPreview() {
     return;
   }
   if (!ensureValid()) return;
-  const subPath = buildSubPath(form);
+  const subPath = buildSubPath(form, effectiveOrigin.value);
   const qIndex = subPath.indexOf("?");
   const path = qIndex >= 0 ? subPath.slice(0, qIndex) : subPath;
   const query = qIndex >= 0 ? subPath.slice(qIndex + 1) : "";
@@ -895,9 +899,9 @@ async function generateLong() {
     return;
   }
   if (!ensureValid()) return;
-  const path = buildSubPath(form);
+  const path = buildSubPath(form, effectiveOrigin.value);
   longPath.value = path;
-  longUrl.value = `${origin}${path}`;
+  longUrl.value = buildAbsolutePublicUrl(path, config.publicBaseUrl, fallbackOrigin);
   if (shortPath.value && shortPath.value !== path) {
     shortUrl.value = "";
     shortPath.value = "";
@@ -920,7 +924,7 @@ async function createShortLink(fallbackToLong: boolean) {
   }
   if (!ensureValid()) return;
   creatingShort.value = true;
-  const path = buildSubPath(form);
+  const path = buildSubPath(form, effectiveOrigin.value);
   try {
     // 请求期间不改动结果状态：结果区完全由 longUrl / shortUrl 驱动，
     // 提前写入会让界面在 loading 中弹出只含长链接的半成品结果。
@@ -954,9 +958,9 @@ async function createShortLink(fallbackToLong: boolean) {
     const reused = data.reused === true;
     clearCopyFeedback();
     longPath.value = path;
-    longUrl.value = `${origin}${path}`;
+    longUrl.value = buildAbsolutePublicUrl(path, config.publicBaseUrl, fallbackOrigin);
     shortPath.value = path;
-    shortUrl.value = `${origin}${data.path}`;
+    shortUrl.value = buildAbsolutePublicUrl(data.path, config.publicBaseUrl, fallbackOrigin);
     shortExpiresAt.value = typeof data.expiresAt === "number" ? data.expiresAt : null;
     shortTtlDays.value =
       typeof data.ttlDays === "number" ? data.ttlDays : config.shortLink.defaultTtlDays;
@@ -976,7 +980,7 @@ async function createShortLink(fallbackToLong: boolean) {
     if (fallbackToLong) {
       clearCopyFeedback();
       longPath.value = path;
-      longUrl.value = `${origin}${path}`;
+      longUrl.value = buildAbsolutePublicUrl(path, config.publicBaseUrl, fallbackOrigin);
       shortUrl.value = "";
       shortPath.value = "";
       shortExpiresAt.value = null;
@@ -1207,6 +1211,7 @@ onMounted(async () => {
       const data = (await res.json()) as Partial<PublicConfig>;
       if (typeof data.brandName === "string") config.brandName = data.brandName;
       if (typeof data.brandIcon === "string") config.brandIcon = data.brandIcon;
+      if (typeof data.publicBaseUrl === "string") config.publicBaseUrl = data.publicBaseUrl;
       if (typeof data.defaultSubscriptionName === "string") {
         config.defaultSubscriptionName = data.defaultSubscriptionName;
       }

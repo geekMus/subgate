@@ -884,8 +884,8 @@ impl GuardDatabase {
     pub fn latest_star_session_id(&self) -> rusqlite::Result<Option<String>> {
         let conn = self.conn.lock().expect("db mutex poisoned");
         conn.query_row(
-            "SELECT token FROM star_sessions WHERE expires_at > ?1 ORDER BY verified_at DESC LIMIT 1",
-            [now_ms()],
+            "SELECT token FROM star_sessions WHERE expires_at = ?1 OR expires_at > ?2 ORDER BY verified_at DESC LIMIT 1",
+            params![crate::star_gate::SESSION_NEVER_EXPIRES, now_ms()],
             |row| row.get::<_, String>(0),
         )
         .optional()

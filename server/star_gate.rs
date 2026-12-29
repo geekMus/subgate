@@ -30,8 +30,10 @@ use crate::db::now_ms;
 
 /// 保存 Star 验证会话的 Cookie 名。
 pub const STAR_COOKIE: &str = "sg_star";
-/// 验证会话有效期：一年。验证成功一次即可长期使用，不需要反复登录。
-pub const SESSION_TTL_MS: i64 = 365 * 24 * 60 * 60 * 1000;
+/// 永不过期标记：新创建的 Star 验证会话在数据库中写入 `i64::MAX`，仅在重置或 GitHub 返回 401 时失效。
+pub const SESSION_NEVER_EXPIRES: i64 = i64::MAX;
+/// 浏览器 Cookie Max-Age（10 年），避免 Cookie 先于服务端永久会话过期。
+pub const COOKIE_MAX_AGE_SECS: u64 = 10 * 365 * 24 * 60 * 60;
 /// Star 状态复核间隔：每天一次；取消 Star 后功能重新受限。
 const STAR_RECHECK_MS: i64 = 24 * 60 * 60 * 1000;
 /// 后台复核失败后的退避间隔：15 分钟内不重复探测 GitHub。
@@ -58,14 +60,16 @@ pub(crate) const CURRENT_SESSION_KEY: &str = "starGate.sessionId";
 
 /// 项目自带的公开 OAuth App Client ID（Device Flow 不需要 client secret）。
 ///
-/// 这是**项目级**配置：维护者为仓库创建一次 OAuth App 并勾选 Enable Device Flow 后填在这里，
-/// 之后所有自托管实例都能零配置直接验证；部署者不需要自己注册 OAuth App。
-/// 留空时回退到环境变量 `GITHUB_CLIENT_ID`（供自建分支或私有部署覆盖）。
+/// 这是**项目级**固定内置值：维护者为仓库创建一次 OAuth App 并勾选 Enable Device Flow 后填在这里，
+/// 之后所有自托管实例都直接使用该内置值完成验证；不允许通过设置或环境变量覆盖。
 pub const PROJECT_CLIENT_ID: &str = "Ov23liJxewZFslme74YR";
 
-/// 项目仓库：优先使用构建元数据里的 Cargo repository，避免要求部署者手填。
+/// 项目固定内置仓库。
+pub const PROJECT_REPO: &str = "geekMus/subgate";
+
+/// 项目仓库：使用构建元数据里的 Cargo repository，缺失时回退到固定内置常量 `PROJECT_REPO`。
 fn builtin_repo() -> String {
-    repo_from_url(env!("CARGO_PKG_REPOSITORY")).unwrap_or_default()
+    repo_from_url(env!("CARGO_PKG_REPOSITORY")).unwrap_or_else(|| PROJECT_REPO.to_string())
 }
 
 /// 把 `https://github.com/owner/repo(.git)` 解析成 `owner/repo`。
@@ -81,13 +85,14 @@ fn repo_from_url(raw: &str) -> Option<String> {
         .filter(|repo| !repo.is_empty())
 }
 
-/// GitHub Star 验证配置，随 RuntimeSettings 持久化（仅保留可选覆盖值）。
+/// GitHub Star 验证配置，随 RuntimeSettings 保留字段以兼容旧版配置反序列化；
+/// 运行时一律忽略这两个字段并强制使用项目内置值，保存时也会自动归零。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct StarGateSettings {
-    /// 可选覆盖：GitHub OAuth App 的 Client ID。留空表示使用项目内置或环境变量。
+    /// 历史兼容字段（已禁用覆盖，保存时强制清空）。
     pub client_id: String,
-    /// 可选覆盖：项目仓库 owner/repo。留空表示使用构建元数据里的项目仓库。
+    /// 历史兼容字段（已禁用覆盖，保存时强制清空）。
     pub repo: String,
 }
 
@@ -100,7 +105,7 @@ pub struct StarSessionView {
     pub starred: bool,
     pub owner_exempt: bool,
     pub verified_at: i64,
-    pub expires_at: i64,
+    pub expires_at: Option<i64>,
 }
 
 impl StarSessionView {
@@ -296,7 +301,7 @@ impl StarGateStore {
                 view.starred,
                 view.owner_exempt,
                 view.verified_at,
-                view.expires_at,
+                view.expires_at.unwrap_or(SESSION_NEVER_EXPIRES),
                 &encrypted,
             )
             .is_ok()
@@ -334,7 +339,7 @@ impl StarGateStore {
 
     fn session_view(&self, id: &str) -> Option<StarSessionView> {
         let record = self.db.star_session(id).ok().flatten()?;
-        if record.expires_at <= now_ms() {
+        if session_is_expired(record.expires_at, now_ms()) {
             return None;
         }
         Some(StarSessionView {
@@ -343,13 +348,13 @@ impl StarGateStore {
             starred: record.starred,
             owner_exempt: record.owner_exempt,
             verified_at: record.verified_at,
-            expires_at: record.expires_at,
+            expires_at: (record.expires_at != SESSION_NEVER_EXPIRES).then_some(record.expires_at),
         })
     }
 
     fn session_token(&self, id: &str) -> Option<String> {
         let record = self.db.star_session(id).ok().flatten()?;
-        if record.expires_at <= now_ms() {
+        if session_is_expired(record.expires_at, now_ms()) {
             return None;
         }
         Some(record.github_token)
@@ -371,7 +376,7 @@ impl StarGateStore {
             view.starred,
             view.owner_exempt,
             view.verified_at,
-            view.expires_at,
+            view.expires_at.unwrap_or(SESSION_NEVER_EXPIRES),
         );
     }
 
@@ -468,63 +473,29 @@ fn normalize_repo(raw: &str) -> Result<String, String> {
     Ok(format!("{owner}/{name}"))
 }
 
-fn normalize_client_id(raw: &str) -> Result<String, String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Ok(String::new());
-    }
-    if trimmed.len() > 64
-        || !trimmed
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_'))
-    {
-        return Err("GitHub Client ID 包含非法字符".into());
-    }
-    Ok(trimmed.to_string())
+/// 保存设置前的规范化：强制将 `client_id` 与 `repo` 归零。
+/// 采用归零而非拒绝，确保旧版数据库或历史备份里的残留值在保存其它设置或导入时可平滑迁移，
+/// 同时保证任何 API 调用都无法持久化或生效覆盖值。
+pub fn normalize_star_gate(_raw: StarGateSettings) -> Result<StarGateSettings, String> {
+    Ok(StarGateSettings::default())
 }
 
-/// 保存设置前的规范化与校验。
-pub fn normalize_star_gate(raw: StarGateSettings) -> Result<StarGateSettings, String> {
-    Ok(StarGateSettings {
-        client_id: normalize_client_id(&raw.client_id)?,
-        repo: normalize_repo(&raw.repo)?,
-    })
-}
-
-/// 解析生效的 Client ID：后台覆盖 → 环境变量 → 项目内置，部署者无需配置。
+/// 解析生效的 Client ID：始终只返回项目内置常量，忽略设置与环境变量。
 pub fn resolved_client_id(
-    gate: &StarGateSettings,
-    config: &ServerConfig,
+    _gate: &StarGateSettings,
+    _config: &ServerConfig,
 ) -> Option<(String, &'static str)> {
-    let trimmed = gate.client_id.trim();
-    if !trimmed.is_empty() {
-        return Some((trimmed.to_string(), "settings"));
-    }
-    if let Some(value) = config.github_client_id.clone() {
-        return Some((value, "env"));
-    }
     if PROJECT_CLIENT_ID.is_empty() {
         return None;
     }
     Some((PROJECT_CLIENT_ID.to_string(), "builtin"))
 }
 
-/// 解析生效的仓库：后台覆盖 → 环境变量 → 项目内置（来自构建元数据）。
-pub fn resolved_repo(gate: &StarGateSettings, config: &ServerConfig) -> Option<(String, &'static str)> {
-    if !gate.repo.trim().is_empty() {
-        return normalize_repo(&gate.repo)
-            .ok()
-            .filter(|repo| !repo.is_empty())
-            .map(|repo| (repo, "settings"));
-    }
-    if let Some(repo) = config
-        .github_repo
-        .as_deref()
-        .and_then(|raw| normalize_repo(raw).ok())
-        .filter(|repo| !repo.is_empty())
-    {
-        return Some((repo, "env"));
-    }
+/// 解析生效的仓库：始终只返回项目内置仓库（`geekMus/subgate`），忽略设置与环境变量。
+pub fn resolved_repo(
+    _gate: &StarGateSettings,
+    _config: &ServerConfig,
+) -> Option<(String, &'static str)> {
     let builtin = builtin_repo();
     if builtin.is_empty() {
         None
@@ -600,6 +571,11 @@ pub(crate) fn subscription_urls_masked(state: &AppState, headers: &HeaderMap) ->
     compute_subscription_urls_masked(false, is_verified(state, headers))
 }
 
+/// 仅当显式设置了过去的有限过期时间时判定为过期；`SESSION_NEVER_EXPIRES` 永不过期。
+fn session_is_expired(expires_at: i64, now: i64) -> bool {
+    expires_at != SESSION_NEVER_EXPIRES && expires_at <= now
+}
+
 fn attach_cookie(
     res: &mut Response,
     token: &str,
@@ -608,7 +584,7 @@ fn attach_cookie(
     peer_ip: Option<std::net::IpAddr>,
 ) {
     let secure = crate::admin::secure_cookie_suffix(headers, state, peer_ip);
-    let max_age = (SESSION_TTL_MS / 1000) as u64;
+    let max_age = COOKIE_MAX_AGE_SECS;
     let value = format!(
         "{STAR_COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={max_age}{secure}"
     );
@@ -776,7 +752,7 @@ async fn verify_identity(
             starred,
             owner_exempt,
             verified_at: now,
-            expires_at: now + SESSION_TTL_MS,
+            expires_at: None,
         },
         owner,
     })
@@ -1012,10 +988,10 @@ pub async fn start_device_flow(State(state): State<AppState>, headers: HeaderMap
     }
     let settings = state.get_settings();
     let Some((client_id, _)) = resolved_client_id(&settings.star_gate, &state.config) else {
-        return error_response(StatusCode::BAD_REQUEST, "请先填写 GitHub OAuth App 的 Client ID");
+        return error_response(StatusCode::BAD_REQUEST, "当前构建未内置 GitHub Star 验证所需的 Client ID");
     };
     if resolved_repo(&settings.star_gate, &state.config).is_none() {
-        return error_response(StatusCode::BAD_REQUEST, "请先填写项目仓库（owner/repo）");
+        return error_response(StatusCode::BAD_REQUEST, "当前构建未内置 GitHub Star 验证的目标仓库");
     }
     let client = state.http.current();
     let payload = match post_form(
@@ -1133,7 +1109,7 @@ pub async fn poll_device_flow(
         state.star.drop_flow(flow_id);
         let settings = state.get_settings();
         let Some((repo, _)) = resolved_repo(&settings.star_gate, &state.config) else {
-            return error_response(StatusCode::BAD_REQUEST, "请先填写项目仓库（owner/repo）");
+            return error_response(StatusCode::BAD_REQUEST, "当前构建未内置 GitHub Star 验证的目标仓库");
         };
         let cached_owner = state.star.cached_owner(&repo);
         let now = now_ms();
@@ -1206,7 +1182,7 @@ pub async fn refresh_handler(
     };
     let settings = state.get_settings();
     let Some((repo, _)) = resolved_repo(&settings.star_gate, &state.config) else {
-        return error_response(StatusCode::BAD_REQUEST, "请先填写项目仓库（owner/repo）");
+        return error_response(StatusCode::BAD_REQUEST, "当前构建未内置 GitHub Star 验证的目标仓库");
     };
     let cached_owner = state.star.cached_owner(&repo);
     let now = now_ms();
@@ -1307,11 +1283,51 @@ mod tests {
     }
 
     #[test]
-    fn normalizes_client_id_override() {
-        let normalized = normalize_star_gate(gate(" Iv1.abc123 ", "geekMus/subgate")).unwrap();
-        assert_eq!(normalized.client_id, "Iv1.abc123");
-        assert_eq!(normalized.repo, "geekMus/subgate");
-        assert!(normalize_star_gate(gate("bad id", "")).is_err());
+    fn normalize_star_gate_always_clears_overrides() {
+        let normalized = normalize_star_gate(gate(" Iv1.abc123 ", "other/repo")).unwrap();
+        assert_eq!(normalized.client_id, "");
+        assert_eq!(normalized.repo, "");
+        // 即使历史数据里带非法字符，保存时也直接归零，不阻塞其它设置保存或旧备份导入。
+        let normalized_dirty = normalize_star_gate(gate("bad id", "https://evil.test/x")).unwrap();
+        assert_eq!(normalized_dirty.client_id, "");
+        assert_eq!(normalized_dirty.repo, "");
+    }
+
+    #[test]
+    fn resolved_client_id_and_repo_always_use_builtin_ignoring_settings_and_env() {
+        // 即使同时设置了环境变量与 settings.star_gate 覆盖值，也必须恒返回项目内置值。
+        let prev_id = std::env::var_os("GITHUB_CLIENT_ID");
+        let prev_repo = std::env::var_os("GITHUB_REPOSITORY");
+        // SAFETY: 仅在单元测试中验证 ServerConfig::from_env 忽略这两个环境变量，测试结束立即恢复。
+        unsafe {
+            std::env::set_var("GITHUB_CLIENT_ID", "Ov23liEnvOverride0000");
+            std::env::set_var("GITHUB_REPOSITORY", "someone/forked-subgate");
+        }
+        let config = ServerConfig::from_env();
+        unsafe {
+            match prev_id {
+                Some(v) => std::env::set_var("GITHUB_CLIENT_ID", v),
+                None => std::env::remove_var("GITHUB_CLIENT_ID"),
+            }
+            match prev_repo {
+                Some(v) => std::env::set_var("GITHUB_REPOSITORY", v),
+                None => std::env::remove_var("GITHUB_REPOSITORY"),
+            }
+        }
+
+        // 默认配置不得从环境变量注入覆盖值
+        assert!(config.default_settings.star_gate.client_id.is_empty());
+        assert!(config.default_settings.star_gate.repo.is_empty());
+
+        let dirty_gate = gate("Ov23liSettingsOverride", "attacker/fake-repo");
+        assert_eq!(
+            resolved_client_id(&dirty_gate, &config),
+            Some((PROJECT_CLIENT_ID.to_string(), "builtin"))
+        );
+        assert_eq!(
+            resolved_repo(&dirty_gate, &config),
+            Some((PROJECT_REPO.to_string(), "builtin"))
+        );
     }
 
     #[test]
@@ -1325,7 +1341,7 @@ mod tests {
             starred: false,
             owner_exempt: true,
             verified_at: 0,
-            expires_at: 0,
+            expires_at: None,
         };
         assert!(view.satisfied());
         let visitor = StarSessionView {
@@ -1334,7 +1350,7 @@ mod tests {
             starred: false,
             owner_exempt: false,
             verified_at: 0,
-            expires_at: 0,
+            expires_at: None,
         };
         assert!(!visitor.satisfied());
     }
@@ -1361,7 +1377,7 @@ mod tests {
                 starred: true,
                 owner_exempt: false,
                 verified_at: now,
-                expires_at: now + SESSION_TTL_MS,
+                expires_at: None,
             },
             "gh-token".into(),
         );
@@ -1426,7 +1442,7 @@ mod tests {
                     starred: false,
                     owner_exempt: false,
                     verified_at: now,
-                    expires_at: now + SESSION_TTL_MS,
+                    expires_at: None,
                 },
                 "gh-token-old".into(),
             );
@@ -1437,7 +1453,7 @@ mod tests {
                     starred: true,
                     owner_exempt: true,
                     verified_at: now,
-                    expires_at: now + SESSION_TTL_MS,
+                    expires_at: None,
                 },
                 "gh-token".into(),
             );
@@ -1472,6 +1488,73 @@ mod tests {
         assert!(store.session_view(&restored).is_none());
         drop(store);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn permanent_session_never_expires_legacy_respects_expiry_and_reset_clears() {
+        let db = std::sync::Arc::new(crate::db::GuardDatabase::open(":memory:").unwrap());
+        let store = StarGateStore::new(db.clone());
+        let now = now_ms();
+
+        // 1. 新写入的验证会话持久化为 SESSION_NEVER_EXPIRES，永不过期
+        let perm_id = store.insert_session(
+            StarSessionView {
+                login: "geekMus".into(),
+                avatar_url: String::new(),
+                starred: true,
+                owner_exempt: true,
+                verified_at: now,
+                expires_at: None,
+            },
+            "gh-perm-token".into(),
+        );
+        let raw_record = db.star_session(&perm_id).unwrap().expect("record exists");
+        assert_eq!(raw_record.expires_at, SESSION_NEVER_EXPIRES);
+        assert!(!session_is_expired(SESSION_NEVER_EXPIRES, i64::MAX - 1));
+        let perm_view = store.session_view(&perm_id).expect("permanent session active");
+        assert_eq!(perm_view.expires_at, None);
+        assert_eq!(store.session_token(&perm_id).as_deref(), Some("gh-perm-token"));
+        assert_eq!(store.latest_session_id().as_deref(), Some(perm_id.as_str()));
+
+        // 2. 重置验证（clear_all_sessions）后立即失效
+        store.clear_all_sessions();
+        assert!(store.session_view(&perm_id).is_none());
+        assert!(store.session_token(&perm_id).is_none());
+        assert!(store.stored_session_id().is_none());
+        assert!(store.latest_session_id().is_none());
+
+        // 3. 历史会话带过去有限 expires_at 时仍按原值判定过期
+        db.upsert_star_session(
+            "legacy-expired",
+            "old-user",
+            "",
+            true,
+            false,
+            now - 10_000,
+            now - 1_000,
+            "gh-old-expired",
+        )
+        .unwrap();
+        assert!(store.session_view("legacy-expired").is_none());
+        assert!(store.session_token("legacy-expired").is_none());
+        assert!(store.latest_session_id().is_none());
+
+        // 4. 历史会话带未来有限 expires_at 时继续有效并保留原到期时间
+        let future_ts = now + 60_000;
+        db.upsert_star_session(
+            "legacy-active",
+            "old-user",
+            "",
+            true,
+            false,
+            now,
+            future_ts,
+            "gh-old-active",
+        )
+        .unwrap();
+        let legacy_view = store.session_view("legacy-active").expect("future legacy session active");
+        assert_eq!(legacy_view.expires_at, Some(future_ts));
+        assert_eq!(store.latest_session_id().as_deref(), Some("legacy-active"));
     }
 
     #[test]

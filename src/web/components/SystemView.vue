@@ -923,7 +923,9 @@ onMounted(() => {
                 </div>
                 <p class="st-star-account-meta">
                   {{ t("上次核验：{time}", { time: formatTime(starSession.verifiedAt) }) }}
-                  · {{ t("验证有效期至 {time}", { time: formatFullTime(starSession.expiresAt) }) }}
+                  · {{ starSession.expiresAt === null
+                    ? t("永久有效")
+                    : t("验证有效期至 {time}", { time: formatFullTime(starSession.expiresAt) }) }}
                 </p>
               </div>
             </div>

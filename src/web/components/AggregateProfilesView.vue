@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { t } from "@shared/i18n";
+import { buildAbsolutePublicUrl, normalizeBaseUrl } from "@shared/urlScheme";
 import type {
   AggNodeSort,
   AggProfileInput,
@@ -168,7 +169,7 @@ const filteredProfiles = computed(() => {
   });
 });
 
-const normalizedBaseUrl = computed(() => publicBaseUrl.value.trim().replace(/\/+$/, ""));
+const normalizedBaseUrl = computed(() => normalizeBaseUrl(publicBaseUrl.value));
 const baseHostLabel = computed(() => {
   if (!normalizedBaseUrl.value) return "";
   try {
@@ -283,7 +284,7 @@ function trafficTone(percent: number): string {
 }
 
 function quickProfileUrl(profile: AggProfileView): string {
-  return normalizedBaseUrl.value ? `${normalizedBaseUrl.value}${profile.link}` : profile.link;
+  return buildAbsolutePublicUrl(profile.link, normalizedBaseUrl.value);
 }
 
 function linkedSources(profile: AggProfileView): AggSourceView[] {

@@ -5453,7 +5453,7 @@ custom_proxy_group=Proxy`select`.*
                 starred: true,
                 owner_exempt: true,
                 verified_at: now,
-                expires_at: now + crate::star_gate::SESSION_TTL_MS,
+                expires_at: None,
             },
             "gho_test_token".into(),
         );
