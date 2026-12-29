@@ -1528,6 +1528,9 @@ function handleRuleCommand(command: string | number | object, rule: RuleSummary)
     case "readonly":
       void openRule(rule, true);
       break;
+    case "inspect":
+      void inspectRule(rule);
+      break;
     case "export":
       void exportRuleBySummary(rule);
       break;
@@ -1539,6 +1542,26 @@ function handleRuleCommand(command: string | number | object, rule: RuleSummary)
       break;
     case "delete":
       requestDeleteRule(rule);
+      break;
+  }
+}
+
+function handleWorkspaceCommand(command: string | number | object) {
+  switch (String(command)) {
+    case "readonly":
+      enterReadOnly();
+      break;
+    case "history":
+      revisionDialogOpen.value = true;
+      break;
+    case "export":
+      void exportCurrentRule();
+      break;
+    case "import":
+      importDialogOpen.value = true;
+      break;
+    case "delete":
+      requestDeleteCurrent();
       break;
   }
 }
@@ -1827,6 +1850,17 @@ onBeforeUnmount(() => {
                   {{ t("编辑") }}
                 </UiButton>
                 <UiButton
+                  v-if="rule.status !== 'published'"
+                  type="button"
+                  variant="soft"
+                  size="sm"
+                  @click="openRuleForPublish(rule)"
+                >
+                  <Send class="h-3.5 w-3.5" />
+                  {{ t("发布") }}
+                </UiButton>
+                <UiButton
+                  v-else
                   type="button"
                   variant="quiet"
                   size="sm"
@@ -1837,18 +1871,9 @@ onBeforeUnmount(() => {
                   <ScanSearch class="h-3.5 w-3.5" />
                   {{ t("检验") }}
                 </UiButton>
-                <UiButton
-                  v-if="rule.status !== 'published'"
-                  type="button"
-                  variant="soft"
-                  size="sm"
-                  @click="openRuleForPublish(rule)"
-                >
-                  <Send class="h-3.5 w-3.5" />
-                  {{ t("发布") }}
-                </UiButton>
                 <el-dropdown
                   class="sg-rule-more-dropdown"
+                  popper-class="sg-rule-menu-popper"
                   trigger="click"
                   placement="bottom-end"
                   :popper-options="{ modifiers: [{ name: 'offset', options: { offset: [0, POPUP_OFFSET] } }] }"
@@ -1864,20 +1889,34 @@ onBeforeUnmount(() => {
                   </el-button>
                   <template #dropdown>
                     <el-dropdown-menu>
+                      <div class="sg-menu-section-label" role="presentation">{{ t("检查与预览") }}</div>
                       <el-dropdown-item command="readonly">
                         <span class="sg-rule-menu-item"><Eye class="h-3.5 w-3.5" />{{ t("只读查看") }}</span>
+                      </el-dropdown-item>
+                      <el-dropdown-item
+                        v-if="rule.status !== 'published'"
+                        command="inspect"
+                        :disabled="Boolean(inspectingKey)"
+                      >
+                        <span class="sg-rule-menu-item"><ScanSearch class="h-3.5 w-3.5" />{{ t("规则检验") }}</span>
+                      </el-dropdown-item>
+
+                      <div class="sg-menu-divider" role="separator" />
+                      <div class="sg-menu-section-label" role="presentation">{{ t("分发与维护") }}</div>
+                      <el-dropdown-item v-if="rule.status === 'published' && rule.publicUrl" command="public-config">
+                        <span class="sg-rule-menu-item"><Globe class="h-3.5 w-3.5" />{{ t("规则配置分组") }}</span>
                       </el-dropdown-item>
                       <el-dropdown-item command="export">
                         <span class="sg-rule-menu-item"><Download class="h-3.5 w-3.5" />{{ t("导出规则") }}</span>
                       </el-dropdown-item>
-                      <el-dropdown-item v-if="rule.status === 'published' && rule.publicUrl" command="public-config">
-                        <span class="sg-rule-menu-item"><Globe class="h-3.5 w-3.5" />{{ t("规则配置分组") }}</span>
-                      </el-dropdown-item>
                       <el-dropdown-item v-if="rule.id === PRESET_RULE_ID" command="reset" :disabled="!rule.presetModified">
                         <span class="sg-rule-menu-item"><RotateCcw class="h-3.5 w-3.5" />{{ t("重置预设") }}</span>
                       </el-dropdown-item>
-                      <el-dropdown-item divided command="delete">
-                        <span class="sg-rule-menu-item text-danger"><Trash2 class="h-3.5 w-3.5" />{{ t("删除规则") }}</span>
+
+                      <div class="sg-menu-divider" role="separator" />
+                      <div class="sg-menu-section-label" role="presentation">{{ t("危险操作") }}</div>
+                      <el-dropdown-item command="delete">
+                        <span class="sg-rule-menu-item is-danger"><Trash2 class="h-3.5 w-3.5" />{{ t("删除规则") }}</span>
                       </el-dropdown-item>
                     </el-dropdown-menu>
                   </template>
@@ -1943,8 +1982,14 @@ onBeforeUnmount(() => {
           </div>
 
           <div class="sg-head-actions">
-            <div class="sg-head-group sg-desktop-only-group">
-              <UiButton type="button" variant="quiet" size="sm" @click="dynamicDrawerOpen = true">
+            <div class="sg-head-group sg-head-tools">
+              <UiButton
+                type="button"
+                variant="quiet"
+                size="sm"
+                class="sg-desktop-only-btn"
+                @click="dynamicDrawerOpen = true"
+              >
                 <Sparkles class="h-3.5 w-3.5" />
                 <span>{{ t("动态策略") }}</span>
               </UiButton>
@@ -1952,51 +1997,41 @@ onBeforeUnmount(() => {
                 type="button"
                 variant="quiet"
                 size="sm"
+                :loading="inspectingKey === '__current__'"
+                :disabled="Boolean(inspectingKey) && inspectingKey !== '__current__'"
+                :title="t('规则检验')"
+                @click="inspectCurrent"
+              >
+                <ScanSearch class="h-3.5 w-3.5" />
+                <span>{{ t("检验") }}</span>
+              </UiButton>
+              <UiButton
+                type="button"
+                variant="quiet"
+                size="sm"
+                class="sg-desktop-only-btn"
+                :class="{ 'is-toggle-active': diagOpen }"
+                :aria-pressed="diagOpen"
                 @click="diagOpen = !diagOpen"
               >
                 <PanelRightClose v-if="diagOpen" class="h-3.5 w-3.5" />
                 <PanelRightOpen v-else class="h-3.5 w-3.5" />
                 <span>{{ t("诊断面板") }}</span>
               </UiButton>
-              <UiButton
-                v-if="currentRuleId"
-                type="button"
-                variant="quiet"
-                size="sm"
-                @click="revisionDialogOpen = true"
-              >
-                <History class="h-3.5 w-3.5" />
-                <span>{{ t("历史版本") }}</span>
-              </UiButton>
-            </div>
-
-            <div class="sg-head-group">
-              <UiButton
-                type="button"
-                variant="quiet"
-                size="sm"
-                :loading="exportingRule"
-                @click="exportCurrentRule"
-              >
-                <Download class="h-3.5 w-3.5" />
-                <span>{{ t("导出规则") }}</span>
-              </UiButton>
-              <UiButton
-                type="button"
-                variant="quiet"
-                size="sm"
-                @click="importDialogOpen = true"
-              >
-                <Upload class="h-3.5 w-3.5" />
-                <span>{{ t("导入规则") }}</span>
-              </UiButton>
             </div>
 
             <span class="sg-head-sep sg-head-sep--actions" aria-hidden="true" />
 
-            <div class="sg-head-group">
+            <div class="sg-head-group sg-head-primary">
               <template v-if="!readOnlyMode">
-                <UiButton type="button" variant="quiet" size="sm" :loading="savingDraft" @click="saveDraft">
+                <UiButton
+                  type="button"
+                  :variant="workspaceDirty ? 'soft' : 'quiet'"
+                  size="sm"
+                  :loading="savingDraft"
+                  @click="saveDraft"
+                >
+                  <span v-if="workspaceDirty && !savingDraft" class="sg-dirty-dot" aria-hidden="true" />
                   <Save class="h-3.5 w-3.5" />
                   <span>{{ isPublished ? t("保存更改") : t("保存草稿") }}</span>
                 </UiButton>
@@ -2019,55 +2054,64 @@ onBeforeUnmount(() => {
                 <Pencil class="h-3.5 w-3.5" />
                 <span>{{ t("编辑") }}</span>
               </UiButton>
-            </div>
 
-            <div class="sg-head-icons">
-              <button
-                v-if="!readOnlyMode"
-                type="button"
-                class="sg-head-icon-btn"
-                :disabled="workspaceDirty"
-                :title="workspaceDirty ? t('请先保存或放弃更改再切换查看模式') : t('查看模式')"
-                :aria-label="t('查看模式')"
-                @click="enterReadOnly"
+              <el-dropdown
+                class="sg-rule-more-dropdown"
+                popper-class="sg-rule-menu-popper"
+                trigger="click"
+                placement="bottom-end"
+                :popper-options="{ modifiers: [{ name: 'offset', options: { offset: [0, POPUP_OFFSET] } }] }"
+                @command="handleWorkspaceCommand"
               >
-                <Eye class="h-3.5 w-3.5" />
-                <span>{{ t("查看") }}</span>
-              </button>
-              <button
-                type="button"
-                class="sg-head-icon-btn"
-                :disabled="Boolean(inspectingKey)"
-                :title="t('规则检验')"
-                :aria-label="t('规则检验')"
-                @click="inspectCurrent"
-              >
-                <RefreshCw v-if="inspectingKey === '__current__'" class="h-3.5 w-3.5 animate-spin" />
-                <ScanSearch v-else class="h-3.5 w-3.5" />
-                <span>{{ t("检验") }}</span>
-              </button>
-              <button
-                v-if="currentRuleId"
-                type="button"
-                class="sg-head-icon-btn sg-mobile-only-btn"
-                :title="t('历史版本')"
-                :aria-label="t('历史版本')"
-                @click="revisionDialogOpen = true"
-              >
-                <History class="h-3.5 w-3.5" />
-                <span>{{ t("历史") }}</span>
-              </button>
-              <button
-                v-if="currentRuleId"
-                type="button"
-                class="sg-head-icon-btn sg-head-icon-btn--danger"
-                :title="t('删除规则')"
-                :aria-label="t('删除规则')"
-                @click="requestDeleteCurrent"
-              >
-                <Trash2 class="h-3.5 w-3.5" />
-                <span>{{ t("删除") }}</span>
-              </button>
+                <el-button
+                  text
+                  class="st-el-icon-btn sg-rule-more-btn"
+                  :title="t('更多操作')"
+                  :aria-label="t('更多操作')"
+                >
+                  <MoreHorizontal class="h-4 w-4" />
+                </el-button>
+                <template #dropdown>
+                  <el-dropdown-menu>
+                    <template v-if="!readOnlyMode || currentRuleId">
+                      <div class="sg-menu-section-label" role="presentation">{{ t("视图与版本") }}</div>
+                      <el-dropdown-item
+                        v-if="!readOnlyMode"
+                        command="readonly"
+                        :disabled="workspaceDirty"
+                      >
+                        <span
+                          class="sg-rule-menu-item"
+                          :title="workspaceDirty ? t('请先保存或放弃更改再切换查看模式') : undefined"
+                        >
+                          <Eye class="h-3.5 w-3.5" />
+                          <span>{{ t("只读查看") }}</span>
+                        </span>
+                      </el-dropdown-item>
+                      <el-dropdown-item v-if="currentRuleId" command="history">
+                        <span class="sg-rule-menu-item"><History class="h-3.5 w-3.5" />{{ t("历史版本") }}</span>
+                      </el-dropdown-item>
+                      <div class="sg-menu-divider" role="separator" />
+                    </template>
+
+                    <div class="sg-menu-section-label" role="presentation">{{ t("导入与导出") }}</div>
+                    <el-dropdown-item command="export" :disabled="exportingRule">
+                      <span class="sg-rule-menu-item"><Download class="h-3.5 w-3.5" />{{ t("导出规则") }}</span>
+                    </el-dropdown-item>
+                    <el-dropdown-item command="import">
+                      <span class="sg-rule-menu-item"><Upload class="h-3.5 w-3.5" />{{ t("导入规则") }}</span>
+                    </el-dropdown-item>
+
+                    <template v-if="currentRuleId">
+                      <div class="sg-menu-divider" role="separator" />
+                      <div class="sg-menu-section-label" role="presentation">{{ t("危险操作") }}</div>
+                      <el-dropdown-item command="delete">
+                        <span class="sg-rule-menu-item is-danger"><Trash2 class="h-3.5 w-3.5" />{{ t("删除规则") }}</span>
+                      </el-dropdown-item>
+                    </template>
+                  </el-dropdown-menu>
+                </template>
+              </el-dropdown>
             </div>
           </div>
         </div>
@@ -2669,61 +2713,44 @@ onBeforeUnmount(() => {
 
 .sg-head-actions {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 8px;
 }
 
 .sg-head-group {
   display: inline-flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 6px;
 }
 
-.sg-head-icons {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
+.sg-head-primary {
+  gap: 8px;
 }
 
-.sg-head-icon-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  height: 30px;
-  padding: 0 9px;
-  border: 1px solid var(--st-line);
-  border-radius: var(--st-r-md);
-  background: var(--st-bg-soft);
-  color: var(--st-ink-2);
-  font-size: 12px;
-  font-weight: 500;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: all var(--st-t-fast) var(--st-ease);
+.sg-head-tools :deep(.is-toggle-active.el-button) {
+  border-color: var(--st-brand-line);
+  background: var(--st-brand-soft);
+  color: var(--st-brand-text);
 }
 
-.sg-head-icon-btn:hover:not(:disabled) {
-  border-color: var(--st-line-2);
-  color: var(--st-ink);
+.sg-dirty-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--st-brand);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--st-brand) 24%, transparent);
+  flex: none;
 }
 
-.sg-head-icon-btn:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
-
-.sg-head-icon-btn--danger:hover:not(:disabled) {
-  border-color: var(--st-danger);
-  background: var(--st-danger-soft);
-  color: var(--st-danger);
-}
-
-.sg-mobile-only-btn {
-  display: none;
+.sg-head-actions .sg-rule-more-btn.el-button {
+  width: 32px;
+  min-width: 32px;
+  height: 32px;
+  min-height: 32px;
+  padding: 0;
+  flex: none;
 }
 
 .sg-head-meta {
@@ -3041,7 +3068,48 @@ onBeforeUnmount(() => {
 .sg-rule-menu-item {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
+  width: 100%;
+  font-size: 12.5px;
+}
+
+.sg-rule-menu-item.is-danger {
+  color: var(--st-danger);
+}
+
+:global(.sg-rule-menu-popper .el-dropdown-menu) {
+  min-width: 188px;
+  padding: 6px;
+  border-radius: 12px;
+}
+
+:global(.sg-rule-menu-popper .el-dropdown-menu__item) {
+  border-radius: 8px;
+  padding: 7px 10px;
+  line-height: 1.35;
+}
+
+:global(.sg-rule-menu-popper .el-dropdown-menu__item:has(.is-danger):hover),
+:global(.sg-rule-menu-popper .el-dropdown-menu__item:has(.is-danger):focus) {
+  background: var(--st-danger-soft);
+  color: var(--st-danger);
+}
+
+:global(.sg-rule-menu-popper .sg-menu-section-label) {
+  padding: 5px 10px 3px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--st-ink-3);
+  line-height: 1.3;
+  user-select: none;
+  pointer-events: none;
+}
+
+:global(.sg-rule-menu-popper .sg-menu-divider) {
+  height: 1px;
+  margin: 5px 6px;
+  background: var(--st-line);
 }
 
 .sg-studio-grid {
@@ -3153,13 +3221,9 @@ onBeforeUnmount(() => {
     overflow: visible;
   }
 
-  .sg-desktop-only-group,
+  .sg-desktop-only-btn,
   .sg-head-sep--actions {
     display: none !important;
-  }
-
-  .sg-mobile-only-btn {
-    display: inline-flex;
   }
 
   .sg-mobile-tabs {
@@ -3209,12 +3273,23 @@ onBeforeUnmount(() => {
 
   .sg-head-actions {
     width: 100%;
+    flex-wrap: wrap;
     justify-content: space-between;
   }
 
-  .sg-head-icon-btn {
+  .sg-head-primary {
+    margin-left: auto;
+  }
+
+  .sg-head-actions :deep(.el-button) {
+    min-height: 34px;
+  }
+
+  .sg-head-actions .sg-rule-more-btn.el-button {
+    width: 34px;
+    min-width: 34px;
     height: 34px;
-    padding: 0 10px;
+    min-height: 34px;
   }
 
   .sg-head-sep {

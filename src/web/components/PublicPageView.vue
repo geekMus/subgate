@@ -78,7 +78,6 @@ import DraftSaveBar from "./ui/DraftSaveBar.vue";
 import RuleInspectReportDialog from "./rule-inspect/RuleInspectReportDialog.vue";
 import { buildProjectPresetRoute } from "./rule-manager/presetMatch";
 import type { RuleForkPayload } from "./rule-manager/ruleStudio";
-import TabPanelTransition from "./ui/TabPanelTransition.vue";
 import TagColorPicker from "./ui/TagColorPicker.vue";
 import UiButton from "./ui/UiButton.vue";
 import UiCollapse from "./ui/UiCollapse.vue";
@@ -3907,7 +3906,7 @@ onMounted(() => {
       <template #icon>
         <span class="st-transfer-dialog-icon st-transfer-dialog-icon--import"><Upload class="h-4 w-4" /></span>
       </template>
-      <div class="st-transfer-shell st-transfer-shell--import">
+      <div class="st-transfer-shell st-transfer-shell--import" :class="{ 'is-preview': importStep === 'preview' }">
         <div
           class="st-transfer-steps"
           role="list"
@@ -3974,10 +3973,8 @@ onMounted(() => {
           </div>
 
           <div class="st-import-pick-stage">
-            <TabPanelTransition>
             <div
               v-if="importSourceMode === 'url'"
-              key="url"
               id="import-panel-url"
               role="tabpanel"
               aria-labelledby="import-tab-url"
@@ -4035,7 +4032,6 @@ onMounted(() => {
             </div>
             <div
               v-else
-              key="file"
               id="import-panel-file"
               role="tabpanel"
               aria-labelledby="import-tab-file"
@@ -4065,7 +4061,6 @@ onMounted(() => {
               </div>
               <p v-if="importError" class="st-field-error st-import-error" role="alert">{{ importError }}</p>
             </div>
-            </TabPanelTransition>
           </div>
         </div>
 
@@ -6327,8 +6322,12 @@ onMounted(() => {
   opacity: 0.55;
 }
 .st-transfer-shell--import {
-  height: clamp(460px, 64dvh, 580px);
+  height: auto;
   min-height: 0;
+  overflow: visible;
+}
+.st-transfer-shell--import.is-preview {
+  height: clamp(460px, 64dvh, 580px);
   overflow: hidden;
 }
 .st-transfer-shell--import > .st-transfer-steps {
@@ -6555,11 +6554,12 @@ onMounted(() => {
 }
 .st-import-pick {
   display: flex;
-  flex: 1 1 0;
+  flex: none;
   flex-direction: column;
   gap: 12px;
   min-width: 0;
   min-height: 0;
+  overflow: visible;
 }
 .st-import-source-tabs {
   display: grid;
@@ -6640,27 +6640,24 @@ onMounted(() => {
   line-height: 1.4;
 }
 .st-import-pick-stage {
-  flex: 1 1 0;
+  flex: none;
   min-width: 0;
   min-height: 0;
-  overflow-y: auto;
-  overflow-x: hidden;
+  overflow: visible;
 }
 .st-import-pick-panel {
   display: flex;
   flex-direction: column;
   gap: 10px;
   min-width: 0;
-  min-height: 100%;
 }
 .st-transfer-drop {
   display: flex;
-  flex: 1;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 8px;
-  min-height: 240px;
+  min-height: 196px;
   padding: 26px 16px;
   border: 1.5px dashed var(--st-line-2);
   border-radius: 14px;
@@ -7662,11 +7659,11 @@ onMounted(() => {
     min-height: 52px;
     padding: 8px 10px;
   }
-  .st-transfer-shell--import {
+  .st-transfer-shell--import.is-preview {
     height: min(68dvh, 480px);
   }
   .st-transfer-drop {
-    min-height: 200px;
+    min-height: 176px;
     padding: 20px 12px;
   }
   .st-import-textarea :deep(.el-textarea__inner) {

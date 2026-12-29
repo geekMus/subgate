@@ -7,6 +7,7 @@ import {
   Loader2,
   RefreshCw,
   RotateCcw,
+  Server,
   ShieldAlert,
   Sparkles,
   Terminal,
@@ -224,6 +225,19 @@ const versionTransitionText = computed(() => {
   if (current) return current;
   if (target) return target;
   return "";
+});
+
+const summaryIconTone = computed<"busy" | "ok" | "err" | "warn" | "idle">(() => {
+  if (isBusy.value) return "busy";
+  if (showProgress.value && status.value?.phase === "committed") return "ok";
+  if (showProgress.value && (status.value?.phase === "failed" || status.value?.phase === "corrupted")) {
+    return "err";
+  }
+  if (showProgress.value && status.value?.phase === "rolled_back") return "warn";
+  if (error.value) return "warn";
+  if (capability.value?.available) return "ok";
+  if (capability.value && !capability.value.dockerConnected && capability.value.inContainer) return "warn";
+  return "idle";
 });
 
 const summaryReason = computed(() => {
@@ -572,7 +586,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <section class="st-self-update-card" :aria-label="t('容器自更新')">
+  <section class="st-self-update-card" :class="{ 'is-busy': isBusy }" :aria-label="t('容器自更新')">
     <!-- 紧凑摘要行：始终可见，点击平滑展开/收起（更新中自动锁定展开） -->
     <button
       type="button"
@@ -583,6 +597,12 @@ onUnmounted(() => {
       aria-controls="st-self-update-body"
       @click="toggleExpanded"
     >
+      <span class="st-su-icon-tile" :class="`is-${summaryIconTone}`" aria-hidden="true">
+        <Loader2 v-if="summaryIconTone === 'busy'" class="h-4 w-4 animate-spin" />
+        <CheckCircle2 v-else-if="summaryIconTone === 'ok'" class="h-4 w-4" />
+        <ShieldAlert v-else-if="summaryIconTone === 'err' || summaryIconTone === 'warn'" class="h-4 w-4" />
+        <Server v-else class="h-4 w-4" />
+      </span>
       <div class="st-self-update-summary-main">
         <div class="st-self-update-summary-top">
           <span class="st-self-update-title">{{ t("容器自更新") }}</span>
@@ -843,11 +863,67 @@ onUnmounted(() => {
 
 <style scoped>
 .st-self-update-card {
-  margin-top: 14px;
+  position: relative;
+  margin-top: 12px;
   border-radius: 12px;
   border: 1px solid var(--st-line);
-  background: color-mix(in srgb, var(--st-bg-soft) 60%, var(--st-bg));
+  background: var(--st-bg);
+  box-shadow: var(--st-shadow-1);
   overflow: hidden;
+}
+
+.st-self-update-card.is-busy::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: linear-gradient(90deg, transparent, var(--st-brand), transparent);
+  background-size: 200% 100%;
+  animation: st-su-shimmer 1.8s ease-in-out infinite;
+  z-index: 2;
+}
+
+@keyframes st-su-shimmer {
+  0% { background-position: 160% 0; }
+  100% { background-position: -60% 0; }
+}
+
+.st-su-icon-tile {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border: 1px solid var(--st-line);
+  border-radius: 10px;
+  background: var(--st-bg-soft);
+  color: var(--st-ink-3);
+}
+
+.st-su-icon-tile.is-busy {
+  border-color: var(--st-brand-line);
+  background: var(--st-brand-soft);
+  color: var(--st-brand-text);
+}
+
+.st-su-icon-tile.is-ok {
+  border-color: color-mix(in srgb, var(--st-ok) 28%, var(--st-line));
+  background: var(--st-ok-soft);
+  color: var(--st-ok);
+}
+
+.st-su-icon-tile.is-warn {
+  border-color: color-mix(in srgb, var(--st-warn) 32%, var(--st-line));
+  background: var(--st-warn-soft);
+  color: var(--st-warn);
+}
+
+.st-su-icon-tile.is-err {
+  border-color: color-mix(in srgb, var(--st-danger) 30%, var(--st-line));
+  background: var(--st-danger-soft);
+  color: var(--st-danger);
 }
 
 .st-self-update-summary {
@@ -855,8 +931,8 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 10px 12px;
+  gap: 11px;
+  padding: 11px 13px;
   border: 0;
   background: transparent;
   color: inherit;
@@ -1211,6 +1287,10 @@ onUnmounted(() => {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .st-self-update-card.is-busy::before {
+    animation: none;
+    background: var(--st-brand);
+  }
   .st-self-update-chevron,
   .st-self-update-summary,
   .st-self-update-refresh,
