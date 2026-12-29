@@ -25,6 +25,7 @@ mod node_geo;
 mod node_mask;
 mod nodes;
 mod parser;
+mod project_rules;
 mod proxy;
 mod region_groups;
 mod region_policy;

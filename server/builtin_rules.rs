@@ -47,7 +47,7 @@ impl BuiltinRule {
     }
 }
 
-const ONLINE_FULL_CF_INI: &str = include_str!("builtin_rules/online_full_cf.ini");
+const ONLINE_FULL_CF_INI: &str = include_str!("../rules/presets/subgate-online-full-cf.ini");
 
 static RULES: OnceLock<Vec<BuiltinRule>> = OnceLock::new();
 static ASSET_HASHES: OnceLock<HashMap<&'static str, String>> = OnceLock::new();
