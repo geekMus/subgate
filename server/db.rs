@@ -1173,6 +1173,18 @@ fn migrate_default_subscription_name(conn: &Connection) -> rusqlite::Result<()> 
     Ok(())
 }
 
+/// 启动迁移：将升级前仍有效的历史 Star 验证会话升级为永久有效（`SESSION_NEVER_EXPIRES`）。
+/// 仅更新 `expires_at <> SESSION_NEVER_EXPIRES` 且 `expires_at > now` 的记录；
+/// 已过期记录保持原样不复活，不改动其它字段也不删除任何记录；语句幂等，每次启动均可安全执行。
+fn migrate_star_sessions_permanent(conn: &Connection) -> rusqlite::Result<()> {
+    let now = now_ms();
+    conn.execute(
+        "UPDATE star_sessions SET expires_at = ?1 WHERE expires_at <> ?1 AND expires_at > ?2",
+        params![crate::star_gate::SESSION_NEVER_EXPIRES, now],
+    )?;
+    Ok(())
+}
+
 const MIGRATE_PREVENT_DNS_LEAK_FLAG: &str = "migration.prevent_dns_leak.v1";
 
 /// One-time migration: 「防 DNS 泄露（IP/GEOIP 追加 no-resolve）」默认开启。
@@ -1943,6 +1955,7 @@ impl GuardDatabase {
         migrate_rule_source_group(&conn)?;
         migrate_builtin_group_label(&conn)?;
         migrate_default_subscription_name(&conn)?;
+        migrate_star_sessions_permanent(&conn)?;
         // 大表迁移放在后台执行，避免首次升级时阻塞启动。
         spawn_encryption_migration(stored_path.clone(), store.clone());
 

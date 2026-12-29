@@ -1558,6 +1558,85 @@ mod tests {
     }
 
     #[test]
+    fn startup_migration_upgrades_active_legacy_sessions_to_permanent_idempotently() {
+        let dir = std::env::temp_dir().join(format!("subgate-star-mig-{}", random_hex()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("subgate.db").to_string_lossy().to_string();
+        let now = now_ms();
+        let active_verified_at = now - 60_000;
+        let active_legacy_expires = now + 365 * 24 * 60 * 60 * 1000;
+        let expired_verified_at = now - 20_000;
+        let expired_legacy_expires = now - 1_000;
+
+        // 模拟旧版本落库：一条有效（有限 1 年有效期）+ 一条已过期
+        {
+            let db = crate::db::GuardDatabase::open(&path).unwrap();
+            db.upsert_star_session(
+                "legacy-active-tok",
+                "geekMus",
+                "https://avatars.githubusercontent.com/u/1",
+                true,
+                true,
+                active_verified_at,
+                active_legacy_expires,
+                "gh-active-secret",
+            )
+            .unwrap();
+            db.upsert_star_session(
+                "legacy-expired-tok",
+                "expiredUser",
+                "",
+                true,
+                false,
+                expired_verified_at,
+                expired_legacy_expires,
+                "gh-expired-secret",
+            )
+            .unwrap();
+        }
+
+        // 首次重启触发迁移，第二次重启验证幂等性
+        for _ in 0..2 {
+            let db = std::sync::Arc::new(crate::db::GuardDatabase::open(&path).unwrap());
+            let store = StarGateStore::new(db.clone());
+
+            // 有效历史会话升级为永久有效，其余字段保持原样
+            let active_rec = db
+                .star_session("legacy-active-tok")
+                .unwrap()
+                .expect("有效会话记录不得被删除");
+            assert_eq!(active_rec.expires_at, SESSION_NEVER_EXPIRES);
+            assert_eq!(active_rec.login, "geekMus");
+            assert_eq!(active_rec.avatar_url, "https://avatars.githubusercontent.com/u/1");
+            assert!(active_rec.starred);
+            assert!(active_rec.owner_exempt);
+            assert_eq!(active_rec.verified_at, active_verified_at);
+            assert_eq!(active_rec.github_token, "gh-active-secret");
+
+            let view = store
+                .session_view("legacy-active-tok")
+                .expect("迁移后会话应保持有效");
+            assert_eq!(view.expires_at, None);
+            assert_eq!(
+                store.latest_session_id().as_deref(),
+                Some("legacy-active-tok")
+            );
+
+            // 已过期历史会话不被复活、也不被删除，expires_at 保持原值
+            let expired_rec = db
+                .star_session("legacy-expired-tok")
+                .unwrap()
+                .expect("已过期记录不得被删除");
+            assert_eq!(expired_rec.expires_at, expired_legacy_expires);
+            assert_eq!(expired_rec.login, "expiredUser");
+            assert!(store.session_view("legacy-expired-tok").is_none());
+            assert!(store.session_token("legacy-expired-tok").is_none());
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn store_expires_flow_after_deadline() {
         let db = std::sync::Arc::new(crate::db::GuardDatabase::open(":memory:").unwrap());
         let store = StarGateStore::new(db);
