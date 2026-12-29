@@ -25,5 +25,5 @@
 
 - [.env.example](../.env.example)：环境变量完整示例与默认值说明
 - [docker-compose.yml](../docker-compose.yml) / [docker-compose.managed.yml](../docker-compose.managed.yml)：基础部署与 `docker-socket-proxy` 权限加固层
-- [cm-acl-rule-configs.json](./cm-acl-rule-configs.json)：可选批量导入的 CM / ACL 静态规则包
+- [cm-acl-rule-configs.json](../rules/cm-acl-rule-configs.json)：可选批量导入的 CM / ACL 静态规则包
 - [LICENSE](../LICENSE) / [NOTICE](../NOTICE)：MIT 许可证与第三方归属说明

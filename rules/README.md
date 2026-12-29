@@ -8,6 +8,7 @@
 rules/
   catalog.json                 结构化清单（唯一入口）
   presets/*.ini                规则本体（subconverter 的 [custom] 段静态基座）
+  cm-acl-rule-configs.json     可选批量导入的第三方 CM / ACL 静态规则包（subgate.remote-configs 格式，不参与 catalog.json 自动同步）
 ```
 
 ## 通道（channel）
