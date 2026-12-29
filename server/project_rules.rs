@@ -100,6 +100,8 @@ struct ChannelCache {
     etag: Option<String>,
     items: Vec<CatalogItem>,
     contents: BTreeMap<String, String>,
+    /// 拉取来源基址；来源变化时缓存必须失效，避免拿旧源 ETag 请求新源。
+    source_base: String,
     fetched_at: u64,
     last_check: Option<Instant>,
     last_error: Option<String>,
@@ -109,6 +111,23 @@ struct ChannelCache {
 struct ProjectRuleCache {
     stable: ChannelCache,
     test: ChannelCache,
+}
+
+fn refresh_guard() -> &'static tokio::sync::Mutex<()> {
+    static GUARD: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+    GUARD.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+fn settings_guard() -> &'static Mutex<()> {
+    static GUARD: std::sync::OnceLock<Mutex<()>> = std::sync::OnceLock::new();
+    GUARD.get_or_init(|| Mutex::new(()))
+}
+
+/// 规则配置里的 URL 是否指向指定的项目规则路由。
+pub fn url_matches_route(url: &str, id: &str, channel: Channel) -> bool {
+    let expected = format!("/__sg/rules/{}.ini", route_id(id, channel));
+    let path = url.split(['?', '#']).next().unwrap_or(url).trim_end_matches('/');
+    path == expected || path.ends_with(&expected)
 }
 
 fn cache() -> &'static Mutex<ProjectRuleCache> {
@@ -209,6 +228,38 @@ pub fn normalize_source(raw: &str) -> Result<String, String> {
         "mirror" | "self_hosted" | "custom" => Ok(value),
         _ => Err("项目规则来源无效（支持 auto / mirror / self_hosted / custom）".into()),
     }
+}
+
+/// 自定义项目规则来源校验：仅允许 http(s) 且拒绝回环 / 内网字面量主机。
+pub fn normalize_custom_base_url(raw: &str) -> Result<String, String> {
+    let value = raw.trim();
+    if value.is_empty() {
+        return Ok(String::new());
+    }
+    let parsed = url::Url::parse(value)
+        .map_err(|_| "项目规则自定义来源需为有效的 http(s) 地址".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return Err("项目规则自定义来源需为有效的 http(s) 地址".into());
+    }
+    let host = parsed.host_str().unwrap_or_default();
+    let blocked = match host.parse::<std::net::IpAddr>() {
+        Ok(ip) => {
+            ip.is_loopback()
+                || ip.is_unspecified()
+                || match ip {
+                    std::net::IpAddr::V4(v4) => v4.is_private() || v4.is_link_local(),
+                    std::net::IpAddr::V6(v6) => v6.is_unique_local() || v6.is_unicast_link_local(),
+                }
+        }
+        Err(_) => {
+            let lower = host.to_ascii_lowercase();
+            lower == "localhost" || lower.ends_with(".local") || lower.ends_with(".internal")
+        }
+    };
+    if blocked {
+        return Err("项目规则自定义来源不能指向本机或内网地址".into());
+    }
+    Ok(value.trim_end_matches('/').to_string())
 }
 
 pub fn normalize_ttl(raw: u64) -> u64 {
@@ -324,14 +375,19 @@ async fn fetch_text(
     if !response.status().is_success() {
         return Err(format!("HTTP {}", response.status().as_u16()));
     }
-    let bytes = response
-        .bytes()
+    let mut response = response;
+    let mut body: Vec<u8> = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
         .await
-        .map_err(|err| format!("读取响应失败：{}", err.without_url()))?;
-    if bytes.len() > limit {
-        return Err(format!("响应体过大：{} 字节", bytes.len()));
+        .map_err(|err| format!("读取响应失败：{}", err.without_url()))?
+    {
+        if body.len() + chunk.len() > limit {
+            return Err(format!("响应体过大：超过 {} 字节", limit));
+        }
+        body.extend_from_slice(&chunk);
     }
-    let text = String::from_utf8(bytes.to_vec()).map_err(|_| "响应不是合法 UTF-8".to_string())?;
+    let text = String::from_utf8(body).map_err(|_| "响应不是合法 UTF-8".to_string())?;
     Ok((Some(text), next_etag))
 }
 
@@ -342,6 +398,21 @@ async fn refresh_channel(
     force: bool,
 ) -> Result<(), String> {
     let ttl = Duration::from_secs(normalize_ttl(settings.project_rules_ttl_secs));
+    let base = source_base(settings);
+    {
+        let mut guard = cache().lock().unwrap_or_else(|e| e.into_inner());
+        let entry = match channel {
+            Channel::Stable => &mut guard.stable,
+            Channel::Test => &mut guard.test,
+        };
+        if !entry.source_base.is_empty() && entry.source_base != base {
+            entry.etag = None;
+            entry.items.clear();
+            entry.contents.clear();
+            entry.last_check = None;
+            entry.last_error = None;
+        }
+    }
     let (cached_etag, fresh) = {
         let guard = cache().lock().unwrap_or_else(|e| e.into_inner());
         let entry = match channel {
@@ -375,6 +446,8 @@ async fn refresh_channel(
                 format!("规则文件未返回内容：{}", item.file)
             })?;
             verify_item(item, &content)?;
+            // 缓存与校验口径保持一致（LF 归一化），避免下发字节与 sha256 口径不一
+            let content = normalize_newlines(&content);
             total_bytes += content.len();
             if total_bytes > MAX_TOTAL_RULE_BYTES {
                 return Err(format!("规则总体积过大：{total_bytes} 字节"));
@@ -394,6 +467,7 @@ async fn refresh_channel(
             entry.items = catalog.items.clone();
             entry.contents = contents;
             entry.etag = next_etag;
+            entry.source_base = source_base(settings);
             entry.fetched_at = now_ms();
             entry.last_error = None;
         }
@@ -483,6 +557,8 @@ pub async fn refresh(
     client: &reqwest::Client,
     settings: &crate::models::RuntimeSettings,
 ) -> Vec<ChannelSnapshot> {
+    // 单飞：并发刷新只跑一轮，避免重复拉取与旧结果覆盖新结果
+    let _guard = refresh_guard().lock().await;
     for channel in [Channel::Stable, Channel::Test] {
         if channel == Channel::Test && !settings.project_rules_include_test {
             continue;
@@ -584,6 +660,9 @@ fn resolve_with_embedded(
     settings: &crate::models::RuntimeSettings,
     route: &str,
 ) -> Option<ResolvedRule> {
+    if !settings.project_rules_enabled {
+        return None;
+    }
     let (id, channel) = split_route_id(route.trim_end_matches(".ini"))?;
     if channel == Channel::Test && !settings.project_rules_include_test {
         return None;
@@ -730,6 +809,8 @@ pub async fn admin_apply_handler(
     let Some(channel) = Channel::parse(&body.channel) else {
         return err(StatusCode::BAD_REQUEST, "项目规则通道无效");
     };
+    // 串行化配置写入，避免并发点击丢失 remote_configs 变更
+    let _write_guard = settings_guard().lock().unwrap_or_else(|e| e.into_inner());
     let route = route_id(body.id.trim(), channel);
     if !is_known_route(&route) {
         return err(StatusCode::NOT_FOUND, "项目规则不存在");
@@ -783,6 +864,7 @@ pub async fn admin_remove_handler(
     let Some(channel) = Channel::parse(&body.channel) else {
         return err(StatusCode::BAD_REQUEST, "项目规则通道无效");
     };
+    let _write_guard = settings_guard().lock().unwrap_or_else(|e| e.into_inner());
     let url = format!(
         "{}{}.ini",
         crate::rule_center::RULE_ROUTE_PREFIX,

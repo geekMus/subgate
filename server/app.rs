@@ -2124,6 +2124,22 @@ async fn public_fallback_handler(
             &state.get_settings(),
             path.trim_start_matches(crate::rule_center::RULE_ROUTE_PREFIX),
         ) {
+            let referenced = state.get_settings().remote_configs.iter().any(|item| {
+                crate::project_rules::url_matches_route(&item.url, &project_rule.id, project_rule.channel)
+            }) || crate::aggregation::list_profiles(&state.db)
+                .ok()
+                .is_some_and(|profiles| {
+                    profiles.iter().any(|p| {
+                        crate::project_rules::url_matches_route(
+                            &p.rule_config_url,
+                            &project_rule.id,
+                            project_rule.channel,
+                        )
+                    })
+                });
+            if !referenced {
+                return public_error_response(&method, &headers, StatusCode::NOT_FOUND, &state);
+            }
             let etag = project_rule.etag.clone();
             let not_modified = headers
                 .get(header::IF_NONE_MATCH)

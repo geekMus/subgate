@@ -53,7 +53,7 @@ const checkBasis = computed(() => props.info?.checkBasis ?? null);
 const checkBasisLabel = computed(() => {
   if (checkBasis.value === "digest") {
     return props.info?.imageTag
-      ? t("镜像摘要比对（{ref}）", { ref: imageRef.value })
+      ? t("镜像摘要比对（按镜像标签）")
       : t("镜像摘要比对");
   }
   if (checkBasis.value === "tag") return t("版本号比对（回退）");
@@ -167,7 +167,7 @@ watch(
     <div v-if="info?.updateAvailable" class="st-version-update">
       <p class="st-version-update-title">
         {{ info.checkBasis === "digest" ? t("发现镜像更新") : t("发现新版本") }}
-        <span v-if="info.checkBasis === 'digest'" class="mono">{{ imageRef }}</span>
+        <span v-if="info.checkBasis !== 'digest' && latestLabel" class="mono">{{ latestLabel }}</span>
         <span v-else-if="latestLabel" class="mono">{{ latestLabel }}</span>
       </p>
       <p class="st-version-update-text">
