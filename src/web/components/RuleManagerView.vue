@@ -1422,14 +1422,13 @@ function closeConfirm() {
 
 const PRESET_RULE_ID = "subgate-default";
 const restoringPreset = ref(false);
-const hasPresetRule = computed(() => rules.value.some((rule) => rule.id === PRESET_RULE_ID));
 
 function requestRestorePreset() {
   if (restoringPreset.value) return;
   askConfirm(
-    t("恢复预设规则？"),
+    t("重置预设规则？"),
     t("将按内置模板重置「基于 CM_Online_Full_CF 动态增强规则」的内容，并重新加入规则配置；你对这条规则的修改会被覆盖。"),
-    t("恢复预设规则"),
+    t("重置预设"),
     async () => {
       restoringPreset.value = true;
       try {
@@ -1450,7 +1449,7 @@ function requestDeleteRule(rule: RuleSummary) {
   askConfirm(
     t("删除规则？"),
     rule.id === PRESET_RULE_ID
-      ? t("删除「{name}」后，关联的规则配置项也会一并移除；之后可以通过「恢复预设规则」找回。", {
+      ? t("删除「{name}」后，关联的规则配置项也会一并移除；之后可通过「导入规则」重新取回预设。", {
           name: rule.name,
         })
       : t("删除「{name}」后，关联的规则配置项也会一并移除，且无法恢复。", {
@@ -1630,17 +1629,6 @@ onBeforeUnmount(() => {
           </div>
         </div>
         <div class="st-page-intro-actions">
-          <UiButton
-            v-if="rulesLoaded && !hasPresetRule"
-            type="button"
-            variant="quiet"
-            size="sm"
-            :loading="restoringPreset"
-            @click="requestRestorePreset"
-          >
-            <RotateCcw class="h-3.5 w-3.5" />
-            {{ t("找回已删预设（{count}）", { count: 1 }) }}
-          </UiButton>
           <UiButton type="button" variant="quiet" size="sm" @click="importDialogOpen = true">
             <Upload class="h-3.5 w-3.5" />
             {{ t("导入规则") }}
@@ -1759,21 +1747,8 @@ onBeforeUnmount(() => {
             v-else-if="!rules.length"
             :icon="FileText"
             :title="t('还没有规则')"
-            :description="t('从规则配置中选择一个规则来源，或填写外部规则地址，编辑并发布属于你的 Subgate 规则。')"
-          >
-            <template #action>
-              <div class="flex flex-wrap items-center justify-center gap-2">
-                <UiButton type="button" variant="primary" size="sm" @click="openSourcePicker">
-                  <Plus class="h-3.5 w-3.5" />
-                  {{ t("从来源新建规则") }}
-                </UiButton>
-                <UiButton type="button" variant="quiet" size="sm" :loading="restoringPreset" @click="requestRestorePreset">
-                  <RotateCcw class="h-3.5 w-3.5" />
-                  {{ t("恢复预设规则") }}
-                </UiButton>
-              </div>
-            </template>
-          </EmptyState>
+            :description="t('点击上方「导入规则」导入项目预设，或点击「新建规则」创建属于你的 Subgate 规则。')"
+          />
           <EmptyState
             v-else-if="!filteredRules.length"
             :icon="Search"

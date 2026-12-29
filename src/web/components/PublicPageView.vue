@@ -21,7 +21,7 @@ import {
   type RemoteConfigTransferGroup,
   type RemoteConfigTransferItem,
 } from "@shared/remoteConfigTransfer";
-import type { RemoteConfigItem, RemoteConfigTag, RuleInspection, RuleSummary, RuntimeSettings } from "@shared/types";
+import type { ProjectRulesReport, RemoteConfigItem, RemoteConfigTag, RuleInspection, RuleSummary, RuntimeSettings } from "@shared/types";
 import type { UploadFile } from "element-plus";
 import { ElAutocomplete } from "element-plus/es/components/autocomplete/index";
 import "element-plus/es/components/autocomplete/style/css";
@@ -36,9 +36,9 @@ import {
   ChevronRight,
   ChevronsDownUp,
   ChevronsUpDown,
-  ClipboardPaste,
   Download,
   FileJson,
+  FileUp,
   FolderInput,
   FolderPlus,
   Globe,
@@ -66,6 +66,7 @@ import {
 } from "lucide-vue-next";
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { api } from "../api";
+import { copyToClipboard } from "../clipboard";
 import { applyBranding } from "../branding";
 import { useDraft } from "../composables/useDraft";
 import { moveItemForPreview, useSortableDrag } from "../composables/useSortableDrag";
@@ -75,6 +76,13 @@ import BrandMark from "./ui/BrandMark.vue";
 import ConfirmDialog from "./ui/ConfirmDialog.vue";
 import DraftSaveBar from "./ui/DraftSaveBar.vue";
 import RuleInspectReportDialog from "./rule-inspect/RuleInspectReportDialog.vue";
+import ProjectPresetImportList from "./rule-manager/ProjectPresetImportList.vue";
+import {
+  buildMergedPresetCards,
+  buildProjectPresetRoute,
+  findExistingPresetRemoteConfig,
+  type MergedPresetCard,
+} from "./rule-manager/presetMatch";
 import type { RuleForkPayload } from "./rule-manager/ruleStudio";
 import TabPanelTransition from "./ui/TabPanelTransition.vue";
 import TagColorPicker from "./ui/TagColorPicker.vue";
@@ -1012,10 +1020,58 @@ type ProjectRuleOption = {
   url: string;
   tags: RemoteConfigTag[];
 };
+const projectRulesReport = ref<ProjectRulesReport | null>(null);
+const projectRuleRefreshing = ref(false);
 const projectRuleOptions = ref<ProjectRuleOption[]>([]);
 const projectRuleDisabled = ref(false);
 const projectRuleError = ref("");
 let projectRulePromise: Promise<void> | null = null;
+
+function applyProjectRulesReport(res: ProjectRulesReport): void {
+  projectRulesReport.value = res;
+  if (res.enabled === false) {
+    projectRuleDisabled.value = true;
+    projectRuleOptions.value = [];
+    projectRuleLoaded.value = true;
+    return;
+  }
+  projectRuleDisabled.value = false;
+  const list: ProjectRuleOption[] = [];
+  const stable = (res.channels ?? []).find((item) => item.channel === "stable");
+  for (const item of stable?.items ?? []) {
+    const url = buildProjectPresetRoute(item.id, "stable");
+    list.push({
+      value: url,
+      id: item.id,
+      label: item.label,
+      description: item.description,
+      sourceKind: "repo",
+      channel: "stable",
+      channelLabel: t("正式版"),
+      url,
+      tags: item.tags ?? [],
+    });
+  }
+  if (res.includeTest && !res.testMatchesStable) {
+    const test = (res.channels ?? []).find((item) => item.channel === "test");
+    for (const item of test?.items ?? []) {
+      const url = buildProjectPresetRoute(item.id, "test");
+      list.push({
+        value: url,
+        id: item.id,
+        label: item.label,
+        description: item.description,
+        sourceKind: "repo",
+        channel: "test",
+        channelLabel: t("测试版"),
+        url,
+        tags: item.tags ?? [],
+      });
+    }
+  }
+  projectRuleOptions.value = list;
+  projectRuleLoaded.value = true;
+}
 
 async function ensureProjectRuleOptions(): Promise<void> {
   if (projectRuleLoaded.value) return;
@@ -1026,48 +1082,7 @@ async function ensureProjectRuleOptions(): Promise<void> {
     try {
       // 公开页配置运行在管理端口，走管理端接口拉取项目预设（正式版优先，必要时含测试版）
       const res = await api.projectRules();
-      if (res.enabled === false) {
-        projectRuleDisabled.value = true;
-        projectRuleOptions.value = [];
-        projectRuleLoaded.value = true;
-        return;
-      }
-      projectRuleDisabled.value = false;
-      const list: ProjectRuleOption[] = [];
-      const stable = (res.channels ?? []).find((item) => item.channel === "stable");
-      for (const item of stable?.items ?? []) {
-        const url = `/__sg/rules/${item.id}.ini`;
-        list.push({
-          value: url,
-          id: item.id,
-          label: item.label,
-          description: item.description,
-          sourceKind: "repo",
-          channel: "stable",
-          channelLabel: t("正式版"),
-          url,
-          tags: item.tags ?? [],
-        });
-      }
-      if (res.includeTest && !res.testMatchesStable) {
-        const test = (res.channels ?? []).find((item) => item.channel === "test");
-        for (const item of test?.items ?? []) {
-          const url = `/__sg/rules/${item.id}--dev.ini`;
-          list.push({
-            value: url,
-            id: item.id,
-            label: item.label,
-            description: item.description,
-            sourceKind: "repo",
-            channel: "test",
-            channelLabel: t("测试版"),
-            url,
-            tags: item.tags ?? [],
-          });
-        }
-      }
-      projectRuleOptions.value = list;
-      projectRuleLoaded.value = true;
+      applyProjectRulesReport(res);
     } catch (err) {
       projectRuleError.value = err instanceof Error ? err.message : t("加载失败");
     } finally {
@@ -1076,6 +1091,21 @@ async function ensureProjectRuleOptions(): Promise<void> {
     }
   })();
   return projectRulePromise;
+}
+
+async function refreshProjectRulesForImport(): Promise<void> {
+  projectRuleRefreshing.value = true;
+  importError.value = "";
+  try {
+    const next = await api.refreshProjectRules();
+    const merged = projectRulesReport.value ? { ...projectRulesReport.value, ...next } : next;
+    applyProjectRulesReport(merged);
+    emit("notify", t("项目规则已刷新"), "ok");
+  } catch (err) {
+    importError.value = err instanceof Error ? err.message : t("加载失败");
+  } finally {
+    projectRuleRefreshing.value = false;
+  }
 }
 
 function buildRuleUrlSuggestions(): ProjectRuleOption[] {
@@ -1948,7 +1978,7 @@ function exportSelectedConfigs() {
 
 const importDialogOpen = ref(false);
 const importStep = ref<ImportStep>("pick");
-const importSourceMode = ref<"file" | "paste" | "url">("file");
+const importSourceMode = ref<"preset" | "url" | "file">("preset");
 const importPasteText = ref("");
 const importUrl = ref("");
 const importUrlLoading = ref(false);
@@ -1960,11 +1990,61 @@ const importConflictMode = ref<ImportConflictMode>("skip");
 const importApplyDefault = ref(true);
 const IMPORT_FILE_MAX_BYTES = 4 * 1024 * 1024;
 
+const publicPresetCards = computed<MergedPresetCard[]>(() =>
+  buildMergedPresetCards(projectRulesReport.value, (id, channel) =>
+    findExistingPresetRemoteConfig(form.remoteConfigs, id, channel)
+      ? buildProjectPresetRoute(id, channel)
+      : null,
+  ),
+);
+
 const importDialogDescription = computed(() =>
   importStep.value === "pick"
-    ? t("选择 JSON 文件、粘贴导出内容或填写地址，解析后可勾选要导入的分组与规则配置项。")
+    ? t("从项目预设、远程链接或本地 JSON 文件导入规则配置。")
     : t("勾选要导入的分组与规则配置项，按需映射目标分组；导入会写入当前草稿，点击保存后生效。"),
 );
+
+function importProjectPreset(payload: { card: MergedPresetCard; channel: "stable" | "test" }) {
+  const { card, channel } = payload;
+  importError.value = "";
+  if (findExistingPresetRemoteConfig(form.remoteConfigs, card.id, channel)) {
+    return;
+  }
+  if (form.remoteConfigs.length >= REMOTE_CONFIG_MAX_ITEMS) {
+    importError.value = t("规则配置最多 {max} 项，当前最多还能添加 {remaining} 项", {
+      max: REMOTE_CONFIG_MAX_ITEMS,
+      remaining: 0,
+    });
+    return;
+  }
+  const sourceItem = channel === "test" ? (card.testItem ?? card.stableItem) : (card.stableItem ?? card.testItem);
+  const baseLabel = (sourceItem?.label || card.label || card.id).trim();
+  const label = channel === "test" ? `${baseLabel} (${t("测试版")})` : baseLabel;
+  const url = buildProjectPresetRoute(card.id, channel);
+  const group = activeGroup.value?.name || allGroups.value[0]?.name || t("项目规则");
+  const groups = groupedItems();
+  const target = groups.find((item) => item.name === group);
+  const nextItem: RemoteConfigItem = {
+    group,
+    label,
+    url,
+    tags: [],
+  };
+  if (target) target.items.push(nextItem);
+  else groups.push({ name: group, items: [nextItem] });
+  writeGroupedItems(groups);
+  if (!searchQuery.value) activeGroupName.value = group;
+  emit("notify", t("已导入项目规则「{label}」，保存后生效", { label }), "ok");
+}
+
+async function copyProjectPresetLink(payload: { id: string; channel: "stable" | "test" }) {
+  try {
+    await copyToClipboard(buildProjectPresetRoute(payload.id, payload.channel));
+    emit("notify", t("规则链接已复制"), "ok");
+  } catch {
+    emit("notify", t("复制失败，请手动复制"), "err");
+  }
+}
 
 function importParseErrorMessage(code: RemoteConfigImportParseErrorCode) {
   switch (code) {
@@ -2076,7 +2156,7 @@ function onImportDrop(event: DragEvent) {
   if (file) void loadImportFile(file);
 }
 
-function setImportSourceMode(mode: "file" | "paste" | "url") {
+function setImportSourceMode(mode: "preset" | "url" | "file") {
   if (importSourceMode.value === mode) return;
   importSourceMode.value = mode;
   importError.value = "";
@@ -2084,7 +2164,7 @@ function setImportSourceMode(mode: "file" | "paste" | "url") {
 
 function resetImportState() {
   importStep.value = "pick";
-  importSourceMode.value = "file";
+  importSourceMode.value = "preset";
   importPasteText.value = "";
   importUrl.value = "";
   importUrlLoading.value = false;
@@ -2099,6 +2179,7 @@ function openImportDialog() {
   resetImportState();
   importDialogOpen.value = true;
   importFileInput.value = null;
+  void ensureProjectRuleOptions();
 }
 
 function closeImportDialog() {
@@ -2596,13 +2677,13 @@ onMounted(() => {
                 :prefix-icon="Search"
                 @keydown.enter.prevent
               />
-              <UiButton type="button" variant="quiet" size="sm" :title="t('批量导入规则配置')" :aria-label="t('批量导入规则配置')" @click="openImportDialog">
+              <UiButton type="button" variant="quiet" size="sm" :title="t('导入规则配置')" :aria-label="t('导入规则配置')" @click="openImportDialog">
                 <Upload class="h-3.5 w-3.5" />
-                {{ t("批量导入") }}
+                {{ t("导入配置") }}
               </UiButton>
-              <UiButton type="button" variant="quiet" size="sm" :title="t('批量导出规则配置')" :aria-label="t('批量导出规则配置')" @click="openExportDialog">
+              <UiButton type="button" variant="quiet" size="sm" :title="t('导出规则配置')" :aria-label="t('导出规则配置')" @click="openExportDialog">
                 <Download class="h-3.5 w-3.5" />
-                {{ t("批量导出") }}
+                {{ t("导出配置") }}
               </UiButton>
               <UiButton type="button" variant="quiet" size="sm" :title="t('从规则库添加')" :aria-label="t('从规则库添加')" @click="openDynamicRulePicker">
                 <Sparkles class="h-3.5 w-3.5" />
@@ -3510,7 +3591,7 @@ onMounted(() => {
     <UiDialog
       :open="exportDialogOpen"
       size="xl"
-      :title="t('批量导出规则配置')"
+      :title="t('导出规则配置')"
       :description="t('勾选要导出的分组或规则配置项，导出为 JSON 备份，可在其他环境或本页批量导入。')"
       @update:open="(value) => !value && (exportDialogOpen = false)"
     >
@@ -3828,7 +3909,7 @@ onMounted(() => {
     <UiDialog
       :open="importDialogOpen"
       size="xl"
-      :title="t('批量导入规则配置')"
+      :title="t('导入规则配置')"
       :description="importDialogDescription"
       @update:open="(value) => !value && closeImportDialog()"
     >
@@ -3836,7 +3917,12 @@ onMounted(() => {
         <span class="st-transfer-dialog-icon st-transfer-dialog-icon--import"><Upload class="h-4 w-4" /></span>
       </template>
       <div class="st-transfer-shell">
-        <div class="st-transfer-steps" role="list" :aria-label="t('导入步骤')">
+        <div
+          v-if="importStep === 'preview' || importSourceMode !== 'preset'"
+          class="st-transfer-steps"
+          role="list"
+          :aria-label="t('导入步骤')"
+        >
           <div
             class="st-transfer-step"
             :class="{ 'is-active': importStep === 'pick', 'is-done': importStep === 'preview' }"
@@ -3864,35 +3950,19 @@ onMounted(() => {
         <div v-if="importStep === 'pick'" class="st-import-pick">
           <div class="st-import-source-tabs" role="tablist" :aria-label="t('导入方式')">
             <button
-              id="import-tab-file"
+              id="import-tab-preset"
               type="button"
               role="tab"
               class="st-import-source-tab"
-              :class="{ 'is-active': importSourceMode === 'file' }"
-              :aria-selected="importSourceMode === 'file'"
-              aria-controls="import-panel-file"
-              @click="setImportSourceMode('file')"
+              :class="{ 'is-active': importSourceMode === 'preset' }"
+              :aria-selected="importSourceMode === 'preset'"
+              aria-controls="import-panel-preset"
+              @click="setImportSourceMode('preset')"
             >
-              <span class="st-import-source-tab-icon" aria-hidden="true"><Upload class="h-4 w-4" /></span>
+              <span class="st-import-source-tab-icon" aria-hidden="true"><Sparkles class="h-4 w-4" /></span>
               <span class="st-import-source-tab-copy">
-                <strong>{{ t("上传 JSON 文件") }}</strong>
-                <small>{{ t("拖入或选择文件") }}</small>
-              </span>
-            </button>
-            <button
-              id="import-tab-paste"
-              type="button"
-              role="tab"
-              class="st-import-source-tab"
-              :class="{ 'is-active': importSourceMode === 'paste' }"
-              :aria-selected="importSourceMode === 'paste'"
-              aria-controls="import-panel-paste"
-              @click="setImportSourceMode('paste')"
-            >
-              <span class="st-import-source-tab-icon" aria-hidden="true"><ClipboardPaste class="h-4 w-4" /></span>
-              <span class="st-import-source-tab-copy">
-                <strong>{{ t("粘贴 JSON 内容") }}</strong>
-                <small>{{ t("直接粘贴备份文本") }}</small>
+                <strong>{{ t("导入预设") }}</strong>
+                <small>{{ t("从仓库预设直接导入") }}</small>
               </span>
             </button>
             <button
@@ -3907,69 +3977,50 @@ onMounted(() => {
             >
               <span class="st-import-source-tab-icon" aria-hidden="true"><Link2 class="h-4 w-4" /></span>
               <span class="st-import-source-tab-copy">
-                <strong>{{ t("从地址导入") }}</strong>
+                <strong>{{ t("输入导入地址") }}</strong>
                 <small>{{ t("读取远程 JSON") }}</small>
+              </span>
+            </button>
+            <button
+              id="import-tab-file"
+              type="button"
+              role="tab"
+              class="st-import-source-tab"
+              :class="{ 'is-active': importSourceMode === 'file' }"
+              :aria-selected="importSourceMode === 'file'"
+              aria-controls="import-panel-file"
+              @click="setImportSourceMode('file')"
+            >
+              <span class="st-import-source-tab-icon" aria-hidden="true"><FileUp class="h-4 w-4" /></span>
+              <span class="st-import-source-tab-copy">
+                <strong>{{ t("拖入导入文件") }}</strong>
+                <small>{{ t("拖入或选择文件") }}</small>
               </span>
             </button>
           </div>
 
           <TabPanelTransition>
           <div
-            v-if="importSourceMode === 'file'"
-            key="file"
-            id="import-panel-file"
+            v-if="importSourceMode === 'preset'"
+            key="preset"
+            id="import-panel-preset"
             role="tabpanel"
-            aria-labelledby="import-tab-file"
+            aria-labelledby="import-tab-preset"
             class="st-import-pick-panel"
           >
-            <div
-              class="st-transfer-drop"
-              :class="{ 'is-dragging': importDragging }"
-              role="button"
-              tabindex="0"
-              :aria-label="t('选择 JSON 文件')"
-              @click="triggerImportFile"
-              @keydown.enter.prevent="triggerImportFile"
-              @keydown.space.prevent="triggerImportFile"
-              @dragover.prevent="onImportDragOver"
-              @dragleave.prevent="importDragging = false"
-              @drop.prevent="onImportDrop"
-            >
-              <span class="st-transfer-drop-icon" aria-hidden="true"><FileJson class="h-5 w-5" /></span>
-              <p class="st-transfer-drop-title">{{ t("拖入 JSON 文件，或点击选择文件") }}</p>
-              <p class="st-transfer-drop-desc">{{ t("支持本页「批量导出」生成的 JSON 备份（最多 4 MB）") }}</p>
-              <span class="st-transfer-drop-action">
-                <Upload class="h-3.5 w-3.5" aria-hidden="true" />
-                {{ t("选择 JSON 文件") }}
-              </span>
-              <input ref="importFileInput" id="remote-config-import-file" class="hidden" type="file" accept=".json,application/json" @change="onImportFileChange" />
-            </div>
+            <ProjectPresetImportList
+              :report="projectRulesReport"
+              :loading="projectRuleLoading"
+              :refreshing="projectRuleRefreshing"
+              :cards="publicPresetCards"
+              :hint="t('正式版跟随 main，测试版跟随 dev；导入后写入当前草稿，保存后生效。')"
+              @refresh="refreshProjectRulesForImport"
+              @import="importProjectPreset"
+              @copy-link="copyProjectPresetLink"
+            />
           </div>
           <div
-            v-else-if="importSourceMode === 'paste'"
-            key="paste"
-            id="import-panel-paste"
-            role="tabpanel"
-            aria-labelledby="import-tab-paste"
-            class="st-import-pick-panel"
-          >
-            <div class="st-import-paste">
-              <label class="st-label" for="remote-config-import-paste">{{ t("粘贴规则配置 JSON") }}</label>
-              <el-input
-                id="remote-config-import-paste"
-                v-model="importPasteText"
-                type="textarea"
-                :rows="10"
-                class="mono st-import-textarea"
-                spellcheck="false"
-                :placeholder="t('粘贴规则配置 JSON')"
-                :aria-label="t('规则配置 JSON')"
-              />
-              <p class="st-hint">{{ t("支持本页「批量导出」生成的 JSON 备份（最多 4 MB）") }}</p>
-            </div>
-          </div>
-          <div
-            v-else
+            v-else-if="importSourceMode === 'url'"
             key="url"
             id="import-panel-url"
             role="tabpanel"
@@ -3992,8 +4043,39 @@ onMounted(() => {
                 </template>
               </el-input>
               <p class="st-hint">
-                {{ t("仅支持 Subgate 批量导出格式；可填写仓库主分支的静态规则文件地址，读取后会先进入预览。") }}
+                {{ t("仅支持 Subgate 导出格式；读取后会先进入预览，保存后生效。") }}
               </p>
+            </div>
+          </div>
+          <div
+            v-else
+            key="file"
+            id="import-panel-file"
+            role="tabpanel"
+            aria-labelledby="import-tab-file"
+            class="st-import-pick-panel"
+          >
+            <div
+              class="st-transfer-drop"
+              :class="{ 'is-dragging': importDragging }"
+              role="button"
+              tabindex="0"
+              :aria-label="t('选择 JSON 文件')"
+              @click="triggerImportFile"
+              @keydown.enter.prevent="triggerImportFile"
+              @keydown.space.prevent="triggerImportFile"
+              @dragover.prevent="onImportDragOver"
+              @dragleave.prevent="importDragging = false"
+              @drop.prevent="onImportDrop"
+            >
+              <span class="st-transfer-drop-icon" aria-hidden="true"><FileJson class="h-5 w-5" /></span>
+              <p class="st-transfer-drop-title">{{ t("拖入 JSON 文件，或点击选择文件") }}</p>
+              <p class="st-transfer-drop-desc">{{ t("支持本页「导出配置」生成的 JSON 备份（最多 4 MB）") }}</p>
+              <span class="st-transfer-drop-action">
+                <Upload class="h-3.5 w-3.5" aria-hidden="true" />
+                {{ t("选择 JSON 文件") }}
+              </span>
+              <input ref="importFileInput" id="remote-config-import-file" class="hidden" type="file" accept=".json,application/json" @change="onImportFileChange" />
             </div>
           </div>
           </TabPanelTransition>
@@ -4206,19 +4288,18 @@ onMounted(() => {
         <template v-if="importStep === 'pick'">
           <span class="st-transfer-foot-summary">
             {{
-              importSourceMode === "file"
-                ? t("选择文件后自动解析预览，不会直接修改规则配置。")
+              importSourceMode === "preset"
+                ? t("导入后写入当前草稿，保存后生效。")
                 : importSourceMode === "url"
                   ? t("读取地址后会先进入预览，不会直接修改规则配置。")
-                  : t("解析后将先进入预览，不会直接修改规则配置。")
+                  : t("选择文件后自动解析预览，不会直接修改规则配置。")
             }}
           </span>
-          <UiButton type="button" variant="quiet" size="sm" @click="closeImportDialog">{{ t("取消") }}</UiButton>
-          <UiButton v-if="importSourceMode === 'paste'" type="button" variant="primary" size="sm" :disabled="!importPasteText.trim()" @click="parseImportText">
-            {{ t("解析并预览") }}
+          <UiButton type="button" variant="quiet" size="sm" @click="closeImportDialog">
+            {{ importSourceMode === "preset" ? t("关闭") : t("取消") }}
           </UiButton>
           <UiButton
-            v-else-if="importSourceMode === 'url'"
+            v-if="importSourceMode === 'url'"
             type="button"
             variant="primary"
             size="sm"
@@ -4229,7 +4310,7 @@ onMounted(() => {
             <Link2 class="h-3.5 w-3.5" />
             {{ t("读取并解析") }}
           </UiButton>
-          <UiButton v-else type="button" variant="primary" size="sm" @click="triggerImportFile">
+          <UiButton v-else-if="importSourceMode === 'file'" type="button" variant="primary" size="sm" @click="triggerImportFile">
             <Upload class="h-3.5 w-3.5" />
             {{ t("选择 JSON 文件") }}
           </UiButton>
