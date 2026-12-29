@@ -51,6 +51,11 @@ const startError = ref("");
 const authExpired = ref(false);
 const starting = ref(false);
 const reconnecting = ref(false);
+const reconnectAttempts = ref(0);
+// 容器切换阶段：提前说明“会短暂断连”，把断连变成预期过程
+const switchingPhase = computed(() =>
+  ["stopping", "renaming", "creating", "starting"].includes(status.value?.phase ?? ""),
+);
 const capability = ref<SelfUpdateCapability | null>(null);
 const status = ref<SelfUpdateStatus | null>(null);
 const copiedKey = ref<"compose" | "dockerRun" | "">("");
@@ -574,6 +579,7 @@ async function pollOnce() {
 
     if (isTransientDisconnect) {
       reconnecting.value = true;
+      reconnectAttempts.value += 1;
       startElapsedTicker();
       pollFailures += 1;
       const backoff = Math.min(
@@ -820,7 +826,7 @@ onUnmounted(() => {
                   {{ t("页面可能短暂断开，正在等待新容器启动…") }}
                 </p>
                 <p class="st-self-update-reconnect-sub">
-                  {{ t("已耗时 {sec} 秒，服务恢复后将自动显示最终结果。", { sec: elapsedSeconds }) }}
+                  {{ t("已耗时 {sec} 秒 · 第 {n} 次重连，服务恢复后将自动显示最终结果。", { sec: elapsedSeconds, n: reconnectAttempts }) }}
                 </p>
               </div>
             </div>
@@ -846,6 +852,10 @@ onUnmounted(() => {
                   {{ t("耗时 {sec}s", { sec: elapsedSeconds }) }}
                 </span>
               </div>
+
+              <p v-if="switchingPhase && !reconnecting" class="text-[11px] opacity-70">
+                {{ t("正在切换容器，管理后台会短暂断开，恢复后自动继续。") }}
+              </p>
 
               <div class="st-self-update-bar" role="progressbar" :aria-valuenow="stageProgressPercent" aria-valuemin="0" aria-valuemax="100">
                 <div class="st-self-update-bar-fill" :style="{ width: `${stageProgressPercent}%` }" />
