@@ -66,7 +66,6 @@ import {
 } from "lucide-vue-next";
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { api } from "../api";
-import { copyToClipboard } from "../clipboard";
 import { applyBranding } from "../branding";
 import { useDraft } from "../composables/useDraft";
 import { moveItemForPreview, useSortableDrag } from "../composables/useSortableDrag";
@@ -76,13 +75,7 @@ import BrandMark from "./ui/BrandMark.vue";
 import ConfirmDialog from "./ui/ConfirmDialog.vue";
 import DraftSaveBar from "./ui/DraftSaveBar.vue";
 import RuleInspectReportDialog from "./rule-inspect/RuleInspectReportDialog.vue";
-import ProjectPresetImportList from "./rule-manager/ProjectPresetImportList.vue";
-import {
-  buildMergedPresetCards,
-  buildProjectPresetRoute,
-  findExistingPresetRemoteConfig,
-  type MergedPresetCard,
-} from "./rule-manager/presetMatch";
+import { buildProjectPresetRoute } from "./rule-manager/presetMatch";
 import type { RuleForkPayload } from "./rule-manager/ruleStudio";
 import TabPanelTransition from "./ui/TabPanelTransition.vue";
 import TagColorPicker from "./ui/TagColorPicker.vue";
@@ -1020,15 +1013,12 @@ type ProjectRuleOption = {
   url: string;
   tags: RemoteConfigTag[];
 };
-const projectRulesReport = ref<ProjectRulesReport | null>(null);
-const projectRuleRefreshing = ref(false);
 const projectRuleOptions = ref<ProjectRuleOption[]>([]);
 const projectRuleDisabled = ref(false);
 const projectRuleError = ref("");
 let projectRulePromise: Promise<void> | null = null;
 
 function applyProjectRulesReport(res: ProjectRulesReport): void {
-  projectRulesReport.value = res;
   if (res.enabled === false) {
     projectRuleDisabled.value = true;
     projectRuleOptions.value = [];
@@ -1091,21 +1081,6 @@ async function ensureProjectRuleOptions(): Promise<void> {
     }
   })();
   return projectRulePromise;
-}
-
-async function refreshProjectRulesForImport(): Promise<void> {
-  projectRuleRefreshing.value = true;
-  importError.value = "";
-  try {
-    const next = await api.refreshProjectRules();
-    const merged = projectRulesReport.value ? { ...projectRulesReport.value, ...next } : next;
-    applyProjectRulesReport(merged);
-    emit("notify", t("项目规则已刷新"), "ok");
-  } catch (err) {
-    importError.value = err instanceof Error ? err.message : t("加载失败");
-  } finally {
-    projectRuleRefreshing.value = false;
-  }
 }
 
 function buildRuleUrlSuggestions(): ProjectRuleOption[] {
@@ -1978,7 +1953,7 @@ function exportSelectedConfigs() {
 
 const importDialogOpen = ref(false);
 const importStep = ref<ImportStep>("pick");
-const importSourceMode = ref<"preset" | "url" | "file">("preset");
+const importSourceMode = ref<"url" | "file">("url");
 const importPasteText = ref("");
 const importUrl = ref("");
 const importUrlLoading = ref(false);
@@ -1990,61 +1965,11 @@ const importConflictMode = ref<ImportConflictMode>("skip");
 const importApplyDefault = ref(true);
 const IMPORT_FILE_MAX_BYTES = 4 * 1024 * 1024;
 
-const publicPresetCards = computed<MergedPresetCard[]>(() =>
-  buildMergedPresetCards(projectRulesReport.value, (id, channel) =>
-    findExistingPresetRemoteConfig(form.remoteConfigs, id, channel)
-      ? buildProjectPresetRoute(id, channel)
-      : null,
-  ),
-);
-
 const importDialogDescription = computed(() =>
   importStep.value === "pick"
-    ? t("从项目预设、远程链接或本地 JSON 文件导入规则配置。")
+    ? t("填写远程链接或选择本地 JSON 文件，解析后可勾选要导入的分组与规则配置项。")
     : t("勾选要导入的分组与规则配置项，按需映射目标分组；导入会写入当前草稿，点击保存后生效。"),
 );
-
-function importProjectPreset(payload: { card: MergedPresetCard; channel: "stable" | "test" }) {
-  const { card, channel } = payload;
-  importError.value = "";
-  if (findExistingPresetRemoteConfig(form.remoteConfigs, card.id, channel)) {
-    return;
-  }
-  if (form.remoteConfigs.length >= REMOTE_CONFIG_MAX_ITEMS) {
-    importError.value = t("规则配置最多 {max} 项，当前最多还能添加 {remaining} 项", {
-      max: REMOTE_CONFIG_MAX_ITEMS,
-      remaining: 0,
-    });
-    return;
-  }
-  const sourceItem = channel === "test" ? (card.testItem ?? card.stableItem) : (card.stableItem ?? card.testItem);
-  const baseLabel = (sourceItem?.label || card.label || card.id).trim();
-  const label = channel === "test" ? `${baseLabel} (${t("测试版")})` : baseLabel;
-  const url = buildProjectPresetRoute(card.id, channel);
-  const group = activeGroup.value?.name || allGroups.value[0]?.name || t("项目规则");
-  const groups = groupedItems();
-  const target = groups.find((item) => item.name === group);
-  const nextItem: RemoteConfigItem = {
-    group,
-    label,
-    url,
-    tags: [],
-  };
-  if (target) target.items.push(nextItem);
-  else groups.push({ name: group, items: [nextItem] });
-  writeGroupedItems(groups);
-  if (!searchQuery.value) activeGroupName.value = group;
-  emit("notify", t("已导入项目规则「{label}」，保存后生效", { label }), "ok");
-}
-
-async function copyProjectPresetLink(payload: { id: string; channel: "stable" | "test" }) {
-  try {
-    await copyToClipboard(buildProjectPresetRoute(payload.id, payload.channel));
-    emit("notify", t("规则链接已复制"), "ok");
-  } catch {
-    emit("notify", t("复制失败，请手动复制"), "err");
-  }
-}
 
 function importParseErrorMessage(code: RemoteConfigImportParseErrorCode) {
   switch (code) {
@@ -2156,7 +2081,7 @@ function onImportDrop(event: DragEvent) {
   if (file) void loadImportFile(file);
 }
 
-function setImportSourceMode(mode: "preset" | "url" | "file") {
+function setImportSourceMode(mode: "url" | "file") {
   if (importSourceMode.value === mode) return;
   importSourceMode.value = mode;
   importError.value = "";
@@ -2164,7 +2089,7 @@ function setImportSourceMode(mode: "preset" | "url" | "file") {
 
 function resetImportState() {
   importStep.value = "pick";
-  importSourceMode.value = "preset";
+  importSourceMode.value = "url";
   importPasteText.value = "";
   importUrl.value = "";
   importUrlLoading.value = false;
@@ -2179,7 +2104,6 @@ function openImportDialog() {
   resetImportState();
   importDialogOpen.value = true;
   importFileInput.value = null;
-  void ensureProjectRuleOptions();
 }
 
 function closeImportDialog() {
@@ -3918,7 +3842,6 @@ onMounted(() => {
       </template>
       <div class="st-transfer-shell">
         <div
-          v-if="importStep === 'preview' || importSourceMode !== 'preset'"
           class="st-transfer-steps"
           role="list"
           :aria-label="t('导入步骤')"
@@ -3949,22 +3872,6 @@ onMounted(() => {
 
         <div v-if="importStep === 'pick'" class="st-import-pick">
           <div class="st-import-source-tabs" role="tablist" :aria-label="t('导入方式')">
-            <button
-              id="import-tab-preset"
-              type="button"
-              role="tab"
-              class="st-import-source-tab"
-              :class="{ 'is-active': importSourceMode === 'preset' }"
-              :aria-selected="importSourceMode === 'preset'"
-              aria-controls="import-panel-preset"
-              @click="setImportSourceMode('preset')"
-            >
-              <span class="st-import-source-tab-icon" aria-hidden="true"><Sparkles class="h-4 w-4" /></span>
-              <span class="st-import-source-tab-copy">
-                <strong>{{ t("导入预设") }}</strong>
-                <small>{{ t("从仓库预设直接导入") }}</small>
-              </span>
-            </button>
             <button
               id="import-tab-url"
               type="button"
@@ -3999,87 +3906,71 @@ onMounted(() => {
             </button>
           </div>
 
-          <TabPanelTransition>
-          <div
-            v-if="importSourceMode === 'preset'"
-            key="preset"
-            id="import-panel-preset"
-            role="tabpanel"
-            aria-labelledby="import-tab-preset"
-            class="st-import-pick-panel"
-          >
-            <ProjectPresetImportList
-              :report="projectRulesReport"
-              :loading="projectRuleLoading"
-              :refreshing="projectRuleRefreshing"
-              :cards="publicPresetCards"
-              :hint="t('正式版跟随 main，测试版跟随 dev；导入后写入当前草稿，保存后生效。')"
-              @refresh="refreshProjectRulesForImport"
-              @import="importProjectPreset"
-              @copy-link="copyProjectPresetLink"
-            />
-          </div>
-          <div
-            v-else-if="importSourceMode === 'url'"
-            key="url"
-            id="import-panel-url"
-            role="tabpanel"
-            aria-labelledby="import-tab-url"
-            class="st-import-pick-panel"
-          >
-            <div class="st-import-paste">
-              <label class="st-label" for="remote-config-import-url">{{ t("规则配置地址") }}</label>
-              <el-input
-                id="remote-config-import-url"
-                v-model="importUrl"
-                class="mono st-import-url-input"
-                spellcheck="false"
-                placeholder="https://example.com/subgate-remote-configs.json"
-                :aria-label="t('规则配置导入地址')"
-                @keyup.enter="loadImportFromUrl"
-              >
-                <template #prefix>
-                  <Link2 class="h-3.5 w-3.5" />
-                </template>
-              </el-input>
-              <p class="st-hint">
-                {{ t("仅支持 Subgate 导出格式；读取后会先进入预览，保存后生效。") }}
-              </p>
-            </div>
-          </div>
-          <div
-            v-else
-            key="file"
-            id="import-panel-file"
-            role="tabpanel"
-            aria-labelledby="import-tab-file"
-            class="st-import-pick-panel"
-          >
+          <div class="st-import-pick-stage">
+            <TabPanelTransition>
             <div
-              class="st-transfer-drop"
-              :class="{ 'is-dragging': importDragging }"
-              role="button"
-              tabindex="0"
-              :aria-label="t('选择 JSON 文件')"
-              @click="triggerImportFile"
-              @keydown.enter.prevent="triggerImportFile"
-              @keydown.space.prevent="triggerImportFile"
-              @dragover.prevent="onImportDragOver"
-              @dragleave.prevent="importDragging = false"
-              @drop.prevent="onImportDrop"
+              v-if="importSourceMode === 'url'"
+              key="url"
+              id="import-panel-url"
+              role="tabpanel"
+              aria-labelledby="import-tab-url"
+              class="st-import-pick-panel"
             >
-              <span class="st-transfer-drop-icon" aria-hidden="true"><FileJson class="h-5 w-5" /></span>
-              <p class="st-transfer-drop-title">{{ t("拖入 JSON 文件，或点击选择文件") }}</p>
-              <p class="st-transfer-drop-desc">{{ t("支持本页「导出配置」生成的 JSON 备份（最多 4 MB）") }}</p>
-              <span class="st-transfer-drop-action">
-                <Upload class="h-3.5 w-3.5" aria-hidden="true" />
-                {{ t("选择 JSON 文件") }}
-              </span>
-              <input ref="importFileInput" id="remote-config-import-file" class="hidden" type="file" accept=".json,application/json" @change="onImportFileChange" />
+              <div class="st-import-paste">
+                <label class="st-label" for="remote-config-import-url">{{ t("规则配置地址") }}</label>
+                <el-input
+                  id="remote-config-import-url"
+                  v-model="importUrl"
+                  class="mono st-import-url-input"
+                  spellcheck="false"
+                  placeholder="https://example.com/subgate-remote-configs.json"
+                  :aria-label="t('规则配置导入地址')"
+                  @keyup.enter="loadImportFromUrl"
+                >
+                  <template #prefix>
+                    <Link2 class="h-3.5 w-3.5" />
+                  </template>
+                </el-input>
+                <p class="st-hint">
+                  {{ t("仅支持 Subgate 导出格式；读取后会先进入预览，保存后生效。") }}
+                </p>
+              </div>
+              <p v-if="importError" class="st-field-error st-import-error" role="alert">{{ importError }}</p>
             </div>
+            <div
+              v-else
+              key="file"
+              id="import-panel-file"
+              role="tabpanel"
+              aria-labelledby="import-tab-file"
+              class="st-import-pick-panel"
+            >
+              <div
+                class="st-transfer-drop"
+                :class="{ 'is-dragging': importDragging }"
+                role="button"
+                tabindex="0"
+                :aria-label="t('选择 JSON 文件')"
+                @click="triggerImportFile"
+                @keydown.enter.prevent="triggerImportFile"
+                @keydown.space.prevent="triggerImportFile"
+                @dragover.prevent="onImportDragOver"
+                @dragleave.prevent="importDragging = false"
+                @drop.prevent="onImportDrop"
+              >
+                <span class="st-transfer-drop-icon" aria-hidden="true"><FileJson class="h-5 w-5" /></span>
+                <p class="st-transfer-drop-title">{{ t("拖入 JSON 文件，或点击选择文件") }}</p>
+                <p class="st-transfer-drop-desc">{{ t("支持本页「导出配置」生成的 JSON 备份（最多 4 MB）") }}</p>
+                <span class="st-transfer-drop-action">
+                  <Upload class="h-3.5 w-3.5" aria-hidden="true" />
+                  {{ t("选择 JSON 文件") }}
+                </span>
+                <input ref="importFileInput" id="remote-config-import-file" class="hidden" type="file" accept=".json,application/json" @change="onImportFileChange" />
+              </div>
+              <p v-if="importError" class="st-field-error st-import-error" role="alert">{{ importError }}</p>
+            </div>
+            </TabPanelTransition>
           </div>
-          </TabPanelTransition>
-          <p v-if="importError" class="st-field-error st-import-error" role="alert">{{ importError }}</p>
         </div>
 
         <template v-else>
@@ -4288,16 +4179,12 @@ onMounted(() => {
         <template v-if="importStep === 'pick'">
           <span class="st-transfer-foot-summary">
             {{
-              importSourceMode === "preset"
-                ? t("导入后写入当前草稿，保存后生效。")
-                : importSourceMode === "url"
-                  ? t("读取地址后会先进入预览，不会直接修改规则配置。")
-                  : t("选择文件后自动解析预览，不会直接修改规则配置。")
+              importSourceMode === "url"
+                ? t("读取地址后会先进入预览，不会直接修改规则配置。")
+                : t("选择文件后自动解析预览，不会直接修改规则配置。")
             }}
           </span>
-          <UiButton type="button" variant="quiet" size="sm" @click="closeImportDialog">
-            {{ importSourceMode === "preset" ? t("关闭") : t("取消") }}
-          </UiButton>
+          <UiButton type="button" variant="quiet" size="sm" @click="closeImportDialog">{{ t("取消") }}</UiButton>
           <UiButton
             v-if="importSourceMode === 'url'"
             type="button"
@@ -4310,7 +4197,7 @@ onMounted(() => {
             <Link2 class="h-3.5 w-3.5" />
             {{ t("读取并解析") }}
           </UiButton>
-          <UiButton v-else-if="importSourceMode === 'file'" type="button" variant="primary" size="sm" @click="triggerImportFile">
+          <UiButton v-else type="button" variant="primary" size="sm" @click="triggerImportFile">
             <Upload class="h-3.5 w-3.5" />
             {{ t("选择 JSON 文件") }}
           </UiButton>
@@ -6562,7 +6449,7 @@ onMounted(() => {
 }
 .st-import-source-tabs {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
   padding: 4px;
   border: 1px solid var(--st-line);
@@ -6638,16 +6525,27 @@ onMounted(() => {
   font-size: 11px;
   line-height: 1.4;
 }
-.st-import-pick-panel {
+.st-import-pick-stage {
+  height: 320px;
   min-width: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+.st-import-pick-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  min-height: 100%;
 }
 .st-transfer-drop {
   display: flex;
+  flex: 1;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 8px;
-  min-height: 224px;
+  min-height: 240px;
   padding: 26px 16px;
   border: 1.5px dashed var(--st-line-2);
   border-radius: 14px;
@@ -7630,8 +7528,11 @@ onMounted(() => {
     min-height: 52px;
     padding: 8px 10px;
   }
+  .st-import-pick-stage {
+    height: 240px;
+  }
   .st-transfer-drop {
-    min-height: 210px;
+    min-height: 200px;
     padding: 20px 12px;
   }
   .st-import-textarea :deep(.el-textarea__inner) {
