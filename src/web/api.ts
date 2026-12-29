@@ -375,6 +375,15 @@ export const api = {
       `/api/admin/rules/${encodeURIComponent(id)}`,
       { method: "DELETE" },
     ),
+  exportRule: (id: string) =>
+    request<Record<string, unknown>>(
+      `/api/admin/rules/${encodeURIComponent(id)}/export`,
+    ),
+  importRule: (payload: Record<string, unknown>) =>
+    request<import("@shared/types").RuleDetail>("/api/admin/rules/import", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
   inspectRule: (input: { ruleId?: string; url?: string; content?: string; name?: string }) =>
     request<RuleInspection>("/api/admin/rules/inspect", {
       method: "POST",

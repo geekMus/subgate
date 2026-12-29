@@ -45,6 +45,11 @@ pub const MAX_EVIDENCE_ITEMS: usize = 12;
 pub const MAX_REGION_SPLITS: usize = 40;
 pub const MAX_RULE_REVISIONS_PER_RULE: usize = 20;
 pub const MAX_RULE_REVISION_BYTES: usize = 512 * 1024;
+pub const RULE_EXPORT_FORMAT: &str = "subgate.rule";
+pub const RULE_EXPORT_VERSION: u32 = 1;
+pub const MAX_RULE_IMPORT_BYTES: usize = 2 * 1024 * 1024;
+pub const MAX_RULE_IMPORT_TAGS: usize = 16;
+pub const MAX_RULE_IMPORT_TAG_CHARS: usize = 40;
 
 fn default_true() -> bool {
     true
@@ -3325,8 +3330,9 @@ pub fn inspect_external_content(content: &str, name: Option<&str>) -> Result<Rul
 // Admin API handlers
 // ---------------------------------------------------------------------------
 
+use axum::body::Bytes;
 use axum::extract::{Path as AxumPath, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 
@@ -3978,6 +3984,300 @@ pub async fn create_rule_handler(
         Some(&headers),
         "",
         "rule.create",
+        &rule.id,
+        &format!("entries={} groups={}", rule.spec.entries.len(), rule.spec.groups.len()),
+    );
+    Json(rule_detail(&settings, &rule)).into_response()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RuleExportPayload {
+    pub format: String,
+    pub version: u32,
+    #[serde(default)]
+    pub exported_at: u64,
+    #[serde(default)]
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub source: RuleSourceInfo,
+    pub spec: RuleSpec,
+    #[serde(default)]
+    pub profile: RulePostprocessProfile,
+}
+
+pub fn build_rule_export_payload(rule: &DynamicRule) -> RuleExportPayload {
+    RuleExportPayload {
+        format: RULE_EXPORT_FORMAT.into(),
+        version: RULE_EXPORT_VERSION,
+        exported_at: now_ms_u64(),
+        id: rule.id.clone(),
+        name: rule.name.clone(),
+        description: rule.description.clone(),
+        tags: Vec::new(),
+        source: rule.source.clone(),
+        spec: rule.spec.clone(),
+        profile: rule.profile.clone(),
+    }
+}
+
+pub fn parse_rule_import_payload(
+    bytes: &[u8],
+) -> Result<RuleExportPayload, (StatusCode, String)> {
+    if bytes.len() > MAX_RULE_IMPORT_BYTES {
+        return Err((
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "导入规则文件不能超过 2 MB".into(),
+        ));
+    }
+    let mut payload: RuleExportPayload = serde_json::from_slice(bytes).map_err(|err| {
+        (
+            StatusCode::BAD_REQUEST,
+            format!("规则导入格式无效：{err}"),
+        )
+    })?;
+    if payload.format != RULE_EXPORT_FORMAT {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "不支持的规则导出格式，仅支持 subgate.rule".into(),
+        ));
+    }
+    if payload.version != RULE_EXPORT_VERSION {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "不支持的规则导出版本".into(),
+        ));
+    }
+    if payload.tags.len() > MAX_RULE_IMPORT_TAGS {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            format!("规则标签不能超过 {MAX_RULE_IMPORT_TAGS} 个"),
+        ));
+    }
+    let mut clean_tags = Vec::with_capacity(payload.tags.len());
+    for raw_tag in &payload.tags {
+        let tag = raw_tag.trim();
+        if tag.is_empty() {
+            return Err((StatusCode::BAD_REQUEST, "规则标签不能为空".into()));
+        }
+        if tag.chars().count() > MAX_RULE_IMPORT_TAG_CHARS {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                format!("规则标签不能超过 {MAX_RULE_IMPORT_TAG_CHARS} 个字符"),
+            ));
+        }
+        if tag.chars().any(char::is_control) {
+            return Err((StatusCode::BAD_REQUEST, "规则标签不能包含控制字符".into()));
+        }
+        clean_tags.push(tag.to_string());
+    }
+    payload.tags = clean_tags;
+    payload.name = normalize_rule_name(&payload.name).map_err(|m| (StatusCode::BAD_REQUEST, m))?;
+    payload.description = normalize_rule_description(&payload.description)
+        .map_err(|m| (StatusCode::BAD_REQUEST, m))?;
+    payload.spec = normalize_rule_spec(payload.spec).map_err(|m| (StatusCode::BAD_REQUEST, m))?;
+    payload.profile = crate::region_policy::normalize_rule_postprocess(payload.profile)
+        .map_err(|m| (StatusCode::BAD_REQUEST, m))?;
+    payload.source = normalize_source(payload.source);
+    Ok(payload)
+}
+
+fn create_draft_from_import(
+    settings: &mut crate::models::RuntimeSettings,
+    payload: RuleExportPayload,
+) -> Result<DynamicRule, (StatusCode, String)> {
+    if settings.dynamic_rules.len() >= MAX_DYNAMIC_RULES {
+        return Err((StatusCode::BAD_REQUEST, "规则数量已达上限".into()));
+    }
+    let existing: HashSet<String> = settings
+        .dynamic_rules
+        .iter()
+        .map(|rule| rule.id.clone())
+        .collect();
+    let id = generate_rule_id(&payload.name, &existing);
+    let now = now_ms_u64();
+    let rule = DynamicRule {
+        id,
+        name: payload.name,
+        description: payload.description,
+        status: "draft".into(),
+        source: payload.source,
+        spec: payload.spec,
+        profile: payload.profile,
+        created_at: now,
+        updated_at: now,
+        published_at: None,
+    };
+    let rule = normalize_dynamic_rule(rule, false).map_err(|m| (StatusCode::BAD_REQUEST, m))?;
+    settings.dynamic_rules.push(rule.clone());
+    Ok(rule)
+}
+
+pub async fn export_rule_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    if let Some(response) = crate::admin::require_auth(&headers, &state) {
+        return response;
+    }
+    let settings = state.get_settings();
+    let Some(rule) = settings.dynamic_rules.iter().find(|rule| rule.id == id) else {
+        return err_response(StatusCode::NOT_FOUND, "规则不存在");
+    };
+    let payload = build_rule_export_payload(rule);
+    let safe_id: String = rule
+        .id
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
+        .collect();
+    let filename = format!(
+        "subgate-rule-{}.json",
+        if safe_id.is_empty() { "rule" } else { &safe_id }
+    );
+    let mut response = Json(payload).into_response();
+    if let Ok(value) = HeaderValue::from_str(&format!("attachment; filename=\"{filename}\"")) {
+        response
+            .headers_mut()
+            .insert(header::CONTENT_DISPOSITION, value);
+    }
+    response
+}
+
+pub async fn import_rule_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if let Some(response) = crate::admin::require_auth(&headers, &state) {
+        return response;
+    }
+    if body.len() > MAX_RULE_IMPORT_BYTES {
+        return err_response(StatusCode::PAYLOAD_TOO_LARGE, "导入规则文件不能超过 2 MB");
+    }
+    let raw_value: serde_json::Value = match serde_json::from_slice(&body) {
+        Ok(value) => value,
+        Err(err) => return err_response(StatusCode::BAD_REQUEST, &format!("规则导入格式无效：{err}")),
+    };
+    let Some(obj) = raw_value.as_object() else {
+        return err_response(StatusCode::BAD_REQUEST, "导入规则必须是 JSON 对象");
+    };
+    let payload = if obj.contains_key("url") && obj.len() == 1 {
+        let Some(url) = obj.get("url").and_then(serde_json::Value::as_str).map(str::trim) else {
+            return err_response(StatusCode::BAD_REQUEST, "规则导入地址必须是字符串");
+        };
+        if url.is_empty() {
+            return err_response(StatusCode::BAD_REQUEST, "请填写规则导入地址");
+        }
+        let fetched = match fetch_source_rule_text(&state, url).await {
+            Ok(text) => text,
+            Err(message) => return err_response(StatusCode::BAD_REQUEST, &message),
+        };
+        match parse_rule_import_payload(fetched.as_bytes()) {
+            Ok(parsed) => parsed,
+            Err((status, message)) => return err_response(status, &message),
+        }
+    } else if obj.contains_key("presetId")
+        && obj.keys().all(|k| k == "presetId" || k == "channel")
+    {
+        let Some(preset_id) = obj
+            .get("presetId")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return err_response(StatusCode::BAD_REQUEST, "项目预设标识无效");
+        };
+        let channel_raw = obj
+            .get("channel")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("stable");
+        let Some(channel) = crate::project_rules::Channel::parse(channel_raw) else {
+            return err_response(StatusCode::BAD_REQUEST, "项目规则通道无效");
+        };
+        let settings_snap = state.get_settings();
+        if channel == crate::project_rules::Channel::Test && !settings_snap.project_rules_include_test
+        {
+            return err_response(StatusCode::BAD_REQUEST, "当前未启用测试通道");
+        }
+        let route = crate::project_rules::route_id(preset_id, channel);
+        let Some(resolved) = crate::project_rules::resolve_or_embedded(&settings_snap, &route)
+        else {
+            return err_response(StatusCode::NOT_FOUND, "项目规则不存在");
+        };
+        let spec = match parse_ini_content(&resolved.content) {
+            Ok(spec) => spec,
+            Err(message) => return err_response(StatusCode::BAD_REQUEST, &message),
+        };
+        let meta = crate::project_rules::report(&settings_snap)
+            .into_iter()
+            .find(|snap| snap.channel == channel.as_str())
+            .and_then(|snap| snap.items.into_iter().find(|item| item.id == preset_id));
+        let base_label = meta
+            .as_ref()
+            .map(|item| item.label.clone())
+            .unwrap_or_else(|| preset_id.to_string());
+        let name = if channel == crate::project_rules::Channel::Test {
+            format!("{base_label}（测试版）")
+        } else {
+            base_label
+        };
+        let description = meta.map(|item| item.description).unwrap_or_default();
+        let name = match normalize_rule_name(&name) {
+            Ok(n) => n,
+            Err(m) => return err_response(StatusCode::BAD_REQUEST, &m),
+        };
+        let description = match normalize_rule_description(&description) {
+            Ok(d) => d,
+            Err(m) => return err_response(StatusCode::BAD_REQUEST, &m),
+        };
+        let spec = match normalize_rule_spec(spec) {
+            Ok(s) => s,
+            Err(m) => return err_response(StatusCode::BAD_REQUEST, &m),
+        };
+        RuleExportPayload {
+            format: RULE_EXPORT_FORMAT.into(),
+            version: RULE_EXPORT_VERSION,
+            exported_at: now_ms_u64(),
+            id: preset_id.to_string(),
+            name,
+            description,
+            tags: Vec::new(),
+            source: normalize_source(RuleSourceInfo {
+                kind: "builtin".into(),
+                label: preset_id.to_string(),
+                group: "项目规则".into(),
+                url: format!("{RULE_ROUTE_PREFIX}{route}.ini"),
+                builtin_id: None,
+            }),
+            spec,
+            profile: RulePostprocessProfile::default(),
+        }
+    } else {
+        match parse_rule_import_payload(&body) {
+            Ok(parsed) => parsed,
+            Err((status, message)) => return err_response(status, &message),
+        }
+    };
+
+    let mut settings = state.get_settings().as_ref().clone();
+    let rule = match create_draft_from_import(&mut settings, payload) {
+        Ok(rule) => rule,
+        Err((status, message)) => return err_response(status, &message),
+    };
+    if let Err(error) = persist_rule_settings(&state, settings.clone()) {
+        return err_response(StatusCode::INTERNAL_SERVER_ERROR, &error);
+    }
+    crate::admin::audit(
+        &state,
+        Some(&headers),
+        "",
+        "rule.import",
         &rule.id,
         &format!("entries={} groups={}", rule.spec.entries.len(), rule.spec.groups.len()),
     );
@@ -5513,6 +5813,133 @@ custom_proxy_group=Proxy`select`.*
                 .get_app_setting(crate::star_gate::CURRENT_SESSION_KEY)
                 .as_deref(),
             Some(session_id.as_str())
+        );
+    }
+
+    #[test]
+    fn rule_export_and_import_round_trip_is_lossless_and_creates_new_draft() {
+        let mut original = DynamicRule {
+            id: "my-custom-rule".into(),
+            name: "测试导出规则".into(),
+            description: "用于校验导出与导入无损".into(),
+            status: "published".into(),
+            source: RuleSourceInfo {
+                kind: "manual".into(),
+                label: "手动编写".into(),
+                group: "自定义".into(),
+                url: String::new(),
+                builtin_id: None,
+            },
+            spec: RuleSpec {
+                entries: vec![
+                    RuleEntrySpec {
+                        id: "e1".into(),
+                        kind: "inline".into(),
+                        target: "DIRECT".into(),
+                        value: "DOMAIN-SUFFIX,example.com".into(),
+                        enabled: true,
+                    },
+                    RuleEntrySpec {
+                        id: "e2".into(),
+                        kind: "inline".into(),
+                        target: "🚀 节点选择".into(),
+                        value: "FINAL".into(),
+                        enabled: true,
+                    },
+                ],
+                groups: vec![RuleGroupSpec {
+                    name: "🚀 节点选择".into(),
+                    kind: "select".into(),
+                    members: vec!["[]DIRECT".into()],
+                    test_url: String::new(),
+                    interval: None,
+                    timeout: None,
+                    tolerance: None,
+                    raw: "🚀 节点选择`select`[]DIRECT".into(),
+                }],
+                options: RuleOptionsSpec::default(),
+            },
+            profile: RulePostprocessProfile::default(),
+            created_at: 1000,
+            updated_at: 2000,
+            published_at: Some(2000),
+        };
+        original = normalize_dynamic_rule(original, true).expect("valid original rule");
+
+        let exported = build_rule_export_payload(&original);
+        let bytes = serde_json::to_vec(&exported).expect("serialize export payload");
+        let parsed = parse_rule_import_payload(&bytes).expect("parse exported payload");
+
+        assert_eq!(parsed.format, RULE_EXPORT_FORMAT);
+        assert_eq!(parsed.version, RULE_EXPORT_VERSION);
+        assert_eq!(parsed.name, original.name);
+        assert_eq!(parsed.description, original.description);
+        assert_eq!(parsed.source, original.source);
+        assert_eq!(parsed.spec, original.spec);
+        assert_eq!(parsed.profile, original.profile);
+
+        let mut settings = crate::models::RuntimeSettings::default();
+        settings.dynamic_rules.clear();
+        settings.dynamic_rules.push(original.clone());
+        let imported = create_draft_from_import(&mut settings, parsed).expect("create draft");
+        assert_ne!(imported.id, original.id);
+        assert_eq!(imported.status, "draft");
+        assert_eq!(imported.published_at, None);
+        assert_eq!(imported.spec, original.spec);
+        assert_eq!(imported.profile, original.profile);
+        assert_eq!(settings.dynamic_rules.len(), 2);
+        assert_eq!(settings.dynamic_rules[0].id, original.id);
+        assert_eq!(settings.dynamic_rules[0].status, "published");
+    }
+
+    #[test]
+    fn rule_import_rejects_invalid_schema_unknown_fields_bad_types_and_oversize() {
+        // 1. Unknown field rejected
+        let unknown_field = br#"{"format":"subgate.rule","version":1,"name":"ok","spec":{"entries":[],"groups":[],"options":{}},"extra":1}"#;
+        assert_eq!(
+            parse_rule_import_payload(unknown_field).unwrap_err().0,
+            StatusCode::BAD_REQUEST
+        );
+
+        // 2. Wrong format / version rejected
+        let bad_format = br#"{"format":"other","version":1,"name":"ok","spec":{"entries":[],"groups":[],"options":{}}}"#;
+        assert_eq!(
+            parse_rule_import_payload(bad_format).unwrap_err().0,
+            StatusCode::BAD_REQUEST
+        );
+        let bad_version = br#"{"format":"subgate.rule","version":99,"name":"ok","spec":{"entries":[],"groups":[],"options":{}}}"#;
+        assert_eq!(
+            parse_rule_import_payload(bad_version).unwrap_err().0,
+            StatusCode::BAD_REQUEST
+        );
+
+        // 3. Wrong field types rejected
+        let bad_type = br#"{"format":"subgate.rule","version":1,"name":123,"spec":{"entries":[],"groups":[],"options":{}}}"#;
+        assert_eq!(
+            parse_rule_import_payload(bad_type).unwrap_err().0,
+            StatusCode::BAD_REQUEST
+        );
+        let bad_tags = br#"{"format":"subgate.rule","version":1,"name":"ok","tags":"not-array","spec":{"entries":[],"groups":[],"options":{}}}"#;
+        assert_eq!(
+            parse_rule_import_payload(bad_tags).unwrap_err().0,
+            StatusCode::BAD_REQUEST
+        );
+
+        // 4. Over-length name / too many tags rejected
+        let long_name = format!(
+            r#"{{"format":"subgate.rule","version":1,"name":"{}","spec":{{"entries":[],"groups":[],"options":{{}}}}}}"#,
+            "a".repeat(MAX_RULE_NAME_CHARS + 1)
+        );
+        assert_eq!(
+            parse_rule_import_payload(long_name.as_bytes()).unwrap_err().0,
+            StatusCode::BAD_REQUEST
+        );
+
+        // 5. Oversize payload rejected with 413
+        let oversized = vec![b' '; MAX_RULE_IMPORT_BYTES + 1];
+        assert_eq!(
+            parse_rule_import_payload(&oversized).unwrap_err().0,
+            StatusCode::PAYLOAD_TOO_LARGE
         );
     }
 }

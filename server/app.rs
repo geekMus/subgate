@@ -3032,10 +3032,18 @@ pub fn build_admin_router(state: AppState) -> Router {
             post(crate::rule_center::restore_preset_rule_handler),
         )
         .route(
+            "/api/admin/rules/import",
+            post(crate::rule_center::import_rule_handler),
+        )
+        .route(
             "/api/admin/rules/{id}",
             get(crate::rule_center::get_rule_handler)
                 .put(crate::rule_center::update_rule_handler)
                 .delete(crate::rule_center::delete_rule_handler),
+        )
+        .route(
+            "/api/admin/rules/{id}/export",
+            get(crate::rule_center::export_rule_handler),
         )
         .route(
             "/api/admin/rules/{id}/publish",

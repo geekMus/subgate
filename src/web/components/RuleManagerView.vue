@@ -23,6 +23,7 @@ import {
   ArrowLeft,
   CircleAlert,
   Clock,
+  Download,
   Eye,
   FileText,
   Globe,
@@ -41,6 +42,7 @@ import {
   Send,
   Sparkles,
   Trash2,
+  Upload,
 } from "lucide-vue-next";
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { api } from "../api";
@@ -65,6 +67,7 @@ import RuleDiagnosticsPanel from "./rule-manager/RuleDiagnosticsPanel.vue";
 import RuleDynamicDrawer from "./rule-manager/RuleDynamicDrawer.vue";
 import RuleEntryTable from "./rule-manager/RuleEntryTable.vue";
 import RuleGroupSidebar, { type GroupFilterKey } from "./rule-manager/RuleGroupSidebar.vue";
+import RuleImportDialog from "./rule-manager/RuleImportDialog.vue";
 import RuleRevisionDialog from "./rule-manager/RuleRevisionDialog.vue";
 import RuleInspectReportDialog from "./rule-inspect/RuleInspectReportDialog.vue";
 import ConfirmDialog from "./ui/ConfirmDialog.vue";
@@ -72,7 +75,6 @@ import UiConfirmPopover from "./ui/UiConfirmPopover.vue";
 import DraftSaveBar from "./ui/DraftSaveBar.vue";
 import EmptyState from "./ui/EmptyState.vue";
 import UiButton from "./ui/UiButton.vue";
-import ProjectRulesPanel from "./ProjectRulesPanel.vue";
 import UiDialog from "./ui/UiDialog.vue";
 import UiPageLoading from "./ui/UiPageLoading.vue";
 import UiSelect from "./ui/UiSelect.vue";
@@ -488,6 +490,73 @@ function handleRevisionRestored(detail: RuleDetail) {
   void runValidate();
   void loadRules();
   emit("notify", t("已恢复历史版本为草稿，请确认后重新发布"), "ok");
+}
+
+const importDialogOpen = ref(false);
+const exportingRule = ref(false);
+
+function ruleExportFileName(): string {
+  const raw = (currentRuleId.value || draft.value.name || "draft").trim();
+  const slug = raw
+    .toLowerCase()
+    .replace(/[^a-z0-9\u4e00-\u9fa5_-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 48);
+  return `subgate-rule-${slug || "draft"}.json`;
+}
+
+async function exportCurrentRule(): Promise<void> {
+  if (exportingRule.value) return;
+  exportingRule.value = true;
+  try {
+    let payload: Record<string, unknown>;
+    if (currentRuleId.value && !workspaceDirty.value) {
+      payload = await api.exportRule(currentRuleId.value);
+    } else {
+      payload = {
+        format: "subgate.rule",
+        version: 1,
+        exportedAt: Date.now(),
+        id: currentRuleId.value || "",
+        name: draft.value.name.trim() || t("未命名规则"),
+        description: draft.value.description,
+        tags: [],
+        source: cloneData(draft.value.source),
+        spec: cloneData(draft.value.spec),
+        profile: cloneData(draft.value.profile),
+      };
+    }
+    const blob = new Blob([`${JSON.stringify(payload, null, 2)}\n`], {
+      type: "application/json;charset=utf-8",
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = ruleExportFileName();
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    emit("notify", t("规则已导出"), "ok");
+  } catch (err) {
+    emit("notify", err instanceof Error ? err.message : t("导出规则失败"), "err");
+  } finally {
+    exportingRule.value = false;
+  }
+}
+
+function handleRuleImported(detail: RuleDetail): void {
+  setDetail(detail);
+  readOnlyMode.value = false;
+  selectedGroupFilter.value = "__all__";
+  mobilePane.value = "rules";
+  validation.value = null;
+  preview.value = null;
+  errorsName.value = "";
+  view.value = "workspace";
+  void runValidate();
+  void loadRules();
+  emit("notify", t("已导入为新草稿，请确认后再发布"), "ok");
 }
 
 function enterNewDraft(response: RuleParseResponse) {
@@ -1544,6 +1613,10 @@ onBeforeUnmount(() => {
             <RotateCcw class="h-3.5 w-3.5" />
             {{ t("找回已删预设（{count}）", { count: 1 }) }}
           </UiButton>
+          <UiButton type="button" variant="quiet" size="sm" @click="importDialogOpen = true">
+            <Upload class="h-3.5 w-3.5" />
+            {{ t("导入规则") }}
+          </UiButton>
           <UiButton type="button" variant="primary" size="sm" @click="openSourcePicker">
             <Plus class="h-3.5 w-3.5" />
             {{ t("新建规则") }}
@@ -1571,8 +1644,6 @@ onBeforeUnmount(() => {
           </div>
         </div>
       </section>
-
-      <ProjectRulesPanel @notify="(message, kind) => emit('notify', message, kind ?? 'ok')" />
 
       <section class="st-card sg-lib-card">
         <div class="sg-lib-toolbar-wrap">
@@ -1893,6 +1964,28 @@ onBeforeUnmount(() => {
               </UiButton>
             </div>
 
+            <div class="sg-head-group">
+              <UiButton
+                type="button"
+                variant="quiet"
+                size="sm"
+                :loading="exportingRule"
+                @click="exportCurrentRule"
+              >
+                <Download class="h-3.5 w-3.5" />
+                <span>{{ t("导出规则") }}</span>
+              </UiButton>
+              <UiButton
+                type="button"
+                variant="quiet"
+                size="sm"
+                @click="importDialogOpen = true"
+              >
+                <Upload class="h-3.5 w-3.5" />
+                <span>{{ t("导入规则") }}</span>
+              </UiButton>
+            </div>
+
             <span class="sg-head-sep sg-head-sep--actions" aria-hidden="true" />
 
             <div class="sg-head-group">
@@ -2088,6 +2181,13 @@ onBeforeUnmount(() => {
         />
       </div>
     </template>
+
+    <!-- Rule import dialog -->
+    <RuleImportDialog
+      v-model:open="importDialogOpen"
+      @imported="handleRuleImported"
+      @notify="(msg, tone) => emit('notify', msg, tone)"
+    />
 
     <!-- Revision history dialog -->
     <RuleRevisionDialog
