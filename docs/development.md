@@ -56,11 +56,11 @@ bun run check && bun run check:rust && bun run test
 
 | 目录 | 内容 |
 | --- | --- |
-| `server/` | Rust 后端（`app.rs`、`admin.rs`、`config.rs`、`db.rs`、`secure_store.rs`、`rule_center.rs`、`region_policy.rs`、`node_mask.rs`、`aggregation.rs`、`converters.rs`、`star_gate.rs`、`net_guard.rs`、`net_proxy.rs` 等）及单元/集成测试 |
+| `server/` | Rust 后端（`app.rs`、`admin.rs`、`config.rs`、`db.rs`、`secure_store.rs`、`rule_center.rs`、`region_policy.rs`、`node_mask.rs`、`aggregation.rs`、`converters.rs`、`docker.rs`、`self_update.rs`、`star_gate.rs`、`net_guard.rs`、`net_proxy.rs` 等）及单元/集成测试 |
 | `src/web/` | 管理后台 Vue 3 页面、组件与样式 |
 | `src/public/` | 公开转换页 Vue 3 独立应用 |
 | `src/shared/` | 前后端共享类型、i18n 与 Markdown 渲染 |
-| `scripts/` | 开发启动与 `check-i18n` / `check-workflows` 校验脚本 |
+| `scripts/` | 开发启动与 `check-i18n` / `check-workflows` 校验脚本与前端单测（如 `test-url-scheme.ts`） |
 | `docs/` | 部署、使用、规则引擎、Star 验证与运维文档 |
 
 ## 5. 分支与提交

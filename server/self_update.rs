@@ -1353,7 +1353,6 @@ pub fn build_recreated_container_spec(
             "Healthcheck",
             "Entrypoint",
             "WorkingDir",
-            "Labels",
             "StopSignal",
             "StopTimeout",
             "Volumes",
@@ -1362,6 +1361,18 @@ pub fn build_recreated_container_spec(
                 && !val.is_null()
             {
                 body.insert(key.into(), val.clone());
+            }
+        }
+        // 丢弃旧镜像的 org.opencontainers.image.* OCI 标签，让新容器继承目标镜像自身的版本/revision 标签；
+        // 同时保留 com.docker.compose.*、subgate.* 与用户自定义标签。
+        if let Some(labels) = cfg.get("Labels").and_then(Value::as_object) {
+            let filtered: Map<String, Value> = labels
+                .iter()
+                .filter(|(k, _)| !k.starts_with("org.opencontainers.image."))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            if !filtered.is_empty() {
+                body.insert("Labels".into(), Value::Object(filtered));
             }
         }
     }
@@ -3444,7 +3455,10 @@ mod tests {
                 ],
                 "Labels": {
                     "com.docker.compose.project": "subgate",
-                    "custom.key": "keep-me"
+                    "subgate.self_update.image_channel": "ghcr.io/geekmus/subgate:latest",
+                    "custom.key": "keep-me",
+                    "org.opencontainers.image.version": "2026.12.29.4",
+                    "org.opencontainers.image.revision": "oldrev123"
                 },
                 "ExposedPorts": {
                     "27100/tcp": {},
@@ -3647,6 +3661,22 @@ mod tests {
             spec.pointer("/NetworkingConfig/EndpointsConfig/subgate_net/IPAMConfig/IPv4Address")
                 .and_then(Value::as_str),
             Some("172.28.0.10")
+        );
+        // 旧镜像 OCI 标签被丢弃，Compose / subgate.* / 自定义标签保留
+        let labels = spec.get("Labels").and_then(Value::as_object).unwrap();
+        assert!(!labels.contains_key("org.opencontainers.image.version"));
+        assert!(!labels.contains_key("org.opencontainers.image.revision"));
+        assert_eq!(
+            labels.get("com.docker.compose.project").and_then(Value::as_str),
+            Some("subgate")
+        );
+        assert_eq!(
+            labels.get("subgate.self_update.image_channel").and_then(Value::as_str),
+            Some("ghcr.io/geekmus/subgate:latest")
+        );
+        assert_eq!(
+            labels.get("custom.key").and_then(Value::as_str),
+            Some("keep-me")
         );
     }
 

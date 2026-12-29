@@ -31,10 +31,11 @@ Subgate sits between clients and `subconverter` as a single-process, dual-port R
 - **Node Masking**: Fetches real subscriptions in-gateway and feeds request-scoped dummy subscriptions via `/__sg/f/<token>` to backends, restoring real nodes locally and failing closed (502) if any placeholder leaks.
 - **Subscription Aggregation**: Manage sources (batch import, concurrent refresh, node viewer, traffic/expiry stats, inline card URL) and profiles (filtering, dedup, sorting, region auto-rename, live preview, hide traffic/expiry, block-browser toggle), exported via private `/agg/<token>` with UA detection, direct profile title, `?raw=1`, and rule override.
 - **Rule Center & Inspection**: Visual rule editor, validator, Clash/Mihomo preview, and publishing with a restorable built-in enhanced preset; static group deletion and Clash/Mihomo dynamic policies (region groups, hidden groups, direct-only pruning, DNS leak prevention, DNS group-ref sync); shared inspection report for admin and public portal.
-- **Public Portal**: Single-page converter with short-link-first output, QR codes, one-click client import and customizable default naming templates, in both languages with light/dark themes.
-- **Privacy Masking & Star Gate**: Sensitive URLs are encrypted at rest in SQLite via `db.key` (AES-256-GCM). Admin views mask sensitive URL segments by default; disabling masking requires zero-config GitHub Star verification (Device Flow).
+- **Public Portal**: Single-page converter with short-link-first output, QR codes, one-click client import, customizable default naming templates, pre-generate subscription quick-check preview, local presets/recent records (no source URLs stored), and manual import guides in both languages with light/dark themes.
+- **Privacy Masking & Star Verification**: Sensitive URLs are encrypted at rest in SQLite via `db.key` (AES-256-GCM). Admin views mask sensitive URL segments by default; disabling masking requires built-in zero-config GitHub Star verification (Device Flow, permanent session with daily recheck).
 - **Managed Converters (Docker Only)**: Install, blue-green update, roll back, auto-update, and configure managed `subconverter` containers via Docker Engine API.
-- **Operations & Security**: Argon2 passwords, optional TOTP 2FA (blocks password Bearer auth when enabled), Prometheus `/metrics`, alert webhooks, config import/export, storage cleanup, and GHCR version checks.
+- **Operations & Security**: Argon2 passwords, optional TOTP 2FA (blocks password Bearer auth when enabled), Prometheus `/metrics`, alert webhooks, config import/export, storage cleanup, one-click system self-check, and GHCR version checks.
+- **Container Self-Update**: One-click upgrades for official `ghcr.io/geekmus/subgate` containers from the console Version dialog—with online SQLite backup, tag-to-digest verification, `HostConfig.Binds` container recreation, dual-port health checks, and automatic rollback on failure; falls back to manual upgrade commands when Docker access is unavailable.
 
 ## Screenshots
 
@@ -100,6 +101,7 @@ See [docs/development.md](docs/development.md).
 | [docs/RULE_ENGINE.md](docs/RULE_ENGINE.md) | Layered rule orchestration, static group deletion, dynamic post-processing |
 | [docs/STAR_GATE.md](docs/STAR_GATE.md) | GitHub Star verification, subscription URL encryption & masking |
 | [docs/operations.md](docs/operations.md) | Releases, container updates, managed converter ops, GitHub Actions |
+| [docs/SELF_UPDATE_DRILL.md](docs/SELF_UPDATE_DRILL.md) | Real-Docker container self-update drill checklist (upgrade, rollback, disconnect & rejection matrix) |
 | [docs/development.md](docs/development.md) | Local dev setup, commands, quality gates, frontend conventions, layout |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Contribution workflow, commit style, PR checklist |
 | [SECURITY.md](SECURITY.md) | Security boundaries and vulnerability reporting |

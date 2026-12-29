@@ -16,7 +16,7 @@
 | `/__sg/rules/<id>.ini` | GET / HEAD | 已发布规则动态渲染（ETag / 304；仅在被公开配置或聚合分组引用时可访问） |
 | `/__sg/f/<token>` | GET / HEAD | 节点脱敏请求级假订阅回调（`no-store`，不写日志） |
 | `/`、`/ui/*` | GET | 公开转换页（后台可关闭） |
-| `/api/public/config`、`/api/public/short-links` | GET / POST | 公开页配置与短链创建 |
+| `/api/public/config`、`/api/public/short-links`、`/api/public/preview` | GET / POST | 公开页配置、短链创建与订阅快检 |
 | `/api/public/rules/inspect/sources`、`/api/public/rules/inspect` | GET / POST | 公开页规则检验（每分钟限流 20 次） |
 | `/version`、`/healthz` | GET | 版本与健康检查 |
 
@@ -32,8 +32,8 @@
 | | `ADMIN_HOST` / `ADMIN_PORT` | `127.0.0.1` / `27101` | 管理监听地址与端口（镜像内 `0.0.0.0`，建议回环映射） |
 | | `DATA_DIR` / `DB_PATH` | `data` / `<DATA_DIR>/subgate.db` | 数据目录与 SQLite 路径（支持 `:memory:`） |
 | | `ADMIN_PASSWORD` | 无 | 初始密码（未设时 release 为 `password`，debug 为 `pw`）；数据库密码优先 |
-| | `SESSION_TTL_HOURS` | `168` | 会话有效期（小时） |
-| | `UPSTREAM_TIMEOUT_MS` | `25000` | 单次上游超时（毫秒） |
+| | `SESSION_TTL_HOURS` | `168` | 后台管理登录会话有效期（小时，仅控制 `sg_session`，与永久有效的 Star 验证会话无关） |
+| | `UPSTREAM_TIMEOUT_MS` | `35000` | 上游总等待超时（毫秒，1000–120000） |
 | | `CLEANUP_INTERVAL_SEC` | `3600` | 日志清理巡检间隔（秒） |
 | | `REDIRECT_ROOT_TO_ADMIN` | `true` | 管理口 `/` 是否跳转 `/admin/` |
 | | `SUBGATE_SECRET_KEY` | 无 | 加密后端 Token 与 TOTP 密钥（未设时由 `db.key` 兜底；设置后勿更换） |
@@ -49,7 +49,6 @@
 | 其它 | `PUBLIC_BASE_URL` / `VERSION_PROVIDER` | 空 | 对外展示/分享基址与页脚版权名 |
 | | `NODE_MASK_ENABLED` / `NODE_MASK_PUBLIC_BASE_URL` | `false` / 空 | 节点脱敏开关与后端可达回调基址 |
 | | `ALERT_WEBHOOK_URL` / `ALERT_COOLDOWN_SEC` | 无 / `300` | 告警 Webhook 与冷却时间 |
-| | `GITHUB_CLIENT_ID` / `GITHUB_REPOSITORY` | 空 | 覆盖内置 Star 验证配置（详见 [STAR_GATE.md](STAR_GATE.md)） |
 | | `SSRF_ALLOW_PRIVATE_NETWORKS` | `false` | 允许服务端抓取回环/私网（元数据与链路本地始终禁止） |
 | | `DOCKER_API_URL` / `DOCKER_HOST` / `DOCKER_NETWORK` | 空 | Docker 端点与容器网络（已挂载 socket 时优先；`docker-socket-proxy` 仅走内网，勿在 URL 中嵌入明文凭据） |
 | | `CONVERTER_AUTO_UPDATE_CHECK_SEC` | `60` | 托管转换器自动更新检查间隔（秒） |
@@ -59,7 +58,7 @@
 | 分组 | 页面 | 核心能力 |
 | --- | --- | --- |
 | 监控 | 运行概览 / 请求日志 | 趋势统计、缓存命中、实时日志（SSE）、详情与一键拉黑 |
-| 订阅 | 订阅统计 / 订阅源 / 聚合分组 | 按订阅汇总流量/到期；管理订阅源（卡片直显地址、节点查看）与聚合分组（地区重命名、隐藏流量/到期、禁止浏览器访问、规则覆盖、访问上限、统计与日志） |
+| 订阅 | 订阅统计 / 订阅源 / 聚合分组 | 按订阅汇总流量/到期；管理订阅源（内网地址优先、失败重试、抓取日志、节点查看）与聚合分组（地区重命名、隐藏流量/到期、禁止浏览器访问、规则覆盖、访问上限、统计与日志） |
 | 转换 | 后端池 / 托管转换器 / 规则管理 | 权重轮询/最快优先/固定路由/灰度/熔断/权重建议；Docker 转换器全生命周期；规则编排、检验、版本历史与回滚 |
 | 安全 | 防护与日志 / 黑名单 / 节点脱敏 | 限流、自动封禁、可信代理、日志保留；六类黑名单；脱敏任务明细与还原校验 |
 | 系统 | 网络设置 / 公开服务配置 / 短链管理 / 告警通知 / 安全与维护 | 出站代理（直连/系统/代理）与出口检测；品牌与默认命名；短链（含访问上限）；Webhook；密码/TOTP/Star 验证/导入导出/存储清理/系统自检/版本 |
@@ -74,7 +73,7 @@
 - **隐私脱敏与 Star 验证**：订阅地址默认保留域名打码，关闭脱敏需完成内置零配置 GitHub Star 验证。详见 [STAR_GATE.md](STAR_GATE.md)。
 - **内存缓存**：仅缓存成功结果，支持并发请求合并与全池失败旧缓存回退；响应头带 `x-subgate-cache` 与 `x-subgate-attempts`。
 - **托管转换器（仅 Docker）**：内置社区增强版 `asdlokj1qpi23/subconverter`，支持蓝绿更新、一键回滚与容器级网络/挂载/DNS/Hosts 配置。
-- **容器自更新（版本信息弹窗）**：点击侧边栏版本号打开「版本信息」弹窗即可探测当前容器更新能力并在发现新版本时一键更新。执行流程依次经过 `inspecting → stopping → renaming → creating → starting → health_checking → committed`，失败则进入 `rolling_back → rolled_back`（若旧容器亦无法恢复则停留在 `failed` 并保留现场）。未挂载 Docker socket 时不影响核心订阅转换，弹窗展示挂载指引与 `docker compose` / `docker run` 手动命令；Docker Swarm、Kubernetes、多副本 Compose、`--rm`、固定 `@sha256:` digest、第三方镜像或 `/data` 未挂载均会自动拒绝一键更新。最坏情况下可从 `/data/self-update-backup-<ts>.db` 手动恢复数据库（清理 `-wal`/`-shm`，**严禁删除 `db.key`**）并将 `*-backup-<ts>` 容器改回原名重启。
+- **容器自更新（版本信息弹窗）**：点击侧边栏版本号可探测当前容器更新能力并一键升级官方镜像（`ghcr.io/geekmus/subgate`），支持在线备份、失败自动回滚与手动命令兜底；完整前置条件、权限与恢复步骤详见 [DEPLOY.md](DEPLOY.md#5-升级与回滚)。
 
 ## 4. 管理 API
 
@@ -98,7 +97,7 @@
 
 ## 6. 数据与备份
 
-所有数据保存在 `DB_PATH`（SQLite，含 `settings`、`request_logs`、`backends`、`blacklist`、`short_links`、`agg_sources`、`agg_profiles`、`agg_access_logs`、`converter_instances`、`star_sessions`、`admin_audit`、`admin_remember_tokens`、`ip_geo`）。
+所有数据保存在 `DB_PATH`（SQLite，含 `settings`、`request_logs`、`backends`、`blacklist`、`short_links`、`agg_sources`、`agg_refresh_logs`、`agg_profiles`、`agg_access_logs`、`converter_instances`、`star_sessions`、`admin_audit`、`admin_remember_tokens`、`ip_geo`）。
 
 > 备份与迁移时**必须同时保留 `subgate.db` 与同目录的 `db.key`**（及已配置的 `SUBGATE_SECRET_KEY`），否则已加密的订阅地址、Token 与 Star 会话无法解密。
 
