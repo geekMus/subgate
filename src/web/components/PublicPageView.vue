@@ -8,6 +8,7 @@ import {
   copyRemoteConfigTags,
   normalizeHexColor,
   internalRuleId,
+  sameRuleConfigUrl,
   tagStyle,
 } from "@shared/remoteConfig";
 import {
@@ -22,6 +23,8 @@ import {
 } from "@shared/remoteConfigTransfer";
 import type { RemoteConfigItem, RemoteConfigTag, RuleInspection, RuleSummary, RuntimeSettings } from "@shared/types";
 import type { UploadFile } from "element-plus";
+import { ElAutocomplete } from "element-plus/es/components/autocomplete/index";
+import "element-plus/es/components/autocomplete/style/css";
 import {
   ArrowLeft,
   ArrowLeftRight,
@@ -711,10 +714,13 @@ function remoteItemError(item: RemoteConfigItem): string {
   if (url.length > 1024) return t("规则地址不能超过 1024 个字符");
   if (/\s/.test(url)) return t("规则地址中不能包含空格");
   const isManaged = Boolean(item.builtinId || item.dynamicRuleId);
+  const isRelativeProjectRule = /^\/__sg\/rules\/[A-Za-z0-9._-]+\.ini$/i.test(url);
   if (isManaged) {
     if (!internalRuleId(url) && !isValidHttpUrl(url)) {
       return t("规则地址需为有效的 http(s) 链接");
     }
+  } else if (isRelativeProjectRule) {
+    // 项目预设规则统一以相对路径 `/__sg/rules/<id>.ini` 保存
   } else if (internalRuleId(url)) {
     return t("该规则配置由规则管理托管，不能通过导入添加");
   } else if (!isValidHttpUrl(url)) {
@@ -993,67 +999,119 @@ function normalizedConfigTags(): RemoteConfigTag[] {
     .filter((tag) => tag.text.length > 0);
 }
 
-const projectRuleOpen = ref(false);
+const projectRuleLoaded = ref(false);
 const projectRuleLoading = ref(false);
-const projectRuleError = ref("");
 type ProjectRuleOption = {
+  value: string;
   id: string;
   label: string;
   description: string;
-  chapter: string;
+  channel: "stable" | "test";
   channelLabel: string;
   url: string;
-  tags: { text: string; color: string }[];
+  tags: RemoteConfigTag[];
 };
 const projectRuleOptions = ref<ProjectRuleOption[]>([]);
 
-async function openProjectRulePicker(): Promise<void> {
+async function ensureProjectRuleOptions(): Promise<void> {
+  if (projectRuleLoaded.value || projectRuleLoading.value) return;
   projectRuleLoading.value = true;
-  projectRuleError.value = "";
   try {
-    // 公开页运行在管理端口，必须走管理端接口（/api/public/* 只在公网端口注册）
+    // 公开页配置运行在管理端口，走管理端接口拉取项目预设（正式版 + 必要时含测试版）
     const res = await api.projectRules();
+    if (res.enabled === false) {
+      projectRuleOptions.value = [];
+      projectRuleLoaded.value = true;
+      return;
+    }
+    const list: ProjectRuleOption[] = [];
     const stable = (res.channels ?? []).find((item) => item.channel === "stable");
-    projectRuleOptions.value = (stable?.items ?? []).map((item) => ({
-      id: item.id,
-      label: item.label,
-      description: item.description,
-      chapter: "stable",
-      channelLabel: t("正式版"),
-      url: `/__sg/rules/${item.id}.ini`,
-      tags: item.tags ?? [],
-    }));
-    projectRuleOpen.value = true;
-  } catch (err) {
-    projectRuleError.value = err instanceof Error ? err.message : String(err);
-    projectRuleOpen.value = true;
+    for (const item of stable?.items ?? []) {
+      const url = `/__sg/rules/${item.id}.ini`;
+      list.push({
+        value: url,
+        id: item.id,
+        label: item.label,
+        description: item.description,
+        channel: "stable",
+        channelLabel: t("正式版"),
+        url,
+        tags: item.tags ?? [],
+      });
+    }
+    if (res.includeTest && !res.testMatchesStable) {
+      const test = (res.channels ?? []).find((item) => item.channel === "test");
+      for (const item of test?.items ?? []) {
+        const url = `/__sg/rules/${item.id}--dev.ini`;
+        list.push({
+          value: url,
+          id: item.id,
+          label: item.label,
+          description: item.description,
+          channel: "test",
+          channelLabel: t("测试版"),
+          url,
+          tags: item.tags ?? [],
+        });
+      }
+    }
+    projectRuleOptions.value = list;
+    projectRuleLoaded.value = true;
+  } catch {
+    // 预设列表加载失败时不阻塞手动输入规则地址
   } finally {
     projectRuleLoading.value = false;
   }
 }
 
-function insertProjectRule(opt: ProjectRuleOption): void {
-  const group = activeGroup.value?.name || t("项目规则");
-  const url = opt.url; // 统一保存相对路径，避免与管理端口 origin 拼成错误地址
-  const normalize = (value: string) => (value || "").trim().replace(/\/+$/, "");
-  if (form.remoteConfigs.some((item) => normalize(item.url) === normalize(url))) {
-    projectRuleOpen.value = false;
-    emit("notify", t("该规则已在规则配置中"), "ok");
+function isProjectRuleUsed(url: string): boolean {
+  return form.remoteConfigs.some(
+    (item, index) => index !== editingConfigIndex.value && sameRuleConfigUrl(item.url, url),
+  );
+}
+
+function queryProjectRuleSuggestions(
+  queryString: string,
+  cb: (suggestions: ProjectRuleOption[]) => void,
+): void {
+  const q = queryString.trim().toLowerCase();
+  const list = projectRuleOptions.value;
+  if (!q || list.some((item) => item.url.toLowerCase() === q)) {
+    cb(list);
     return;
   }
-  const hasDefault = form.remoteConfigs.some((item) => item.isDefault);
-  form.remoteConfigs.push({
-    group,
-    label: opt.label,
-    url,
-    tags: opt.tags ?? [],
-    isDefault: !hasDefault,
-  } as (typeof form.remoteConfigs)[number]);
-  projectRuleOpen.value = false;
-  emit("notify", t("已导入项目规则「{label}」，保存后生效", { label: opt.label }), "ok");
+  cb(
+    list.filter(
+      (item) =>
+        item.label.toLowerCase().includes(q) ||
+        item.id.toLowerCase().includes(q) ||
+        item.url.toLowerCase().includes(q) ||
+        item.channelLabel.toLowerCase().includes(q),
+    ),
+  );
+}
+
+function onSelectProjectRulePreset(raw: Record<string, unknown>): void {
+  const opt = raw as ProjectRuleOption;
+  if (!opt?.url) return;
+  configForm.url = opt.url;
+  if (!configForm.label.trim()) {
+    configForm.label = opt.channel === "test" ? `${opt.label}（${t("测试版")}）` : opt.label;
+  }
+  if (!configForm.tags.length && opt.tags?.length) {
+    configForm.tags = copyRemoteConfigTags(opt.tags);
+  }
+}
+
+function normalizeConfigUrlInput(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed || configForm.builtinId || configForm.dynamicRuleId) return trimmed;
+  const matchedPreset = projectRuleOptions.value.find((item) => sameRuleConfigUrl(item.url, trimmed));
+  return matchedPreset ? matchedPreset.url : trimmed;
 }
 
 function openConfigCreate() {
+  void ensureProjectRuleOptions();
   configDialogMode.value = "create";
   editingConfigIndex.value = null;
   configForm.group = activeGroup.value?.name ?? allGroups.value[0]?.name ?? "";
@@ -1067,6 +1125,7 @@ function openConfigCreate() {
 }
 
 function openGroupCreate() {
+  void ensureProjectRuleOptions();
   configDialogMode.value = "group";
   editingConfigIndex.value = null;
   configForm.group = "";
@@ -1080,6 +1139,7 @@ function openGroupCreate() {
 }
 
 function openConfigEdit(entry: RemoteConfigEntry) {
+  void ensureProjectRuleOptions();
   configDialogMode.value = "edit";
   editingConfigIndex.value = entry.index;
   configForm.group = entry.item.group;
@@ -1105,7 +1165,7 @@ function validateConfigForm(): string {
   return remoteItemError({
     group,
     label: configForm.label,
-    url: configForm.url,
+    url: normalizeConfigUrlInput(configForm.url),
     tags: normalizedConfigTags(),
     ...(configForm.builtinId ? { builtinId: configForm.builtinId } : {}),
     ...(configForm.dynamicRuleId ? { dynamicRuleId: configForm.dynamicRuleId } : {}),
@@ -1123,7 +1183,7 @@ function submitConfigEditor() {
   const next: RemoteConfigItem = {
     group: configForm.group.trim(),
     label: configForm.label.trim(),
-    url: configForm.url.trim(),
+    url: normalizeConfigUrlInput(configForm.url),
     tags: normalizedConfigTags(),
     ...(wasDefault ? { isDefault: true } : {}),
     ...(configForm.builtinId ? { builtinId: configForm.builtinId } : {}),
@@ -2509,18 +2569,6 @@ onMounted(() => {
                 <Sparkles class="h-3.5 w-3.5" />
                 {{ t("从规则库添加") }}
               </UiButton>
-              <UiButton
-                type="button"
-                variant="quiet"
-                size="sm"
-                :title="t('从项目规则导入')"
-                :aria-label="t('从项目规则导入')"
-                :loading="projectRuleLoading"
-                @click="openProjectRulePicker"
-              >
-                <Sparkles class="h-3.5 w-3.5" />
-                {{ t("从项目规则导入") }}
-              </UiButton>
               <UiButton type="button" variant="primary" size="sm" @click="openGroupCreate">
                 <FolderPlus class="h-3.5 w-3.5" />
                 {{ t("新增分组") }}
@@ -2680,29 +2728,6 @@ onMounted(() => {
                     </UiButton>
                   </div>
                 </header>
-                <div v-if="projectRuleOpen" class="mt-2 rounded-lg border p-2" style="border-color: var(--st-line); background: var(--st-bg-soft)">
-                  <div class="flex items-center justify-between gap-2">
-                    <span class="text-[12px] font-medium">{{ t("选择要导入的项目规则") }}</span>
-                    <button type="button" class="text-[12px] opacity-70 hover:opacity-100" @click="projectRuleOpen = false">
-                      {{ t("取消") }}
-                    </button>
-                  </div>
-                  <p v-if="projectRuleError" class="mt-1 text-[12px] text-red-500">{{ projectRuleError }}</p>
-                  <ul v-else class="mt-1 flex flex-col gap-1">
-                    <li v-for="opt in projectRuleOptions" :key="opt.chapter + '-' + opt.id">
-                      <button type="button" class="flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left hover:opacity-90" @click="insertProjectRule(opt)">
-                        <span class="shrink-0 rounded-full bg-blue-500/15 px-2 py-0.5 text-[11px] font-semibold text-blue-400">{{ opt.channelLabel }}</span>
-                        <span class="min-w-0">
-                          <span class="block break-words text-[13px] font-medium">{{ opt.label }}</span>
-                          <span class="block break-all text-[11px] opacity-60">{{ opt.url }}</span>
-                        </span>
-                      </button>
-                    </li>
-                  </ul>
-                  <p v-if="!projectRuleOptions.length && !projectRuleError" class="mt-1 text-[12px] opacity-70">
-                    {{ t("暂无可导入的项目规则") }}
-                  </p>
-                </div>
 
                 <UiScrollArea v-if="activeGroup.entries.length" ref="rcItemsRef" :key="activeGroup.name" as="ul" class="st-rc-items" axis="y">
                   <li
@@ -3221,7 +3246,7 @@ onMounted(() => {
         <div>
           <label class="st-label st-label--required" for="remote-config-url">{{ t("规则地址") }}</label>
           <div
-            v-if="configForm.builtinId || configForm.dynamicRuleId || internalRuleId(configForm.url)"
+            v-if="configForm.builtinId || configForm.dynamicRuleId"
             class="flex items-center rounded-field border border-line bg-soft px-3 py-2 text-xs text-ink-2"
             :title="t('内部规则引用，不对外暴露地址')"
           >
@@ -3231,15 +3256,41 @@ onMounted(() => {
               })
             }}
           </div>
-          <el-input
+          <ElAutocomplete
             v-else
             id="remote-config-url"
             v-model="configForm.url"
+            class="w-full"
+            popper-class="st-rc-url-popper"
+            :fetch-suggestions="queryProjectRuleSuggestions"
+            :trigger-on-focus="true"
+            :show-arrow="false"
+            :offset="POPUP_OFFSET"
             maxlength="1024"
-            placeholder="https://example.com/config.ini"
+            :placeholder="t('选择项目预设，或输入规则地址')"
             autocomplete="off"
             spellcheck="false"
-          />
+            clearable
+            @select="onSelectProjectRulePreset"
+          >
+            <template #default="{ item }">
+              <div class="st-rc-url-opt">
+                <div class="st-rc-url-opt-head">
+                  <span
+                    class="st-rc-url-opt-badge"
+                    :class="item.channel === 'test' ? 'is-test' : 'is-stable'"
+                  >
+                    {{ item.channelLabel }}
+                  </span>
+                  <span class="st-rc-url-opt-label">{{ item.label }}</span>
+                  <span v-if="isProjectRuleUsed(item.url)" class="st-rc-url-opt-badge is-used">
+                    {{ t("已使用") }}
+                  </span>
+                </div>
+                <span class="st-rc-url-opt-path mono">{{ item.url }}</span>
+              </div>
+            </template>
+          </ElAutocomplete>
           <p v-if="configForm.builtinId || configForm.dynamicRuleId" class="st-hint mt-1">
             {{ t("规则地址由系统生成，可调整分组、名称、标签、顺序与默认标记。") }}
           </p>
@@ -7693,5 +7744,88 @@ onMounted(() => {
   font-size: 12px;
   line-height: 1.5;
   word-break: break-word;
+}
+</style>
+
+<style>
+.st-rc-url-popper.el-popper {
+  border-color: var(--st-line);
+  border-radius: 10px;
+  background: var(--st-bg);
+  box-shadow: var(--st-shadow-2);
+}
+
+.st-rc-url-popper .el-autocomplete-suggestion__list {
+  padding: 4px;
+}
+
+.st-rc-url-popper .el-autocomplete-suggestion li {
+  padding: 7px 10px;
+  border-radius: 7px;
+  line-height: 1.4;
+}
+
+.st-rc-url-popper .el-autocomplete-suggestion li:hover,
+.st-rc-url-popper .el-autocomplete-suggestion li.highlighted {
+  background: var(--st-bg-soft);
+}
+
+.st-rc-url-popper .st-rc-url-opt {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  min-width: 0;
+}
+
+.st-rc-url-popper .st-rc-url-opt-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.st-rc-url-popper .st-rc-url-opt-label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--st-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.st-rc-url-popper .st-rc-url-opt-path {
+  font-size: 11.5px;
+  color: var(--st-ink-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.st-rc-url-popper .st-rc-url-opt-badge {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.st-rc-url-popper .st-rc-url-opt-badge.is-stable {
+  background: var(--st-brand-soft);
+  color: var(--st-brand-text);
+}
+
+.st-rc-url-popper .st-rc-url-opt-badge.is-test {
+  background: var(--st-warn-soft);
+  color: var(--st-warn);
+}
+
+.st-rc-url-popper .st-rc-url-opt-badge.is-used {
+  margin-left: auto;
+  background: var(--st-ok-soft);
+  color: var(--st-ok);
 }
 </style>

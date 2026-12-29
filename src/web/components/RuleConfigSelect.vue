@@ -3,6 +3,7 @@ import { computed } from "vue";
 import { internalRuleId, sameRuleConfigUrl, tagStyle } from "@shared/remoteConfig";
 import type { RemoteConfigItem, RemoteConfigTag } from "@shared/types";
 import { t } from "@shared/i18n";
+import { POPUP_OFFSET } from "../popupOffset";
 
 const props = withDefaults(
   defineProps<{
@@ -88,6 +89,8 @@ function onUpdate(value: string | number | boolean) {
     filterable
     allow-create
     default-first-option
+    :show-arrow="false"
+    :offset="POPUP_OFFSET"
     :disabled="disabled"
     :placeholder="placeholder"
     :aria-label="ariaLabel"

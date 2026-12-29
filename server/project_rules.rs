@@ -123,11 +123,35 @@ fn settings_guard() -> &'static Mutex<()> {
     GUARD.get_or_init(|| Mutex::new(()))
 }
 
+/// 从相对路径 `/__sg/rules/<id>.ini` 或完整 URL 中提取规范化的 `(id, channel)`。
+pub fn parse_route_url(url: &str) -> Option<(String, Channel)> {
+    let trimmed = url.trim();
+    let without_query = trimmed
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(trimmed)
+        .trim_end_matches('/');
+    let path = if without_query.starts_with(crate::rule_center::RULE_ROUTE_PREFIX) {
+        without_query
+    } else {
+        let after_scheme = without_query
+            .strip_prefix("https://")
+            .or_else(|| without_query.strip_prefix("http://"))?;
+        let idx = after_scheme.find('/')?;
+        &after_scheme[idx..]
+    };
+    let rest = path.strip_prefix(crate::rule_center::RULE_ROUTE_PREFIX)?;
+    let stem = rest.strip_suffix(".ini")?;
+    if stem.contains('/') {
+        return None;
+    }
+    split_route_id(stem)
+}
+
 /// 规则配置里的 URL 是否指向指定的项目规则路由。
 pub fn url_matches_route(url: &str, id: &str, channel: Channel) -> bool {
-    let expected = format!("/__sg/rules/{}.ini", route_id(id, channel));
-    let path = url.split(['?', '#']).next().unwrap_or(url).trim_end_matches('/');
-    path == expected || path.ends_with(&expected)
+    parse_route_url(url)
+        .is_some_and(|(parsed_id, parsed_channel)| parsed_id == id && parsed_channel == channel)
 }
 
 fn cache() -> &'static Mutex<ProjectRuleCache> {
@@ -610,7 +634,12 @@ fn embedded_content(file: &str) -> Option<&'static str> {
 
 /// 路由是否属于项目规则（用于规则配置的地址合法性校验，离线也可用）。
 pub fn is_known_route(path: &str) -> bool {
-    let Some((id, _)) = split_route_id(path.trim_end_matches(".ini")) else {
+    let trimmed = path.trim();
+    let id = if let Some((parsed_id, _)) = parse_route_url(trimmed) {
+        parsed_id
+    } else if let Some((parsed_id, _)) = split_route_id(trimmed) {
+        parsed_id
+    } else {
         return false;
     };
     if embedded_catalog().items.iter().any(|item| item.id == id) {
@@ -729,19 +758,19 @@ fn err(status: StatusCode, message: &str) -> Response {
         .into_response()
 }
 
-/// 已加入规则配置的项目规则集合（`(id, channel)`）。
+/// 已加入规则配置的项目规则集合（`(id, channel)`，按规范化路由判重）。
 fn applied_routes(settings: &crate::models::RuntimeSettings) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for item in &settings.remote_configs {
-        let url = item.url.trim();
-        let Some(rest) = url.strip_prefix(crate::rule_center::RULE_ROUTE_PREFIX) else {
+        let Some((id, channel)) = parse_route_url(&item.url) else {
             continue;
         };
-        let rest = rest.trim_end_matches(".ini");
-        if let Some((id, channel)) = split_route_id(rest)
-            && is_known_route(rest)
-        {
-            out.push((id, channel.as_str().to_string()));
+        let route = route_id(&id, channel);
+        if is_known_route(&route) {
+            let pair = (id, channel.as_str().to_string());
+            if !out.contains(&pair) {
+                out.push(pair);
+            }
         }
     }
     out
@@ -838,7 +867,12 @@ pub async fn admin_apply_handler(
     }
     let mut next = settings.as_ref().clone();
     let url = format!("{}{}.ini", crate::rule_center::RULE_ROUTE_PREFIX, route);
-    if next.remote_configs.iter().any(|item| item.url == url) {
+    let rule_id = body.id.trim();
+    if next
+        .remote_configs
+        .iter()
+        .any(|item| url_matches_route(&item.url, rule_id, channel))
+    {
         return Json(serde_json::json!({ "url": url, "added": false })).into_response();
     }
     let label = report(&settings)
@@ -882,15 +916,12 @@ pub async fn admin_remove_handler(
         return err(StatusCode::BAD_REQUEST, "项目规则通道无效");
     };
     let _write_guard = settings_guard().lock().unwrap_or_else(|e| e.into_inner());
-    let url = format!(
-        "{}{}.ini",
-        crate::rule_center::RULE_ROUTE_PREFIX,
-        route_id(body.id.trim(), channel)
-    );
+    let rule_id = body.id.trim();
     let settings = state.get_settings();
     let mut next = settings.as_ref().clone();
     let before = next.remote_configs.len();
-    next.remote_configs.retain(|item| item.url != url);
+    next.remote_configs
+        .retain(|item| !url_matches_route(&item.url, rule_id, channel));
     if next.remote_configs.len() == before {
         return Json(serde_json::json!({ "removed": false })).into_response();
     }
@@ -996,5 +1027,29 @@ mod tests {
                 entry.file
             );
         }
+    }
+
+    #[test]
+    fn parse_route_url_normalizes_relative_and_absolute_paths() {
+        assert_eq!(
+            parse_route_url("/__sg/rules/subgate-online-full-cf.ini"),
+            Some(("subgate-online-full-cf".into(), Channel::Stable))
+        );
+        assert_eq!(
+            parse_route_url(" https://example.com/__sg/rules/subgate-online-full-cf--dev.ini?v=1#top "),
+            Some(("subgate-online-full-cf".into(), Channel::Test))
+        );
+        assert_eq!(
+            parse_route_url("/__sg/rules/subgate-online-full-cf.ini/"),
+            Some(("subgate-online-full-cf".into(), Channel::Stable))
+        );
+        assert!(parse_route_url("https://example.com/nested/__sg/rules/subgate-online-full-cf.ini").is_none());
+        assert!(url_matches_route(
+            "https://sub.example.com/__sg/rules/subgate-online-full-cf--dev.ini",
+            "subgate-online-full-cf",
+            Channel::Test
+        ));
+        assert!(is_known_route("/__sg/rules/subgate-default--dev.ini"));
+        assert!(!is_known_route("/__sg/rules/subgate-online-full-cf--dev.ini"));
     }
 }
