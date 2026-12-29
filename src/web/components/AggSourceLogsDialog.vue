@@ -1011,9 +1011,14 @@ watch(failedOnly, () => {
   }
 
   .st-trace-head {
+    position: relative;
     flex-direction: column;
     align-items: stretch;
     gap: 6px;
+  }
+
+  .st-trace-head:has(.st-trace-icon-btn) .st-trace-title-group {
+    padding-right: 42px;
   }
 
   .st-trace-meta-right {
@@ -1023,7 +1028,10 @@ watch(failedOnly, () => {
   }
 
   .st-trace-icon-btn {
-    margin-left: auto;
+    position: absolute;
+    top: 0;
+    right: 0;
+    margin-left: 0;
     width: 34px;
     height: 34px;
   }
