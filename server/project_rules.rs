@@ -127,7 +127,7 @@ fn now_ms() -> u64 {
 /// 统一按 LF 归一化后取 SHA-256：仓库在 Windows 上可能以 CRLF 落盘，
 /// 而远端 raw 内容可能是 LF，不归一化会导致校验必然失败。
 fn normalize_newlines(text: &str) -> String {
-    text.replace("\\r\\n", "\\n")
+    text.replace("\r\n", "\n")
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -442,6 +442,7 @@ pub fn test_matches_stable() -> bool {
     fingerprint(&guard.stable.items) == fingerprint(&guard.test.items)
 }
 
+#[allow(dead_code)]
 pub struct ResolvedRule {
     pub id: String,
     pub channel: Channel,
@@ -586,10 +587,10 @@ pub fn resolve_or_embedded(
 ) -> Option<ResolvedRule> {
     // 测试通道与正式版内容一致时，带 --dev 后缀的链接静默回退到正式版内容：
     // 已分发出去的订阅链接不会因为「dev 已合入 main」而 404。
-    if let Some((id, Channel::Test)) = split_route_id(route.trim_end_matches(".ini")) {
-        if test_matches_stable() {
-            return resolve(settings, &id).or_else(|| resolve_with_embedded(settings, &id));
-        }
+    if let Some((id, Channel::Test)) = split_route_id(route.trim_end_matches(".ini"))
+        && test_matches_stable()
+    {
+        return resolve(settings, &id).or_else(|| resolve_with_embedded(settings, &id));
     }
     resolve(settings, route).or_else(|| resolve_with_embedded(settings, route))
 }
@@ -622,10 +623,10 @@ fn applied_routes(settings: &crate::models::RuntimeSettings) -> Vec<(String, Str
             continue;
         };
         let rest = rest.trim_end_matches(".ini");
-        if let Some((id, channel)) = split_route_id(rest) {
-            if is_known_route(rest) {
-                out.push((id, channel.as_str().to_string()));
-            }
+        if let Some((id, channel)) = split_route_id(rest)
+            && is_known_route(rest)
+        {
+            out.push((id, channel.as_str().to_string()));
         }
     }
     out
@@ -859,7 +860,6 @@ mod tests {
 
     #[test]
     fn repo_catalog_matches_rule_file() {
-        use sha2::{Digest, Sha256};
         let catalog: Catalog = serde_json::from_str(include_str!("../rules/catalog.json"))
             .expect("catalog.json 必须可解析");
         valid_catalog(&catalog).expect("catalog.json 结构必须合法");
