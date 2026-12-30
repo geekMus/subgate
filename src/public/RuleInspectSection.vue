@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { acceptLanguage, t } from "@shared/i18n";
+import { resolvePublicApiError } from "./errorMessages";
 import { tagStyle } from "@shared/remoteConfig";
 import type { RuleInspectTarget, RuleInspection } from "@shared/types";
 import {
@@ -87,7 +88,7 @@ const customSource = computed(() => {
 const groupedTargets = computed(() => {
   const groups: Array<{ label: string; targets: RuleInspectTarget[] }> = [];
   for (const target of targets.value) {
-    const label = target.group.trim() || t("其他");
+    const label = target.group.trim() || t("common.other");
     let group = groups.find((item) => item.label === label);
     if (!group) {
       group = { label, targets: [] };
@@ -157,14 +158,13 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (init?.body != null) headers["Content-Type"] = "application/json";
   const res = await fetch(path, { ...init, headers: { ...headers, ...(init?.headers ?? {}) } });
   if (!res.ok) {
-    let message = t("请求失败（状态码 {status}）", { status: res.status });
+    let data: { code?: unknown; error?: unknown } | null = null;
     try {
-      const data = (await res.json()) as { error?: string };
-      if (data.error) message = data.error;
+      data = (await res.json()) as { code?: unknown; error?: unknown };
     } catch {
       // keep status fallback
     }
-    throw new Error(message);
+    throw new Error(resolvePublicApiError(data, res.status));
   }
   return (await res.json()) as T;
 }
@@ -186,7 +186,7 @@ async function loadTargets() {
       selectedTargetKey.value = "";
     }
   } catch (err) {
-    targetsError.value = err instanceof Error ? err.message : t("未知错误");
+    targetsError.value = err instanceof Error ? err.message : t("common.unknownError");
   } finally {
     loadingTargets.value = false;
   }
@@ -203,8 +203,8 @@ async function runInspection(payload: InspectRequest) {
     report.value = data;
     reportOpen.value = true;
   } catch (err) {
-    const message = err instanceof Error ? err.message : t("未知错误");
-    emit("notify", t("规则检验失败：{error}", { error: message }), "err");
+    const message = err instanceof Error ? err.message : t("common.unknownError");
+    emit("notify", t("common.ruleInspectionFailedError", { error: message }), "err");
   } finally {
     inspecting.value = false;
   }
@@ -248,11 +248,11 @@ async function analyzeSource() {
   }
   const raw = selectedTargetKey.value.trim() || sourceQuery.value.trim();
   if (!raw) {
-    emit("notify", t("请选择规则配置或输入规则地址"), "err");
+    emit("notify", t("publicTools.chooseRuleConfigEnterRuleUrl"), "err");
     return;
   }
   if (!isHttpRuleUrl(raw)) {
-    emit("notify", t("请输入有效的 http(s) 规则地址"), "err");
+    emit("notify", t("publicTools.enterValidHttpRuleUrl"), "err");
     return;
   }
   await runInspection({ url: raw });
@@ -264,7 +264,7 @@ function chooseExternalFile() {
 
 async function processFile(file: File) {
   if (file.size > 1_048_576) {
-    fileError.value = t("外部规则内容不能超过 1 MB");
+    fileError.value = t("publicTools.externalRuleContentCannotExceed1");
     return;
   }
   try {
@@ -275,8 +275,8 @@ async function processFile(file: File) {
     sourceQuery.value = "";
     await runInspection({ content, name: file.name });
   } catch (err) {
-    fileError.value = t("读取文件失败：{reason}", {
-      reason: err instanceof Error ? err.message : t("未知错误"),
+    fileError.value = t("publicTools.failedReadFileReason", {
+      reason: err instanceof Error ? err.message : t("common.unknownError"),
     });
   }
 }
@@ -317,9 +317,9 @@ onMounted(async () => {
     <el-card shadow="never" class="pub-card pub-sheet">
       <header class="pub-sheet-head">
         <div class="pub-sheet-head__copy">
-          <h1 class="pub-sheet-title">{{ t("规则策略检验") }}</h1>
+          <h1 class="pub-sheet-title">{{ t("publicTools.rulePolicyInspector") }}</h1>
           <p class="pub-sheet-desc">
-            {{ t("选择公开页规则、输入外部规则地址或上传本地文件，查看分流策略与明细") }}
+            {{ t("publicTools.pickSiteRuleEnterExternalRule") }}
           </p>
         </div>
         <div v-if="report" class="pub-sheet-actions">
@@ -329,7 +329,7 @@ onMounted(async () => {
             :icon="ClipboardCheck"
             @click="reportOpen = true"
           >
-            {{ t("查看最近报告") }}
+            {{ t("publicTools.viewLastReport") }}
           </el-button>
         </div>
       </header>
@@ -337,9 +337,9 @@ onMounted(async () => {
       <div class="pub-sheet-body">
         <div class="pub-field">
           <div class="pub-label-row">
-            <label class="pub-label" for="pub-ri-source-select" @click.prevent>{{ t("规则来源") }}</label>
+            <label class="pub-label" for="pub-ri-source-select" @click.prevent>{{ t("publicTools.ruleSource") }}</label>
             <span v-if="targetsLoaded && targets.length" class="pub-label-hint">
-              {{ t("{count} 个可选规则", { count: targets.length }) }}
+              {{ t("publicTools.countRulesAvailable", { count: targets.length }) }}
             </span>
           </div>
 
@@ -360,10 +360,10 @@ onMounted(async () => {
                 allow-create
                 clearable
                 :loading="loadingTargets && !targetsLoaded"
-                :placeholder="t('选择规则配置，或输入规则地址')"
-                :aria-label="t('规则来源')"
-                :no-data-text="t('暂无可选的规则配置')"
-                :no-match-text="t('没有匹配的规则配置')"
+                :placeholder="t('publicTools.ruleUrlPlaceholder')"
+                :aria-label="t('publicTools.ruleSource')"
+                :no-data-text="t('publicTools.noRuleConfigsAvailable')"
+                :no-match-text="t('common.noMatchingRuleConfigs')"
                 :offset="POPUP_OFFSET"
                 popper-class="pub-select-popper pub-select-popper--remote"
                 @input="onSourceSelectInput"
@@ -428,32 +428,32 @@ onMounted(async () => {
               :disabled="(!selectedTargetKey.trim() && !sourceQuery.trim()) || inspecting"
               @click="analyzeSource"
             >
-              {{ inspecting ? t("正在检验...") : t("开始检验") }}
+              {{ inspecting ? t("publicTools.inspecting") : t("publicTools.startInspection") }}
             </el-button>
           </div>
 
           <p class="pub-field-desc">
-            {{ t("可从列表选择站点规则，或直接输入任意 http(s) 规则地址。") }}
+            {{ t("publicTools.pickSiteRuleListEnterAny") }}
           </p>
 
           <div v-if="loadingTargets && !targetsLoaded" class="pub-inline-state" role="status">
             <RefreshCw class="pub-spin" aria-hidden="true" />
-            <span>{{ t("正在加载规则来源...") }}</span>
+            <span>{{ t("publicTools.loadingRuleSources") }}</span>
           </div>
           <div v-else-if="targetsError" class="pub-inline-state pub-inline-state--error" role="alert">
             <CircleAlert aria-hidden="true" />
-            <span>{{ t("加载规则失败：{error}", { error: targetsError }) }}</span>
+            <span>{{ t("publicTools.failedLoadRulesError", { error: targetsError }) }}</span>
             <button type="button" class="pub-inline-action" @click="loadTargets">
-              {{ t("重新加载") }}
+              {{ t("common.reload") }}
             </button>
           </div>
           <p v-else-if="targetsLoaded && !targets.length" class="pub-field-desc">
-            {{ t("暂无可选的规则配置，可直接输入规则地址。") }}
+            {{ t("publicTools.noRuleConfigsAvailableEnterRule") }}
           </p>
         </div>
 
         <div class="pub-or-divider" aria-hidden="true">
-          <span>{{ t("或上传本地文件") }}</span>
+          <span>{{ t("publicTools.uploadLocalFile") }}</span>
         </div>
 
         <div class="pub-field">
@@ -469,10 +469,10 @@ onMounted(async () => {
             </span>
             <div class="pub-dropzone__copy">
               <strong class="pub-dropzone__title">
-                {{ externalFileName ? t("已读取文件：{name}", { name: externalFileName }) : t("拖拽规则文件到此处，或点击选择") }}
+                {{ externalFileName ? t("publicTools.loadedFileName", { name: externalFileName }) : t("publicTools.dragRuleFileHereClickChoose") }}
               </strong>
               <p class="pub-dropzone__desc">
-                {{ t("支持 Subconverter / ACL4SSR INI、Clash YAML 与逐行规则，上限 1 MB，选择后自动检验") }}
+                {{ t("publicTools.supportsSubconverterAcl4ssrIniClashYaml") }}
               </p>
             </div>
             <el-button
@@ -482,7 +482,7 @@ onMounted(async () => {
               :disabled="inspecting"
               @click="chooseExternalFile"
             >
-              {{ t("选择文件") }}
+              {{ t("publicTools.chooseFile") }}
             </el-button>
             <input
               ref="fileInput"
@@ -511,14 +511,14 @@ onMounted(async () => {
               <strong class="pub-inspect-recent__name">{{ report.name }}</strong>
             </div>
             <p class="pub-inspect-recent__meta">
-              <span>{{ t("{count} 条规则", { count: report.summary.totalEntries }) }}</span>
+              <span>{{ t("common.countRules", { count: report.summary.totalEntries }) }}</span>
               <span aria-hidden="true">·</span>
-              <span>{{ t("{count} 个策略组", { count: report.summary.groupCount }) }}</span>
+              <span>{{ t("inspection.countPolicyGroups", { count: report.summary.groupCount }) }}</span>
               <span aria-hidden="true">·</span>
-              <span>{{ t("覆盖 {matched}/{total} 项能力", { matched: matchedCapabilitiesCount, total: report.capabilities.length }) }}</span>
+              <span>{{ t("publicTools.matchedTotalCapabilitiesMatched", { matched: matchedCapabilitiesCount, total: report.capabilities.length }) }}</span>
               <template v-if="report.summary.finalTarget">
                 <span aria-hidden="true">·</span>
-                <span>{{ t("兜底策略：") }}<code>{{ report.summary.finalTarget }}</code></span>
+                <span>{{ t("publicTools.finalTarget") }}<code>{{ report.summary.finalTarget }}</code></span>
               </template>
             </p>
           </div>
@@ -529,7 +529,7 @@ onMounted(async () => {
             :icon="ClipboardCheck"
             @click="reportOpen = true"
           >
-            {{ t("查看完整报告") }}
+            {{ t("publicTools.viewFullReport") }}
           </el-button>
         </div>
 
@@ -539,8 +539,8 @@ onMounted(async () => {
               <Sparkles />
             </span>
             <div class="pub-inspect-pillar__copy">
-              <strong>{{ t("功能画像") }}</strong>
-              <p>{{ t("识别 AI、流媒体与广告拦截覆盖") }}</p>
+              <strong>{{ t("inspection.featureProfile") }}</strong>
+              <p>{{ t("publicTools.detectsAiStreamingAdBlockingCoverage") }}</p>
             </div>
           </li>
           <li>
@@ -548,8 +548,8 @@ onMounted(async () => {
               <Split />
             </span>
             <div class="pub-inspect-pillar__copy">
-              <strong>{{ t("分流策略分析") }}</strong>
-              <p>{{ t("查看地区拆分、策略组与兜底去向") }}</p>
+              <strong>{{ t("inspection.routingStrategyAnalysis") }}</strong>
+              <p>{{ t("publicTools.inspectionHint") }}</p>
             </div>
           </li>
           <li>
@@ -557,8 +557,8 @@ onMounted(async () => {
               <FileText />
             </span>
             <div class="pub-inspect-pillar__copy">
-              <strong>{{ t("规则明细与结构") }}</strong>
-              <p>{{ t("按类型、目标与关键词筛选完整条目") }}</p>
+              <strong>{{ t("publicTools.ruleDetailsStructure") }}</strong>
+              <p>{{ t("publicTools.filterBrowseFullEntriesTypeTarget") }}</p>
             </div>
           </li>
         </ul>

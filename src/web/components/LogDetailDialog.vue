@@ -2,9 +2,8 @@
 import { t } from "@shared/i18n";
 import type { BlacklistType, RequestLogRecord } from "@shared/types";
 import { FileText, RefreshCw, ShieldBan } from "lucide-vue-next";
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 import { api } from "../api";
-import { STAR_STATUS_EVENT, URL_MASK_EVENT } from "../composables/useStarStatus";
 import { formatFullTime } from "../format";
 import { ensureIpGeo } from "../ipGeo";
 import RequestLogDetail from "./RequestLogDetail.vue";
@@ -57,8 +56,8 @@ watch(
       void ensureIpGeo([log.clientIp]);
     } catch (err) {
       if (seq !== loadSeq) return;
-      error.value = t("加载请求详情失败：{error}", {
-        error: err instanceof Error ? err.message : t("未知错误"),
+      error.value = t("admin.failedLoadRequestDetailsError", {
+        error: err instanceof Error ? err.message : t("common.unknownError"),
       });
     } finally {
       if (seq === loadSeq) loading.value = false;
@@ -69,7 +68,7 @@ watch(
 
 const displayTitle = computed(() => {
   const id = currentLog.value?.id ?? props.logId;
-  return id !== null && id !== undefined ? t("请求详情 #{id}", { id }) : t("请求详情");
+  return id !== null && id !== undefined ? t("logs.requestDetailsId", { id }) : t("admin.requestDetails");
 });
 const displayDescription = computed(() => (currentLog.value ? formatFullTime(currentLog.value.ts) : undefined));
 
@@ -81,31 +80,6 @@ function onClosed() {
   error.value = "";
   emit("closed");
 }
-
-async function handleMaskRefresh() {
-  if (!props.open) return;
-  const id = currentLog.value?.id ?? props.logId;
-  if (id === null || id === undefined) return;
-  const seq = ++loadSeq;
-  try {
-    const log = await api.logDetail(id);
-    if (seq !== loadSeq || !props.open) return;
-    currentLog.value = log;
-    void ensureIpGeo([log.clientIp]);
-  } catch {
-    // 保留当前详情视图，避免刷新偶发失败清空界面。
-  }
-}
-
-onMounted(() => {
-  window.addEventListener(STAR_STATUS_EVENT, handleMaskRefresh);
-  window.addEventListener(URL_MASK_EVENT, handleMaskRefresh);
-});
-
-onBeforeUnmount(() => {
-  window.removeEventListener(STAR_STATUS_EVENT, handleMaskRefresh);
-  window.removeEventListener(URL_MASK_EVENT, handleMaskRefresh);
-});
 </script>
 
 <template>
@@ -124,7 +98,7 @@ onBeforeUnmount(() => {
     </template>
     <div v-if="loading" class="flex items-center gap-2 text-xs text-ink-3">
       <el-icon class="is-loading"><RefreshCw class="h-3.5 w-3.5" /></el-icon>
-      {{ t("正在加载请求详情...") }}
+      {{ t("admin.loadingRequestDetails") }}
     </div>
     <div v-else-if="error" class="rounded-field border border-line bg-soft px-3 py-2 text-xs text-danger">
       {{ error }}
@@ -140,21 +114,21 @@ onBeforeUnmount(() => {
         v-if="currentLog"
         variant="danger-quiet"
         size="sm"
-        :title="t('将客户端 IP 加入黑名单')"
+        :title="t('logs.addClientIpBlacklist')"
         @click="
           currentLog &&
             emit('quickBan', {
               type: 'ip',
               pattern: currentLog.clientIp,
-              reason: t('来自日志 #{id}', { id: currentLog.id }),
+              reason: t('logs.logId', { id: currentLog.id }),
             })
         "
       >
         <ShieldBan class="h-3.5 w-3.5" />
-        {{ t("封禁该 IP") }}
+        {{ t("logs.banIp") }}
       </UiButton>
       <span v-if="currentLog" class="st-dialog-foot-divider" aria-hidden="true"></span>
-      <UiButton variant="quiet" size="sm" @click="emit('update:open', false)">{{ t("关闭") }}</UiButton>
+      <UiButton variant="quiet" size="sm" @click="emit('update:open', false)">{{ t("common.close") }}</UiButton>
     </template>
   </UiDialog>
 </template>

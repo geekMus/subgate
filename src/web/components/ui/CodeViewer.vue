@@ -197,7 +197,7 @@ function rowClass(kind: NonNullable<CodeViewerLine["kind"]>): string {
         <span class="st-cv-title-text">{{ title }}</span>
         <span v-if="langBadge" class="st-cv-lang">{{ langBadge }}</span>
         <span v-if="!hideCount && codeLineCount > 0" class="st-cv-count">
-          {{ t("{count} 行", { count: codeLineCount }) }}
+          {{ t("admin.lineCount", { count: codeLineCount }) }}
         </span>
       </span>
       <span class="st-cv-actions">
@@ -211,21 +211,21 @@ function rowClass(kind: NonNullable<CodeViewerLine["kind"]>): string {
           @click="wrapLines = !wrapLines"
         >
           <WrapText class="h-3 w-3" aria-hidden="true" />
-          <span>{{ t("自动换行") }}</span>
+          <span>{{ t("admin.wrapLines") }}</span>
         </button>
         <button
           v-if="showCopy"
           type="button"
           class="st-cv-btn"
           :class="{ 'is-copied': isCopyActive }"
-          :title="isCopyActive ? t('已复制') : (copyLabel || t('复制'))"
-          :aria-label="isCopyActive ? t('已复制') : (copyLabel || t('复制'))"
+          :title="isCopyActive ? t('common.copied') : (copyLabel || t('common.copy'))"
+          :aria-label="isCopyActive ? t('common.copied') : (copyLabel || t('common.copy'))"
           :disabled="!resolvedCopyText"
           @click="handleCopy"
         >
           <Check v-if="isCopyActive" class="h-3 w-3" aria-hidden="true" />
           <Copy v-else class="h-3 w-3" aria-hidden="true" />
-          <span>{{ isCopyActive ? t("已复制") : (copyLabel || t("复制")) }}</span>
+          <span>{{ isCopyActive ? t("common.copied") : (copyLabel || t("common.copy")) }}</span>
         </button>
       </span>
     </div>
@@ -240,7 +240,7 @@ function rowClass(kind: NonNullable<CodeViewerLine["kind"]>): string {
       :style="bodyStyle"
     >
       <p v-if="renderedLines.length === 0" class="st-cv-empty">
-        {{ emptyText || t("暂无内容") }}
+        {{ emptyText || t("admin.noContent") }}
       </p>
       <div v-else class="st-cv-rows">
         <template v-for="row in renderedLines" :key="row.index">

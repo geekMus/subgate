@@ -270,14 +270,14 @@ function parseOptionalNonNegativeInt(raw: string): number | null {
 function saveGroup() {
   const name = form.name.trim();
   if (!name) {
-    formError.value = t("请填写策略组名称");
+    formError.value = t("ruleEditor.enterGroupName");
     return;
   }
   const duplicate = props.groups.some(
     (g) => g.name.trim() === name && g.name !== editingOriginalName.value,
   );
   if (duplicate) {
-    formError.value = t("已存在同名策略组");
+    formError.value = t("ruleEditor.groupNameAlreadyExists");
     return;
   }
   const needsTest = form.kind !== "select";
@@ -306,11 +306,11 @@ function selectFilter(key: GroupFilterKey) {
 </script>
 
 <template>
-  <aside class="sg-group-sidebar" :aria-label="t('策略组导航')">
+  <aside class="sg-group-sidebar" :aria-label="t('ruleEditor.policyGroupNavigation')">
     <div class="sg-sidebar-head">
       <div class="sg-sidebar-title">
         <Layers class="h-3.5 w-3.5 shrink-0" />
-        <span class="truncate">{{ t("策略组") }}</span>
+        <span class="truncate">{{ t("common.policyGroups") }}</span>
         <span class="sg-chip-count">{{ groups.length }}</span>
       </div>
       <UiButton
@@ -319,12 +319,12 @@ function selectFilter(key: GroupFilterKey) {
         variant="quiet"
         size="sm"
         class="sg-sidebar-add"
-        :title="t('新建策略组')"
-        :aria-label="t('新建策略组')"
+        :title="t('ruleEditor.newGroup')"
+        :aria-label="t('ruleEditor.newGroup')"
         @click="openCreateDialog"
       >
         <Plus class="h-3.5 w-3.5" />
-        <span>{{ t("新建") }}</span>
+        <span>{{ t("ruleEditor.new") }}</span>
       </UiButton>
     </div>
 
@@ -336,7 +336,7 @@ function selectFilter(key: GroupFilterKey) {
         @click="selectFilter('__all__')"
       >
         <ListFilter class="h-3.5 w-3.5 shrink-0" />
-        <span class="flex-1 truncate text-left">{{ t("全部规则") }}</span>
+        <span class="flex-1 truncate text-left">{{ t("ruleEditor.allRules") }}</span>
         <span class="sg-chip-count">{{ entries.length + extraRuleCount }}</span>
       </button>
       <button
@@ -346,7 +346,7 @@ function selectFilter(key: GroupFilterKey) {
         @click="selectFilter('__extra__')"
       >
         <Sparkles class="h-3.5 w-3.5 shrink-0" />
-        <span class="flex-1 truncate text-left">{{ t("动态追加") }}</span>
+        <span class="flex-1 truncate text-left">{{ t("common.dynamicExtras") }}</span>
         <span class="sg-chip-count">{{ extraRuleCount }}</span>
       </button>
       <button
@@ -357,7 +357,7 @@ function selectFilter(key: GroupFilterKey) {
         @click="selectFilter('__final__')"
       >
         <span class="sg-dot" aria-hidden="true" />
-        <span class="flex-1 truncate text-left">{{ t("兜底规则") }}</span>
+        <span class="flex-1 truncate text-left">{{ t("admin.fallbackRule") }}</span>
         <span class="sg-chip-count">{{ finalCount }}</span>
       </button>
     </div>
@@ -367,8 +367,8 @@ function selectFilter(key: GroupFilterKey) {
         v-model="searchQuery"
         size="small"
         clearable
-        :aria-label="t('筛选策略组')"
-        :placeholder="t('筛选策略组')"
+        :aria-label="t('ruleEditor.filterGroups')"
+        :placeholder="t('ruleEditor.filterGroups')"
       >
         <template #prefix>
           <Search class="h-3 w-3" />
@@ -378,7 +378,7 @@ function selectFilter(key: GroupFilterKey) {
 
     <UiScrollArea ref="groupListRef" class="sg-sidebar-list">
       <p v-if="!displayedGroups.length" class="sg-empty-tip">
-        {{ groups.length ? t("没有匹配的策略组") : t("暂无策略组") }}
+        {{ groups.length ? t("ruleEditor.noMatchingGroups") : t("ruleEditor.noGroupsYet") }}
       </p>
       <article
         v-for="{ group, index, visIdx } in displayedGroups"
@@ -396,8 +396,8 @@ function selectFilter(key: GroupFilterKey) {
           <span
             v-if="canDragGroup"
             class="sg-drag-handle"
-            :title="t('拖拽调整顺序')"
-            :aria-label="t('拖拽调整顺序')"
+            :title="t('admin.dragReorder')"
+            :aria-label="t('admin.dragReorder')"
             @click.stop
             @pointerdown="onGroupHandlePointerDown(visIdx, $event)"
           >
@@ -409,13 +409,13 @@ function selectFilter(key: GroupFilterKey) {
               <EyeOff
                 v-if="isMarkedRemoved(group.name)"
                 class="h-3.5 w-3.5 shrink-0 sg-removed-icon"
-                :title="t('已标记在动态输出中移除')"
+                :title="t('ruleEditor.markedRemovalDynamicOutput')"
               />
             </div>
             <div class="sg-group-card-meta">
               <span class="mono">{{ group.kind }}</span>
               <span>·</span>
-              <span>{{ t("{count} 条规则", { count: groupCounts.get(group.name) ?? 0 }) }}</span>
+              <span>{{ t("common.countRules", { count: groupCounts.get(group.name) ?? 0 }) }}</span>
             </div>
           </div>
         </div>
@@ -427,7 +427,7 @@ function selectFilter(key: GroupFilterKey) {
             @click="openEditDialog(group)"
           >
             <Pencil class="h-3 w-3" />
-            <span>{{ t("编辑") }}</span>
+            <span>{{ t("admin.edit") }}</span>
           </button>
           <button
             type="button"
@@ -435,7 +435,7 @@ function selectFilter(key: GroupFilterKey) {
             @click="emit('requestRemoveGroup', group)"
           >
             <Trash2 class="h-3 w-3" />
-            <span>{{ t("删除") }}</span>
+            <span>{{ t("admin.delete") }}</span>
           </button>
         </div>
       </article>
@@ -444,34 +444,34 @@ function selectFilter(key: GroupFilterKey) {
     <UiDialog
       :open="dialogOpen"
       size="md"
-      :title="editingOriginalName === null ? t('新建策略组') : t('编辑策略组')"
-      :description="t('配置策略组名称、类型、成员与测速参数；重命名会自动同步关联的规则和引用。')"
+      :title="editingOriginalName === null ? t('ruleEditor.newGroup') : t('ruleEditor.editGroup')"
+      :description="t('ruleEditor.configureGroupNameTypeMembersSpeed')"
       @update:open="(val) => !val && (dialogOpen = false)"
     >
       <div class="space-y-3">
         <p v-if="formError" class="st-field-error" role="alert">{{ formError }}</p>
         <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
-            <label class="st-label st-label--required">{{ t("分组名称") }}</label>
+            <label class="st-label st-label--required">{{ t("admin.groupName") }}</label>
             <el-input
               v-model="form.name"
-              :aria-label="t('分组名称')"
-              :placeholder="t('例如：节点选择')"
+              :aria-label="t('admin.groupName')"
+              :placeholder="t('ruleEditor.groupPlaceholder')"
               maxlength="60"
             />
           </div>
           <div>
-            <label class="st-label st-label--required">{{ t("分组类型") }}</label>
+            <label class="st-label st-label--required">{{ t("ruleEditor.groupType") }}</label>
             <UiSelect
               v-model="form.kind"
               :options="GROUP_KIND_OPTIONS"
-              :aria-label="t('分组类型')"
+              :aria-label="t('ruleEditor.groupType')"
             />
           </div>
         </div>
 
         <div>
-          <label class="st-label">{{ t("快捷添加成员") }}</label>
+          <label class="st-label">{{ t("ruleEditor.quickAddMembers") }}</label>
           <div class="flex flex-wrap gap-1.5">
             <button
               v-for="opt in availableMemberOptions"
@@ -487,25 +487,25 @@ function selectFilter(key: GroupFilterKey) {
         </div>
 
         <div>
-          <label class="st-label">{{ t("自定义成员或节点正则") }}</label>
+          <label class="st-label">{{ t("ruleEditor.customMemberNodeRegex") }}</label>
           <div class="flex gap-2">
             <el-input
               v-model="memberDraft"
               class="mono flex-1"
-              :aria-label="t('自定义成员或节点正则')"
-              :placeholder="t('例如：.* 或 []香港节点')"
+              :aria-label="t('ruleEditor.customMemberNodeRegex')"
+              :placeholder="t('ruleEditor.membersPlaceholder')"
               @keyup.enter="addCustomMember"
             />
             <UiButton type="button" variant="quiet" size="sm" @click="addCustomMember">
-              {{ t("添加") }}
+              {{ t("admin.add") }}
             </UiButton>
           </div>
         </div>
 
         <div>
-          <label class="st-label">{{ t("当前成员顺序") }} ({{ form.members.length }})</label>
+          <label class="st-label">{{ t("ruleEditor.memberOrder") }} ({{ form.members.length }})</label>
           <p v-if="!form.members.length" class="st-hint">
-            {{ t("尚未添加成员，保存后可按动态地区策略自动填充") }}
+            {{ t("ruleEditor.noMembersYetDynamicRegionPolicies") }}
           </p>
           <div v-else ref="memberListRef" class="sg-member-list">
             <div
@@ -517,7 +517,7 @@ function selectFilter(key: GroupFilterKey) {
             >
               <span
                 class="sg-drag-handle sg-drag-handle--sm"
-                :title="t('拖拽调整顺序')"
+                :title="t('admin.dragReorder')"
                 @pointerdown="memberDrag.startDrag(item.index, $event)"
               >
                 <GripVertical class="h-3.5 w-3.5" />
@@ -526,11 +526,11 @@ function selectFilter(key: GroupFilterKey) {
               <button
                 type="button"
                 class="sg-card-action sg-card-action--danger sg-card-action--compact"
-                :aria-label="t('移除')"
+                :aria-label="t('admin.remove')"
                 @click="removeMemberAt(item.index)"
               >
                 <Trash2 class="h-3.5 w-3.5" />
-                <span>{{ t("移除") }}</span>
+                <span>{{ t("admin.remove") }}</span>
               </button>
             </div>
           </div>
@@ -541,35 +541,35 @@ function selectFilter(key: GroupFilterKey) {
           class="grid grid-cols-1 gap-3 sm:grid-cols-2 pt-2 sg-divider-top"
         >
           <div class="sm:col-span-2">
-            <label class="st-label">{{ t("测速地址") }}</label>
+            <label class="st-label">{{ t("ruleEditor.testUrl") }}</label>
             <el-input
               v-model="form.testUrl"
               class="mono"
-              :aria-label="t('测速地址')"
+              :aria-label="t('ruleEditor.testUrl')"
               placeholder="http://www.gstatic.com/generate_204"
             />
           </div>
           <div>
-            <label class="st-label">{{ t("测速间隔（秒）") }}</label>
-            <el-input v-model="form.interval" class="mono" :aria-label="t('测速间隔（秒）')" placeholder="300" />
+            <label class="st-label">{{ t("ruleEditor.testIntervalSeconds") }}</label>
+            <el-input v-model="form.interval" class="mono" :aria-label="t('ruleEditor.testIntervalSeconds')" placeholder="300" />
           </div>
           <div v-if="form.kind === 'url-test'">
-            <label class="st-label">{{ t("容差（毫秒）") }}</label>
-            <el-input v-model="form.tolerance" class="mono" :aria-label="t('容差（毫秒）')" placeholder="50" />
+            <label class="st-label">{{ t("ruleEditor.toleranceMs") }}</label>
+            <el-input v-model="form.tolerance" class="mono" :aria-label="t('ruleEditor.toleranceMs')" placeholder="50" />
           </div>
           <div>
-            <label class="st-label">{{ t("测速超时（秒）") }}</label>
-            <el-input v-model="form.timeout" class="mono" :aria-label="t('测速超时（秒）')" placeholder="5" />
+            <label class="st-label">{{ t("ruleEditor.testTimeoutSeconds") }}</label>
+            <el-input v-model="form.timeout" class="mono" :aria-label="t('ruleEditor.testTimeoutSeconds')" placeholder="5" />
           </div>
         </div>
       </div>
 
       <template #footer>
         <UiButton type="button" variant="quiet" size="sm" @click="dialogOpen = false">
-          {{ t("取消") }}
+          {{ t("common.cancel") }}
         </UiButton>
         <UiButton type="button" variant="primary" size="sm" @click="saveGroup">
-          {{ editingOriginalName === null ? t("创建策略组") : t("保存策略组") }}
+          {{ editingOriginalName === null ? t("ruleEditor.createGroup") : t("ruleEditor.saveGroup") }}
         </UiButton>
       </template>
     </UiDialog>

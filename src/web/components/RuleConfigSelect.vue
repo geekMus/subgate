@@ -28,7 +28,7 @@ const groups = computed(() => {
   const list: { label: string; options: { label: string; value: string; tags?: RemoteConfigTag[] }[] }[] = [];
   const index = new Map<string, number>();
   for (const item of props.items) {
-    const groupLabel = item.group.trim() || t("未分组");
+    const groupLabel = item.group.trim() || t("rules.ungrouped");
     let at = index.get(groupLabel);
     if (at === undefined) {
       at = list.length;
@@ -56,7 +56,7 @@ const customValue = computed(() => {
 
 function displayLabelForValue(value: string): string {
   const id = internalRuleId(value);
-  return id ? t("内部规则引用 · {id}", { id }) : value;
+  return id ? t("common.internalRuleReferenceId", { id }) : value;
 }
 
 function tagsFor(url: string): RemoteConfigTag[] {
@@ -114,7 +114,7 @@ function onUpdate(value: string | number | boolean) {
     <el-option v-if="customValue" :label="displayLabelForValue(customValue)" :value="customValue">
       <span class="st-rule-option">
         <span class="st-rule-option__label" :class="{ mono: !internalRuleId(customValue) }">{{ displayLabelForValue(customValue) }}</span>
-        <span class="st-rule-tag st-rule-tag--plain">{{ t("自定义规则") }}</span>
+        <span class="st-rule-tag st-rule-tag--plain">{{ t("admin.customRule") }}</span>
       </span>
     </el-option>
     <el-option-group v-for="group in groups" :key="group.label" :label="group.label">

@@ -15,7 +15,6 @@ use serde_json::json;
 use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::StreamExt;
 
-use crate::alert::{ALERT_SETTINGS_KEY, AlertEvent, AlertSettings};
 use crate::app::AppState;
 use crate::backend_adapter::BackendAdapterKind;
 use crate::auth::{
@@ -368,7 +367,6 @@ pub async fn me(
     }
 
     let settings = state.get_settings();
-    let effective_masked = crate::star_gate::subscription_urls_masked(&state, &headers);
     let mut res = Json(AuthState {
         authenticated: auth.is_some(),
         auth_required: true,
@@ -377,8 +375,6 @@ pub async fn me(
         version: env!("SUBGATE_VERSION").to_string(),
         brand_name: settings.brand_name.clone(),
         brand_icon: settings.brand_icon.clone(),
-        mask_subscription_urls: settings.mask_subscription_urls,
-        subscription_urls_masked: effective_masked,
     })
     .into_response();
     res.headers_mut()
@@ -488,7 +484,6 @@ pub async fn login(
             state.config.session_ttl_hours.saturating_mul(3600),
         )
     };
-    let effective_masked = crate::star_gate::subscription_urls_masked(&state, &headers);
     let mut res = Json(AuthState {
         authenticated: true,
         auth_required: true,
@@ -497,8 +492,6 @@ pub async fn login(
         version: env!("SUBGATE_VERSION").to_string(),
         brand_name: settings.brand_name.clone(),
         brand_icon: settings.brand_icon.clone(),
-        mask_subscription_urls: settings.mask_subscription_urls,
-        subscription_urls_masked: effective_masked,
     })
     .into_response();
     res.headers_mut()
@@ -756,18 +749,10 @@ pub async fn stats(
     if let Some(r) = require_auth(&headers, &state) {
         return r;
     }
-    let masked = crate::star_gate::subscription_urls_masked(&state, &headers);
     let db = state.db.clone();
     let hours = q.hours.unwrap_or(24);
     match tokio::task::spawn_blocking(move || db.get_stats(hours)).await {
-        Ok(Ok(mut data)) => {
-            if masked {
-                for item in &mut data.top_sub_ids {
-                    item.value = crate::secure_store::mask_sub_id(&item.value);
-                }
-            }
-            Json(data).into_response()
-        }
+        Ok(Ok(data)) => Json(data).into_response(),
         Ok(Err(e)) => err_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
         Err(_) => err_response(StatusCode::INTERNAL_SERVER_ERROR, "统计查询失败"),
     }
@@ -803,7 +788,6 @@ pub async fn events(State(state): State<AppState>, headers: HeaderMap) -> Respon
     let auth_cookie = cookie_token(&headers);
     let auth_bearer = bearer_token(&headers).map(str::to_owned);
     let auth_state = state.clone();
-    let sse_headers = headers.clone();
     // Send an initial comment so proxies (e.g. Vite dev proxy) flush SSE headers
     // immediately and the browser fires `open` without waiting for the first log.
     let stream = tokio_stream::once(Ok::<Event, Infallible>(
@@ -820,10 +804,7 @@ pub async fn events(State(state): State<AppState>, headers: HeaderMap) -> Respon
             return None;
         }
         match msg {
-            Ok(mut log) => {
-                if crate::star_gate::subscription_urls_masked(&auth_state, &sse_headers) {
-                    mask_log_subscription_urls(&mut log);
-                }
+            Ok(log) => {
                 let data = serde_json::to_string(&log).ok()?;
                 Some(Ok::<Event, Infallible>(Event::default().event("log").data(data)))
             }
@@ -874,101 +855,6 @@ impl LogsQueryParams {
     }
 }
 
-fn mask_log_subscription_urls(log: &mut crate::models::RequestLogRecord) {
-    log.request_url = crate::secure_store::mask_url(&log.request_url);
-    log.query_raw = crate::secure_store::mask_query_raw(&log.query_raw);
-    log.config_url = crate::secure_store::mask_url(&log.config_url);
-    log.sub_urls = log
-        .sub_urls
-        .iter()
-        .map(|url| crate::secure_store::mask_url(url))
-        .collect();
-    log.sub_ids = log
-        .sub_ids
-        .iter()
-        .map(|id| crate::secure_store::mask_sub_id(id))
-        .collect();
-    if let Some(value) = log.matched_rule_value.as_deref() {
-        log.matched_rule_value = match log.matched_rule_type {
-            Some(crate::models::BlacklistType::Url) => Some(crate::secure_store::mask_url(value)),
-            Some(crate::models::BlacklistType::SubId) => {
-                Some(crate::secure_store::mask_sub_id(value))
-            }
-            _ => log.matched_rule_value.clone(),
-        };
-    }
-    log.resolved_url = log
-        .resolved_url
-        .as_deref()
-        .map(crate::secure_store::mask_url);
-}
-
-fn mask_short_link_target(link: &mut crate::models::ShortLinkRecord) {
-    link.target_path = crate::secure_store::mask_url(&link.target_path);
-}
-
-fn mask_blacklist_entry(entry: &mut crate::models::BlacklistEntry) {
-    match entry.rule_type {
-        crate::models::BlacklistType::Url => {
-            entry.pattern = crate::secure_store::mask_url(&entry.pattern);
-        }
-        crate::models::BlacklistType::SubId => {
-            entry.pattern = crate::secure_store::mask_sub_id(&entry.pattern);
-        }
-        _ => {}
-    }
-    entry.reason = crate::secure_store::mask_blacklist_reason(&entry.reason);
-}
-
-fn mask_subscription_insight(item: &mut crate::models::SubscriptionInsight) {
-    item.key = crate::secure_store::mask_subscription_key(&item.key);
-    item.sub_id = crate::secure_store::mask_sub_id(&item.sub_id);
-    item.sub_urls = item
-        .sub_urls
-        .iter()
-        .map(|url| crate::secure_store::mask_url(url))
-        .collect();
-}
-
-/// 切换订阅地址脱敏开关：默认开启（true）；关闭（false）必须先完成 GitHub Star 验证。
-#[derive(Deserialize)]
-pub struct SubscriptionUrlMaskUpdate {
-    pub masked: bool,
-}
-
-pub async fn set_subscription_url_mask_handler(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(body): Json<SubscriptionUrlMaskUpdate>,
-) -> Response {
-    if let Some(r) = require_auth(&headers, &state) {
-        return r;
-    }
-    if !body.masked && !crate::star_gate::is_verified(&state, &headers) {
-        return err_response(
-            StatusCode::FORBIDDEN,
-            "关闭订阅地址脱敏需要先完成 GitHub Star 验证",
-        );
-    }
-    let mut next = state.get_settings().as_ref().clone();
-    next.mask_subscription_urls = body.masked;
-    if let Err(e) = state.db.save_settings_preserving_star_gate(&next) {
-        return err_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
-    }
-    next.star_gate = state.db.load_star_gate_settings(&next.star_gate);
-    state.set_settings(next);
-    let effective_masked = crate::star_gate::subscription_urls_masked(&state, &headers);
-    audit(
-        &state,
-        Some(&headers),
-        "",
-        "subscription_url_mask.update",
-        "subscription url mask",
-        &format!("masked={} effectiveMasked={effective_masked}", body.masked),
-    );
-    Json(json!({ "masked": body.masked, "effectiveMasked": effective_masked })).into_response()
-}
-
 pub async fn list_logs(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -977,18 +863,10 @@ pub async fn list_logs(
     if let Some(r) = require_auth(&headers, &state) {
         return r;
     }
-    let masked = crate::star_gate::subscription_urls_masked(&state, &headers);
     let db = state.db.clone();
     let filter = q.into_filter(50);
     match tokio::task::spawn_blocking(move || db.query_logs(&filter)).await {
-        Ok(Ok(mut res)) => {
-            if masked {
-                for item in &mut res.items {
-                    mask_log_subscription_urls(item);
-                }
-            }
-            Json(res).into_response()
-        }
+        Ok(Ok(res)) => Json(res).into_response(),
         Ok(Err(e)) => err_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
         Err(_) => err_response(StatusCode::INTERNAL_SERVER_ERROR, "日志查询失败"),
     }
@@ -1051,16 +929,12 @@ pub async fn get_log_detail(
     if let Some(r) = require_auth(&headers, &state) {
         return r;
     }
-    let masked = crate::star_gate::subscription_urls_masked(&state, &headers);
-    match state.db.get_log_by_id(id) {
-        Ok(Some(mut log)) => {
-            if masked {
-                mask_log_subscription_urls(&mut log);
-            }
-            Json(log).into_response()
-        }
-        Ok(None) => err_response(StatusCode::NOT_FOUND, "日志不存在"),
-        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    let db = state.db.clone();
+    match tokio::task::spawn_blocking(move || db.get_log_by_id(id)).await {
+        Ok(Ok(Some(log))) => Json(log).into_response(),
+        Ok(Ok(None)) => err_response(StatusCode::NOT_FOUND, "日志不存在"),
+        Ok(Err(e)) => err_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        Err(_) => err_response(StatusCode::INTERNAL_SERVER_ERROR, "日志详情查询失败"),
     }
 }
 
@@ -1072,17 +946,26 @@ pub async fn delete_logs(
     if let Some(r) = require_auth(&headers, &state) {
         return r;
     }
-    let audit_action = if q.older_than_days.is_some() { "logs.prune" } else { "logs.clear" };
-    let res = match q.older_than_days {
-        Some(days) if days >= 0 => state.db.prune_logs_older_than_days(days),
-        Some(_) => return err_response(StatusCode::BAD_REQUEST, "olderThanDays 参数无效"),
-        None => state.db.clear_all_logs(),
-    };
+    let older_than_days = q.older_than_days;
+    if matches!(older_than_days, Some(days) if days < 0) {
+        return err_response(StatusCode::BAD_REQUEST, "olderThanDays 参数无效");
+    }
+    let audit_action = if older_than_days.is_some() { "logs.prune" } else { "logs.clear" };
+    let db = state.db.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        let deleted = match older_than_days {
+            Some(days) => db.prune_logs_older_than_days(days)?,
+            None => db.clear_all_logs()?,
+        };
+        if deleted > 0 {
+            let _ = db.vacuum();
+        }
+        Ok::<_, rusqlite::Error>(deleted)
+    })
+    .await;
     match res {
-        Ok(deleted) => {
+        Ok(Ok(deleted)) => {
             if deleted > 0 {
-                let db = state.db.clone();
-                let _ = tokio::task::spawn_blocking(move || db.vacuum()).await;
                 audit(
                     &state,
                     Some(&headers),
@@ -1094,7 +977,8 @@ pub async fn delete_logs(
             }
             Json(json!({ "deleted": deleted })).into_response()
         }
-        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        Ok(Err(e)) => err_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        Err(_) => err_response(StatusCode::INTERNAL_SERVER_ERROR, "日志清理失败"),
     }
 }
 
@@ -1187,39 +1071,56 @@ pub async fn cleanup_storage(
         }
     }
 
-    let before = state.db.get_database_usage();
-    let mut cleared_request_logs = 0i64;
-    let mut cleared_audit_logs = 0i64;
-    let mut cleared_ip_geo = 0i64;
-    let mut purged_cache_entries = 0i64;
+    let blocking_state = state.clone();
+    let cleanup_res = tokio::task::spawn_blocking(move || {
+        let before = blocking_state.db.get_database_usage();
+        let mut cleared_request_logs = 0i64;
+        let mut cleared_audit_logs = 0i64;
+        let mut cleared_ip_geo = 0i64;
+        let mut purged_cache_entries = 0i64;
 
-    if want_logs {
-        match state.db.clear_all_logs() {
-            Ok(n) => cleared_request_logs = n as i64,
-            Err(e) => {
-                return err_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
-            }
+        if want_logs {
+            cleared_request_logs = blocking_state.db.clear_all_logs()? as i64;
         }
-    }
-    if want_geo {
-        match state.geo.clear_cache() {
-            Ok(n) => cleared_ip_geo = n as i64,
-            Err(e) => {
-                return err_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
-            }
+        if want_geo {
+            cleared_ip_geo = blocking_state.geo.clear_cache()? as i64;
         }
-    }
-    if want_audit {
-        match state.db.clear_audit_logs() {
-            Ok(n) => cleared_audit_logs = n as i64,
-            Err(e) => {
-                return err_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
-            }
+        if want_audit {
+            cleared_audit_logs = blocking_state.db.clear_audit_logs()? as i64;
         }
-    }
-    if want_cache {
-        purged_cache_entries = state.cache.purge() as i64;
-    }
+        if want_cache {
+            purged_cache_entries = blocking_state.cache.purge() as i64;
+        }
+        let db_touched = want_logs || want_audit || want_geo;
+        let vacuumed = if db_touched {
+            blocking_state.db.vacuum().is_ok()
+        } else {
+            false
+        };
+        let after = blocking_state.db.get_database_usage();
+        Ok::<_, rusqlite::Error>((
+            cleared_request_logs,
+            cleared_audit_logs,
+            cleared_ip_geo,
+            purged_cache_entries,
+            before.disk_bytes.saturating_sub(after.disk_bytes),
+            vacuumed,
+        ))
+    })
+    .await;
+
+    let (
+        cleared_request_logs,
+        cleared_audit_logs,
+        cleared_ip_geo,
+        purged_cache_entries,
+        reclaimed_bytes,
+        vacuumed,
+    ) = match cleanup_res {
+        Ok(Ok(v)) => v,
+        Ok(Err(e)) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        Err(_) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, "存储清理失败"),
+    };
 
     audit(
         &state,
@@ -1237,26 +1138,21 @@ pub async fn cleanup_storage(
         ),
     );
 
-    let db_touched = want_logs || want_audit || want_geo;
-    let vacuumed = if db_touched {
-        let db = state.db.clone();
-        tokio::task::spawn_blocking(move || db.vacuum().is_ok())
-            .await
-            .unwrap_or(false)
-    } else {
-        false
+    let overview_state = state.clone();
+    let storage = match tokio::task::spawn_blocking(move || build_storage_overview(&overview_state))
+        .await
+    {
+        Ok(Ok(v)) => v,
+        Ok(Err(e)) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        Err(_) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, "存储清理失败"),
     };
-    let after = state.db.get_database_usage();
-    let storage = match build_storage_overview(&state) {
-        Ok(storage) => storage,
-        Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
-    };
+
     Json(StorageCleanupResult {
         cleared_request_logs,
         cleared_audit_logs,
         cleared_ip_geo,
         purged_cache_entries,
-        reclaimed_bytes: before.disk_bytes.saturating_sub(after.disk_bytes),
+        reclaimed_bytes,
         vacuumed,
         storage,
     })
@@ -1277,17 +1173,12 @@ pub async fn list_blacklist(
     if let Some(r) = require_auth(&headers, &state) {
         return r;
     }
-    let masked = crate::star_gate::subscription_urls_masked(&state, &headers);
-    match state.db.list_blacklist(q.rule_type.as_deref(), true) {
-        Ok(mut items) => {
-            if masked {
-                for item in &mut items {
-                    mask_blacklist_entry(item);
-                }
-            }
-            Json(items).into_response()
-        }
-        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    let db = state.db.clone();
+    let rule_type = q.rule_type;
+    match tokio::task::spawn_blocking(move || db.list_blacklist(rule_type.as_deref(), true)).await {
+        Ok(Ok(items)) => Json(items).into_response(),
+        Ok(Err(e)) => err_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        Err(_) => err_response(StatusCode::INTERNAL_SERVER_ERROR, "黑名单查询失败"),
     }
 }
 
@@ -1302,27 +1193,9 @@ pub async fn add_blacklist(
     if let Some(msg) = validate_blacklist_pattern(input.rule_type, &input.pattern) {
         return err_response(StatusCode::BAD_REQUEST, msg);
     }
-    if matches!(
-        input.rule_type,
-        crate::models::BlacklistType::Url | crate::models::BlacklistType::SubId
-    ) {
-        let trimmed = input.pattern.trim();
-        if crate::secure_store::is_masked_url(trimmed)
-            || trimmed == crate::secure_store::HIDDEN_URL
-        {
-            return err_response(
-                StatusCode::BAD_REQUEST,
-                "订阅地址或订阅 ID 已脱敏，请先解锁后再加入黑名单",
-            );
-        }
-    }
-    let masked = crate::star_gate::subscription_urls_masked(&state, &headers);
     match state.db.upsert_blacklist(&input, "manual") {
-        Ok(mut entry) => {
+        Ok(entry) => {
             state.guard.reload();
-            if masked {
-                mask_blacklist_entry(&mut entry);
-            }
             (StatusCode::CREATED, Json(entry)).into_response()
         }
         Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
@@ -1333,7 +1206,7 @@ pub async fn update_blacklist(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(id): Path<i64>,
-    Json(mut patch): Json<BlacklistPatch>,
+    Json(patch): Json<BlacklistPatch>,
 ) -> Response {
     if let Some(r) = require_auth(&headers, &state) {
         return r;
@@ -1343,32 +1216,14 @@ pub async fn update_blacklist(
         Ok(None) => return err_response(StatusCode::NOT_FOUND, "规则不存在"),
         Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
     };
-    if matches!(
-        current.rule_type,
-        crate::models::BlacklistType::Url | crate::models::BlacklistType::SubId
-    ) && let Some(pat) = patch.pattern.as_deref()
-    {
-        let trimmed = pat.trim();
-        // 脱敏态提交空串或打码占位值时，保留原 URL / 订阅 ID 黑名单规则不覆写。
-        if trimmed.is_empty()
-            || crate::secure_store::is_masked_url(trimmed)
-            || trimmed == crate::secure_store::HIDDEN_URL
-        {
-            patch.pattern = None;
-        }
-    }
     if let Some(pat) = patch.pattern.as_deref()
         && let Some(msg) = validate_blacklist_pattern(current.rule_type, pat)
     {
         return err_response(StatusCode::BAD_REQUEST, msg);
     }
-    let masked = crate::star_gate::subscription_urls_masked(&state, &headers);
     match state.db.update_blacklist(id, &patch) {
-        Ok(Some(mut updated)) => {
+        Ok(Some(updated)) => {
             state.guard.reload();
-            if masked {
-                mask_blacklist_entry(&mut updated);
-            }
             Json(updated).into_response()
         }
         Ok(None) => err_response(StatusCode::NOT_FOUND, "规则不存在"),
@@ -1413,23 +1268,18 @@ pub async fn list_short_links_handler(
     }
     let page = q.page.unwrap_or(1).max(1);
     let page_size = q.page_size.unwrap_or(20).clamp(1, 100);
-    let masked = crate::star_gate::subscription_urls_masked(&state, &headers);
-    match state.db.list_short_links(
-        q.query.as_deref().unwrap_or(""),
-        q.status.as_deref().unwrap_or(""),
-        page,
-        page_size,
-        now_ms(),
-    ) {
-        Ok(mut res) => {
-            if masked {
-                for item in &mut res.items {
-                    mask_short_link_target(item);
-                }
-            }
-            Json(res).into_response()
-        }
-        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    let query = q.query.unwrap_or_default();
+    let status = q.status.unwrap_or_default();
+    let db = state.db.clone();
+    let now = now_ms();
+    match tokio::task::spawn_blocking(move || {
+        db.list_short_links(&query, &status, page, page_size, now)
+    })
+    .await
+    {
+        Ok(Ok(res)) => Json(res).into_response(),
+        Ok(Err(e)) => err_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        Err(_) => err_response(StatusCode::INTERNAL_SERVER_ERROR, "短链查询失败"),
     }
 }
 
@@ -1470,7 +1320,7 @@ pub async fn create_short_link_handler(
         input.max_access_count,
         now,
     ) {
-        Ok(mut link) => {
+        Ok(link) => {
             audit(
                 &state,
                 Some(&headers),
@@ -1479,9 +1329,6 @@ pub async fn create_short_link_handler(
                 &link.code,
                 &format!("ttlDays={} noteChars={}", link.ttl_days, link.note.chars().count()),
             );
-            if crate::star_gate::subscription_urls_masked(&state, &headers) {
-                mask_short_link_target(&mut link);
-            }
             (StatusCode::CREATED, Json(link)).into_response()
         }
         Err(CreateShortLinkError::Invalid(msg)) => err_response(StatusCode::BAD_REQUEST, &msg),
@@ -1544,7 +1391,7 @@ pub async fn update_short_link_handler(
         now,
     )
     {
-        Ok(Some(mut updated)) => {
+        Ok(Some(updated)) => {
             audit(
                 &state,
                 Some(&headers),
@@ -1558,9 +1405,6 @@ pub async fn update_short_link_handler(
                     updated.note.chars().count()
                 ),
             );
-            if crate::star_gate::subscription_urls_masked(&state, &headers) {
-                mask_short_link_target(&mut updated);
-            }
             Json(updated).into_response()
         }
         Ok(None) => err_response(StatusCode::NOT_FOUND, "短链不存在"),
@@ -2034,11 +1878,6 @@ pub async fn save_settings(
         Ok(url) => body.node_mask_public_base_url = url,
         Err(msg) => return err_response(StatusCode::BAD_REQUEST, &msg),
     }
-    if body.node_mask_enabled
-        && let Err(msg) = crate::node_mask::resolve_mask_base_url(&state, &body)
-    {
-        return err_response(StatusCode::BAD_REQUEST, &msg);
-    }
     body.version_provider = sanitize_version_provider(&body.version_provider);
     body.brand_name = sanitize_brand_name(&body.brand_name);
     body.default_subscription_name =
@@ -2124,17 +1963,6 @@ pub async fn save_settings(
         &mut body.remote_config_tag_palette,
     )) {
         Ok(colors) => colors,
-        Err(msg) => return err_response(StatusCode::BAD_REQUEST, &msg),
-    };
-    if !body.mask_subscription_urls && !crate::star_gate::is_verified(&state, &headers) {
-        return err_response(
-            StatusCode::FORBIDDEN,
-            "关闭订阅地址脱敏需要先完成 GitHub Star 验证",
-        );
-    }
-    body.star_gate = match crate::star_gate::normalize_star_gate(std::mem::take(&mut body.star_gate))
-    {
-        Ok(gate) => gate,
         Err(msg) => return err_response(StatusCode::BAD_REQUEST, &msg),
     };
 
@@ -2595,9 +2423,11 @@ pub async fn list_audit_handler(
     }
     let page = q.get("page").and_then(|v| v.parse().ok()).unwrap_or(1);
     let page_size = q.get("pageSize").and_then(|v| v.parse().ok()).unwrap_or(20);
-    match state.db.list_audit(page, page_size) {
-        Ok(res) => Json(res).into_response(),
-        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    let db = state.db.clone();
+    match tokio::task::spawn_blocking(move || db.list_audit(page, page_size)).await {
+        Ok(Ok(res)) => Json(res).into_response(),
+        Ok(Err(e)) => err_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        Err(_) => err_response(StatusCode::INTERNAL_SERVER_ERROR, "审计日志查询失败"),
     }
 }
 
@@ -2611,17 +2441,9 @@ pub async fn list_subscriptions_handler(
     }
     let hours = q.get("hours").and_then(|v| v.parse().ok()).unwrap_or(24 * 30);
     let limit = q.get("limit").and_then(|v| v.parse().ok()).unwrap_or(100);
-    let masked = crate::star_gate::subscription_urls_masked(&state, &headers);
     let db = state.db.clone();
     match tokio::task::spawn_blocking(move || db.list_subscriptions(hours, limit)).await {
-        Ok(Ok(mut items)) => {
-            if masked {
-                for item in &mut items {
-                    mask_subscription_insight(item);
-                }
-            }
-            Json(items).into_response()
-        }
+        Ok(Ok(items)) => Json(items).into_response(),
         Ok(Err(e)) => err_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
         Err(_) => err_response(StatusCode::INTERNAL_SERVER_ERROR, "订阅统计查询失败"),
     }
@@ -2660,13 +2482,10 @@ pub async fn export_config_handler(
             obj
         })
         .collect();
-    let masked = crate::star_gate::subscription_urls_masked(&state, &headers);
-    let mut blacklist = state.db.list_blacklist(None, true).unwrap_or_default();
-    if masked {
-        for item in &mut blacklist {
-            mask_blacklist_entry(item);
-        }
-    }
+    let db = state.db.clone();
+    let blacklist = tokio::task::spawn_blocking(move || db.list_blacklist(None, true).unwrap_or_default())
+        .await
+        .unwrap_or_default();
     let mut settings_value =
         serde_json::to_value(state.get_settings().as_ref()).unwrap_or_else(|_| json!({}));
     if !include_secrets
@@ -2676,7 +2495,7 @@ pub async fn export_config_handler(
         let redacted = crate::net_proxy::redact_proxy_credentials(raw);
         obj.insert("proxyUrl".into(), json!(redacted));
     }
-    let mut payload = json!({
+    let payload = json!({
         "version": 1,
         "exportedAt": now_ms(),
         "includeSecrets": include_secrets,
@@ -2685,13 +2504,6 @@ pub async fn export_config_handler(
         "settings": settings_value,
         "blacklist": blacklist,
     });
-    if include_secrets && let Some(obj) = payload.as_object_mut() {
-        obj.insert(
-            "alerts".into(),
-            serde_json::to_value(state.alerts.current_settings())
-                .unwrap_or(serde_json::Value::Null),
-        );
-    }
     Json(payload).into_response()
 }
 
@@ -2710,8 +2522,7 @@ pub async fn import_config_handler(
     let has_routing = obj.get("routing").is_some_and(|v| !v.is_null());
     let has_settings = obj.get("settings").is_some_and(|v| !v.is_null());
     let has_blacklist = obj.get("blacklist").is_some_and(|v| !v.is_null());
-    let has_alerts = obj.get("alerts").is_some_and(|v| !v.is_null());
-    if !has_backends && !has_routing && !has_settings && !has_blacklist && !has_alerts {
+    if !has_backends && !has_routing && !has_settings && !has_blacklist {
         return err_response(StatusCode::BAD_REQUEST, "配置文件中没有可导入的配置项");
     }
 
@@ -2934,29 +2745,12 @@ pub async fn import_config_handler(
                     Ok(colors) => colors,
                     Err(msg) => return err_response(StatusCode::BAD_REQUEST, &msg),
                 };
-                if !settings.mask_subscription_urls
-                    && !crate::star_gate::is_verified(&state, &headers)
-                {
-                    // 未完成 Star 验证时导入普通配置不得绕过强制脱敏。
-                    settings.mask_subscription_urls = true;
-                }
-                settings.star_gate = match crate::star_gate::normalize_star_gate(
-                    std::mem::take(&mut settings.star_gate),
-                ) {
-                    Ok(gate) => gate,
-                    Err(msg) => return err_response(StatusCode::BAD_REQUEST, &msg),
-                };
                 settings.node_mask_public_base_url = match normalize_public_base_url(
                     &settings.node_mask_public_base_url,
                 ) {
                     Ok(url) => url,
                     Err(msg) => return err_response(StatusCode::BAD_REQUEST, &msg),
                 };
-                if settings.node_mask_enabled
-                    && let Err(msg) = crate::node_mask::resolve_mask_base_url(&state, &settings)
-                {
-                    return err_response(StatusCode::BAD_REQUEST, &msg);
-                }
                 Some(settings)
             }
             Err(e) => return err_response(StatusCode::BAD_REQUEST, &format!("settings 配置无效: {e}")),
@@ -2980,18 +2774,6 @@ pub async fn import_config_handler(
                     &format!("blacklist 条目无效：{msg}"),
                 );
             }
-            if matches!(
-                input.rule_type,
-                crate::models::BlacklistType::Url | crate::models::BlacklistType::SubId
-            ) {
-                let trimmed = input.pattern.trim();
-                // 跳过未解锁状态下导出的脱敏黑名单条目，防止写回损坏规则。
-                if crate::secure_store::is_masked_url(trimmed)
-                    || trimmed == crate::secure_store::HIDDEN_URL
-                {
-                    continue;
-                }
-            }
             entries.push(input);
         }
         Some(entries)
@@ -2999,59 +2781,42 @@ pub async fn import_config_handler(
         None
     };
 
-    let alerts = if let Some(value) = obj.get("alerts").filter(|v| !v.is_null()) {
-        match serde_json::from_value::<AlertSettings>(value.clone()) {
-            Ok(settings) => {
-                let settings = settings.normalized();
-                match settings.validate_with_policy(state.outbound.policy()) {
-                    Ok(()) => Some(settings),
-                    Err(msg) => {
-                        return err_response(
-                            StatusCode::BAD_REQUEST,
-                            &format!("alerts 配置无效：{msg}"),
-                        );
-                    }
-                }
-            }
-            Err(e) => return err_response(StatusCode::BAD_REQUEST, &format!("alerts 配置无效: {e}")),
-        }
-    } else {
-        None
-    };
-    let alerts_json = alerts
-        .as_ref()
-        .map(|settings| serde_json::to_string(settings).unwrap_or_else(|_| "{}".into()));
-
     let imported_backends = backends.as_ref().map(Vec::len).unwrap_or(0);
+    let has_backends = backends.is_some();
     let has_blacklist_entries = blacklist.is_some();
+    let routing_update = routing.clone();
+    let settings_update = settings.clone();
     let plan = ConfigImportPlan {
         backends,
         routing,
         settings,
         blacklist,
-        alerts_json,
     };
-    if let Err(e) = state.db.apply_config_import(&plan) {
-        return err_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
+    let db = state.db.clone();
+    match tokio::task::spawn_blocking(move || db.apply_config_import(&plan)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        Err(_) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, "配置导入失败"),
     }
 
-    if plan.backends.is_some()
-        && let Err(e) = reload_pool_from_db(&state)
-    {
-        return err_response(StatusCode::INTERNAL_SERVER_ERROR, &e);
+    if has_backends {
+        let reload_state = state.clone();
+        match tokio::task::spawn_blocking(move || reload_pool_from_db(&reload_state)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, &e),
+            Err(_) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, "重载后端池失败"),
+        }
     }
-    if let Some(routing) = &plan.routing {
-        state.pool.set_routing(routing.clone());
+    if let Some(routing) = routing_update {
+        state.pool.set_routing(routing);
         state.cache.purge();
     }
-    if let Some(settings) = &plan.settings {
-        state.set_settings(settings.clone());
+    if let Some(settings) = settings_update {
+        state.set_settings(settings);
     }
     if has_blacklist_entries {
-        state.guard.reload();
-    }
-    if let Some(settings) = &alerts {
-        state.alerts.update_settings(settings.clone());
+        let guard_state = state.clone();
+        let _ = tokio::task::spawn_blocking(move || guard_state.guard.reload()).await;
     }
 
     audit(
@@ -3060,115 +2825,13 @@ pub async fn import_config_handler(
         "",
         "config.import",
         "config",
-        &format!("backends={imported_backends} alerts={}", alerts.is_some()),
+        &format!("backends={imported_backends}"),
     );
     Json(json!({
         "ok": true,
         "importedBackends": imported_backends,
-        "alertsImported": alerts.is_some(),
     }))
     .into_response()
-}
-
-fn alert_settings_view(state: &AppState) -> serde_json::Value {
-    let settings = state.alerts.current_settings();
-    json!({
-        "configured": settings.is_enabled(),
-        "webhookUrl": settings.webhook_url,
-        "cooldownSec": settings.cooldown_sec,
-    })
-}
-
-pub async fn get_alert_settings_handler(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> Response {
-    if let Some(r) = require_auth(&headers, &state) {
-        return r;
-    }
-    Json(alert_settings_view(&state)).into_response()
-}
-
-#[derive(Deserialize, Default)]
-#[serde(rename_all = "camelCase", default)]
-pub struct AlertSettingsBody {
-    pub webhook_url: Option<String>,
-    pub cooldown_sec: Option<u64>,
-}
-
-pub async fn save_alert_settings_handler(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(body): Json<AlertSettingsBody>,
-) -> Response {
-    if let Some(r) = require_auth(&headers, &state) {
-        return r;
-    }
-    let current = state.alerts.current_settings();
-    let webhook_url = body
-        .webhook_url
-        .unwrap_or(current.webhook_url)
-        .trim()
-        .to_string();
-    let cooldown_sec = body.cooldown_sec.unwrap_or(current.cooldown_sec);
-    let settings = AlertSettings {
-        webhook_url,
-        cooldown_sec,
-    }
-    .normalized();
-    if let Err(message) = settings.validate_with_policy(state.outbound.policy()) {
-        return err_response(StatusCode::BAD_REQUEST, &message);
-    }
-    let enabled = settings.is_enabled();
-    let cooldown_sec = settings.cooldown_sec;
-    let raw = serde_json::to_string(&settings).unwrap_or_else(|_| "{}".into());
-    if let Err(error) = state.db.set_app_setting(ALERT_SETTINGS_KEY, &raw) {
-        return err_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            &format!("保存告警配置失败：{error}"),
-        );
-    }
-    state.alerts.update_settings(settings);
-    audit(
-        &state,
-        Some(&headers),
-        "",
-        "alert.settings.save",
-        "webhook",
-        &format!("enabled={enabled} cooldownSec={cooldown_sec}"),
-    );
-    Json(alert_settings_view(&state)).into_response()
-}
-
-pub async fn test_alert_handler(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    if let Some(r) = require_auth(&headers, &state) {
-        return r;
-    }
-    if !state.alerts.is_configured() {
-        return err_response(
-            StatusCode::BAD_REQUEST,
-            "还没有配置告警 Webhook，请先到「通知」页填写并保存",
-        );
-    }
-    let event = AlertEvent {
-        key: "manual-test".into(),
-        level: "info".into(),
-        title: "subgate 测试告警".into(),
-        message: "这是一条来自后台的测试告警，说明 Webhook 配置可用。".into(),
-    };
-    let result = state.alerts.send_now(&event).await;
-    audit(
-        &state,
-        Some(&headers),
-        "",
-        "alert.test",
-        "webhook",
-        if result.is_ok() { "ok" } else { "failed" },
-    );
-    match result {
-        Ok((status, body)) => Json(json!({ "ok": true, "status": status, "body": body })).into_response(),
-        Err(e) => (StatusCode::BAD_GATEWAY, Json(json!({ "ok": false, "error": e }))).into_response(),
-    }
 }
 
 fn metrics_label(value: &str) -> String {
@@ -3201,7 +2864,6 @@ pub async fn metrics(State(state): State<AppState>, headers: HeaderMap) -> Respo
     let _ = writeln!(out, "# HELP subgate_uptime_seconds Process uptime in seconds.");
     let _ = writeln!(out, "# TYPE subgate_uptime_seconds gauge");
     let _ = writeln!(out, "subgate_uptime_seconds {}", state.started_at.elapsed().as_secs());
-    let _ = writeln!(out, "subgate_alert_configured {}", if state.alerts.is_configured() { 1 } else { 0 });
     let _ = writeln!(out, "# HELP subgate_requests_total Total guarded requests handled.");
     let _ = writeln!(out, "# TYPE subgate_requests_total counter");
     let _ = writeln!(out, "subgate_requests_total {}", m.requests_total.load(Ordering::Relaxed));

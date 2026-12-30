@@ -297,14 +297,16 @@ button.st-mcard__main:focus-visible {
 }
 
 .st-mcard .el-tag.st-pill {
-  height: 21px;
-  padding: 0 7px;
+  height: auto;
+  min-height: 21px;
+  padding: 2px 7px;
   font-size: 11px;
 }
 
 .st-mcard .el-tag.st-pill.st-pill--compact {
-  height: 20px;
-  padding: 0 6px;
+  height: auto;
+  min-height: 20px;
+  padding: 2px 6px;
   font-size: 10.5px;
 }
 

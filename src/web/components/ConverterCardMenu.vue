@@ -66,30 +66,30 @@ const items = computed<MenuItem[]>(() => {
   if (props.docker) {
     list.push({
       key: "restart",
-      label: t("重启"),
+      label: t("converters.restart"),
       icon: RefreshCw,
-      confirmText: t("确认重启「{name}」？重启期间转换请求会短暂中断。", { name: props.name }),
-      confirmLabel: t("确认重启"),
+      confirmText: t("converters.restartWarning", { name: props.name }),
+      confirmLabel: t("converters.confirmRestart"),
     });
     if (props.hasPreviousVersion) {
       list.push({
         key: "rollback",
-        label: t("回滚"),
+        label: t("converters.rollback"),
         icon: RotateCcw,
-        confirmText: t("确认将「{name}」回滚到上一版本镜像并重建容器？", { name: props.name }),
-        confirmLabel: t("确认回滚"),
+        confirmText: t("converters.rollBackNamePreviousImageRecreate", { name: props.name }),
+        confirmLabel: t("converters.confirmRollback"),
       });
     }
-    list.push({ key: "logs", label: t("日志"), icon: FileText });
-    list.push({ key: "configure", label: t("配置"), icon: Settings2 });
+    list.push({ key: "logs", label: t("admin.logs"), icon: FileText });
+    list.push({ key: "configure", label: t("converters.config"), icon: Settings2 });
   }
   list.push({
     key: "uninstall",
-    label: t("卸载"),
+    label: t("converters.uninstall"),
     icon: Trash2,
     danger: true,
-    confirmText: t("确认卸载「{name}」？将移除容器实例及对应托管后端。", { name: props.name }),
-    confirmLabel: t("卸载实例"),
+    confirmText: t("converters.uninstallNameContainerInstanceItsManaged", { name: props.name }),
+    confirmLabel: t("converters.uninstallInstance"),
   });
   return list;
 });
@@ -159,12 +159,12 @@ onBeforeUnmount(() => {
       :disabled="disabled"
       :aria-expanded="open"
       aria-haspopup="menu"
-      :aria-label="t('更多操作')"
-      :title="t('更多操作')"
+      :aria-label="t('admin.moreActions')"
+      :title="t('admin.moreActions')"
       @click="toggleMenu"
     >
       <MoreHorizontal class="h-3.5 w-3.5" />
-      {{ t("更多") }}
+      {{ t("converters.more") }}
     </UiButton>
 
     <Transition :name="placement === 'up' ? 'el-zoom-in-bottom' : 'el-zoom-in-top'">
@@ -173,7 +173,7 @@ onBeforeUnmount(() => {
         class="st-conv-menu"
         :class="{ 'is-up': placement === 'up' }"
         role="menu"
-        :aria-label="t('更多操作')"
+        :aria-label="t('admin.moreActions')"
       >
         <template v-for="item in items" :key="item.key">
           <button
@@ -198,7 +198,7 @@ onBeforeUnmount(() => {
               <div class="st-conv-menu-confirm" role="group" :aria-label="item.confirmLabel">
                 <p class="st-conv-menu-confirm-text">{{ item.confirmText }}</p>
                 <div class="st-conv-menu-confirm-actions">
-                  <UiButton variant="quiet" size="sm" @click="cancel">{{ t("取消") }}</UiButton>
+                  <UiButton variant="quiet" size="sm" @click="cancel">{{ t("common.cancel") }}</UiButton>
                   <UiButton :variant="item.danger ? 'danger' : 'primary'" size="sm" @click="confirm(item)">
                     {{ item.confirmLabel }}
                   </UiButton>

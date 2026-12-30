@@ -6,65 +6,65 @@ export const BLACKLIST_TYPE_META: Record<BlacklistType, { label: string; placeho
   ip: {
     label: "IP",
     get placeholder() {
-      return t("例如 1.2.3.4");
+      return t("admin.addressPlaceholder");
     },
     get hint() {
-      return t("只拦截这一个 IP 地址（支持 IPv4 / IPv6）");
+      return t("admin.blockOnlyIpAddressIpv4Ipv6");
     },
   },
   cidr: {
     get label() {
-      return t("IP 网段");
+      return t("admin.ipCidr");
     },
     get placeholder() {
-      return t("例如 203.0.113.0/24");
+      return t("admin.cidrPlaceholder");
     },
     get hint() {
-      return t("匹配整个网段内的所有 IP，例如 203.0.113.0/24");
+      return t("admin.matchAllIpsCidrRangeE");
     },
   },
   domain: {
     get label() {
-      return t("域名");
+      return t("admin.domain");
     },
     get placeholder() {
-      return t("例如 bad-provider.com");
+      return t("admin.domainPlaceholder");
     },
     get hint() {
-      return t("匹配订阅链接或规则地址的域名，以及它的子域名");
+      return t("admin.matchDomainSubscriptionUrlRuleUrl");
     },
   },
   url: {
     get label() {
-      return t("订阅链接");
+      return t("common.subscriptionUrl");
     },
     get placeholder() {
-      return t("例如 example.com/api/v1/subscribe?token=abc");
+      return t("admin.urlPlaceholder");
     },
     get hint() {
-      return t("订阅链接或规则地址中包含这段内容时就会拦截");
+      return t("admin.blockSubscriptionUrlRuleUrlContains");
     },
   },
   sub_id: {
     get label() {
-      return t("订阅 ID");
+      return t("admin.subscriptionId");
     },
     get placeholder() {
-      return t("例如 abc123token");
+      return t("admin.subscriptionIdPlaceholder");
     },
     get hint() {
-      return t("只拦截识别出的这个订阅 ID");
+      return t("admin.blockOnlyRecognizedSubscriptionId");
     },
   },
   ua: {
     get label() {
-      return t("客户端标识（UA）");
+      return t("admin.clientIdentifierUa");
     },
     get placeholder() {
-      return t("例如 python-requests");
+      return t("admin.clientPlaceholder");
     },
     get hint() {
-      return t("匹配请求里的客户端标识（不区分大小写）");
+      return t("admin.clientMatchHint");
     },
   },
 };
@@ -72,25 +72,25 @@ export const BLACKLIST_TYPE_META: Record<BlacklistType, { label: string; placeho
 export const ACTION_META: Record<RequestAction, { label: string; className: string }> = {
   allow: {
     get label() {
-      return t("放行");
+      return t("admin.allowed");
     },
     className: "st-pill--ok",
   },
   block: {
     get label() {
-      return t("黑名单拦截");
+      return t("admin.blockedBlacklist");
     },
     className: "st-pill--danger",
   },
   ratelimit: {
     get label() {
-      return t("限流");
+      return t("admin.rateLimited");
     },
     className: "st-pill--warn",
   },
   error: {
     get label() {
-      return t("后端异常");
+      return t("admin.backendError");
     },
     className: "st-pill--error",
   },
@@ -200,28 +200,28 @@ export function formatBytes(bytes: number): string {
 }
 
 export function formatExpiry(expiresAt: number | null): string {
-  if (expiresAt === null) return t("永久");
+  if (expiresAt === null) return t("admin.permanent");
   const diff = expiresAt - Date.now();
-  if (diff <= 0) return t("已过期");
+  if (diff <= 0) return t("admin.expired");
   const mins = Math.floor(diff / 60000);
-  if (mins < 1) return t("不足 1 分钟");
-  if (mins < 60) return t("{count} 分钟后", { count: mins });
+  if (mins < 1) return t("admin.lessThan1Minute");
+  if (mins < 60) return t("admin.minutesFromNow", { count: mins });
   const hours = Math.floor(mins / 60);
-  if (hours < 48) return t("{count} 小时后", { count: hours });
+  if (hours < 48) return t("admin.hoursFromNow", { count: hours });
   const days = Math.floor(hours / 24);
-  return t("{count} 天后", { count: days });
+  return t("admin.daysFromNow", { count: days });
 }
 
 export function formatInterval(sec: number): string {
-  if (sec >= 3600 && sec % 3600 === 0) return t("{count} 小时", { count: sec / 3600 });
-  if (sec >= 60 && sec % 60 === 0) return t("{count} 分钟", { count: sec / 60 });
+  if (sec >= 3600 && sec % 3600 === 0) return t("admin.hours", { count: sec / 3600 });
+  if (sec >= 60 && sec % 60 === 0) return t("admin.minutes", { count: sec / 60 });
   if (sec >= 60) {
-    return t("{minutes} 分 {seconds} 秒", {
+    return t("admin.duration", {
       minutes: Math.floor(sec / 60),
       seconds: sec % 60,
     });
   }
-  return t("{count} 秒", { count: sec });
+  return t("admin.secondsCount", { count: sec });
 }
 
 export function formatLatencyMs(value: number | null | undefined): string {
@@ -230,23 +230,23 @@ export function formatLatencyMs(value: number | null | undefined): string {
 }
 
 export function formatExpireUnix(expireSec?: number): string {
-  if (!expireSec || expireSec <= 0) return t("未知");
+  if (!expireSec || expireSec <= 0) return t("common.unknown");
   return new Date(expireSec * 1000).toLocaleDateString(localeTag());
 }
 
 export function routingStrategyLabel(strategy: string | null | undefined): string {
   const labels: Record<string, string> = {
-    weighted_rr: t("按权重轮询"),
-    least_latency: t("优先最快后端"),
-    sticky: t("固定后端"),
+    weighted_rr: t("admin.weightedRoundRobin"),
+    least_latency: t("admin.fastestBackendFirst"),
+    sticky: t("admin.stickyBackend"),
   };
-  return labels[strategy ?? "weighted_rr"] ?? t("按权重轮询");
+  return labels[strategy ?? "weighted_rr"] ?? t("admin.weightedRoundRobin");
 }
 
 export function formatTimeWindow(hours: number): string {
-  if (hours === 24) return t("近 24 小时");
-  if (hours === 168) return t("近 7 天");
-  if (hours === 720) return t("近 30 天");
-  if (hours > 0 && hours % 24 === 0) return t("近 {count} 天", { count: hours / 24 });
-  return t("近 {count} 小时", { count: hours });
+  if (hours === 24) return t("admin.last24Hours");
+  if (hours === 168) return t("admin.last7Days");
+  if (hours === 720) return t("admin.last30Days");
+  if (hours > 0 && hours % 24 === 0) return t("admin.lastCountDay", { count: hours / 24 });
+  return t("admin.lastCountHour", { count: hours });
 }

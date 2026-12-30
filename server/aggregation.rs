@@ -1,9 +1,11 @@
+pub(crate) mod render;
+
 use std::borrow::Cow;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
 use axum::extract::{Path, Query, State};
@@ -30,7 +32,46 @@ const MAX_SOURCE_BODY_BYTES: usize = 8 * 1024 * 1024;
 const FETCH_TIMEOUT_SECS: u64 = 20;
 const REFRESH_SCAN_SECS: u64 = 15;
 const TOKEN_LEN: usize = 24;
+const TOKEN_MIN_LEN: usize = 4;
+const TOKEN_MAX_LEN: usize = 64;
 const TOKEN_ALPHABET: &[u8] = b"23456789abcdefghjkmnpqrstuvwxyz";
+const RESERVED_PROFILE_TOKENS: &[&str] = &[
+    "api",
+    "admin",
+    "agg",
+    "sub",
+    "d",
+    "ui",
+    "assets",
+    "static",
+    "healthz",
+    "metrics",
+    "version",
+    "convert",
+    "getprofile",
+    "getruleset",
+    "render",
+    "preview",
+    "new",
+    "create",
+    "edit",
+    "delete",
+    "reset",
+    "logs",
+    "stats",
+    "nodes",
+    "export",
+    "import",
+    "default",
+    "public",
+    "private",
+    "raw",
+    "short",
+    "token",
+    "null",
+    "undefined",
+    "none",
+];
 const PASSWORD_KEY: &str = concat!("pass", "word");
 const OBFS_PASSWORD_KEY: &str = concat!("obfs-", "pass", "word");
 
@@ -140,6 +181,12 @@ pub enum OutputFormat {
     SingBox,
     Base64,
     Uri,
+    Ss,
+    SsSub,
+    Ssr,
+    Ssd,
+    V2Ray,
+    Trojan,
 }
 
 impl OutputFormat {
@@ -147,7 +194,8 @@ impl OutputFormat {
         match self {
             Self::Clash => "text/yaml; charset=utf-8",
             Self::SingBox => "application/json; charset=utf-8",
-            Self::Base64 | Self::Uri => "text/plain; charset=utf-8",
+            Self::SsSub => "application/json; charset=utf-8",
+            Self::Base64 | Self::Uri | Self::Ss | Self::Ssr | Self::Ssd | Self::V2Ray | Self::Trojan => "text/plain; charset=utf-8",
         }
     }
 
@@ -157,6 +205,12 @@ impl OutputFormat {
             Self::SingBox => "singbox",
             Self::Base64 => "base64",
             Self::Uri => "uri",
+            Self::Ss => "ss",
+            Self::SsSub => "sssub",
+            Self::Ssr => "ssr",
+            Self::Ssd => "ssd",
+            Self::V2Ray => "v2ray",
+            Self::Trojan => "trojan",
         }
     }
 }
@@ -170,7 +224,13 @@ pub fn resolve_output_format(explicit: Option<&str>, user_agent: Option<&str>) -
                 "singbox" | "sing-box" | "sfa" | "sfi" | "sfm" | "hiddify" | "karing" | "json" => {
                     OutputFormat::SingBox
                 }
-                "base64" | "b64" | "v2ray" | "shadowrocket" | "mixed" => OutputFormat::Base64,
+                "base64" | "b64" | "shadowrocket" | "mixed" => OutputFormat::Base64,
+                "ss" => OutputFormat::Ss,
+                "sssub" => OutputFormat::SsSub,
+                "ssr" => OutputFormat::Ssr,
+                "ssd" => OutputFormat::Ssd,
+                "v2ray" | "vmess" => OutputFormat::V2Ray,
+                "trojan" => OutputFormat::Trojan,
                 "uri" | "plain" | "text" | "links" => OutputFormat::Uri,
                 _ => OutputFormat::Clash,
             };
@@ -254,15 +314,15 @@ struct SourceNodesCacheState {
 
 type InflightSender = tokio::sync::broadcast::Sender<Result<AggSourceRow, String>>;
 
-static PROFILE_CACHE: OnceLock<Mutex<ProfileCacheState>> = OnceLock::new();
+static PROFILE_CACHE: OnceLock<RwLock<ProfileCacheState>> = OnceLock::new();
 static SOURCE_NODES_CACHE: OnceLock<Mutex<SourceNodesCacheState>> = OnceLock::new();
 type InflightKey = (u64, i64, i64);
 type InflightMap = HashMap<InflightKey, InflightSender>;
 static INFLIGHT_REFRESHES: OnceLock<Mutex<InflightMap>> = OnceLock::new();
 static AGG_MUTATION_GEN: AtomicU64 = AtomicU64::new(1);
 
-fn profile_cache() -> &'static Mutex<ProfileCacheState> {
-    PROFILE_CACHE.get_or_init(|| Mutex::new(ProfileCacheState::default()))
+fn profile_cache() -> &'static RwLock<ProfileCacheState> {
+    PROFILE_CACHE.get_or_init(|| RwLock::new(ProfileCacheState::default()))
 }
 
 fn source_nodes_cache() -> &'static Mutex<SourceNodesCacheState> {
@@ -448,7 +508,7 @@ fn load_sources_with_cached_nodes(
     if !missing_ids.is_empty() {
         let generation = current_mutation_gen();
         let rows = db
-            .with_conn(|conn| list_sources_for_ids_conn(conn, &missing_ids, true))
+            .with_read_conn(|conn| list_sources_for_ids_conn(conn, &missing_ids, true))
             .unwrap_or_default();
         let mut to_cache = Vec::with_capacity(rows.len());
         for mut row in rows {
@@ -694,11 +754,11 @@ fn get_profile_by_token_conn(
 }
 
 pub fn list_sources_meta(db: &GuardDatabase) -> rusqlite::Result<Vec<AggSourceRow>> {
-    db.with_conn(list_sources_meta_conn)
+    db.with_read_conn(list_sources_meta_conn)
 }
 
 pub fn get_source(db: &GuardDatabase, id: i64) -> rusqlite::Result<Option<AggSourceRow>> {
-    db.with_conn(|conn| get_source_conn(conn, id))
+    db.with_read_conn(|conn| get_source_conn(conn, id))
 }
 
 fn next_sort_order(conn: &Connection, table: &str) -> rusqlite::Result<i64> {
@@ -870,11 +930,11 @@ fn delete_source_conn(conn: &Connection, id: i64) -> rusqlite::Result<bool> {
 }
 
 pub fn list_profiles(db: &GuardDatabase) -> rusqlite::Result<Vec<AggProfileRow>> {
-    db.with_conn(list_profiles_conn)
+    db.with_read_conn(list_profiles_conn)
 }
 
 pub fn get_profile(db: &GuardDatabase, id: i64) -> rusqlite::Result<Option<AggProfileRow>> {
-    db.with_conn(|conn| get_profile_conn(conn, id))
+    db.with_read_conn(|conn| get_profile_conn(conn, id))
 }
 
 fn generate_token() -> String {
@@ -915,19 +975,89 @@ fn create_unique_token(conn: &Connection) -> rusqlite::Result<String> {
     Ok(format!("{}{}", &base[..TOKEN_LEN - 4], now_ms() % 10_000))
 }
 
+fn is_reserved_profile_token(value: &str) -> bool {
+    RESERVED_PROFILE_TOKENS.contains(&value)
+}
+
 fn valid_token(raw: &str) -> bool {
     let value = raw.trim();
-    (16..=64).contains(&value.len())
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+    if !(TOKEN_MIN_LEN..=TOKEN_MAX_LEN).contains(&value.len()) {
+        return false;
+    }
+    let bytes = value.as_bytes();
+    let is_alnum = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+    if !is_alnum(bytes[0]) || !is_alnum(bytes[bytes.len() - 1]) {
+        return false;
+    }
+    if !bytes
+        .iter()
+        .all(|&b| is_alnum(b) || b == b'-' || b == b'_')
+    {
+        return false;
+    }
+    !is_reserved_profile_token(value)
+}
+
+pub(crate) fn validate_custom_token(raw: &str) -> Result<String, String> {
+    let value = raw.trim().to_ascii_lowercase();
+    if value.is_empty() {
+        return Err("订阅 ID 不能为空".into());
+    }
+    if !(TOKEN_MIN_LEN..=TOKEN_MAX_LEN).contains(&value.len()) {
+        return Err("订阅 ID 长度需在 4–64 个字符之间".into());
+    }
+    let bytes = value.as_bytes();
+    let is_alnum = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+    if !bytes
+        .iter()
+        .all(|&b| is_alnum(b) || b == b'-' || b == b'_')
+    {
+        return Err("订阅 ID 仅支持字母、数字、短横线（-）与下划线（_）".into());
+    }
+    if !is_alnum(bytes[0]) || !is_alnum(bytes[bytes.len() - 1]) {
+        return Err("订阅 ID 必须以字母或数字开头和结尾".into());
+    }
+    if is_reserved_profile_token(&value) {
+        return Err("该订阅 ID 为系统保留词，请更换其他名称".into());
+    }
+    Ok(value)
+}
+
+fn token_in_use_conn(
+    conn: &Connection,
+    token: &str,
+    exclude_id: Option<i64>,
+) -> rusqlite::Result<bool> {
+    let found: Option<i64> = match exclude_id {
+        Some(id) => conn
+            .query_row(
+                "SELECT id FROM agg_profiles WHERE token = ?1 AND id != ?2",
+                params![token, id],
+                |row| row.get(0),
+            )
+            .ok(),
+        None => conn
+            .query_row(
+                "SELECT id FROM agg_profiles WHERE token = ?1",
+                [token],
+                |row| row.get(0),
+            )
+            .ok(),
+    };
+    Ok(found.is_some())
+}
+
+fn is_token_unique_conflict(err: &rusqlite::Error) -> bool {
+    let msg = err.to_string();
+    msg.contains("UNIQUE constraint failed") && msg.contains("agg_profiles.token")
 }
 
 #[allow(clippy::too_many_arguments)]
-fn insert_profile_conn(
+fn insert_profile_with_token_conn(
     conn: &Connection,
     name: &str,
     description: &str,
+    custom_token: Option<&str>,
     source_ids: &[i64],
     include_keywords: &str,
     exclude_keywords: &str,
@@ -945,7 +1075,10 @@ fn insert_profile_conn(
     max_access_count: Option<i64>,
     now: i64,
 ) -> rusqlite::Result<AggProfileRow> {
-    let token = create_unique_token(conn)?;
+    let token = match custom_token {
+        Some(t) => t.to_string(),
+        None => create_unique_token(conn)?,
+    };
     let sort_order = next_sort_order(conn, "agg_profiles")?;
     let source_ids_json = serde_json::to_string(source_ids).unwrap_or_else(|_| "[]".into());
     conn.execute(
@@ -984,13 +1117,21 @@ fn update_profile_conn(
     row: &AggProfileRow,
     now: i64,
 ) -> rusqlite::Result<AggProfileRow> {
+    let prev_token: Option<String> = conn
+        .query_row(
+            "SELECT token FROM agg_profiles WHERE id = ?1",
+            [row.id],
+            |r| r.get(0),
+        )
+        .ok();
     let source_ids_json =
         serde_json::to_string(&row.source_ids).unwrap_or_else(|_| "[]".into());
     conn.execute(
-        "UPDATE agg_profiles SET name = ?1, description = ?2, enabled = ?3, source_ids_json = ?4, include_keywords = ?5, exclude_keywords = ?6, region_groups = ?7, prefix_source_name = ?8, dedup_nodes = ?9, node_sort = ?10, rule_config_url = ?11, updated_at = ?12, rename_nodes = ?13, keep_node_traits = ?14, hide_traffic = ?15, hide_expire = ?16, block_browser = ?17, max_access_count = ?18 WHERE id = ?19",
+        "UPDATE agg_profiles SET name = ?1, description = ?2, token = ?3, enabled = ?4, source_ids_json = ?5, include_keywords = ?6, exclude_keywords = ?7, region_groups = ?8, prefix_source_name = ?9, dedup_nodes = ?10, node_sort = ?11, rule_config_url = ?12, updated_at = ?13, rename_nodes = ?14, keep_node_traits = ?15, hide_traffic = ?16, hide_expire = ?17, block_browser = ?18, max_access_count = ?19 WHERE id = ?20",
         params![
             row.name,
             row.description,
+            row.token,
             if row.enabled { 1 } else { 0 },
             source_ids_json,
             row.include_keywords,
@@ -1010,6 +1151,12 @@ fn update_profile_conn(
             row.id
         ],
     )?;
+    if prev_token.as_deref().is_some_and(|old| old != row.token) {
+        let _ = conn.execute(
+            "UPDATE short_links SET enabled = 0, updated_at = ?1 WHERE agg_profile_id = ?2 AND enabled = 1",
+            params![now, row.id],
+        );
+    }
     bump_mutation_gen();
     get_profile_conn(conn, row.id)?.ok_or(rusqlite::Error::QueryReturnedNoRows)
 }
@@ -1181,9 +1328,6 @@ fn truncate_error(raw: &str) -> String {
 }
 
 fn source_host_label(url: &str) -> String {
-    if url.trim() == crate::secure_store::HIDDEN_URL {
-        return String::new();
-    }
     Url::parse(url)
         .ok()
         .and_then(|parsed| parsed.host_str().map(|host| host.to_ascii_lowercase()))
@@ -1972,7 +2116,7 @@ fn server_port_from_uri(url: &Url) -> Option<(String, u16)> {
         .host_str()
         .map(|host| host.trim_matches(['[', ']']).to_string())
         .filter(|host| !host.is_empty())?;
-    let port = url.port().filter(|port| *port > 0)?;
+    let port = url.port_or_known_default().filter(|port| *port > 0)?;
     Some((server, port))
 }
 
@@ -2035,6 +2179,11 @@ fn vmess_json_to_clash(obj: &JsonMap<String, Value>) -> Option<Value> {
     });
     insert_str(&mut map, "servername", sni);
     insert_bool(&mut map, "skip-cert-verify", json_bool(obj.get("allowInsecure")));
+    insert_str(&mut map, "client-fingerprint", json_string(obj, &["fp"]));
+    insert_str(&mut map, "packet-encoding", json_string(obj, &["packetEncoding"]));
+    if let Some(alpn) = json_string(obj, &["alpn"]) {
+        map.insert("alpn".into(), json!(alpn.split(',').map(str::trim).collect::<Vec<_>>()));
+    }
     let network = json_string(obj, &["net", "network"]).unwrap_or_else(|| "tcp".into());
     insert_str(&mut map, "network", Some(network.clone()));
     let path = json_string(obj, &["path"]);
@@ -2100,7 +2249,7 @@ fn ss_uri_to_clash(uri: &str) -> Option<Value> {
         let (cred, host) = text.rsplit_once('@')?;
         (parse_ss_credential(cred)?, host.to_string())
     };
-    build_ss_clash_parts(&credential, &host_port, query)
+    build_ss_clash_parts(&credential, host_port.trim_end_matches('/'), query)
 }
 
 fn build_ss_clash_parts(
@@ -2127,10 +2276,10 @@ fn build_ss_clash_parts(
                 for part in parts {
                     let (k, v) = part.split_once('=').unwrap_or((part, ""));
                     match k.to_ascii_lowercase().as_str() {
-                        "mode" => {
+                        "mode" | "obfs" => {
                             opts.insert("mode".into(), Value::String(v.to_string()));
                         }
-                        "host" => {
+                        "host" | "obfs-host" => {
                             opts.insert("host".into(), Value::String(v.to_string()));
                         }
                         "path" => {
@@ -2439,7 +2588,7 @@ fn clash_proxy_from_uri(uri: &str) -> Option<Value> {
     }
     let url = Url::parse(trimmed).ok()?;
     let scheme = url.scheme().to_ascii_lowercase();
-    match scheme.as_str() {
+    let mut proxy = match scheme.as_str() {
         "vless" => vless_uri_to_clash(&url),
         "trojan" => trojan_uri_to_clash(&url),
         "hysteria2" | "hy2" => hysteria2_uri_to_clash(&url),
@@ -2448,7 +2597,21 @@ fn clash_proxy_from_uri(uri: &str) -> Option<Value> {
         "http" | "https" => http_proxy_uri_to_clash(&url, false),
         "socks5" | "socks" => http_proxy_uri_to_clash(&url, true),
         _ => None,
+    }?;
+    if let Some(alpn) = query_value(&url, "alpn") {
+        proxy["alpn"] = json!(alpn.split(',').map(str::trim).collect::<Vec<_>>());
     }
+    for (param, field) in [("tfo", "tfo"), ("udp", "udp"), ("tls13", "tls13"), ("reduce_rtt", "reduce-rtt"), ("disable_sni", "disable-sni")] {
+        if query_value(&url, param).is_some() {
+            proxy[field] = json!(query_bool(&url, param));
+        }
+    }
+    for (param, field) in [("fp", "client-fingerprint"), ("packetEncoding", "packet-encoding"), ("ports", "ports"), ("hopInterval", "hop-interval"), ("heartbeat_interval", "heartbeat-interval")] {
+        if let Some(value) = query_value(&url, param) {
+            proxy[field] = json!(value);
+        }
+    }
+    Some(proxy)
 }
 
 fn json_tls_enabled(obj: &JsonMap<String, Value>) -> (bool, Option<String>, bool) {
@@ -2926,7 +3089,7 @@ fn build_profile(profile: &AggProfileRow, sources: &[AggSourceRow]) -> BuiltProf
     )
 }
 
-fn encode_base64_standard(input: &[u8]) -> String {
+pub(crate) fn encode_base64_standard(input: &[u8]) -> String {
     let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     for chunk in input.chunks(3) {
         let b0 = chunk[0] as usize;
@@ -2988,252 +3151,16 @@ fn rewrite_uri_fragment(uri: &str, name: &str) -> String {
     format!("{}#{}", base, percent_encode_component(name))
 }
 
-fn proxy_to_uri(name: &str, proxy: &Value, raw_uri: Option<&str>) -> Option<String> {
-    if let Some(uri) = raw_uri {
-        return Some(rewrite_uri_fragment(uri, name));
+fn build_uri_lines(built: &BuiltProfile) -> Option<String> {
+    let mut lines = Vec::with_capacity(built.proxies.len());
+    for ((name, proxy), meta) in built.proxies.iter().zip(&built.meta) {
+        // Keep original share-link extensions. SSR embeds its name in the payload.
+        lines.push(match meta.raw_uri.as_deref() {
+            Some(uri) if proxy["type"] != "ssr" && !uri.contains(['\r', '\n']) => rewrite_uri_fragment(uri, name),
+            _ => render::uri(proxy, "")?,
+        });
     }
-    let obj = proxy.as_object()?;
-    let kind = obj.get("type").and_then(Value::as_str)?.to_ascii_lowercase();
-    let server = json_string(obj, &["server"])?;
-    let port = json_port(obj, &["port"])?;
-    let host_port = format_host_port(&server, port);
-    let fragment = percent_encode_component(name);
-    match kind.as_str() {
-        "ss" => {
-            let cipher = json_string(obj, &["cipher"])?;
-            let secret = json_string(obj, &[PASSWORD_KEY])?;
-            let cred = encode_base64_standard(format!("{cipher}:{secret}").as_bytes());
-            Some(format!("ss://{cred}@{host_port}#{fragment}"))
-        }
-        "vmess" => {
-            let uuid = json_string(obj, &["uuid"])?;
-            let mut doc = JsonMap::new();
-            doc.insert("v".into(), Value::String("2".into()));
-            doc.insert("ps".into(), Value::String(name.to_string()));
-            doc.insert("add".into(), Value::String(server));
-            doc.insert("port".into(), Value::String(port.to_string()));
-            doc.insert("id".into(), Value::String(uuid));
-            let aid = obj
-                .get("alterId")
-                .and_then(Value::as_i64)
-                .unwrap_or(0)
-                .to_string();
-            doc.insert("aid".into(), Value::String(aid));
-            doc.insert(
-                "scy".into(),
-                Value::String(json_string(obj, &["cipher"]).unwrap_or_else(|| "auto".into())),
-            );
-            let network = json_string(obj, &["network"]).unwrap_or_else(|| "tcp".into());
-            doc.insert("net".into(), Value::String(network.clone()));
-            if json_bool(obj.get("tls")) {
-                doc.insert("tls".into(), Value::String("tls".into()));
-            }
-            if let Some(sni) = json_string(obj, &["servername", "sni"]) {
-                doc.insert("sni".into(), Value::String(sni));
-            }
-            if network == "ws"
-                && let Some(ws) = obj.get("ws-opts").and_then(Value::as_object)
-            {
-                if let Some(path) = json_string(ws, &["path"]) {
-                    doc.insert("path".into(), Value::String(path));
-                }
-                if let Some(host) = ws
-                    .get("headers")
-                    .and_then(Value::as_object)
-                    .and_then(|h| json_string(h, &["Host", "host"]))
-                {
-                    doc.insert("host".into(), Value::String(host));
-                }
-            }
-            let raw = serde_json::to_vec(&doc).ok()?;
-            Some(format!("vmess://{}", encode_base64_standard(&raw)))
-        }
-        "vless" => {
-            let uuid = json_string(obj, &["uuid"])?;
-            let mut params: Vec<String> = Vec::new();
-            let network = json_string(obj, &["network"]).unwrap_or_else(|| "tcp".into());
-            params.push(format!("type={}", percent_encode_component(&network)));
-            if let Some(reality) = obj.get("reality-opts").and_then(Value::as_object) {
-                params.push("security=reality".into());
-                if let Some(pbk) = json_string(reality, &["public-key"]) {
-                    params.push(format!("pbk={}", percent_encode_component(&pbk)));
-                }
-                if let Some(sid) = json_string(reality, &["short-id"]) {
-                    params.push(format!("sid={}", percent_encode_component(&sid)));
-                }
-            } else if json_bool(obj.get("tls")) {
-                params.push("security=tls".into());
-            } else {
-                params.push("security=none".into());
-            }
-            if let Some(sni) = json_string(obj, &["servername", "sni"]) {
-                params.push(format!("sni={}", percent_encode_component(&sni)));
-            }
-            if let Some(flow) = json_string(obj, &["flow"]) {
-                params.push(format!("flow={}", percent_encode_component(&flow)));
-            }
-            if let Some(fp) = json_string(obj, &["client-fingerprint"]) {
-                params.push(format!("fp={}", percent_encode_component(&fp)));
-            }
-            if json_bool(obj.get("skip-cert-verify")) {
-                params.push("allowInsecure=1".into());
-            }
-            if network == "ws"
-                && let Some(ws) = obj.get("ws-opts").and_then(Value::as_object)
-            {
-                if let Some(path) = json_string(ws, &["path"]) {
-                    params.push(format!("path={}", percent_encode_component(&path)));
-                }
-                if let Some(host) = ws
-                    .get("headers")
-                    .and_then(Value::as_object)
-                    .and_then(|h| json_string(h, &["Host", "host"]))
-                {
-                    params.push(format!("host={}", percent_encode_component(&host)));
-                }
-            } else if network == "grpc"
-                && let Some(grpc) = obj.get("grpc-opts").and_then(Value::as_object)
-                && let Some(service) = json_string(grpc, &["grpc-service-name"])
-            {
-                params.push(format!("serviceName={}", percent_encode_component(&service)));
-            }
-            Some(format!(
-                "vless://{}@{host_port}?{}#{fragment}",
-                percent_encode_component(&uuid),
-                params.join("&")
-            ))
-        }
-        "trojan" => {
-            let secret = json_string(obj, &[PASSWORD_KEY])?;
-            let mut params: Vec<String> = Vec::new();
-            if let Some(sni) = json_string(obj, &["sni", "servername"]) {
-                params.push(format!("sni={}", percent_encode_component(&sni)));
-            }
-            if json_bool(obj.get("skip-cert-verify")) {
-                params.push("allowInsecure=1".into());
-            }
-            if let Some(network) = json_string(obj, &["network"]) {
-                params.push(format!("type={}", percent_encode_component(&network)));
-            }
-            let query = if params.is_empty() {
-                String::new()
-            } else {
-                format!("?{}", params.join("&"))
-            };
-            Some(format!(
-                "trojan://{}@{host_port}{query}#{fragment}",
-                percent_encode_component(&secret)
-            ))
-        }
-        "hysteria2" | "hy2" => {
-            let secret = json_string(obj, &[PASSWORD_KEY])?;
-            let mut params: Vec<String> = Vec::new();
-            if let Some(sni) = json_string(obj, &["sni", "servername"]) {
-                params.push(format!("sni={}", percent_encode_component(&sni)));
-            }
-            if json_bool(obj.get("skip-cert-verify")) {
-                params.push("insecure=1".into());
-            }
-            if let Some(obfs) = json_string(obj, &["obfs"]) {
-                params.push(format!("obfs={}", percent_encode_component(&obfs)));
-            }
-            if let Some(obfs_pw) = json_string(obj, &[OBFS_PASSWORD_KEY]) {
-                params.push(format!(
-                    "{OBFS_PASSWORD_KEY}={}",
-                    percent_encode_component(&obfs_pw)
-                ));
-            }
-            let query = if params.is_empty() {
-                String::new()
-            } else {
-                format!("?{}", params.join("&"))
-            };
-            Some(format!(
-                "hysteria2://{}@{host_port}{query}#{fragment}",
-                percent_encode_component(&secret)
-            ))
-        }
-        "tuic" => {
-            let uuid = json_string(obj, &["uuid"])?;
-            let secret = json_string(obj, &[PASSWORD_KEY]).unwrap_or_default();
-            let auth = if secret.is_empty() {
-                percent_encode_component(&uuid)
-            } else {
-                format!(
-                    "{}:{}",
-                    percent_encode_component(&uuid),
-                    percent_encode_component(&secret)
-                )
-            };
-            let mut params: Vec<String> = Vec::new();
-            if let Some(sni) = json_string(obj, &["sni", "servername"]) {
-                params.push(format!("sni={}", percent_encode_component(&sni)));
-            }
-            if json_bool(obj.get("skip-cert-verify")) {
-                params.push("allow_insecure=1".into());
-            }
-            if let Some(cc) = json_string(obj, &["congestion-controller"]) {
-                params.push(format!("congestion_controller={}", percent_encode_component(&cc)));
-            }
-            let query = if params.is_empty() {
-                String::new()
-            } else {
-                format!("?{}", params.join("&"))
-            };
-            Some(format!("tuic://{auth}@{host_port}{query}#{fragment}"))
-        }
-        "anytls" => {
-            let secret = json_string(obj, &[PASSWORD_KEY])?;
-            let mut params: Vec<String> = Vec::new();
-            if let Some(sni) = json_string(obj, &["sni", "servername"]) {
-                params.push(format!("sni={}", percent_encode_component(&sni)));
-            }
-            if json_bool(obj.get("skip-cert-verify")) {
-                params.push("insecure=1".into());
-            }
-            let query = if params.is_empty() {
-                String::new()
-            } else {
-                format!("?{}", params.join("&"))
-            };
-            Some(format!(
-                "anytls://{}@{host_port}{query}#{fragment}",
-                percent_encode_component(&secret)
-            ))
-        }
-        "socks5" | "http" => {
-            let scheme = if kind == "http" && json_bool(obj.get("tls")) {
-                "https"
-            } else {
-                kind.as_str()
-            };
-            let user = json_string(obj, &["username"]);
-            let secret = json_string(obj, &[PASSWORD_KEY]);
-            let auth = match (user, secret) {
-                (Some(u), Some(p)) => {
-                    format!(
-                        "{}:{}@{host_port}",
-                        percent_encode_component(&u),
-                        percent_encode_component(&p)
-                    )
-                }
-                (Some(u), None) => format!("{}@{host_port}", percent_encode_component(&u)),
-                _ => host_port.clone(),
-            };
-            Some(format!("{scheme}://{auth}#{fragment}"))
-        }
-        _ => None,
-    }
-}
-
-fn build_uri_lines(built: &BuiltProfile) -> String {
-    built
-        .proxies
-        .iter()
-        .zip(built.meta.iter())
-        .filter_map(|((name, proxy), meta)| proxy_to_uri(name, proxy, meta.raw_uri.as_deref()))
-        .collect::<Vec<_>>()
-        .join("\n")
+    Some(lines.join("\n"))
 }
 
 fn aggregate_userinfo_header<'a>(
@@ -3300,205 +3227,12 @@ fn aggregate_update_interval_hours<'a>(
     (min_minutes.max(60) + 59) / 60
 }
 
-fn clash_proxy_to_singbox_outbound(name: &str, proxy: &Value) -> Option<Value> {
-    let obj = proxy.as_object()?;
-    let kind = obj.get("type").and_then(Value::as_str)?.to_ascii_lowercase();
-    let server = json_string(obj, &["server"])?;
-    let port = json_port(obj, &["port"])?;
-    let mut out = JsonMap::new();
-    out.insert("tag".into(), Value::String(name.to_string()));
-    out.insert("server".into(), Value::String(server));
-    out.insert("server_port".into(), Value::Number(port.into()));
-
-    let apply_tls = |out: &mut JsonMap<String, Value>, force: bool| {
-        let enabled = force || json_bool(obj.get("tls"));
-        if !enabled {
-            return;
-        }
-        let mut tls = JsonMap::new();
-        tls.insert("enabled".into(), Value::Bool(true));
-        if let Some(sni) = json_string(obj, &["servername", "sni"]) {
-            tls.insert("server_name".into(), Value::String(sni));
-        }
-        if json_bool(obj.get("skip-cert-verify")) {
-            tls.insert("insecure".into(), Value::Bool(true));
-        }
-        if let Some(alpn) = obj.get("alpn").and_then(Value::as_array) {
-            let items: Vec<Value> = alpn.to_vec();
-            if !items.is_empty() {
-                tls.insert("alpn".into(), Value::Array(items));
-            }
-        }
-        if let Some(fp) = json_string(obj, &["client-fingerprint"]) {
-            tls.insert(
-                "utls".into(),
-                json!({ "enabled": true, "fingerprint": fp }),
-            );
-        }
-        if let Some(reality) = obj.get("reality-opts").and_then(Value::as_object)
-            && let Some(pbk) = json_string(reality, &["public-key"])
-        {
-            let mut r = JsonMap::new();
-            r.insert("enabled".into(), Value::Bool(true));
-            r.insert("public_key".into(), Value::String(pbk));
-            if let Some(sid) = json_string(reality, &["short-id"]) {
-                r.insert("short_id".into(), Value::String(sid));
-            }
-            tls.insert("reality".into(), Value::Object(r));
-        }
-        out.insert("tls".into(), Value::Object(tls));
-    };
-
-    let apply_transport = |out: &mut JsonMap<String, Value>| {
-        let network = json_string(obj, &["network"])
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        match network.as_str() {
-            "ws" => {
-                let mut tr = JsonMap::new();
-                tr.insert("type".into(), Value::String("ws".into()));
-                if let Some(ws) = obj.get("ws-opts").and_then(Value::as_object) {
-                    if let Some(path) = json_string(ws, &["path"]) {
-                        tr.insert("path".into(), Value::String(path));
-                    }
-                    if let Some(headers) = ws.get("headers").and_then(Value::as_object) {
-                        tr.insert("headers".into(), Value::Object(headers.clone()));
-                    }
-                }
-                out.insert("transport".into(), Value::Object(tr));
-            }
-            "grpc" => {
-                let mut tr = JsonMap::new();
-                tr.insert("type".into(), Value::String("grpc".into()));
-                if let Some(grpc) = obj.get("grpc-opts").and_then(Value::as_object)
-                    && let Some(service) = json_string(grpc, &["grpc-service-name"])
-                {
-                    tr.insert("service_name".into(), Value::String(service));
-                }
-                out.insert("transport".into(), Value::Object(tr));
-            }
-            "h2" | "http" => {
-                let mut tr = JsonMap::new();
-                tr.insert("type".into(), Value::String("http".into()));
-                if let Some(h2) = obj.get("h2-opts").and_then(Value::as_object) {
-                    if let Some(path) = json_string(h2, &["path"]) {
-                        tr.insert("path".into(), Value::String(path));
-                    }
-                    if let Some(hosts) = h2.get("host") {
-                        tr.insert("host".into(), hosts.clone());
-                    }
-                }
-                out.insert("transport".into(), Value::Object(tr));
-            }
-            _ => {}
-        }
-    };
-
-    match kind.as_str() {
-        "ss" => {
-            out.insert("type".into(), Value::String("shadowsocks".into()));
-            out.insert("method".into(), Value::String(json_string(obj, &["cipher"])?));
-            out.insert(
-                PASSWORD_KEY.into(),
-                Value::String(json_string(obj, &[PASSWORD_KEY])?),
-            );
-        }
-        "vmess" => {
-            out.insert("type".into(), Value::String("vmess".into()));
-            out.insert("uuid".into(), Value::String(json_string(obj, &["uuid"])?));
-            let cipher = json_string(obj, &["cipher"]).unwrap_or_else(|| "auto".into());
-            out.insert("security".into(), Value::String(cipher));
-            let aid = obj.get("alterId").and_then(Value::as_i64).unwrap_or(0).max(0);
-            out.insert("alter_id".into(), Value::Number(aid.into()));
-            apply_tls(&mut out, false);
-            apply_transport(&mut out);
-        }
-        "vless" => {
-            out.insert("type".into(), Value::String("vless".into()));
-            out.insert("uuid".into(), Value::String(json_string(obj, &["uuid"])?));
-            if let Some(flow) = json_string(obj, &["flow"]) {
-                out.insert("flow".into(), Value::String(flow));
-            }
-            apply_tls(&mut out, false);
-            apply_transport(&mut out);
-        }
-        "trojan" => {
-            out.insert("type".into(), Value::String("trojan".into()));
-            out.insert(
-                PASSWORD_KEY.into(),
-                Value::String(json_string(obj, &[PASSWORD_KEY])?),
-            );
-            apply_tls(&mut out, true);
-            apply_transport(&mut out);
-        }
-        "hysteria2" | "hy2" => {
-            out.insert("type".into(), Value::String("hysteria2".into()));
-            out.insert(
-                PASSWORD_KEY.into(),
-                Value::String(json_string(obj, &[PASSWORD_KEY])?),
-            );
-            if let Some(obfs) = json_string(obj, &["obfs"]) {
-                let mut o = JsonMap::new();
-                o.insert("type".into(), Value::String(obfs));
-                if let Some(pw) = json_string(obj, &[OBFS_PASSWORD_KEY]) {
-                    o.insert(PASSWORD_KEY.into(), Value::String(pw));
-                }
-                out.insert("obfs".into(), Value::Object(o));
-            }
-            apply_tls(&mut out, true);
-        }
-        "tuic" => {
-            out.insert("type".into(), Value::String("tuic".into()));
-            out.insert("uuid".into(), Value::String(json_string(obj, &["uuid"])?));
-            if let Some(pw) = json_string(obj, &[PASSWORD_KEY]) {
-                out.insert(PASSWORD_KEY.into(), Value::String(pw));
-            }
-            if let Some(cc) = json_string(obj, &["congestion-controller"]) {
-                out.insert("congestion_control".into(), Value::String(cc));
-            }
-            if let Some(mode) = json_string(obj, &["udp-relay-mode"]) {
-                out.insert("udp_relay_mode".into(), Value::String(mode));
-            }
-            apply_tls(&mut out, true);
-        }
-        "anytls" => {
-            out.insert("type".into(), Value::String("anytls".into()));
-            out.insert(
-                PASSWORD_KEY.into(),
-                Value::String(json_string(obj, &[PASSWORD_KEY])?),
-            );
-            apply_tls(&mut out, true);
-        }
-        "socks5" | "socks" => {
-            out.insert("type".into(), Value::String("socks".into()));
-            if let Some(user) = json_string(obj, &["username"]) {
-                out.insert("username".into(), Value::String(user));
-            }
-            if let Some(pw) = json_string(obj, &[PASSWORD_KEY]) {
-                out.insert(PASSWORD_KEY.into(), Value::String(pw));
-            }
-        }
-        "http" => {
-            out.insert("type".into(), Value::String("http".into()));
-            if let Some(user) = json_string(obj, &["username"]) {
-                out.insert("username".into(), Value::String(user));
-            }
-            if let Some(pw) = json_string(obj, &[PASSWORD_KEY]) {
-                out.insert(PASSWORD_KEY.into(), Value::String(pw));
-            }
-            apply_tls(&mut out, false);
-        }
-        _ => return None,
-    }
-    Some(Value::Object(out))
-}
-
-fn build_singbox_json(profile: &AggProfileRow, built: &BuiltProfile) -> String {
+fn build_singbox_json(profile: &AggProfileRow, built: &BuiltProfile) -> Option<String> {
     let node_outbounds: Vec<Value> = built
         .proxies
         .iter()
-        .filter_map(|(name, proxy)| clash_proxy_to_singbox_outbound(name, proxy))
-        .collect();
+        .map(|(_, proxy)| render::outbound(proxy))
+        .collect::<Option<_>>()?;
     let node_tags: Vec<Value> = node_outbounds
         .iter()
         .filter_map(|item| item.get("tag").cloned())
@@ -3572,7 +3306,7 @@ fn build_singbox_json(profile: &AggProfileRow, built: &BuiltProfile) -> String {
             "auto_detect_interface": true,
         },
     });
-    serde_json::to_string_pretty(&doc).unwrap_or_else(|_| "{}".into())
+    serde_json::to_string_pretty(&doc).ok()
 }
 
 fn build_clash_yaml(profile: &AggProfileRow, built: &BuiltProfile) -> String {
@@ -3780,16 +3514,15 @@ fn cached_profile_summary(
 ) -> ProfileSummary {
     let key = (db.instance_id(), profile.id);
     let fingerprint = profile_fingerprint(profile, sources_meta);
-    if let Ok(mut cache) = profile_cache().lock() {
-        sync_cache_generation(&mut cache);
-        if let Some(entry) = cache.entries.get(&key)
-            && entry.fingerprint == fingerprint
-            && let Some(summary) = &entry.summary
-        {
-            return summary.clone();
-        }
-    }
     let generation = current_mutation_gen();
+    if let Ok(cache) = profile_cache().read()
+        && cache.generation == generation
+        && let Some(entry) = cache.entries.get(&key)
+        && entry.fingerprint == fingerprint
+        && let Some(summary) = &entry.summary
+    {
+        return summary.clone();
+    }
     let loaded = load_sources_with_cached_nodes(db, sources_meta, &profile.source_ids);
     let built = build_profile_from_sources(
         profile,
@@ -3799,7 +3532,7 @@ fn cached_profile_summary(
     );
     let summary = profile_summary_from_built(&built);
     if current_mutation_gen() == generation
-        && let Ok(mut cache) = profile_cache().lock()
+        && let Ok(mut cache) = profile_cache().write()
     {
         sync_cache_generation(&mut cache);
         let entry = cache.entries.entry(key).or_default();
@@ -3818,13 +3551,16 @@ fn batch_profile_summaries(
     let db_id = db.instance_id();
     let mut results: Vec<Option<ProfileSummary>> = vec![None; profiles.len()];
     let mut fingerprints: Vec<u64> = Vec::with_capacity(profiles.len());
-    for (index, profile) in profiles.iter().enumerate() {
-        let fingerprint = profile_fingerprint(profile, sources_meta);
-        fingerprints.push(fingerprint);
-        if let Ok(mut cache) = profile_cache().lock() {
-            sync_cache_generation(&mut cache);
+    for profile in profiles {
+        fingerprints.push(profile_fingerprint(profile, sources_meta));
+    }
+    let generation = current_mutation_gen();
+    if let Ok(cache) = profile_cache().read()
+        && cache.generation == generation
+    {
+        for (index, profile) in profiles.iter().enumerate() {
             if let Some(entry) = cache.entries.get(&(db_id, profile.id))
-                && entry.fingerprint == fingerprint
+                && entry.fingerprint == fingerprints[index]
                 && let Some(summary) = &entry.summary
             {
                 results[index] = Some(summary.clone());
@@ -3832,7 +3568,6 @@ fn batch_profile_summaries(
         }
     }
     if results.iter().any(Option::is_none) {
-        let generation = current_mutation_gen();
         let mut needed_ids: Vec<i64> = Vec::new();
         for (index, profile) in profiles.iter().enumerate() {
             if results[index].is_some() {
@@ -3861,7 +3596,7 @@ fn batch_profile_summaries(
             built_summaries.push((index, summary));
         }
         if current_mutation_gen() == generation
-            && let Ok(mut cache) = profile_cache().lock()
+            && let Ok(mut cache) = profile_cache().write()
         {
             sync_cache_generation(&mut cache);
             for (index, summary) in built_summaries {
@@ -3892,31 +3627,39 @@ fn cached_profile_output(
     sources_meta: &[AggSourceRow],
     format: OutputFormat,
     default_refresh_minutes: i64,
-) -> Result<PublicProfileOutput, String> {
+    conversion: bool,
+) -> Result<(PublicProfileOutput, Option<ConversionSnapshot>), String> {
     let key = (db.instance_id(), profile.id);
     let fingerprint = profile_fingerprint(profile, sources_meta);
-    let cached = {
-        let mut cache = profile_cache()
-            .lock()
+    let generation = current_mutation_gen();
+    // Conversion needs both representations from the same node snapshot. Never
+    // reconstruct canonical fields by decoding a cached, lossy share link.
+    let cached = if conversion {
+        None
+    } else {
+        let cache = profile_cache()
+            .read()
             .map_err(|_| "聚合缓存锁异常".to_string())?;
-        sync_cache_generation(&mut cache);
-        cache
-            .entries
-            .get(&key)
-            .filter(|entry| entry.fingerprint == fingerprint)
-            .and_then(|entry| entry.outputs.get(&format).cloned())
+        if cache.generation == generation {
+            cache
+                .entries
+                .get(&key)
+                .filter(|entry| entry.fingerprint == fingerprint)
+                .and_then(|entry| entry.outputs.get(&format).cloned())
+        } else {
+            None
+        }
     };
     if let Some(output) = cached {
-        return Ok(PublicProfileOutput {
+        return Ok((PublicProfileOutput {
             node_count: output.node_count,
             body: output.body.clone(),
             filename: output.filename.clone(),
             content_type: format.content_type(),
             userinfo: output.userinfo.clone(),
             update_interval_hours: output.update_interval_hours,
-        });
+        }, None));
     }
-    let generation = current_mutation_gen();
     let loaded = load_sources_with_cached_nodes(db, sources_meta, &profile.source_ids);
     let built = build_profile_from_sources(
         profile,
@@ -3924,14 +3667,32 @@ fn cached_profile_output(
             .iter()
             .map(|(source, nodes)| (source, nodes.as_slice())),
     );
-    let body = match format {
-        OutputFormat::Clash => build_clash_yaml(profile, &built),
-        OutputFormat::SingBox => build_singbox_json(profile, &built),
-        OutputFormat::Uri => build_uri_lines(&built),
-        OutputFormat::Base64 => encode_base64_standard(build_uri_lines(&built).as_bytes()),
+    let canonical = if conversion && format == OutputFormat::Base64 {
+        #[derive(Serialize)]
+        struct Snapshot<'a> {
+            proxies: Vec<&'a Value>,
+        }
+        let snapshot = Snapshot { proxies: built.proxies.iter().map(|(_, proxy)| proxy).collect() };
+        Some(ConversionSnapshot {
+            yaml: serde_yaml::to_string(&snapshot).map_err(|_| "聚合节点序列化失败".to_string())?,
+            labels: built.meta.iter().map(|m| m.source_name.clone()).collect(),
+        })
+    } else {
+        None
     };
     let summary = profile_summary_from_built(&built);
-    let node_count = summary.node_count;
+    let all = |body| (body, summary.node_count);
+    let (body, node_count) = match format {
+        OutputFormat::Clash => Some(all(build_clash_yaml(profile, &built))),
+        OutputFormat::SingBox => build_singbox_json(profile, &built).map(all),
+        OutputFormat::Uri => build_uri_lines(&built).map(all),
+        OutputFormat::Base64 => build_uri_lines(&built)
+            .map(|lines| all(encode_base64_standard(lines.as_bytes())))
+            // Private converters also accept Clash input. Never require a lossy URI
+            // round trip just to run a conversion over structured nodes.
+            .or_else(|| canonical.as_ref().map(|s| all(s.yaml.clone()))),
+        _ => render::subscription(format.as_str(), built.proxies.iter().map(|(_, p)| p), false, &profile.name),
+    }.ok_or_else(|| "聚合节点无法完整输出为目标格式".to_string())?;
     let filename = profile_filename(&profile.name, "", format);
     let active_sources: Vec<&AggSourceRow> = profile
         .source_ids
@@ -3941,13 +3702,14 @@ fn cached_profile_output(
     let userinfo = aggregate_userinfo_header(active_sources.iter().copied(), !profile.hide_traffic, !profile.hide_expire);
     let update_interval_hours =
         aggregate_update_interval_hours(active_sources.iter().copied(), default_refresh_minutes);
-    if current_mutation_gen() == generation {
+    // The conversion input may be canonical YAML, not a public Base64 export.
+    if !conversion && current_mutation_gen() == generation {
         let fresh_fingerprint = profile_fingerprint(
             profile,
             &loaded.iter().map(|(s, _)| s.clone()).collect::<Vec<_>>(),
         );
         let mut cache = profile_cache()
-            .lock()
+            .write()
             .map_err(|_| "聚合缓存锁异常".to_string())?;
         sync_cache_generation(&mut cache);
         let entry = cache.entries.entry(key).or_default();
@@ -3967,14 +3729,14 @@ fn cached_profile_output(
         }
         prune_profile_cache(&mut cache);
     }
-    Ok(PublicProfileOutput {
+    Ok((PublicProfileOutput {
         node_count,
         body,
         filename,
         content_type: format.content_type(),
         userinfo,
         update_interval_hours,
-    })
+    }, canonical))
 }
 
 fn api_error(status: StatusCode, message: &str) -> Response {
@@ -4014,6 +3776,7 @@ pub struct ReorderInput {
 pub struct ProfileInput {
     pub name: Option<String>,
     pub description: Option<String>,
+    pub token: Option<String>,
     pub source_ids: Option<Vec<i64>>,
     pub include_keywords: Option<String>,
     pub exclude_keywords: Option<String>,
@@ -4101,17 +3864,6 @@ fn built_profile_nodes_json(built: &BuiltProfile, limit: Option<usize>) -> (Vec<
     (nodes, total > take)
 }
 
-fn mask_source_if_needed(row: &mut AggSourceRow, masked: bool) {
-    if masked {
-        if !row.url.is_empty() {
-            row.url = crate::secure_store::mask_url(&row.url);
-        }
-        if !row.internal_url.is_empty() {
-            row.internal_url = crate::secure_store::mask_url(&row.internal_url);
-        }
-    }
-}
-
 pub async fn list_sources_handler(State(state): State<AppState>, headers: HeaderMap) -> Response {
     if let Some(res) = crate::admin::require_auth(&headers, &state) {
         return res;
@@ -4120,20 +3872,17 @@ pub async fn list_sources_handler(State(state): State<AppState>, headers: Header
         .get_settings()
         .agg_default_refresh_minutes
         .clamp(MIN_AGG_REFRESH_MINUTES, MAX_AGG_REFRESH_MINUTES);
-    // 聚合源地址已在数据库层通过 db.key 加密存储；此处按脱敏开关与 Star 状态控制接口返回值。
-    let masked = crate::star_gate::subscription_urls_masked(&state, &headers);
-    match list_sources_meta(&state.db) {
-        Ok(mut items) => {
-            for item in &mut items {
-                mask_source_if_needed(item, masked);
-            }
-            Json(json!({
-                "items": items.iter().map(source_view).collect::<Vec<_>>(),
-                "defaultRefreshIntervalMinutes": default_refresh,
-            }))
-            .into_response()
-        }
-        Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+    // 聚合源地址已在数据库层通过 db.key 加密存储；接口对已登录管理员直接返回明文。
+    let db = Arc::clone(&state.db);
+    let result = tokio::task::spawn_blocking(move || list_sources_meta(&db)).await;
+    match result {
+        Ok(Ok(items)) => Json(json!({
+            "items": items.iter().map(source_view).collect::<Vec<_>>(),
+            "defaultRefreshIntervalMinutes": default_refresh,
+        }))
+        .into_response(),
+        Ok(Err(err)) => api_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+        Err(_) => api_error(StatusCode::INTERNAL_SERVER_ERROR, "查询订阅源失败"),
     }
 }
 
@@ -4233,10 +3982,7 @@ pub async fn create_source_handler(
         &format!("#{} {}", row.id, row.name),
         &format!("nodes={} enabled={}", row.node_count, row.enabled),
     );
-    let mut view_row = row;
-    let masked = crate::star_gate::subscription_urls_masked(&state, &headers);
-    mask_source_if_needed(&mut view_row, masked);
-    (StatusCode::CREATED, Json(source_view(&view_row))).into_response()
+    (StatusCode::CREATED, Json(source_view(&row))).into_response()
 }
 
 pub async fn update_source_handler(
@@ -4263,11 +4009,12 @@ pub async fn update_source_handler(
     let mut url_changed = false;
     if let Some(raw_url) = input.url.as_deref() {
         let trimmed = raw_url.trim();
-        // 脱敏或隐藏状态下提交空串、打码占位值或旧占位地址时保留原订阅源地址，避免覆盖真实链接或误清缓存。
-        if !trimmed.is_empty()
-            && !crate::secure_store::is_masked_url(trimmed)
-            && trimmed != crate::secure_store::HIDDEN_URL
-        {
+        if trimmed.is_empty() {
+            if !current.url.is_empty() {
+                url_changed = true;
+                next.url.clear();
+            }
+        } else {
             match validate_source_url(trimmed, state.outbound.policy()) {
                 Ok(value) => {
                     url_changed = value != current.url;
@@ -4284,9 +4031,7 @@ pub async fn update_source_handler(
                 url_changed = true;
                 next.internal_url.clear();
             }
-        } else if !crate::secure_store::is_masked_url(trimmed)
-            && trimmed != crate::secure_store::HIDDEN_URL
-        {
+        } else {
             match crate::net_guard::validate_internal_url(trimmed) {
                 Ok(value) => {
                     if value != current.internal_url {
@@ -4361,10 +4106,7 @@ pub async fn update_source_handler(
         &format!("#{} {}", row.id, row.name),
         &format!("nodes={} enabled={}", row.node_count, row.enabled),
     );
-    let mut view_row = row;
-    let masked = crate::star_gate::subscription_urls_masked(&state, &headers);
-    mask_source_if_needed(&mut view_row, masked);
-    Json(source_view(&view_row)).into_response()
+    Json(source_view(&row)).into_response()
 }
 
 pub async fn delete_source_handler(
@@ -4418,13 +4160,10 @@ pub async fn refresh_source_handler(
                 &format!("#{} {}", row.id, row.name),
                 &format!("status={} nodes={}", row.last_status, row.node_count),
             );
-            let mut view_row = row;
-            let masked = crate::star_gate::subscription_urls_masked(&state, &headers);
-            mask_source_if_needed(&mut view_row, masked);
             Json(json!({
-                "ok": view_row.last_status == "ok",
-                "error": view_row.last_error,
-                "source": source_view(&view_row),
+                "ok": row.last_status == "ok",
+                "error": row.last_error,
+                "source": source_view(&row),
             }))
             .into_response()
         }
@@ -4442,7 +4181,7 @@ struct AggRefreshLogRow {
     ts: i64,
     attempt: i64,
     endpoint_kind: String,
-    masked_url: String,
+    url: String,
     http_status: Option<i64>,
     duration_ms: i64,
     response_bytes: i64,
@@ -4460,42 +4199,6 @@ pub struct SourceLogsQuery {
     pub failed_only: Option<bool>,
 }
 
-fn mask_refresh_log_url(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
-    truncate_chars(&crate::secure_store::mask_url(trimmed), 512)
-}
-
-/// 读取抓取日志时按 `effective_masked` 决定返回脱敏地址还是订阅源真地址：
-/// - `effective_masked == true`（开启脱敏或未通过 Star 验证）：始终返回库内已脱敏地址；
-/// - `effective_masked == false`（已通过 Star 验证且关闭脱敏）：按 `endpoint_kind` 关联当前
-///   内存已解密的订阅源地址，兼容历史与新建日志，且绝不将明文写回日志表。
-fn resolve_refresh_log_url(
-    row_masked_url: &str,
-    endpoint_kind: &str,
-    source: &AggSourceRow,
-    effective_masked: bool,
-) -> String {
-    if effective_masked {
-        return row_masked_url.to_string();
-    }
-    let candidate = if endpoint_kind == "internal" {
-        source.internal_url.trim()
-    } else {
-        source.url.trim()
-    };
-    if candidate.is_empty() {
-        return row_masked_url.to_string();
-    }
-    if row_masked_url.is_empty() || mask_refresh_log_url(candidate) == row_masked_url {
-        candidate.to_string()
-    } else {
-        row_masked_url.to_string()
-    }
-}
-
 fn insert_agg_refresh_logs_conn(
     conn: &Connection,
     source_id: i64,
@@ -4506,6 +4209,8 @@ fn insert_agg_refresh_logs_conn(
         return Ok(());
     }
     for rec in attempts {
+        let encrypted_url =
+            crate::secure_store::encrypt_current(&truncate_chars(rec.raw_url.trim(), 512));
         conn.execute(
             "INSERT INTO agg_refresh_logs (
                 source_id, ts, attempt, endpoint_kind, masked_url, http_status,
@@ -4516,7 +4221,7 @@ fn insert_agg_refresh_logs_conn(
                 rec.ts,
                 i64::from(rec.attempt),
                 truncate_chars(rec.endpoint_kind, 16),
-                mask_refresh_log_url(&rec.raw_url),
+                encrypted_url,
                 rec.http_status.map(i64::from),
                 rec.duration_ms.min(i64::MAX as u64) as i64,
                 rec.response_bytes.min(i64::MAX as usize) as i64,
@@ -4591,7 +4296,7 @@ fn list_agg_refresh_logs_conn(
                 ts: row.get(2)?,
                 attempt: row.get(3)?,
                 endpoint_kind: row.get(4)?,
-                masked_url: row.get(5)?,
+                url: crate::secure_store::decrypt_current(&row.get::<_, String>(5)?),
                 http_status: row.get(6)?,
                 duration_ms: row.get(7)?,
                 response_bytes: row.get(8)?,
@@ -4614,38 +4319,35 @@ pub async fn source_logs_handler(
     if let Some(res) = crate::admin::require_auth(&headers, &state) {
         return res;
     }
-    let source = match get_source(&state.db, id) {
-        Ok(Some(row)) => row,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "订阅源不存在"),
-        Err(err) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
-    };
     let limit = query.limit.unwrap_or(30).clamp(1, 100);
     let offset = query.offset.unwrap_or(0).max(0);
     let failed_only = query.failed_only.unwrap_or(false);
-    let (rows, total, failed_total) = match state
-        .db
-        .with_conn(|conn| list_agg_refresh_logs_conn(conn, source.id, failed_only, limit, offset))
-    {
-        Ok(v) => v,
-        Err(err) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+    let db = Arc::clone(&state.db);
+    let queried = tokio::task::spawn_blocking(move || {
+        let Some(source) = get_source(&db, id)? else {
+            return Ok(None);
+        };
+        let (rows, total, failed_total) = db
+            .with_read_conn(|conn| list_agg_refresh_logs_conn(conn, source.id, failed_only, limit, offset))?;
+        Ok::<_, rusqlite::Error>(Some((source, rows, total, failed_total)))
+    })
+    .await;
+    let (source, rows, total, failed_total) = match queried {
+        Ok(Ok(Some(v))) => v,
+        Ok(Ok(None)) => return api_error(StatusCode::NOT_FOUND, "订阅源不存在"),
+        Ok(Err(err)) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "查询抓取日志失败"),
     };
-    let effective_masked = crate::star_gate::subscription_urls_masked(&state, &headers);
     let items: Vec<Value> = rows
         .into_iter()
         .map(|row| {
-            let display_url = resolve_refresh_log_url(
-                &row.masked_url,
-                &row.endpoint_kind,
-                &source,
-                effective_masked,
-            );
             json!({
                 "id": row.id,
                 "sourceId": row.source_id,
                 "ts": row.ts,
                 "attempt": row.attempt,
                 "endpointKind": row.endpoint_kind,
-                "maskedUrl": display_url,
+                "url": row.url,
                 "httpStatus": row.http_status,
                 "durationMs": row.duration_ms,
                 "responseBytes": row.response_bytes,
@@ -4678,62 +4380,70 @@ pub async fn source_nodes_handler(
     if let Some(res) = crate::admin::require_auth(&headers, &state) {
         return res;
     }
-    let source = match get_source(&state.db, id) {
-        Ok(Some(row)) => row,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "订阅源不存在"),
-        Err(err) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
-    };
-    let stored_nodes = load_source_nodes_cached(&state.db, source.id, source.updated_at);
-    let mut supported_count = 0usize;
-    let mut info_count = 0usize;
-    let mut nodes = Vec::with_capacity(stored_nodes.len());
-    for (index, node) in stored_nodes.iter().enumerate() {
-        let is_info = is_info_node_name(&node.name);
-        if is_info {
-            info_count += 1;
+    let db = Arc::clone(&state.db);
+    let result = tokio::task::spawn_blocking(move || {
+        let source = match get_source(&db, id) {
+            Ok(Some(row)) => row,
+            Ok(None) => return Err(api_error(StatusCode::NOT_FOUND, "订阅源不存在")),
+            Err(err) => return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string())),
+        };
+        let stored_nodes = load_source_nodes_cached(&db, source.id, source.updated_at);
+        let mut supported_count = 0usize;
+        let mut info_count = 0usize;
+        let mut nodes = Vec::with_capacity(stored_nodes.len());
+        for (index, node) in stored_nodes.iter().enumerate() {
+            let is_info = is_info_node_name(&node.name);
+            if is_info {
+                info_count += 1;
+            }
+            let parsed_proxy = clash_proxy_from_node(node).map(|(_, p)| p);
+            let supported = parsed_proxy.is_some();
+            if supported {
+                supported_count += 1;
+            }
+            let (region, region_code, _) = classify_region_full(&node.name);
+            let (network, tls) = source_node_network_and_tls(node, parsed_proxy.as_ref());
+            let protocol = parsed_proxy
+                .as_ref()
+                .and_then(|p| p.get("type").and_then(Value::as_str))
+                .unwrap_or(&node.protocol)
+                .to_ascii_lowercase();
+            nodes.push(json!({
+                "index": index + 1,
+                "name": node.name,
+                "protocol": protocol,
+                "server": node.server,
+                "port": node.port,
+                "region": region,
+                "regionCode": region_code,
+                "network": network,
+                "tls": tls,
+                "isInfoNode": is_info,
+                "clashSupported": supported,
+                "sourceId": source.id,
+                "sourceName": source.name,
+            }));
         }
-        let parsed_proxy = clash_proxy_from_node(node).map(|(_, p)| p);
-        let supported = parsed_proxy.is_some();
-        if supported {
-            supported_count += 1;
-        }
-        let (region, region_code, _) = classify_region_full(&node.name);
-        let (network, tls) = source_node_network_and_tls(node, parsed_proxy.as_ref());
-        let protocol = parsed_proxy
-            .as_ref()
-            .and_then(|p| p.get("type").and_then(Value::as_str))
-            .unwrap_or(&node.protocol)
-            .to_ascii_lowercase();
-        nodes.push(json!({
-            "index": index + 1,
-            "name": node.name,
-            "protocol": protocol,
-            "server": node.server,
-            "port": node.port,
-            "region": region,
-            "regionCode": region_code,
-            "network": network,
-            "tls": tls,
-            "isInfoNode": is_info,
-            "clashSupported": supported,
+        let (protocols, regions, _) = build_facet_counts(&nodes);
+        Ok(json!({
             "sourceId": source.id,
             "sourceName": source.name,
-        }));
+            "format": source.format,
+            "lastFetchAt": source.last_fetch_at,
+            "total": nodes.len(),
+            "supportedCount": supported_count,
+            "infoCount": info_count,
+            "protocols": protocols,
+            "regions": regions,
+            "nodes": nodes,
+        }))
+    })
+    .await;
+    match result {
+        Ok(Ok(payload)) => Json(payload).into_response(),
+        Ok(Err(res)) => res,
+        Err(_) => api_error(StatusCode::INTERNAL_SERVER_ERROR, "读取节点列表失败"),
     }
-    let (protocols, regions, _) = build_facet_counts(&nodes);
-    Json(json!({
-        "sourceId": source.id,
-        "sourceName": source.name,
-        "format": source.format,
-        "lastFetchAt": source.last_fetch_at,
-        "total": nodes.len(),
-        "supportedCount": supported_count,
-        "infoCount": info_count,
-        "protocols": protocols,
-        "regions": regions,
-        "nodes": nodes,
-    }))
-    .into_response()
 }
 
 pub async fn refresh_all_sources_handler(
@@ -4807,11 +4517,7 @@ pub async fn refresh_all_sources_handler(
         if filter_ids.is_some() { "subset" } else { "all" },
         &format!("refreshed={refreshed} failed={failed}"),
     );
-    let mut items = list_sources_meta(&state.db).unwrap_or_default();
-    let masked = crate::star_gate::subscription_urls_masked(&state, &headers);
-    for item in &mut items {
-        mask_source_if_needed(item, masked);
-    }
+    let items = list_sources_meta(&state.db).unwrap_or_default();
     Json(json!({
         "ok": true,
         "refreshed": refreshed,
@@ -4872,35 +4578,43 @@ pub async fn profile_nodes_handler(
     if let Some(res) = crate::admin::require_auth(&headers, &state) {
         return res;
     }
-    let profile = match get_profile(&state.db, id) {
-        Ok(Some(row)) => row,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "聚合分组不存在"),
-        Err(err) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
-    };
-    let sources_meta = list_sources_meta(&state.db).unwrap_or_default();
-    let loaded = load_sources_with_cached_nodes(&state.db, &sources_meta, &profile.source_ids);
-    let built = build_profile_from_sources(
-        &profile,
-        loaded
-            .iter()
-            .map(|(source, nodes)| (source, nodes.as_slice())),
-    );
-    let (nodes, truncated) = built_profile_nodes_json(&built, None);
-    let (protocols, regions, sources) = build_facet_counts(&nodes);
-    Json(json!({
-        "profileId": profile.id,
-        "profileName": profile.name,
-        "totalRaw": built.total_raw,
-        "total": built.meta.len(),
-        "filteredOutCount": built.filtered_out_count,
-        "dedupedCount": built.deduped_count,
-        "protocols": protocols,
-        "regions": regions,
-        "sources": sources,
-        "nodes": nodes,
-        "truncated": truncated,
-    }))
-    .into_response()
+    let db = Arc::clone(&state.db);
+    let result = tokio::task::spawn_blocking(move || {
+        let profile = match get_profile(&db, id) {
+            Ok(Some(row)) => row,
+            Ok(None) => return Err(api_error(StatusCode::NOT_FOUND, "聚合分组不存在")),
+            Err(err) => return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string())),
+        };
+        let sources_meta = list_sources_meta(&db).unwrap_or_default();
+        let loaded = load_sources_with_cached_nodes(&db, &sources_meta, &profile.source_ids);
+        let built = build_profile_from_sources(
+            &profile,
+            loaded
+                .iter()
+                .map(|(source, nodes)| (source, nodes.as_slice())),
+        );
+        let (nodes, truncated) = built_profile_nodes_json(&built, None);
+        let (protocols, regions, sources) = build_facet_counts(&nodes);
+        Ok(json!({
+            "profileId": profile.id,
+            "profileName": profile.name,
+            "totalRaw": built.total_raw,
+            "total": built.meta.len(),
+            "filteredOutCount": built.filtered_out_count,
+            "dedupedCount": built.deduped_count,
+            "protocols": protocols,
+            "regions": regions,
+            "sources": sources,
+            "nodes": nodes,
+            "truncated": truncated,
+        }))
+    })
+    .await;
+    match result {
+        Ok(Ok(payload)) => Json(payload).into_response(),
+        Ok(Err(res)) => res,
+        Err(_) => api_error(StatusCode::INTERNAL_SERVER_ERROR, "读取聚合节点失败"),
+    }
 }
 
 pub async fn preview_profile_handler(
@@ -4919,7 +4633,6 @@ pub async fn preview_profile_handler(
         Ok(value) => value,
         Err(message) => return api_error(StatusCode::BAD_REQUEST, &message),
     };
-    let sources_meta = list_sources_meta(&state.db).unwrap_or_default();
     let source_ids = match input.source_ids {
         Some(ids) => match sanitize_source_ids(&ids) {
             Ok(ids) => ids,
@@ -4953,56 +4666,68 @@ pub async fn preview_profile_handler(
         created_at: 0,
         updated_at: 0,
     };
-    let loaded = load_sources_with_cached_nodes(&state.db, &sources_meta, &source_ids);
-    let built = build_profile_from_sources(
-        &draft,
-        loaded
-            .iter()
-            .map(|(source, nodes)| (source, nodes.as_slice())),
-    );
-    let (all_nodes, _) = built_profile_nodes_json(&built, None);
-    let (protocols, regions, sources) = build_facet_counts(&all_nodes);
-    let truncated = all_nodes.len() > MAX_PREVIEW_NODES;
-    let preview_nodes = if truncated {
-        all_nodes.into_iter().take(MAX_PREVIEW_NODES).collect()
-    } else {
-        all_nodes
-    };
-    Json(json!({
-        "totalRaw": built.total_raw,
-        "total": built.meta.len(),
-        "filteredOutCount": built.filtered_out_count,
-        "dedupedCount": built.deduped_count,
-        "protocols": protocols,
-        "regions": regions,
-        "sources": sources,
-        "nodes": preview_nodes,
-        "truncated": truncated,
-    }))
-    .into_response()
+    let db = Arc::clone(&state.db);
+    let result = tokio::task::spawn_blocking(move || {
+        let sources_meta = list_sources_meta(&db).unwrap_or_default();
+        let loaded = load_sources_with_cached_nodes(&db, &sources_meta, &source_ids);
+        let built = build_profile_from_sources(
+            &draft,
+            loaded
+                .iter()
+                .map(|(source, nodes)| (source, nodes.as_slice())),
+        );
+        let (all_nodes, _) = built_profile_nodes_json(&built, None);
+        let (protocols, regions, sources) = build_facet_counts(&all_nodes);
+        let truncated = all_nodes.len() > MAX_PREVIEW_NODES;
+        let preview_nodes = if truncated {
+            all_nodes.into_iter().take(MAX_PREVIEW_NODES).collect()
+        } else {
+            all_nodes
+        };
+        json!({
+            "totalRaw": built.total_raw,
+            "total": built.meta.len(),
+            "filteredOutCount": built.filtered_out_count,
+            "dedupedCount": built.deduped_count,
+            "protocols": protocols,
+            "regions": regions,
+            "sources": sources,
+            "nodes": preview_nodes,
+            "truncated": truncated,
+        })
+    })
+    .await;
+    match result {
+        Ok(payload) => Json(payload).into_response(),
+        Err(_) => api_error(StatusCode::INTERNAL_SERVER_ERROR, "预览聚合节点失败"),
+    }
 }
 
 pub async fn list_profiles_handler(State(state): State<AppState>, headers: HeaderMap) -> Response {
     if let Some(res) = crate::admin::require_auth(&headers, &state) {
         return res;
     }
-    let db: &GuardDatabase = &state.db;
-    let sources = list_sources_meta(db).unwrap_or_default();
-    let short_counts = db.count_short_links_by_agg_profiles(now_ms()).unwrap_or_default();
-    match list_profiles(db) {
-        Ok(profiles) => {
-            let summaries = batch_profile_summaries(db, &profiles, &sources);
-            let items: Vec<Value> = profiles
-                .iter()
-                .zip(summaries.iter())
-                .map(|(profile, summary)| {
-                    let counts = short_counts.get(&profile.id).copied().unwrap_or((0, 0));
-                    profile_view(profile, &sources, summary, counts)
-                })
-                .collect();
-            Json(json!({ "items": items })).into_response()
-        }
-        Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+    let db = Arc::clone(&state.db);
+    let result = tokio::task::spawn_blocking(move || {
+        let sources = list_sources_meta(&db).unwrap_or_default();
+        let short_counts = db.count_short_links_by_agg_profiles(now_ms()).unwrap_or_default();
+        let profiles = list_profiles(&db)?;
+        let summaries = batch_profile_summaries(&db, &profiles, &sources);
+        let items: Vec<Value> = profiles
+            .iter()
+            .zip(summaries.iter())
+            .map(|(profile, summary)| {
+                let counts = short_counts.get(&profile.id).copied().unwrap_or((0, 0));
+                profile_view(profile, &sources, summary, counts)
+            })
+            .collect();
+        Ok::<_, rusqlite::Error>(items)
+    })
+    .await;
+    match result {
+        Ok(Ok(items)) => Json(json!({ "items": items })).into_response(),
+        Ok(Err(err)) => api_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+        Err(_) => api_error(StatusCode::INTERNAL_SERVER_ERROR, "查询聚合分组失败"),
     }
 }
 
@@ -5019,6 +4744,22 @@ pub async fn create_profile_handler(
         Err(message) => return api_error(StatusCode::BAD_REQUEST, &message),
     };
     let description = sanitize_description(input.description.as_deref());
+    let custom_token = match input.token.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => match validate_custom_token(raw) {
+            Ok(valid) => {
+                let in_use = match state.db.with_conn(|conn| token_in_use_conn(conn, &valid, None)) {
+                    Ok(v) => v,
+                    Err(err) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+                };
+                if in_use {
+                    return api_error(StatusCode::CONFLICT, "该订阅 ID 已被其他聚合分组占用，请更换");
+                }
+                Some(valid)
+            }
+            Err(message) => return api_error(StatusCode::BAD_REQUEST, &message),
+        },
+        None => None,
+    };
     let include_keywords = match sanitize_keywords(input.include_keywords.as_deref()) {
         Ok(value) => value,
         Err(message) => return api_error(StatusCode::BAD_REQUEST, &message),
@@ -5059,10 +4800,11 @@ pub async fn create_profile_handler(
     };
     let now = now_ms();
     match state.db.with_conn(|conn| {
-        insert_profile_conn(
+        insert_profile_with_token_conn(
             conn,
             &name,
             &description,
+            custom_token.as_deref(),
             &source_ids,
             &include_keywords,
             &exclude_keywords,
@@ -5094,6 +4836,9 @@ pub async fn create_profile_handler(
             let counts = profile_short_link_counts(&state.db, profile.id, now);
             (StatusCode::CREATED, Json(profile_view(&profile, &sources, &summary, counts))).into_response()
         }
+        Err(err) if is_token_unique_conflict(&err) => {
+            api_error(StatusCode::CONFLICT, "该订阅 ID 已被其他聚合分组占用，请更换")
+        }
         Err(err) => api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             &format!("创建聚合分组失败：{err}"),
@@ -5124,6 +4869,27 @@ pub async fn update_profile_handler(
     }
     if let Some(description) = input.description.as_deref() {
         next.description = sanitize_description(Some(description));
+    }
+    let mut token_changed = false;
+    if let Some(raw_token) = input.token.as_deref() {
+        let valid = match validate_custom_token(raw_token) {
+            Ok(v) => v,
+            Err(message) => return api_error(StatusCode::BAD_REQUEST, &message),
+        };
+        if valid != current.token {
+            let in_use = match state
+                .db
+                .with_conn(|conn| token_in_use_conn(conn, &valid, Some(current.id)))
+            {
+                Ok(v) => v,
+                Err(err) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+            };
+            if in_use {
+                return api_error(StatusCode::CONFLICT, "该订阅 ID 已被其他聚合分组占用，请更换");
+            }
+            next.token = valid;
+            token_changed = true;
+        }
     }
     if let Some(ids) = input.source_ids.as_ref() {
         match sanitize_source_ids(ids) {
@@ -5194,9 +4960,17 @@ pub async fn update_profile_handler(
                 "",
                 "aggregation.profile.update",
                 &format!("#{} {}", profile.id, profile.name),
-                &format!("sources={} enabled={}", profile.source_ids.len(), profile.enabled),
+                &format!(
+                    "sources={} enabled={} tokenChanged={}",
+                    profile.source_ids.len(),
+                    profile.enabled,
+                    token_changed
+                ),
             );
             Json(profile_view(&profile, &sources, &summary, counts)).into_response()
+        }
+        Err(err) if is_token_unique_conflict(&err) => {
+            api_error(StatusCode::CONFLICT, "该订阅 ID 已被其他聚合分组占用，请更换")
         }
         Err(err) => api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -5298,17 +5072,25 @@ fn insert_agg_access_log_conn(
             log.status as i64,
         ],
     )?;
-    let _ = conn.execute(
-        "DELETE FROM agg_access_logs
-         WHERE profile_id = ?1
-           AND id NOT IN (
-             SELECT id FROM agg_access_logs
+    let boundary: Option<(i64, i64)> = conn
+        .prepare_cached(
+            "SELECT ts, id FROM agg_access_logs
              WHERE profile_id = ?1
              ORDER BY ts DESC, id DESC
-             LIMIT ?2
-           )",
-        params![profile_id, MAX_AGG_ACCESS_LOGS_PER_PROFILE],
-    );
+             LIMIT 1 OFFSET ?2",
+        )?
+        .query_row(
+            params![profile_id, MAX_AGG_ACCESS_LOGS_PER_PROFILE.saturating_sub(1)],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    if let Some((cut_ts, cut_id)) = boundary {
+        let _ = conn.execute(
+            "DELETE FROM agg_access_logs
+             WHERE profile_id = ?1 AND (ts < ?2 OR (ts = ?2 AND id < ?3))",
+            params![profile_id, cut_ts, cut_id],
+        );
+    }
     Ok(())
 }
 
@@ -5343,7 +5125,8 @@ pub fn record_profile_access_by_token(
         return;
     }
     let _ = db.with_conn(|conn| {
-        let changed = conn.execute(
+        let tx = conn.unchecked_transaction()?;
+        let changed = tx.execute(
             "UPDATE agg_profiles
              SET last_access_at = MAX(COALESCE(last_access_at, 0), ?1),
                  access_count = access_count + 1
@@ -5353,9 +5136,9 @@ pub fn record_profile_access_by_token(
             params![log.ts, &normalized],
         )?;
         if changed == 0 {
-            return Ok(());
+            return tx.commit();
         }
-        let profile_id: Option<i64> = conn
+        let profile_id: Option<i64> = tx
             .query_row(
                 "SELECT id FROM agg_profiles WHERE token = ?1",
                 [&normalized],
@@ -5363,15 +5146,22 @@ pub fn record_profile_access_by_token(
             )
             .ok();
         if let Some(profile_id) = profile_id {
-            insert_agg_access_log_conn(conn, profile_id, &log)?;
+            insert_agg_access_log_conn(&tx, profile_id, &log)?;
         }
-        Ok(())
+        tx.commit()
     });
+}
+
+/// Labels follow the sorted node order and are never serialized into a converter input.
+pub struct ConversionSnapshot {
+    pub yaml: String,
+    pub labels: Vec<String>,
 }
 
 pub struct PreparedAggProfile {
     pub profile_id: i64,
     pub output: PublicProfileOutput,
+    pub canonical: Option<ConversionSnapshot>,
 }
 
 pub fn lookup_enabled_profile_meta_by_token(
@@ -5382,7 +5172,7 @@ pub fn lookup_enabled_profile_meta_by_token(
     if !valid_token(&normalized) {
         return Ok(ProfileLookupOutcome::NotFound);
     }
-    db.with_conn(|conn| {
+    db.with_read_conn(|conn| {
         let Some(profile) = get_profile_by_token_conn(conn, &normalized)? else {
             return Ok(ProfileLookupOutcome::NotFound);
         };
@@ -5411,12 +5201,39 @@ pub fn prepare_profile_by_token(
     default_refresh_minutes: i64,
     default_name: &str,
 ) -> Result<Option<PreparedAggProfile>, String> {
+    prepare_profile(db, token, format, default_refresh_minutes, default_name, false)
+}
+
+pub fn prepare_profile_for_conversion(
+    db: &GuardDatabase,
+    token: &str,
+    default_refresh_minutes: i64,
+    default_name: &str,
+) -> Result<Option<PreparedAggProfile>, String> {
+    prepare_profile(
+        db,
+        token,
+        OutputFormat::Base64,
+        default_refresh_minutes,
+        default_name,
+        true,
+    )
+}
+
+fn prepare_profile(
+    db: &GuardDatabase,
+    token: &str,
+    format: OutputFormat,
+    default_refresh_minutes: i64,
+    default_name: &str,
+    conversion: bool,
+) -> Result<Option<PreparedAggProfile>, String> {
     let normalized = token.trim().to_ascii_lowercase();
     if !valid_token(&normalized) {
         return Ok(None);
     }
     let loaded = db
-        .with_conn(|conn| {
+        .with_read_conn(|conn| {
             let profile = get_profile_by_token_conn(conn, &normalized)?;
             let Some(profile) = profile else {
                 return Ok(None);
@@ -5431,11 +5248,19 @@ pub fn prepare_profile_by_token(
     let Some((profile, sources_meta)) = loaded else {
         return Ok(None);
     };
-    let mut output = cached_profile_output(db, &profile, &sources_meta, format, default_refresh_minutes)?;
+    let (mut output, canonical) = cached_profile_output(
+        db,
+        &profile,
+        &sources_meta,
+        format,
+        default_refresh_minutes,
+        conversion,
+    )?;
     output.filename = profile_filename(&profile.name, default_name, format);
     Ok(Some(PreparedAggProfile {
         profile_id: profile.id,
         output,
+        canonical,
     }))
 }
 
@@ -5445,7 +5270,8 @@ pub fn record_profile_access_by_id(
     log: AggAccessLogInput<'_>,
 ) -> Result<ProfileAccessOutcome, String> {
     db.with_conn(|conn| {
-        let changed = conn.execute(
+        let tx = conn.unchecked_transaction()?;
+        let changed = tx.execute(
             "UPDATE agg_profiles
              SET last_access_at = MAX(COALESCE(last_access_at, 0), ?1),
                  access_count = access_count + 1
@@ -5455,16 +5281,18 @@ pub fn record_profile_access_by_id(
             params![log.ts, profile_id],
         )?;
         if changed > 0 {
-            insert_agg_access_log_conn(conn, profile_id, &log)?;
+            insert_agg_access_log_conn(&tx, profile_id, &log)?;
+            tx.commit()?;
             return Ok(ProfileAccessOutcome::Allowed);
         }
-        let state_row: Option<(i64, Option<i64>, i64)> = conn
+        let state_row: Option<(i64, Option<i64>, i64)> = tx
             .query_row(
                 "SELECT enabled, max_access_count, access_count FROM agg_profiles WHERE id = ?1",
                 [profile_id],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?;
+        tx.commit()?;
         if let Some((enabled, max_access_count, access_count)) = state_row
             && enabled != 0
             && max_access_count.is_some_and(|limit| access_count >= limit)
@@ -5575,139 +5403,139 @@ pub async fn profile_stats_handler(
     if let Some(res) = crate::admin::require_auth(&headers, &state) {
         return res;
     }
-    let profile = match get_profile(&state.db, id) {
-        Ok(Some(row)) => row,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "聚合分组不存在"),
-        Err(err) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
-    };
-    let now = now_ms();
-    let day_ms = 86_400_000_i64;
-    let since_24h = now - day_ms;
-    let since_7d = now - 7 * day_ms;
-    let masked = crate::star_gate::subscription_urls_masked(&state, &headers);
+    let db = Arc::clone(&state.db);
+    let result = tokio::task::spawn_blocking(move || {
+        let profile = match get_profile(&db, id) {
+            Ok(Some(row)) => row,
+            Ok(None) => return Err(api_error(StatusCode::NOT_FOUND, "聚合分组不存在")),
+            Err(err) => return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string())),
+        };
+        let now = now_ms();
+        let day_ms = 86_400_000_i64;
+        let since_24h = now - day_ms;
+        let since_7d = now - 7 * day_ms;
 
-    let mut short_links = state
-        .db
-        .list_short_links_by_agg_profile(id)
-        .unwrap_or_default();
-    let total_short_links = short_links.len() as i64;
-    let active_short_links = short_links
-        .iter()
-        .filter(|link| link.enabled && link.expires_at > now)
-        .count() as i64;
-    if masked {
-        for link in &mut short_links {
-            link.target_path = crate::secure_store::mask_url(&link.target_path);
-        }
-    }
-    let issued_link_count = i64::from(profile.enabled) + active_short_links;
+        let short_links = db.list_short_links_by_agg_profile(id).unwrap_or_default();
+        let total_short_links = short_links.len() as i64;
+        let active_short_links = short_links
+            .iter()
+            .filter(|link| link.enabled && link.expires_at > now)
+            .count() as i64;
+        let issued_link_count = i64::from(profile.enabled) + active_short_links;
 
-    let stats_result = state.db.with_conn(|conn| {
-        let access_24h: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM agg_access_logs WHERE profile_id = ?1 AND ts >= ?2",
-            params![id, since_24h],
-            |row| row.get(0),
-        )?;
-        let access_7d: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM agg_access_logs WHERE profile_id = ?1 AND ts >= ?2",
-            params![id, since_7d],
-            |row| row.get(0),
-        )?;
-        let unique_ips_7d: i64 = conn.query_row(
-            "SELECT COUNT(DISTINCT client_ip) FROM agg_access_logs WHERE profile_id = ?1 AND ts >= ?2 AND client_ip != ''",
-            params![id, since_7d],
-            |row| row.get(0),
-        )?;
-        let unique_ips_total: i64 = conn.query_row(
-            "SELECT COUNT(DISTINCT client_ip) FROM agg_access_logs WHERE profile_id = ?1 AND client_ip != ''",
-            [id],
-            |row| row.get(0),
-        )?;
-        let mut by_format = Vec::new();
-        {
-            let mut stmt = conn.prepare(
-                "SELECT CASE WHEN format = '' THEN 'auto' ELSE format END AS k, COUNT(*) AS c
-                 FROM agg_access_logs
-                 WHERE profile_id = ?1
-                 GROUP BY k
-                 ORDER BY c DESC, k ASC",
+        let stats_result = db.with_read_conn(|conn| {
+            let access_24h: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM agg_access_logs WHERE profile_id = ?1 AND ts >= ?2",
+                params![id, since_24h],
+                |row| row.get(0),
             )?;
-            let rows = stmt.query_map([id], |row| {
-                Ok(json!({ "name": row.get::<_, String>(0)?, "count": row.get::<_, i64>(1)? }))
-            })?;
-            for row in rows {
-                by_format.push(row?);
-            }
-        }
-        let mut by_via = Vec::new();
-        {
-            let mut stmt = conn.prepare(
-                "SELECT CASE WHEN via = '' THEN 'direct' ELSE via END AS k, COUNT(*) AS c
-                 FROM agg_access_logs
-                 WHERE profile_id = ?1
-                 GROUP BY k
-                 ORDER BY c DESC, k ASC",
+            let access_7d: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM agg_access_logs WHERE profile_id = ?1 AND ts >= ?2",
+                params![id, since_7d],
+                |row| row.get(0),
             )?;
-            let rows = stmt.query_map([id], |row| {
-                Ok(json!({ "name": row.get::<_, String>(0)?, "count": row.get::<_, i64>(1)? }))
-            })?;
-            for row in rows {
-                by_via.push(row?);
-            }
-        }
-        let mut day_counts: HashMap<String, i64> = HashMap::new();
-        {
-            let mut stmt = conn.prepare(
-                "SELECT ts FROM agg_access_logs WHERE profile_id = ?1 AND ts >= ?2",
+            let unique_ips_7d: i64 = conn.query_row(
+                "SELECT COUNT(DISTINCT client_ip) FROM agg_access_logs WHERE profile_id = ?1 AND ts >= ?2 AND client_ip != ''",
+                params![id, since_7d],
+                |row| row.get(0),
             )?;
-            let rows = stmt.query_map(params![id, since_7d], |row| row.get::<_, i64>(0))?;
-            for row in rows {
-                let ts = row?;
-                *day_counts.entry(day_key_shanghai(ts)).or_default() += 1;
+            let unique_ips_total: i64 = conn.query_row(
+                "SELECT COUNT(DISTINCT client_ip) FROM agg_access_logs WHERE profile_id = ?1 AND client_ip != ''",
+                [id],
+                |row| row.get(0),
+            )?;
+            let mut by_format = Vec::new();
+            {
+                let mut stmt = conn.prepare(
+                    "SELECT CASE WHEN format = '' THEN 'auto' ELSE format END AS k, COUNT(*) AS c
+                     FROM agg_access_logs
+                     WHERE profile_id = ?1
+                     GROUP BY k
+                     ORDER BY c DESC, k ASC",
+                )?;
+                let rows = stmt.query_map([id], |row| {
+                    Ok(json!({ "name": row.get::<_, String>(0)?, "count": row.get::<_, i64>(1)? }))
+                })?;
+                for row in rows {
+                    by_format.push(row?);
+                }
             }
-        }
-        let mut daily_trend = Vec::with_capacity(7);
-        for offset in (0..7).rev() {
-            let key = day_key_shanghai(now - offset * day_ms);
-            let count = day_counts.get(&key).copied().unwrap_or(0);
-            daily_trend.push(json!({ "date": key, "count": count }));
-        }
-        Ok((
-            access_24h,
-            access_7d,
-            unique_ips_7d,
-            unique_ips_total,
-            by_format,
-            by_via,
-            daily_trend,
-        ))
-    });
+            let mut by_via = Vec::new();
+            {
+                let mut stmt = conn.prepare(
+                    "SELECT CASE WHEN via = '' THEN 'direct' ELSE via END AS k, COUNT(*) AS c
+                     FROM agg_access_logs
+                     WHERE profile_id = ?1
+                     GROUP BY k
+                     ORDER BY c DESC, k ASC",
+                )?;
+                let rows = stmt.query_map([id], |row| {
+                    Ok(json!({ "name": row.get::<_, String>(0)?, "count": row.get::<_, i64>(1)? }))
+                })?;
+                for row in rows {
+                    by_via.push(row?);
+                }
+            }
+            let mut day_counts: HashMap<String, i64> = HashMap::new();
+            {
+                let mut stmt = conn.prepare(
+                    "SELECT ts FROM agg_access_logs WHERE profile_id = ?1 AND ts >= ?2",
+                )?;
+                let rows = stmt.query_map(params![id, since_7d], |row| row.get::<_, i64>(0))?;
+                for row in rows {
+                    let ts = row?;
+                    *day_counts.entry(day_key_shanghai(ts)).or_default() += 1;
+                }
+            }
+            let mut daily_trend = Vec::with_capacity(7);
+            for offset in (0..7).rev() {
+                let key = day_key_shanghai(now - offset * day_ms);
+                let count = day_counts.get(&key).copied().unwrap_or(0);
+                daily_trend.push(json!({ "date": key, "count": count }));
+            }
+            Ok((
+                access_24h,
+                access_7d,
+                unique_ips_7d,
+                unique_ips_total,
+                by_format,
+                by_via,
+                daily_trend,
+            ))
+        });
 
-    match stats_result {
-        Ok((access_24h, access_7d, unique_ips_7d, unique_ips_total, by_format, by_via, daily_trend)) => {
-            Json(json!({
-                "profileId": profile.id,
-                "profileName": profile.name,
-                "directLink": format!("/agg/{}", profile.token),
-                "directLinkEnabled": profile.enabled,
-                "issuedLinkCount": issued_link_count,
-                "activeShortLinkCount": active_short_links,
-                "totalShortLinkCount": total_short_links,
-                "totalAccessCount": profile.access_count,
-                "maxAccessCount": profile.max_access_count,
-                "lastAccessAt": profile.last_access_at,
-                "access24h": access_24h,
-                "access7d": access_7d,
-                "uniqueIps7d": unique_ips_7d,
-                "uniqueIpsTotal": unique_ips_total,
-                "byFormat": by_format,
-                "byVia": by_via,
-                "dailyTrend": daily_trend,
-                "shortLinks": short_links,
-            }))
-            .into_response()
+        match stats_result {
+            Ok((access_24h, access_7d, unique_ips_7d, unique_ips_total, by_format, by_via, daily_trend)) => {
+                Ok(json!({
+                    "profileId": profile.id,
+                    "profileName": profile.name,
+                    "directLink": format!("/agg/{}", profile.token),
+                    "directLinkEnabled": profile.enabled,
+                    "issuedLinkCount": issued_link_count,
+                    "activeShortLinkCount": active_short_links,
+                    "totalShortLinkCount": total_short_links,
+                    "totalAccessCount": profile.access_count,
+                    "maxAccessCount": profile.max_access_count,
+                    "lastAccessAt": profile.last_access_at,
+                    "access24h": access_24h,
+                    "access7d": access_7d,
+                    "uniqueIps7d": unique_ips_7d,
+                    "uniqueIpsTotal": unique_ips_total,
+                    "byFormat": by_format,
+                    "byVia": by_via,
+                    "dailyTrend": daily_trend,
+                    "shortLinks": short_links,
+                }))
+            }
+            Err(err) => Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string())),
         }
-        Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+    })
+    .await;
+
+    match result {
+        Ok(Ok(payload)) => Json(payload).into_response(),
+        Ok(Err(res)) => res,
+        Err(_) => api_error(StatusCode::INTERNAL_SERVER_ERROR, "查询聚合统计失败"),
     }
 }
 
@@ -5720,77 +5548,86 @@ pub async fn profile_logs_handler(
     if let Some(res) = crate::admin::require_auth(&headers, &state) {
         return res;
     }
-    match get_profile(&state.db, id) {
-        Ok(Some(_)) => {}
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "聚合分组不存在"),
-        Err(err) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
-    }
     let page = q.page.unwrap_or(1).max(1);
     let page_size = q.page_size.unwrap_or(30).clamp(1, 100);
     let offset = (page - 1) * page_size;
     let via_filter = q.via.unwrap_or_default().trim().to_ascii_lowercase();
     let keyword = q.query.unwrap_or_default().trim().to_ascii_lowercase();
     let like_pattern = format!("%{keyword}%");
+    let db = Arc::clone(&state.db);
 
-    let result = state.db.with_conn(|conn| {
-        let mut where_sql = String::from("profile_id = ?1");
-        let mut args: Vec<rusqlite::types::Value> = vec![id.into()];
-        if matches!(via_filter.as_str(), "direct" | "short_link" | "convert") {
-            args.push(via_filter.clone().into());
-            where_sql.push_str(&format!(" AND via = ?{}", args.len()));
+    let result = tokio::task::spawn_blocking(move || {
+        match get_profile(&db, id) {
+            Ok(Some(_)) => {}
+            Ok(None) => return Err(api_error(StatusCode::NOT_FOUND, "聚合分组不存在")),
+            Err(err) => return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string())),
         }
-        if !keyword.is_empty() {
-            let idx = args.len() + 1;
-            args.push(like_pattern.clone().into());
-            where_sql.push_str(&format!(
-                " AND (LOWER(client_ip) LIKE ?{idx} OR LOWER(user_agent) LIKE ?{idx} OR LOWER(short_code) LIKE ?{idx} OR LOWER(format) LIKE ?{idx})"
-            ));
+        let queried = db.with_read_conn(|conn| {
+            let mut where_sql = String::from("profile_id = ?1");
+            let mut args: Vec<rusqlite::types::Value> = vec![id.into()];
+            if matches!(via_filter.as_str(), "direct" | "short_link" | "convert") {
+                args.push(via_filter.clone().into());
+                where_sql.push_str(&format!(" AND via = ?{}", args.len()));
+            }
+            if !keyword.is_empty() {
+                let idx = args.len() + 1;
+                args.push(like_pattern.clone().into());
+                where_sql.push_str(&format!(
+                    " AND (LOWER(client_ip) LIKE ?{idx} OR LOWER(user_agent) LIKE ?{idx} OR LOWER(short_code) LIKE ?{idx} OR LOWER(format) LIKE ?{idx})"
+                ));
+            }
+            let total: i64 = conn.query_row(
+                &format!("SELECT COUNT(*) FROM agg_access_logs WHERE {where_sql}"),
+                rusqlite::params_from_iter(args.iter().cloned()),
+                |row| row.get(0),
+            )?;
+            let mut query_args = args;
+            let limit_idx = query_args.len() + 1;
+            let offset_idx = query_args.len() + 2;
+            query_args.push(page_size.into());
+            query_args.push(offset.into());
+            let mut stmt = conn.prepare(&format!(
+                "SELECT id, profile_id, ts, client_ip, user_agent, format, via, short_code, rule_url, node_count, status
+                 FROM agg_access_logs
+                 WHERE {where_sql}
+                 ORDER BY ts DESC, id DESC
+                 LIMIT ?{limit_idx} OFFSET ?{offset_idx}"
+            ))?;
+            let rows = stmt.query_map(rusqlite::params_from_iter(query_args), |row| {
+                Ok(json!({
+                    "id": row.get::<_, i64>(0)?,
+                    "profileId": row.get::<_, i64>(1)?,
+                    "ts": row.get::<_, i64>(2)?,
+                    "clientIp": row.get::<_, String>(3)?,
+                    "userAgent": row.get::<_, String>(4)?,
+                    "format": row.get::<_, String>(5)?,
+                    "via": row.get::<_, String>(6)?,
+                    "shortCode": row.get::<_, String>(7)?,
+                    "ruleUrl": row.get::<_, String>(8)?,
+                    "nodeCount": row.get::<_, i64>(9)?,
+                    "status": row.get::<_, i64>(10)?,
+                }))
+            })?;
+            let items: rusqlite::Result<Vec<Value>> = rows.collect();
+            Ok((items?, total))
+        });
+
+        match queried {
+            Ok((items, total)) => Ok(json!({
+                "items": items,
+                "total": total,
+                "page": page,
+                "pageSize": page_size,
+            })),
+            Err(err) => Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string())),
         }
-        let total: i64 = conn.query_row(
-            &format!("SELECT COUNT(*) FROM agg_access_logs WHERE {where_sql}"),
-            rusqlite::params_from_iter(args.iter().cloned()),
-            |row| row.get(0),
-        )?;
-        let mut query_args = args;
-        let limit_idx = query_args.len() + 1;
-        let offset_idx = query_args.len() + 2;
-        query_args.push(page_size.into());
-        query_args.push(offset.into());
-        let mut stmt = conn.prepare(&format!(
-            "SELECT id, profile_id, ts, client_ip, user_agent, format, via, short_code, rule_url, node_count, status
-             FROM agg_access_logs
-             WHERE {where_sql}
-             ORDER BY ts DESC, id DESC
-             LIMIT ?{limit_idx} OFFSET ?{offset_idx}"
-        ))?;
-        let rows = stmt.query_map(rusqlite::params_from_iter(query_args), |row| {
-            Ok(json!({
-                "id": row.get::<_, i64>(0)?,
-                "profileId": row.get::<_, i64>(1)?,
-                "ts": row.get::<_, i64>(2)?,
-                "clientIp": row.get::<_, String>(3)?,
-                "userAgent": row.get::<_, String>(4)?,
-                "format": row.get::<_, String>(5)?,
-                "via": row.get::<_, String>(6)?,
-                "shortCode": row.get::<_, String>(7)?,
-                "ruleUrl": row.get::<_, String>(8)?,
-                "nodeCount": row.get::<_, i64>(9)?,
-                "status": row.get::<_, i64>(10)?,
-            }))
-        })?;
-        let items: rusqlite::Result<Vec<Value>> = rows.collect();
-        Ok((items?, total))
-    });
+    })
+    .await;
 
     match result {
-        Ok((items, total)) => Json(json!({
-            "items": items,
-            "total": total,
-            "page": page,
-            "pageSize": page_size,
-        }))
-        .into_response(),
-        Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+        Ok(Ok(payload)) => Json(payload).into_response(),
+        Ok(Err(res)) => res,
+        Err(_) => api_error(StatusCode::INTERNAL_SERVER_ERROR, "查询聚合日志失败"),
     }
 }
 
@@ -6065,7 +5902,7 @@ mod tests {
         .unwrap();
         let profile = db
             .with_conn(|conn| {
-                insert_profile_conn(conn, "分组", "", &[source.id], "", "", true, false, false, false, true, false, false, true, "default", "", true, None, 3)
+                insert_profile_with_token_conn(conn, "分组", "", None, &[source.id], "", "", true, false, false, false, true, false, false, true, "default", "", true, None, 3)
             })
             .unwrap();
         let first = serve_profile_by_token(&db, &profile.token, 10).unwrap().unwrap();
@@ -6107,6 +5944,46 @@ mod tests {
             })
             .unwrap();
         assert!(serve_profile_by_token(&db, &disabled.token, 40).unwrap().is_none());
+    }
+
+    #[test]
+    fn conversion_uses_canonical_nodes_even_after_a_base64_cache_hit() {
+        let db = GuardDatabase::open(":memory:").unwrap();
+        let source = db.with_conn(|conn| {
+            insert_source_conn(conn, "A", "https://example.org/sub", "", "", "", true, false, 0, 1)
+        }).unwrap();
+        let mut node = clash_node("HK");
+        node.detail["plugin"] = json!("obfs");
+        node.detail["plugin-opts"] = json!({"mode":"tls", "host":"example.org"});
+        db.with_conn(|conn| save_source_success_conn(conn, source.id, 2, "clash", std::slice::from_ref(&node), None)).unwrap();
+        let profile = db.with_conn(|conn| {
+            insert_profile_with_token_conn(conn, "分组", "", None, &[source.id], "", "", true, false, false, false, true, false, false, true, "default", "", true, None, 3)
+        }).unwrap();
+        let plain = prepare_profile_by_token(&db, &profile.token, OutputFormat::Base64, 30, "").unwrap().unwrap();
+        assert!(plain.canonical.is_none());
+        let prepared = prepare_profile_for_conversion(&db, &profile.token, 30, "").unwrap().unwrap();
+        assert_eq!(prepared.output.body, plain.output.body);
+        let link = String::from_utf8(decode_base64_loose(&plain.output.body).unwrap()).unwrap();
+        assert_eq!(clash_proxy_from_uri(&link).unwrap()["plugin-opts"], node.detail["plugin-opts"]);
+        assert_eq!(clash_proxy_from_uri("https://example.org:443#test").unwrap()["port"], 443);
+        let snapshot = prepared.canonical.unwrap();
+        assert_eq!(snapshot.labels, ["A"]);
+        let doc: Value = serde_yaml::from_str(&snapshot.yaml).unwrap();
+        assert_eq!(doc, json!({"proxies":[node.detail]}));
+        assert!(prepare_profile_by_token(&db, &profile.token, OutputFormat::Base64, 30, "").unwrap().unwrap().canonical.is_none());
+    }
+
+    #[test]
+    fn unsupported_nodes_never_disappear_from_aggregate_output() {
+        let mut other = clash_node("other");
+        other.detail["type"] = json!("unsupported");
+        let profile = profile_for(vec![1]);
+        let built = build_profile(&profile, &[source_with_nodes(1, "A", vec![clash_node("HK"), other])]);
+        assert!(build_uri_lines(&built).is_none());
+        assert!(build_singbox_json(&profile, &built).is_none());
+        for target in ["ss", "ssr", "sssub", "ssd", "trojan", "v2ray"] {
+            assert_eq!(resolve_output_format(Some(target), None).as_str(), target);
+        }
     }
 
     #[test]
@@ -6250,10 +6127,11 @@ Connection: close
 
         let profile = db
             .with_conn(|conn| {
-                insert_profile_conn(
+                insert_profile_with_token_conn(
                     conn,
                     "限次分组",
                     "",
+                    None,
                     &[source.id],
                     "",
                     "",
@@ -6397,7 +6275,7 @@ Connection: close
             .with_conn(|conn| insert_source_conn(conn, "机场A", "https://example.com/sub", "", "", "", true, false, 0, 1))
             .unwrap();
         let profile = db
-            .with_conn(|conn| insert_profile_conn(conn, "分组", "", &[source.id], "", "", true, false, false, false, true, false, false, true, "default", "", true, None, 1))
+            .with_conn(|conn| insert_profile_with_token_conn(conn, "分组", "", None, &[source.id], "", "", true, false, false, false, true, false, false, true, "default", "", true, None, 1))
             .unwrap();
         assert!(valid_token(&profile.token));
         assert_eq!(profile.token.len(), TOKEN_LEN);
@@ -6410,6 +6288,76 @@ Connection: close
         assert_ne!(reset.token, profile.token);
         assert!(serve_profile_by_token(&db, &profile.token, 30).unwrap().is_none());
         assert!(serve_profile_by_token(&db, &reset.token, 30).unwrap().is_some());
+    }
+
+    #[test]
+    fn validates_and_persists_custom_profile_tokens() {
+        assert_eq!(validate_custom_token("  My-Home_01 ").unwrap(), "my-home_01");
+        assert!(validate_custom_token("").is_err());
+        assert!(validate_custom_token("abc").is_err());
+        assert!(validate_custom_token(&"a".repeat(65)).is_err());
+        assert!(validate_custom_token("-leading").is_err());
+        assert!(validate_custom_token("trailing_").is_err());
+        assert!(validate_custom_token("bad/slash").is_err());
+        assert!(validate_custom_token("admin").is_err());
+        assert!(validate_custom_token("HEALTHZ").is_err());
+        assert!(valid_token("my-home_01"));
+        assert!(!valid_token("admin"));
+
+        let db = GuardDatabase::open(":memory:").unwrap();
+        let source = db
+            .with_conn(|conn| {
+                insert_source_conn(
+                    conn,
+                    "机场A",
+                    "https://example.com/sub",
+                    "",
+                    "",
+                    "",
+                    true,
+                    false,
+                    0,
+                    1,
+                )
+            })
+            .unwrap();
+        let custom = db
+            .with_conn(|conn| {
+                insert_profile_with_token_conn(
+                    conn,
+                    "自定义分组",
+                    "",
+                    Some("my-home_01"),
+                    &[source.id],
+                    "",
+                    "",
+                    true,
+                    false,
+                    false,
+                    false,
+                    true,
+                    false,
+                    false,
+                    true,
+                    "default",
+                    "",
+                    true,
+                    None,
+                    10,
+                )
+            })
+            .unwrap();
+        assert_eq!(custom.token, "my-home_01");
+        assert!(serve_profile_by_token(&db, "MY-HOME_01", 15).unwrap().is_some());
+        assert!(db.with_conn(|conn| token_in_use_conn(conn, "my-home_01", None)).unwrap());
+        assert!(!db.with_conn(|conn| token_in_use_conn(conn, "my-home_01", Some(custom.id))).unwrap());
+
+        let mut updated = custom.clone();
+        updated.token = "office_sub-2".into();
+        let saved = db.with_conn(|conn| update_profile_conn(conn, &updated, 20)).unwrap();
+        assert_eq!(saved.token, "office_sub-2");
+        assert!(serve_profile_by_token(&db, "my-home_01", 25).unwrap().is_none());
+        assert!(serve_profile_by_token(&db, "office_sub-2", 25).unwrap().is_some());
     }
 
     #[test]
@@ -6439,7 +6387,7 @@ Connection: close
         assert_eq!(built.proxies[0].0, "[A] 美国 01");
 
         // Verify URI and Base64 output format without leaking anything invalid
-        let uri_lines = build_uri_lines(&built);
+        let uri_lines = build_uri_lines(&built).unwrap();
         assert!(uri_lines.starts_with("ss://"));
         assert!(uri_lines.contains("example.com:8388"));
         let b64 = encode_base64_standard(uri_lines.as_bytes());
@@ -6518,7 +6466,7 @@ Connection: close
         let s = source_with_nodes(1, "Global", vec![hk, jp]);
         let profile = profile_for(vec![1]);
         let built = build_profile(&profile, &[s]);
-        let raw = build_singbox_json(&profile, &built);
+        let raw = build_singbox_json(&profile, &built).unwrap();
         let doc: Value = serde_json::from_str(&raw).unwrap();
         assert_eq!(doc["route"]["final"], "🚀 节点选择");
         let outbounds = doc["outbounds"].as_array().unwrap();
@@ -6636,9 +6584,9 @@ Connection: close
         src.internal_url = int_url;
         let outbound = OutboundClient::new(OutboundPolicy::AllowPrivate, None).unwrap();
         let err = fetch_source_remote(&src, &outbound).await.unwrap_err();
-        assert!(err.contains("内网地址不可达"), "unexpected err: {err}");
-        assert!(err.contains("公网备选地址也失败"), "unexpected err: {err}");
-        assert!(err.contains("配置可达的公网地址"), "unexpected err: {err}");
+        assert!(err.contains("Internal endpoint unreachable"), "unexpected err: {err}");
+        assert!(err.contains("public fallback also failed"), "unexpected err: {err}");
+        assert!(err.contains("configure a reachable public URL"), "unexpected err: {err}");
     }
 
     #[tokio::test]
@@ -6863,7 +6811,7 @@ Connection: close
         db.with_conn(|conn| insert_agg_refresh_logs_conn(conn, source.id, &attempts, now))
             .unwrap();
 
-        // Check all fields, URL masking, truncation, and failed_only filtering
+        // Check all fields, URL decryption (encrypted at rest), truncation, and failed_only filtering
         let (all_rows, total, failed_total) = db
             .with_conn(|conn| list_agg_refresh_logs_conn(conn, source.id, false, 10, 0))
             .unwrap();
@@ -6875,7 +6823,18 @@ Connection: close
         assert_eq!(all_rows[0].endpoint_kind, "public");
         assert_eq!(all_rows[0].node_count, 18);
         assert_eq!(all_rows[0].response_bytes, 4096);
-        assert!(!all_rows[0].masked_url.contains("supersecret123456"));
+        assert!(all_rows[0].url.contains("supersecret123456"));
+        let stored_raw: String = db
+            .with_conn(|conn| {
+                conn.query_row(
+                    "SELECT masked_url FROM agg_refresh_logs WHERE id = ?1",
+                    [all_rows[0].id],
+                    |row| row.get(0),
+                )
+            })
+            .unwrap();
+        assert!(crate::secure_store::is_encrypted(&stored_raw));
+        assert!(!stored_raw.contains("supersecret123456"));
 
         let (failed_rows, f_total, _) = db
             .with_conn(|conn| list_agg_refresh_logs_conn(conn, source.id, true, 10, 0))
@@ -6943,141 +6902,5 @@ Connection: close
             .with_conn(|conn| list_agg_refresh_logs_conn(conn, source.id, false, 10, 0))
             .unwrap();
         assert_eq!(total_del, 0);
-    }
-
-    #[test]
-    fn source_logs_url_respects_mask_toggle_and_star_verification() {
-        let db = GuardDatabase::open(":memory:").unwrap();
-        let public_url = "https://sub.example.com/api/v1/client/subscribe?token=secret-public-token";
-        let internal_url = "http://10.0.0.8:8080/internal/sub?token=secret-internal-token";
-        let source = db
-            .with_conn(|conn| {
-                insert_source_conn(
-                    conn,
-                    "MaskLogSrc",
-                    public_url,
-                    internal_url,
-                    "",
-                    "",
-                    true,
-                    false,
-                    0,
-                    1,
-                )
-            })
-            .unwrap();
-
-        let now = 1_735_400_000_000_i64;
-        let attempts = vec![
-            FetchAttemptRecord {
-                ts: now,
-                attempt: 1,
-                endpoint_kind: "public",
-                raw_url: public_url.to_string(),
-                http_status: Some(200),
-                duration_ms: 88,
-                response_bytes: 512,
-                node_count: 5,
-                ok: true,
-                error_kind: "",
-                error_detail: String::new(),
-            },
-            FetchAttemptRecord {
-                ts: now + 1,
-                attempt: 1,
-                endpoint_kind: "internal",
-                raw_url: internal_url.to_string(),
-                http_status: Some(502),
-                duration_ms: 120,
-                response_bytes: 0,
-                node_count: 0,
-                ok: false,
-                error_kind: "http_5xx",
-                error_detail: "HTTP 502".to_string(),
-            },
-        ];
-        db.with_conn(|conn| insert_agg_refresh_logs_conn(conn, source.id, &attempts, now + 10))
-            .unwrap();
-
-        // DB 中只落库脱敏地址，不含明文 token
-        let (rows, _, _) = db
-            .with_conn(|conn| list_agg_refresh_logs_conn(conn, source.id, false, 10, 0))
-            .unwrap();
-        assert_eq!(rows.len(), 2);
-        for row in &rows {
-            assert!(!row.masked_url.contains("secret-public-token"));
-            assert!(!row.masked_url.contains("secret-internal-token"));
-        }
-
-        let public_row = rows.iter().find(|r| r.endpoint_kind == "public").unwrap();
-        let internal_row = rows.iter().find(|r| r.endpoint_kind == "internal").unwrap();
-
-        // 1) 脱敏开启（即使已 Star 验证）→ 返回打码地址
-        let masked_when_on = crate::star_gate::compute_subscription_urls_masked(true, true);
-        assert!(masked_when_on);
-        assert_eq!(
-            resolve_refresh_log_url(
-                &public_row.masked_url,
-                &public_row.endpoint_kind,
-                &source,
-                masked_when_on
-            ),
-            public_row.masked_url
-        );
-        assert_eq!(
-            resolve_refresh_log_url(
-                &internal_row.masked_url,
-                &internal_row.endpoint_kind,
-                &source,
-                masked_when_on
-            ),
-            internal_row.masked_url
-        );
-
-        // 2) 脱敏关闭且已 Star 验证 → 关联订阅源解密真地址返回明文（历史日志同样生效）
-        let masked_when_verified_off =
-            crate::star_gate::compute_subscription_urls_masked(false, true);
-        assert!(!masked_when_verified_off);
-        assert_eq!(
-            resolve_refresh_log_url(
-                &public_row.masked_url,
-                &public_row.endpoint_kind,
-                &source,
-                masked_when_verified_off
-            ),
-            public_url
-        );
-        assert_eq!(
-            resolve_refresh_log_url(
-                &internal_row.masked_url,
-                &internal_row.endpoint_kind,
-                &source,
-                masked_when_verified_off
-            ),
-            internal_url
-        );
-
-        // 3) 未通过 Star 验证（即使脱敏开关为关）→ 仍强制返回打码地址，绝不泄露明文
-        let masked_when_unverified =
-            crate::star_gate::compute_subscription_urls_masked(false, false);
-        assert!(masked_when_unverified);
-        assert_eq!(
-            resolve_refresh_log_url(
-                &public_row.masked_url,
-                &public_row.endpoint_kind,
-                &source,
-                masked_when_unverified
-            ),
-            public_row.masked_url
-        );
-        assert_eq!(
-            resolve_refresh_log_url(
-                &internal_row.masked_url,
-                &internal_row.endpoint_kind,
-                &source,
-                masked_when_unverified
-            ),
-            internal_row.masked_url
-        );
     }
 }

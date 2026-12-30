@@ -5,7 +5,6 @@ import { t } from "@shared/i18n";
 import type { ProjectRulesReport, RuleDetail, RuleSummary } from "@shared/types";
 import {
   buildMergedPresetCards,
-  buildProjectPresetRoute,
   findExistingPresetRule,
   type MergedPresetCard,
 } from "./presetMatch";
@@ -49,7 +48,8 @@ const fileInputRef = ref<HTMLInputElement | null>(null);
 const presetCards = computed<MergedPresetCard[]>(() =>
   buildMergedPresetCards(
     presetReport.value,
-    (id, channel) => findExistingPresetRule(props.existingRules, id, channel)?.id ?? null,
+    (id, channel, publicUrl) =>
+      findExistingPresetRule(props.existingRules, id, channel, publicUrl)?.id ?? null,
   ),
 );
 
@@ -71,7 +71,7 @@ async function refreshPresets(): Promise<void> {
   try {
     const next = await api.refreshProjectRules();
     presetReport.value = presetReport.value ? { ...presetReport.value, ...next } : next;
-    emit("notify", t("项目规则已刷新"), "ok");
+    emit("notify", t("ruleHistory.projectRulesRefreshed"), "ok");
   } catch (err) {
     errorMessage.value = err instanceof ApiError ? err.message : String(err);
   } finally {
@@ -116,19 +116,20 @@ async function importPreset(payload: { card: MergedPresetCard; channel: "stable"
   }
 }
 
-async function copyPresetLink(payload: { id: string; channel: "stable" | "test" }): Promise<void> {
+async function copyPresetLink(payload: { id: string; channel: "stable" | "test"; url: string }): Promise<void> {
+  if (!payload.url) return;
   try {
-    await copyToClipboard(buildProjectPresetRoute(payload.id, payload.channel));
-    emit("notify", t("规则链接已复制"), "ok");
+    await copyToClipboard(payload.url);
+    emit("notify", t("ruleHistory.ruleLinkCopied"), "ok");
   } catch {
-    emit("notify", t("复制失败，请手动复制"), "err");
+    emit("notify", t("common.copyFailed"), "err");
   }
 }
 
 async function submitUrlImport(): Promise<void> {
   const trimmed = importUrl.value.trim();
   if (!trimmed) {
-    errorMessage.value = t("请填写规则导入地址");
+    errorMessage.value = t("ruleHistory.enterRuleImportUrl");
     return;
   }
   urlImporting.value = true;
@@ -148,7 +149,7 @@ async function submitUrlImport(): Promise<void> {
 async function processFile(file: File | null | undefined): Promise<void> {
   if (!file) return;
   if (file.size > MAX_IMPORT_BYTES) {
-    errorMessage.value = t("导入规则文件不能超过 2 MB");
+    errorMessage.value = t("ruleHistory.importedRuleFileCannotExceed2");
     return;
   }
   fileImporting.value = true;
@@ -159,11 +160,11 @@ async function processFile(file: File | null | undefined): Promise<void> {
     try {
       parsed = JSON.parse(text);
     } catch {
-      errorMessage.value = t("文件内容不是有效的 JSON");
+      errorMessage.value = t("admin.fileContentNotValidJson");
       return;
     }
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      errorMessage.value = t("导入规则必须是 JSON 对象");
+      errorMessage.value = t("ruleHistory.importedRuleMustJsonObject");
       return;
     }
     const detail = await api.importRule(parsed as Record<string, unknown>);
@@ -192,8 +193,8 @@ function onDropFile(event: DragEvent): void {
   <UiDialog
     :open="open"
     size="lg"
-    :title="t('导入规则')"
-    :description="t('从项目预设、远程链接或本地 JSON 导入，生成新草稿且不覆盖已有规则。')"
+    :title="t('admin.importRule')"
+    :description="t('ruleHistory.importProjectPresetsRemoteUrlLocal')"
     @update:open="(val) => !val && closeDialog()"
   >
     <template #icon>
@@ -202,7 +203,7 @@ function onDropFile(event: DragEvent): void {
       </span>
     </template>
     <div class="sg-imp">
-      <div class="sg-imp-tabs" role="tablist" :aria-label="t('导入方式')">
+      <div class="sg-imp-tabs" role="tablist" :aria-label="t('admin.importMethod')">
         <button
           type="button"
           role="tab"
@@ -212,7 +213,7 @@ function onDropFile(event: DragEvent): void {
           @click="activeTab = 'preset'; errorMessage = ''"
         >
           <Sparkles class="h-3.5 w-3.5" aria-hidden="true" />
-          <span>{{ t("项目预设") }}</span>
+          <span>{{ t("admin.projectPresets") }}</span>
         </button>
         <button
           type="button"
@@ -223,7 +224,7 @@ function onDropFile(event: DragEvent): void {
           @click="activeTab = 'url'; errorMessage = ''"
         >
           <Link2 class="h-3.5 w-3.5" aria-hidden="true" />
-          <span>{{ t("远程地址") }}</span>
+          <span>{{ t("ruleHistory.remoteUrl") }}</span>
         </button>
         <button
           type="button"
@@ -234,7 +235,7 @@ function onDropFile(event: DragEvent): void {
           @click="activeTab = 'file'; errorMessage = ''"
         >
           <FileUp class="h-3.5 w-3.5" aria-hidden="true" />
-          <span>{{ t("本地文件") }}</span>
+          <span>{{ t("ruleHistory.localFile") }}</span>
         </button>
       </div>
 
@@ -245,7 +246,7 @@ function onDropFile(event: DragEvent): void {
           :refreshing="presetRefreshing"
           :cards="presetCards"
           :busy-action="busyAction"
-          :hint="t('正式版跟随 main，测试版跟随 dev；导入后仅创建草稿，不自动发布。')"
+          :hint="t('ruleHistory.stableTracksMainTestTracksDev')"
           allow-open-existing
           @refresh="refreshPresets"
           @import="importPreset"
@@ -256,15 +257,15 @@ function onDropFile(event: DragEvent): void {
 
       <div v-else-if="activeTab === 'url'" class="sg-imp-panel" role="tabpanel">
         <div class="sg-imp-panel-card">
-          <label class="st-label !m-0" for="sg-rule-import-url">{{ t("规则 JSON 地址") }}</label>
+          <label class="st-label !m-0" for="sg-rule-import-url">{{ t("ruleHistory.ruleJsonUrl") }}</label>
           <el-input
             id="sg-rule-import-url"
             v-model="importUrl"
             class="mono sg-imp-url-input"
             spellcheck="false"
             clearable
-            placeholder="https://example.com/subgate-rule.json"
-            :aria-label="t('规则 JSON 地址')"
+            placeholder="https://raw.githubusercontent.com/geekMus/subgate/main/rules/presets/subgate-online-full-cf.ini"
+            :aria-label="t('ruleHistory.ruleJsonUrl')"
             @keyup.enter="submitUrlImport"
           >
             <template #prefix>
@@ -272,7 +273,7 @@ function onDropFile(event: DragEvent): void {
             </template>
           </el-input>
           <p class="sg-imp-subhint">
-            {{ t("支持本页「导出规则」生成的 JSON 规则文件（不超过 2 MB），导入后生成新草稿。") }}
+            {{ t("ruleHistory.supportsJsonRuleFilesGeneratedExport") }}
           </p>
         </div>
       </div>
@@ -298,12 +299,12 @@ function onDropFile(event: DragEvent): void {
             <FileJson class="h-5 w-5" />
           </span>
           <p class="sg-imp-drop-title">
-            {{ fileImporting ? t("正在导入…") : t("拖拽 JSON 文件到此处，或点击选择文件") }}
+            {{ fileImporting ? t("ruleHistory.importing") : t("ruleHistory.dragJsonFileHereClickSelect") }}
           </p>
-          <p class="sg-imp-subhint">{{ t("仅支持「导出规则」生成的 JSON 规则文件，大小不超过 2 MB") }}</p>
+          <p class="sg-imp-subhint">{{ t("ruleHistory.onlyJsonRuleFilesGeneratedExport") }}</p>
           <span class="sg-imp-drop-action">
             <Upload class="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{{ t("选择 JSON 文件") }}</span>
+            <span>{{ t("admin.chooseJsonFile") }}</span>
           </span>
         </div>
       </div>
@@ -312,7 +313,7 @@ function onDropFile(event: DragEvent): void {
     </div>
 
     <template #footer>
-      <UiButton type="button" variant="quiet" size="sm" @click="closeDialog">{{ t("关闭") }}</UiButton>
+      <UiButton type="button" variant="quiet" size="sm" @click="closeDialog">{{ t("common.close") }}</UiButton>
       <UiButton
         v-if="activeTab === 'url'"
         type="button"
@@ -322,7 +323,7 @@ function onDropFile(event: DragEvent): void {
         :disabled="!importUrl.trim()"
         @click="submitUrlImport"
       >
-        {{ t("导入为新草稿") }}
+        {{ t("ruleHistory.importNewDraft") }}
       </UiButton>
     </template>
   </UiDialog>

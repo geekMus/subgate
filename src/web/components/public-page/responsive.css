@@ -1,0 +1,359 @@
+@media (max-width: 1023px) {
+  .st-public-section > .st-public-section-head {
+    padding: 12px 14px;
+  }
+  .st-public-section > .st-public-section-body {
+    padding: 12px 14px;
+  }
+  .st-public-base-field {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+  .st-brand-editor {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .st-brand-editor-preview,
+  .st-brand-editor-controls {
+    padding: 14px;
+  }
+  .st-rc-tag-remove {
+    height: 36px;
+    padding: 0 10px;
+  }
+}
+@media (max-width: 900px) {
+  .st-rc-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+    height: auto;
+  }
+  .st-rc-groups {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-content: start;
+    align-items: start;
+    gap: 4px;
+    height: auto;
+    max-height: none;
+    padding: 6px;
+  }
+  .st-rc-layout > .st-rc-groups[data-scroll-axis="y"] {
+    overflow: visible;
+    scrollbar-gutter: auto;
+  }
+  .st-rc-group-btn {
+    min-height: 38px;
+    padding: 7px 9px;
+    align-items: center;
+  }
+  .st-rc-panel {
+    height: auto;
+    max-height: clamp(440px, 60dvh, 640px);
+  }
+  .st-rc-panel-actions {
+    justify-content: flex-start;
+  }
+  .st-rc-panel-actions > .el-button.st-btn--primary {
+    margin-left: auto;
+  }
+  .st-rc-default-banner {
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 6px;
+  }
+  .st-rc-default-banner .st-pill {
+    flex: 0 1 auto;
+    max-width: 100%;
+    height: auto;
+    min-height: 21px;
+    padding-top: 1px;
+    padding-bottom: 1px;
+    overflow: visible;
+  }
+  .st-rc-default-banner :deep(.el-tag__content) {
+    overflow: visible;
+    text-overflow: clip;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .st-rc-default-label {
+    flex: 1 1 100%;
+    overflow: visible;
+    padding-left: 20px;
+    font-size: 12px;
+    line-height: 1.45;
+    text-overflow: clip;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .st-rc-group-btn__meta {
+    margin-top: 0;
+    align-self: center;
+  }
+  .st-rc-group-btn__name {
+    flex: 1 1 auto;
+    overflow: visible;
+    text-overflow: clip;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .st-rc-item-title {
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 5px 6px;
+    overflow: visible;
+  }
+  .st-rc-item-name {
+    flex: 1 1 100%;
+    overflow: visible;
+    font-size: 13px;
+    line-height: 1.45;
+    text-overflow: clip;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+@media (max-width: 719px) {
+  .st-more-switches {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 639px) {
+  .st-public-section > .st-public-section-head {
+    gap: 10px;
+    padding: 12px;
+  }
+  .st-public-section > .st-public-section-body {
+    padding: 12px;
+  }
+  .st-public-section-heading p {
+    font-size: 11.5px;
+  }
+  .st-more-settings-head {
+    row-gap: 8px;
+    padding: 12px;
+  }
+  .st-more-settings-toggle.el-button.st-btn {
+    min-height: 36px;
+  }
+  .st-more-settings-body {
+    gap: 10px;
+    padding: 8px;
+  }
+  .st-more-block {
+    padding: 12px;
+    border-radius: 10px;
+  }
+  .st-more-block-head h4 {
+    font-size: 14px;
+  }
+  .st-more-block-body {
+    margin-top: 10px;
+  }
+  .st-more-switches {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+  .st-service-card {
+    padding: 12px;
+    gap: 8px;
+  }
+  .st-service-matrix {
+    padding: 10px 11px;
+  }
+  .st-service-matrix-row {
+    align-items: flex-start;
+    gap: 6px;
+  }
+  .st-service-matrix-label {
+    min-width: 0;
+    flex: 1 1 100%;
+  }
+  .st-inline-switch-row {
+    gap: 12px;
+    padding: 10px 12px;
+  }
+  .st-brand-editor {
+    gap: 10px;
+  }
+  .st-brand-editor-preview,
+  .st-brand-editor-controls {
+    padding: 12px;
+    border-radius: 10px;
+  }
+  .st-brand-editor-preview {
+    gap: 10px;
+  }
+  .st-rc-panel {
+    max-height: clamp(460px, 68dvh, 660px);
+  }
+  .st-remote-toolbar {
+    width: 100%;
+    gap: 6px;
+  }
+  .st-remote-search {
+    flex: 1 1 100%;
+    width: 100%;
+    min-width: 0;
+  }
+  .st-remote-toolbar :deep(.st-btn) {
+    min-height: 36px;
+  }
+  .st-rc-body {
+    gap: 8px;
+  }
+  .st-rc-issue-banner {
+    gap: 8px;
+    padding: 10px;
+  }
+  .st-rc-issue-banner-icon {
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+  }
+  .st-rc-issue-banner-action.el-button.st-btn {
+    min-height: 36px;
+  }
+  .st-rc-issue-banner-copy {
+    flex-basis: 200px;
+  }
+  .st-rc-item-issue {
+    padding: 5px 7px;
+    font-size: 11.5px;
+  }
+  .st-rc-item-issue-text {
+    flex-basis: 180px;
+  }
+  .st-rc-group-btn {
+    min-height: 40px;
+  }
+  .st-rc-drag-handle {
+    width: 28px;
+    height: 28px;
+  }
+  .st-rc-drag-handle--group {
+    width: 24px;
+    height: 24px;
+  }
+  .st-rc-panel-head {
+    gap: 8px 10px;
+    padding: 10px 12px;
+  }
+  .st-rc-panel-actions {
+    width: 100%;
+    gap: 4px;
+    justify-content: flex-start;
+  }
+  .st-rc-panel-actions .st-rc-compact-btn.st-btn--sm {
+    padding: 0 8px;
+  }
+  .st-rc-panel-actions .st-rc-compact-btn.st-btn--sm:active:not(:disabled),
+  .st-rc-item-actions .el-button.st-btn:active:not(:disabled) {
+    background: var(--st-bg-soft);
+  }
+  .st-rc-item {
+    align-items: flex-start;
+    gap: 6px;
+    padding: 12px 10px;
+  }
+  .st-rc-item-head {
+    flex: 1 1 100%;
+  }
+  .st-rc-item-main {
+    flex: 1 1 0%;
+  }
+  .st-rc-item-name {
+    font-size: 13.5px;
+  }
+  .st-rc-item .st-pill {
+    height: auto;
+    min-height: 21px;
+    padding: 2px 7px;
+    font-size: 11px;
+  }
+  .st-rc-item-url {
+    margin-top: 4px;
+  }
+  .st-rc-item-actions {
+    width: 100%;
+    gap: 2px;
+    justify-content: flex-start;
+  }
+  .st-rc-item-actions .st-el-icon-btn {
+    width: 36px;
+    height: 36px;
+    border-color: transparent;
+    background: transparent;
+  }
+  .st-rc-item-actions .el-button.st-btn.st-btn--sm {
+    height: 36px;
+    width: auto;
+    padding: 0 6px;
+    gap: 3px;
+    border-color: transparent;
+    background: transparent;
+    font-size: 12px;
+  }
+  .st-tag-palette-meta {
+    font-size: 13px;
+  }
+  .st-rc-tag {
+    height: 22px;
+    padding: 0 8px;
+    font-size: 11.5px;
+  }
+  .st-rc-tag-remove {
+    height: 40px;
+    padding: 0 10px;
+  }
+}
+@media (max-width: 380px) {
+  .st-rc-item-actions .st-el-icon-btn {
+    width: 34px;
+    height: 34px;
+  }
+  .st-rc-item-actions .el-button.st-btn.st-btn--sm {
+    padding: 0 5px;
+    gap: 2px;
+  }
+}
+@media (max-width: 340px) {
+  .st-rc-default-label {
+    padding-left: 0;
+    font-size: 11.5px;
+  }
+  .st-rc-item-actions {
+    gap: 1px;
+  }
+  .st-rc-item-actions .el-button.st-btn.st-btn--sm {
+    padding: 0 3px;
+  }
+}
+
+@media (max-width: 639px) {
+  .st-rc-editor :deep(.el-input__wrapper),
+  .st-rc-editor :deep(.el-select__wrapper) {
+    min-height: 40px;
+    border-radius: 10px;
+  }
+  .st-rc-editor :deep(.el-input__inner) {
+    height: 38px;
+    font-size: 16px;
+  }
+  .st-rc-editor :deep(.el-select__selected-item),
+  .st-rc-editor :deep(.el-select__placeholder) {
+    font-size: 15px;
+  }
+  .st-rc-tag-editor {
+    padding: 12px;
+  }
+  .st-rc-tag-add.el-button.st-btn {
+    height: 40px;
+    border-radius: 10px;
+  }
+  .st-rc-tag-remove {
+    height: 40px;
+    padding: 0 10px;
+    border-radius: 10px;
+  }
+}

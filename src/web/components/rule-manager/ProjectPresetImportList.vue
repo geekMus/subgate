@@ -25,7 +25,7 @@ const emit = defineEmits<{
   refresh: [];
   import: [payload: { card: MergedPresetCard; channel: "stable" | "test" }];
   openExisting: [ruleId: string];
-  copyLink: [payload: { id: string; channel: "stable" | "test" }];
+  copyLink: [payload: { id: string; channel: "stable" | "test"; url: string }];
 }>();
 </script>
 
@@ -39,16 +39,16 @@ const emit = defineEmits<{
         size="sm"
         :loading="refreshing"
         :disabled="loading || refreshing"
-        :title="t('立即刷新')"
+        :title="t('ruleHistory.refreshNow')"
         @click="emit('refresh')"
       >
         <RefreshCw v-if="!refreshing" class="h-3.5 w-3.5" aria-hidden="true" />
-        <span>{{ refreshing ? t("刷新中") : t("立即刷新") }}</span>
+        <span>{{ refreshing ? t("admin.refreshing") : t("ruleHistory.refreshNow") }}</span>
       </UiButton>
     </div>
 
     <p v-if="report && report.enabled === false" class="sg-preset-empty">
-      {{ t("项目规则目录未启用（由环境变量 PROJECT_RULES_ENABLED 控制），无法读取仓库预设。") }}
+      {{ t("ruleHistory.catalogDisabledHint") }}
     </p>
     <div
       v-else-if="(loading || refreshing) && !cards.length"
@@ -58,7 +58,7 @@ const emit = defineEmits<{
     >
       <div class="sg-preset-loading-head">
         <Loader2 class="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-        <span>{{ t("正在读取项目规则…") }}</span>
+        <span>{{ t("ruleHistory.loadingProjectRules") }}</span>
       </div>
       <div v-for="n in 2" :key="n" class="sg-preset-skeleton" aria-hidden="true">
         <div class="sg-preset-skeleton-copy">
@@ -72,22 +72,29 @@ const emit = defineEmits<{
       </div>
     </div>
     <p v-else-if="!cards.length" class="sg-preset-empty">
-      {{ t("尚未拉取到项目规则，点击「立即刷新」重试。") }}
+      {{ t("ruleHistory.noProjectRulesFetchedYetChoose") }}
     </p>
     <ul v-else class="sg-preset-list">
       <li v-for="card in cards" :key="card.id" class="sg-preset-card">
         <div class="sg-preset-copy">
           <div class="sg-preset-head">
             <span class="sg-preset-title">{{ card.label }}</span>
-            <span class="sg-preset-badge is-repo">{{ t("仓库") }}</span>
+            <span class="sg-preset-badge is-repo">{{ t("ruleHistory.repository") }}</span>
             <span
               v-if="card.existingStableId || (!card.hasStable && card.existingTestId)"
               class="sg-preset-badge is-exists"
             >
-              {{ t("已存在") }}
+              {{ t("ruleHistory.exists") }}
             </span>
           </div>
           <p v-if="card.description" class="sg-preset-desc">{{ card.description }}</p>
+          <p
+            v-if="card.stableUrl || card.testUrl"
+            class="sg-preset-url mono"
+            :title="card.stableUrl || card.testUrl"
+          >
+            {{ card.stableUrl || card.testUrl }}
+          </p>
         </div>
         <div class="sg-preset-actions">
           <template v-if="card.hasStable">
@@ -99,7 +106,7 @@ const emit = defineEmits<{
               class="sg-preset-act-btn"
               @click="emit('openExisting', card.existingStableId)"
             >
-              {{ t("打开已有规则") }}
+              {{ t("ruleHistory.openExisting") }}
             </UiButton>
             <UiButton
               v-else-if="card.existingStableId"
@@ -109,7 +116,7 @@ const emit = defineEmits<{
               class="sg-preset-act-btn"
               disabled
             >
-              {{ t("已存在") }}
+              {{ t("ruleHistory.exists") }}
             </UiButton>
             <UiButton
               v-else
@@ -120,7 +127,7 @@ const emit = defineEmits<{
               :loading="busyAction === `${card.id}:stable`"
               @click="emit('import', { card, channel: 'stable' })"
             >
-              {{ t("导入") }}
+              {{ t("ruleHistory.import") }}
             </UiButton>
           </template>
           <template v-if="card.hasTest">
@@ -132,7 +139,7 @@ const emit = defineEmits<{
               class="sg-preset-act-btn"
               @click="emit('openExisting', card.existingTestId)"
             >
-              {{ t("打开测试版") }}
+              {{ t("ruleHistory.openTest") }}
             </UiButton>
             <UiButton
               v-else-if="card.existingTestId"
@@ -142,7 +149,7 @@ const emit = defineEmits<{
               class="sg-preset-act-btn"
               disabled
             >
-              {{ t("测试版已存在") }}
+              {{ t("ruleHistory.testExists") }}
             </UiButton>
             <UiButton
               v-else
@@ -153,7 +160,7 @@ const emit = defineEmits<{
               :loading="busyAction === `${card.id}:test`"
               @click="emit('import', { card, channel: 'test' })"
             >
-              {{ t("测试版") }}
+              {{ t("admin.testChannel") }}
             </UiButton>
           </template>
           <UiButton
@@ -161,10 +168,16 @@ const emit = defineEmits<{
             variant="quiet"
             size="sm"
             class="sg-preset-act-btn"
-            @click="emit('copyLink', { id: card.id, channel: card.hasStable ? 'stable' : 'test' })"
+            @click="
+              emit('copyLink', {
+                id: card.id,
+                channel: card.hasStable ? 'stable' : 'test',
+                url: card.hasStable ? card.stableUrl : card.testUrl,
+              })
+            "
           >
             <Copy class="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{{ t("复制链接") }}</span>
+            <span>{{ t("common.copyLink") }}</span>
           </UiButton>
         </div>
       </li>
@@ -326,6 +339,15 @@ const emit = defineEmits<{
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
+}
+.sg-preset-url {
+  margin: 4px 0 0;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--st-ink-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .sg-preset-actions {
   display: flex;

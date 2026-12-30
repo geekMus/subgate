@@ -168,24 +168,24 @@ export function validateDockerForm(form: DockerFormState): DockerFormValidation 
 
   const network = form.network.trim();
   if (network.length > 80 || (network && !/^[A-Za-z0-9_.-]+$/.test(network))) {
-    addError("network", t("Docker 网络名称格式无效"));
+    addError("network", t("docker.invalidDockerNetworkName"));
   } else if (network === "host" || network === "none") {
-    addError("network", t("Docker 网络不支持 host 或 none 模式，请选择可分配容器 IP 的网络"));
+    addError("network", t("docker.dockerNetworkSupportsNoHostNone"));
   }
 
   const ipAddress = form.ipAddress.trim();
   if (ipAddress && !isIpv4Address(ipAddress)) {
-    addError("ipAddress", t("容器 IP 需为有效的 IPv4 地址（例如 172.20.0.23），或留空由 Docker 自动分配"));
+    addError("ipAddress", t("docker.containerIpMustValidIpv4Address"));
   }
 
   const restartPolicy = form.restartPolicy.trim();
   if (!["", "no", "on-failure", "always", "unless-stopped"].includes(restartPolicy)) {
-    addError("restartPolicy", t("重启策略仅支持 no、on-failure、always、unless-stopped"));
+    addError("restartPolicy", t("docker.restartPolicySupportsOnlyNoFailure"));
   }
 
   const mounts: DockerMountConfig[] = [];
   if (form.mounts.length > 16) {
-    addError("mounts", t("挂载目录数量不能超过 16 个"));
+    addError("mounts", t("docker.mountsCannotExceed16"));
   }
   const mountTargets = new Map<string, number>();
   form.mounts.forEach((row, index) => {
@@ -193,18 +193,18 @@ export function validateDockerForm(form: DockerFormState): DockerFormValidation 
     const target = row.target.trim();
     if (!source && !target) return;
     if (!source) {
-      addError(`mount.${index}.source`, t("请填写宿主机路径或卷名"));
+      addError(`mount.${index}.source`, t("docker.enterHostPathVolumeName"));
     } else if (source.length > 512 || hasControlOrColon(source)) {
-      addError(`mount.${index}.source`, t("宿主机路径或卷名无效（最多 512 个字符，且不能包含冒号）"));
+      addError(`mount.${index}.source`, t("docker.invalidHostPathVolumeNameMax"));
     }
     if (!target) {
-      addError(`mount.${index}.target`, t("请填写容器内路径"));
+      addError(`mount.${index}.target`, t("docker.enterContainerPath"));
     } else if (target.length > 512 || target === "/" || !target.startsWith("/") || hasControlOrColon(target)) {
-      addError(`mount.${index}.target`, t("容器内路径需为以 / 开头的绝对路径"));
+      addError(`mount.${index}.target`, t("docker.containerPathMustAbsolutePathStarting"));
     } else {
       const previous = mountTargets.get(target);
       if (previous !== undefined) {
-        addError(`mount.${index}.target`, t("与挂载 #{index} 的容器内路径重复", { index: previous + 1 }));
+        addError(`mount.${index}.target`, t("docker.duplicatesContainerPathMountIndex", { index: previous + 1 }));
       } else {
         mountTargets.set(target, index);
       }
@@ -214,7 +214,7 @@ export function validateDockerForm(form: DockerFormState): DockerFormValidation 
 
   const ports: DockerPortMappingConfig[] = [];
   if (form.ports.length > 32) {
-    addError("ports", t("端口映射数量不能超过 32 个"));
+    addError("ports", t("docker.portMappingsCannotExceed32"));
   }
   form.ports.forEach((row, index) => {
     const containerRaw = row.containerPort.trim();
@@ -225,24 +225,24 @@ export function validateDockerForm(form: DockerFormState): DockerFormValidation 
     const prefix = `port.${index}`;
     const containerPort = Number(containerRaw);
     if (!containerRaw || !Number.isInteger(containerPort) || containerPort < 1 || containerPort > 65535) {
-      addError(`${prefix}.containerPort`, t("容器端口需为 1–65535 的整数"));
+      addError(`${prefix}.containerPort`, t("admin.containerPortMustInteger165535"));
     }
     if (hostIp && !isIpAddress(hostIp)) {
-      addError(`${prefix}.hostIp`, t("宿主机 IP 无效（支持 IPv4 / IPv6）"));
+      addError(`${prefix}.hostIp`, t("docker.invalidHostIpIpv4Ipv6Supported"));
     }
     if (protocol && protocol !== "tcp" && protocol !== "udp") {
-      addError(`${prefix}.protocol`, t("协议仅支持 tcp 或 udp"));
+      addError(`${prefix}.protocol`, t("docker.protocolSupportsOnlyTcpUdp"));
     }
     let hostPort: number | null = null;
     if (hostRaw) {
       const parsed = Number(hostRaw);
       if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65535) {
-        addError(`${prefix}.hostPort`, t("宿主机端口需为 1–65535 的整数"));
+        addError(`${prefix}.hostPort`, t("docker.hostPortMustInteger165535"));
       } else {
         hostPort = parsed;
       }
     } else if (hostIp) {
-      addError(`${prefix}.hostPort`, t("填写宿主机 IP 时需同时填写宿主机端口"));
+      addError(`${prefix}.hostPort`, t("docker.hostPortRequiredHostIpProvided"));
     }
     ports.push({ hostIp, hostPort, containerPort, protocol });
   });
@@ -250,13 +250,13 @@ export function validateDockerForm(form: DockerFormState): DockerFormValidation 
   const dns: string[] = [];
   for (const item of form.dnsText.split(/[\s,，]+/).map((value) => value.trim()).filter(Boolean)) {
     if (!isIpAddress(item)) {
-      addError("dns", t("DNS 地址无效：{item}", { item }));
+      addError("dns", t("docker.invalidDnsAddressItem", { item }));
       break;
     }
     if (!dns.includes(item)) dns.push(item);
   }
   if (!errors.dns && dns.length > 8) {
-    addError("dns", t("DNS 地址数量不能超过 8 个（当前 {count} 个）", { count: dns.length }));
+    addError("dns", t("docker.dnsServersCannotExceed8Currently", { count: dns.length }));
   }
 
   const extraHosts: DockerContainerConfig["extraHosts"] = [];
@@ -265,22 +265,22 @@ export function validateDockerForm(form: DockerFormState): DockerFormValidation 
     const line = (lines[index] ?? "").trim();
     if (!line || line.startsWith("#")) continue;
     if (extraHosts.length >= 16) {
-      addError("extraHosts", t("额外 Hosts 数量不能超过 16 个"));
+      addError("extraHosts", t("docker.extraHostsCannotExceed16"));
       break;
     }
     const separator = line.indexOf("=");
     if (separator <= 0 || separator === line.length - 1) {
-      addError("extraHosts", t("第 {line} 行格式应为「主机名=IP」", { line: index + 1 }));
+      addError("extraHosts", t("docker.lineLineExpectedFormatHostIp", { line: index + 1 }));
       break;
     }
     const host = line.slice(0, separator).trim();
     const ip = line.slice(separator + 1).trim();
     if (!host || host.length > 253 || !/^[A-Za-z0-9._-]+$/.test(host)) {
-      addError("extraHosts", t("第 {line} 行主机名无效", { line: index + 1 }));
+      addError("extraHosts", t("docker.lineLineInvalidHostname", { line: index + 1 }));
       break;
     }
     if (ip.toLowerCase() !== "host-gateway" && !isIpAddress(ip)) {
-      addError("extraHosts", t("第 {line} 行 IP 无效（可使用 IP 或 host-gateway）", { line: index + 1 }));
+      addError("extraHosts", t("docker.lineLineInvalidIpUseIp", { line: index + 1 }));
       break;
     }
     extraHosts.push({ host, ip });
@@ -298,7 +298,7 @@ export function validateDockerForm(form: DockerFormState): DockerFormValidation 
 export function dockerFormToConfig(form: DockerFormState): DockerContainerConfig {
   const result = validateDockerForm(form);
   if (!result.config) {
-    throw new Error(Object.values(result.errors)[0] ?? t("Docker 配置无效"));
+    throw new Error(Object.values(result.errors)[0] ?? t("docker.invalidDockerConfiguration"));
   }
   return result.config;
 }
@@ -311,24 +311,24 @@ export function parseEnvTextChecked(raw: string): EnvParseResult {
     if (!line || line.startsWith("#")) continue;
     const separator = line.indexOf("=");
     if (separator <= 0) {
-      return { env, error: t("第 {line} 行格式应为「名称=值」", { line: index + 1 }) };
+      return { env, error: t("docker.lineLineExpectedFormatNameValue", { line: index + 1 }) };
     }
     const key = line.slice(0, separator).trim();
     const value = line.slice(separator + 1).trim();
     if (!key || key.length > 64 || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
       return {
         env,
-        error: t("第 {line} 行环境变量名称无效（仅允许字母、数字、下划线，不能以数字开头，最多 64 个字符）", { line: index + 1 }),
+        error: t("docker.lineLineInvalidEnvironmentVariableName", { line: index + 1 }),
       };
     }
     if (value.length > 1024) {
-      return { env, error: t("第 {line} 行环境变量值过长（最多 1024 个字符）", { line: index + 1 }) };
+      return { env, error: t("docker.lineLineEnvironmentVariableValueToo", { line: index + 1 }) };
     }
     if (Object.prototype.hasOwnProperty.call(env, key)) {
-      return { env, error: t("第 {line} 行环境变量名称重复：{key}", { line: index + 1, key }) };
+      return { env, error: t("docker.lineLineDuplicateEnvironmentVariableName", { line: index + 1, key }) };
     }
     if (Object.keys(env).length >= 32) {
-      return { env, error: t("环境变量数量不能超过 32 个") };
+      return { env, error: t("docker.environmentVariablesCannotExceed32") };
     }
     env[key] = value;
   }

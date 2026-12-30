@@ -192,7 +192,7 @@ const tooltipStyle = computed(() => {
       :style="{ height: height + 'px' }"
       class="w-full select-none overflow-visible"
       role="img"
-      :aria-label="t('请求趋势图')"
+      :aria-label="t('overview.requestTrendChart')"
     >
       <defs>
         <clipPath
@@ -306,7 +306,7 @@ const tooltipStyle = computed(() => {
       v-else
       class="flex min-h-[260px] items-center justify-center text-xs text-ink-3"
     >
-      {{ t("暂无趋势数据") }}
+      {{ t("overview.noTrendData") }}
     </div>
 
     <!-- Tooltip -->
@@ -321,21 +321,21 @@ const tooltipStyle = computed(() => {
         <div class="flex items-center justify-between gap-4">
           <span class="flex items-center gap-1.5 text-ink-3">
             <span class="h-2 w-2 rounded-full" style="background: var(--st-chart-1)" />
-            {{ t("总计") }}
+            {{ t("overview.total") }}
           </span>
           <strong class="mono text-ink">{{ activeBucket.total }}</strong>
         </div>
         <div class="flex items-center justify-between gap-4">
           <span class="flex items-center gap-1.5 text-ink-3">
             <span class="h-2 w-2 rounded-full" style="background: var(--st-danger)" />
-            {{ t("拦截") }}
+            {{ t("common.blocked") }}
           </span>
           <strong class="mono text-ink">{{ activeBucket.blocked }}</strong>
         </div>
         <div v-if="activeBucket.errors > 0" class="flex items-center justify-between gap-4">
           <span class="flex items-center gap-1.5 text-ink-3">
             <span class="h-2 w-2 rounded-full" style="background: var(--st-warn)" />
-            {{ t("异常") }}
+            {{ t("admin.error") }}
           </span>
           <strong class="mono text-ink">{{ activeBucket.errors }}</strong>
         </div>

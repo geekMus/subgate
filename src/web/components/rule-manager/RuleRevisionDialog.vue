@@ -80,14 +80,14 @@ const selectedDetail = computed<RuleRevisionDetail | null>(() =>
 
 const dialogDescription = computed(() =>
   props.ruleName
-    ? t("规则「{name}」的历史快照", { name: props.ruleName })
-    : t("规则的历史快照"),
+    ? t("ruleHistory.snapshotHistoryName", { name: props.ruleName })
+    : t("ruleHistory.ruleSnapshotHistory"),
 );
 
 function sourceLabel(source: string): string {
-  if (source === "publish") return t("发布前");
-  if (source === "restore") return t("恢复前");
-  return source || t("未知");
+  if (source === "publish") return t("ruleHistory.prePublish");
+  if (source === "restore") return t("ruleHistory.preRestore");
+  return source || t("common.unknown");
 }
 
 function cachedStatus(id: number): string | null {
@@ -277,7 +277,7 @@ const diffViewerLines = computed<CodeViewerLine[]>(() =>
     if (row.type === "ellipsis") {
       return {
         kind: "ellipsis",
-        text: t("… 已折叠 {count} 行未变更内容 …", { count: row.hiddenCount ?? 0 }),
+        text: t("ruleHistory.countUnchangedLinesCollapsed", { count: row.hiddenCount ?? 0 }),
       };
     }
     const line = row.line!;
@@ -316,7 +316,7 @@ async function loadRevisions() {
     void selectRevision(nextId);
   } catch (err) {
     if (seq !== listRequestSeq) return;
-    listError.value = err instanceof Error ? err.message : t("未知错误");
+    listError.value = err instanceof Error ? err.message : t("common.unknownError");
   } finally {
     if (seq === listRequestSeq) listLoading.value = false;
   }
@@ -338,7 +338,7 @@ async function selectRevision(revId: number) {
     detailCache[revId] = detail;
   } catch (err) {
     if (seq !== detailRequestSeq) return;
-    detailError.value = err instanceof Error ? err.message : t("未知错误");
+    detailError.value = err instanceof Error ? err.message : t("common.unknownError");
   } finally {
     if (seq === detailRequestSeq) detailLoading.value = false;
   }
@@ -359,7 +359,7 @@ async function confirmRestore() {
     emit("restored", detail);
     emit("update:open", false);
   } catch (err) {
-    emit("notify", err instanceof Error ? err.message : t("未知错误"), "err");
+    emit("notify", err instanceof Error ? err.message : t("common.unknownError"), "err");
   } finally {
     restoring.value = false;
   }
@@ -387,7 +387,7 @@ watch(
     :open="open"
     size="xl"
     fill-height
-    :title="t('历史版本')"
+    :title="t('admin.revisionHistory')"
     :description="dialogDescription"
     @update:open="(val) => emit('update:open', val)"
   >
@@ -399,9 +399,9 @@ watch(
 
     <template #header-actions>
       <UiHelpTip
-        :title="t('版本保留说明')"
-        :text="t('仅在发布或恢复前写入快照，每个规则最多保留 20 条记录。')"
-        :label="t('查看版本保留说明')"
+        :title="t('ruleHistory.revisionRetention')"
+        :text="t('ruleHistory.snapshotRetention')"
+        :label="t('ruleHistory.viewRevisionRetentionInfo')"
         placement="bottom"
       />
       <UiButton
@@ -409,46 +409,46 @@ watch(
         variant="quiet"
         size="sm"
         :loading="listLoading"
-        :title="t('刷新')"
-        :aria-label="t('刷新')"
+        :title="t('admin.refresh')"
+        :aria-label="t('admin.refresh')"
         @click="loadRevisions"
       >
         <RefreshCw class="h-3.5 w-3.5" />
-        <span class="hidden sm:inline">{{ t("刷新") }}</span>
+        <span class="hidden sm:inline">{{ t("admin.refresh") }}</span>
       </UiButton>
     </template>
 
     <div class="sg-rev-root">
       <div v-if="listLoading && !items.length" class="sg-rev-state">
         <RefreshCw class="h-4 w-4 animate-spin text-ink-3" />
-        <span>{{ t("正在加载历史版本...") }}</span>
+        <span>{{ t("ruleHistory.loadingRevisionHistory") }}</span>
       </div>
 
       <div v-else-if="listError && !items.length" class="sg-rev-state sg-rev-state--col">
-        <p class="text-sm text-danger m-0">{{ t("加载历史版本失败：{error}", { error: listError }) }}</p>
+        <p class="text-sm text-danger m-0">{{ t("ruleHistory.failedLoadRevisionHistoryError", { error: listError }) }}</p>
         <UiButton type="button" variant="quiet" size="sm" @click="loadRevisions">
-          {{ t("重新加载") }}
+          {{ t("common.reload") }}
         </UiButton>
       </div>
 
       <EmptyState
         v-else-if="!items.length"
         :icon="History"
-        :title="t('暂无历史版本')"
-        :description="t('规则在每次发布或恢复前会自动保存一份快照，最多保留最近 20 条。')"
+        :title="t('ruleHistory.noRevisionHistoryYet')"
+        :description="t('ruleHistory.snapshotHint')"
       />
 
       <div v-else class="sg-rev-grid">
         <!-- Left column: revision list -->
-        <section class="sg-rev-list-pane" :aria-label="t('历史版本列表')">
+        <section class="sg-rev-list-pane" :aria-label="t('ruleHistory.revisionHistoryList')">
           <div class="sg-rev-pane-head">
-            <span class="sg-rev-pane-title">{{ t("快照记录（{count}）", { count: items.length }) }}</span>
+            <span class="sg-rev-pane-title">{{ t("ruleHistory.snapshotsCount", { count: items.length }) }}</span>
             <span v-if="!canRestore" class="sg-rev-readonly-hint">
-              {{ t("查看模式仅可浏览") }}
+              {{ t("ruleHistory.readOnlyView") }}
             </span>
           </div>
 
-          <div class="sg-rev-list" role="listbox" :aria-label="t('历史版本列表')">
+          <div class="sg-rev-list" role="listbox" :aria-label="t('ruleHistory.revisionHistoryList')">
             <div
               v-for="item in items"
               :key="item.id"
@@ -490,17 +490,17 @@ watch(
                   @click="selectRevision(item.id)"
                 >
                   <FileDiff class="h-3.5 w-3.5" />
-                  <span>{{ t("查看差异") }}</span>
+                  <span>{{ t("ruleHistory.viewDiff") }}</span>
                 </button>
                 <button
                   type="button"
                   class="sg-rev-action-btn sg-rev-action-btn--restore"
                   :disabled="!canRestore || restoring"
-                  :title="canRestore ? t('恢复此版本为草稿') : t('请先切换到编辑模式再恢复历史版本')"
+                  :title="canRestore ? t('ruleHistory.restoreRevisionDraft') : t('ruleHistory.switchEditModeRestoreRevision')"
                   @click="requestRestore(item)"
                 >
                   <RotateCcw class="h-3.5 w-3.5" />
-                  <span>{{ t("恢复") }}</span>
+                  <span>{{ t("admin.restore") }}</span>
                 </button>
               </div>
             </div>
@@ -508,14 +508,14 @@ watch(
         </section>
 
         <!-- Right column: diff viewer -->
-        <section class="sg-rev-diff-pane" :aria-label="t('版本差异')">
+        <section class="sg-rev-diff-pane" :aria-label="t('ruleHistory.revisionDiff')">
           <div class="sg-rev-pane-head sg-rev-pane-head--wrap">
             <div class="sg-rev-diff-title-row">
               <span class="sg-rev-pane-title">
                 {{
                   selectedMeta
-                    ? t("快照 #{id} 差异对比", { id: selectedMeta.id })
-                    : t("版本差异")
+                    ? t("ruleHistory.diffSnapshotId", { id: selectedMeta.id })
+                    : t("ruleHistory.revisionDiff")
                 }}
               </span>
               <span
@@ -539,7 +539,7 @@ watch(
                 class="sg-rev-toggle-btn"
                 @click="changesOnly = !changesOnly"
               >
-                {{ changesOnly ? t("显示全部") : t("仅看变更") }}
+                {{ changesOnly ? t("ruleHistory.showAll") : t("ruleHistory.changesOnly") }}
               </button>
               <UiButton
                 v-if="selectedMeta"
@@ -547,27 +547,27 @@ watch(
                 variant="primary"
                 size="sm"
                 :disabled="!canRestore || restoring"
-                :title="canRestore ? t('恢复此版本为草稿') : t('请先切换到编辑模式再恢复历史版本')"
+                :title="canRestore ? t('ruleHistory.restoreRevisionDraft') : t('ruleHistory.switchEditModeRestoreRevision')"
                 @click="requestRestore(selectedMeta)"
               >
                 <RotateCcw class="h-3.5 w-3.5" />
-                <span>{{ t("恢复此版本") }}</span>
+                <span>{{ t("ruleHistory.restoreRevision") }}</span>
               </UiButton>
             </div>
           </div>
 
           <div v-if="selectedDetail" class="sg-rev-diff-legend">
-            <span>{{ t("对比方向：当前规则（-）→ 所选快照（+）") }}</span>
+            <span>{{ t("ruleHistory.diffDirectionCurrentRuleSelectedSnapshot") }}</span>
             <span class="mono">{{ formatFullTime(selectedDetail.createdAt) }}</span>
           </div>
 
           <div v-if="detailLoading" class="sg-rev-state">
             <RefreshCw class="h-4 w-4 animate-spin text-ink-3" />
-            <span>{{ t("正在加载快照详情...") }}</span>
+            <span>{{ t("ruleHistory.loadingSnapshotDetails") }}</span>
           </div>
 
           <div v-else-if="detailError" class="sg-rev-state sg-rev-state--col">
-            <p class="text-sm text-danger m-0">{{ t("加载快照详情失败：{error}", { error: detailError }) }}</p>
+            <p class="text-sm text-danger m-0">{{ t("ruleHistory.failedLoadSnapshotDetailsError", { error: detailError }) }}</p>
             <UiButton
               v-if="selectedId !== null"
               type="button"
@@ -575,19 +575,19 @@ watch(
               size="sm"
               @click="selectRevision(selectedId)"
             >
-              {{ t("重试") }}
+              {{ t("admin.retry") }}
             </UiButton>
           </div>
 
           <div v-else-if="!selectedDetail" class="sg-rev-state">
-            <span>{{ t("请选择左侧快照以查看差异") }}</span>
+            <span>{{ t("ruleHistory.selectSnapshotLeftViewDiff") }}</span>
           </div>
 
           <div
             v-else-if="diffStats.added === 0 && diffStats.removed === 0"
             class="sg-rev-state"
           >
-            <span>{{ t("所选快照与当前规则内容一致，无行级差异") }}</span>
+            <span>{{ t("ruleHistory.noChanges") }}</span>
           </div>
 
           <CodeViewer
@@ -598,13 +598,13 @@ watch(
             diff-mode
             height-mode="fill"
             :show-header="true"
-            :title="t('JSON 差异')"
+            :title="t('ruleHistory.jsonDiff')"
             lang-badge="diff"
             :copy-text="selectedSnapshotJson"
-            :copy-label="t('复制快照')"
+            :copy-label="t('ruleHistory.copySnapshot')"
             hide-count
-            @copied="emit('notify', t('已复制到剪贴板'), 'ok')"
-            @copy-error="emit('notify', t('复制失败，请手动复制'), 'err')"
+            @copied="emit('notify', t('admin.copiedClipboard'), 'ok')"
+            @copy-error="emit('notify', t('common.copyFailed'), 'err')"
           />
         </section>
       </div>
@@ -612,23 +612,23 @@ watch(
 
     <template #footer>
       <UiButton type="button" variant="quiet" size="sm" @click="emit('update:open', false)">
-        {{ t("关闭") }}
+        {{ t("common.close") }}
       </UiButton>
     </template>
   </UiDialog>
 
   <ConfirmDialog
     :open="Boolean(confirmTarget)"
-    :title="t('确认恢复历史版本')"
+    :title="t('ruleHistory.confirmRestoreRevision')"
     :message="
       confirmTarget
-        ? t('将把当前规则恢复为快照 #{id}（{time}）的内容，状态重置为草稿并移出规则配置；恢复前会自动保存一份当前状态的快照。确认继续？', {
+        ? t('ruleHistory.confirmRestoreSnapshot', {
             id: confirmTarget.id,
             time: formatFullTime(confirmTarget.createdAt),
           })
         : ''
     "
-    :confirm-label="t('确认恢复')"
+    :confirm-label="t('ruleHistory.confirmRestore')"
     tone="primary"
     :loading="restoring"
     @update:open="(val) => { if (!val && !restoring) confirmTarget = null; }"

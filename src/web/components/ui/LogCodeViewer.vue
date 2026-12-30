@@ -140,8 +140,8 @@ function toggleAutoScroll(): void {
     <div class="st-code-log-head">
       <span class="st-code-log-title">
         <FileText class="h-3.5 w-3.5" aria-hidden="true" />
-        <span>{{ title || t("实时日志") }}</span>
-        <span class="st-code-log-count">{{ t("{count} 行", { count: lines.length }) }}</span>
+        <span>{{ title || t("admin.liveLogs") }}</span>
+        <span class="st-code-log-count">{{ t("admin.lineCount", { count: lines.length }) }}</span>
       </span>
       <span class="st-code-log-actions">
         <slot name="head-actions" />
@@ -153,7 +153,7 @@ function toggleAutoScroll(): void {
           @click="wrapLines = !wrapLines"
         >
           <WrapText class="h-3 w-3" aria-hidden="true" />
-          <span>{{ t("自动换行") }}</span>
+          <span>{{ t("admin.wrapLines") }}</span>
         </button>
         <button
           v-if="showAutoScroll"
@@ -163,20 +163,20 @@ function toggleAutoScroll(): void {
           :aria-pressed="autoScroll"
           @click="toggleAutoScroll"
         >
-          <span>{{ t("自动滚动") }}</span>
+          <span>{{ t("admin.autoScroll") }}</span>
         </button>
         <button
           type="button"
           class="st-code-log-btn"
           :class="{ 'is-copied': copied }"
-          :title="copied ? t('已复制') : t('复制全部')"
-          :aria-label="copied ? t('已复制') : t('复制全部')"
+          :title="copied ? t('common.copied') : t('admin.copyAll')"
+          :aria-label="copied ? t('common.copied') : t('admin.copyAll')"
           :disabled="lines.length === 0"
           @click="emit('copy')"
         >
           <Check v-if="copied" class="h-3 w-3" aria-hidden="true" />
           <Copy v-else class="h-3 w-3" aria-hidden="true" />
-          <span>{{ copied ? t("已复制") : t("复制全部") }}</span>
+          <span>{{ copied ? t("common.copied") : t("admin.copyAll") }}</span>
         </button>
       </span>
     </div>
@@ -191,7 +191,7 @@ function toggleAutoScroll(): void {
       @scroll.passive="onScroll"
     >
       <p v-if="lines.length === 0" class="st-code-log-empty">
-        {{ emptyText || t("等待日志输出…") }}
+        {{ emptyText || t("admin.waitingLogOutput") }}
       </p>
       <div v-else class="st-code-log-rows">
         <div

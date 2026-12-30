@@ -70,7 +70,7 @@ function confirm() {
       <p v-if="text" class="st-confirm-pop-text">{{ text }}</p>
       <slot />
       <div class="st-confirm-pop-actions">
-        <UiButton variant="quiet" size="sm" @click="close">{{ cancelLabel || t("取消") }}</UiButton>
+        <UiButton variant="quiet" size="sm" @click="close">{{ cancelLabel || t("common.cancel") }}</UiButton>
         <UiButton :variant="tone === 'danger' ? 'danger' : 'primary'" size="sm" @click="confirm">
           {{ confirmLabel }}
         </UiButton>

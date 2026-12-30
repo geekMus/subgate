@@ -23,17 +23,17 @@ pub struct GuardDecision {
 pub fn validate_blacklist_pattern(rule_type: BlacklistType, pattern: &str) -> Option<&'static str> {
     let trimmed = pattern.trim();
     if trimmed.is_empty() {
-        return Some("规则内容不能为空");
+        return Some("Rule pattern cannot be empty.");
     }
     match rule_type {
-        BlacklistType::Ip => (!is_valid_ip(trimmed)).then_some("IP 地址格式不正确"),
+        BlacklistType::Ip => (!is_valid_ip(trimmed)).then_some("Invalid IP address format."),
         BlacklistType::Cidr => {
-            (!is_valid_cidr(trimmed)).then_some("CIDR 网段格式不正确（例如 1.2.3.0/24）")
+            (!is_valid_cidr(trimmed)).then_some("Invalid CIDR format (e.g. 1.2.3.0/24).")
         }
         BlacklistType::Domain => (trimmed.contains('/') || trimmed.contains(' '))
-            .then_some("域名不应包含协议或路径"),
+            .then_some("Domain must not contain a scheme or path."),
         BlacklistType::Url | BlacklistType::SubId | BlacklistType::Ua => {
-            (trimmed.chars().count() > 512).then_some("规则长度不能超过 512 个字符")
+            (trimmed.chars().count() > 512).then_some("Rule pattern cannot exceed 512 characters.")
         }
     }
 }
@@ -156,7 +156,7 @@ pub const PUBLIC_PREVIEW_PER_MINUTE: usize = 6;
 
 pub struct GuardEngine {
     db: Arc<GuardDatabase>,
-    rules: RwLock<RuleSet>,
+    rules: Arc<RwLock<RuleSet>>,
     rate_buckets: Mutex<HashMap<String, Vec<i64>>>,
     sub_id_buckets: Mutex<HashMap<String, Vec<i64>>>,
     short_link_buckets: Mutex<HashMap<String, Vec<i64>>>,
@@ -177,7 +177,7 @@ impl GuardEngine {
         let initial = RuleSet::from_entries(db.list_blacklist(None, false).unwrap_or_default());
         Self {
             db,
-            rules: RwLock::new(initial),
+            rules: Arc::new(RwLock::new(initial)),
             rate_buckets: Mutex::new(HashMap::new()),
             sub_id_buckets: Mutex::new(HashMap::new()),
             short_link_buckets: Mutex::new(HashMap::new()),
@@ -194,12 +194,30 @@ impl GuardEngine {
         }
     }
 
+    pub(crate) fn allow_preflight(&self, client_ip: &str) -> bool {
+        let now = now_ms();
+        let key = format!("preflight:{}", normalize_ip(client_ip));
+        let mut buckets = self.preview_buckets.lock().unwrap_or_else(|e| e.into_inner());
+        push_bucket(&mut buckets, &key, now.saturating_sub(60_000), now) <= 30
+    }
+
     pub fn evaluate(
         &self,
         client_ip: &str,
         user_agent: &str,
         parsed: &ParsedSubRequest,
         settings: &RuntimeSettings,
+    ) -> GuardDecision {
+        self.check(client_ip, user_agent, parsed, settings, false)
+    }
+
+    pub(crate) fn check(
+        &self,
+        client_ip: &str,
+        user_agent: &str,
+        parsed: &ParsedSubRequest,
+        settings: &RuntimeSettings,
+        preflight: bool,
     ) -> GuardDecision {
         let now = now_ms();
         let norm_ip = normalize_ip(client_ip);
@@ -270,7 +288,7 @@ impl GuardEngine {
         }
 
         // 2. Sliding-window rate limiting
-        if settings.rate_limit_enabled && !norm_ip.is_empty() && norm_ip != "unknown" {
+        if !preflight && settings.rate_limit_enabled && !norm_ip.is_empty() && norm_ip != "unknown" {
             let window_ms = window_ms(settings.rate_limit_window_sec);
             let cutoff = now.saturating_sub(window_ms);
             let over_limit = {
@@ -293,7 +311,7 @@ impl GuardEngine {
         }
 
         // 3. Per-subscription-ID sliding-window rate limiting
-        if settings.sub_id_rate_limit_enabled && !parsed.sub_ids.is_empty() {
+        if !preflight && settings.sub_id_rate_limit_enabled && !parsed.sub_ids.is_empty() {
             let window_ms = window_ms(settings.sub_id_rate_limit_window_sec);
             let cutoff = now.saturating_sub(window_ms);
             let mut over_limit = false;
@@ -380,21 +398,32 @@ impl GuardEngine {
         };
 
         if should_ban && is_valid_ip(norm_ip) {
-            let _ = self.db.upsert_blacklist(
-                &BlacklistInput {
-                    rule_type: BlacklistType::Ip,
-                    pattern: norm_ip.to_string(),
-                    reason: Some(format!(
-                        "触发自动封禁（连续 {} 次触发频率限制）",
-                        settings.auto_ban_threshold
-                    )),
-                    enabled: Some(true),
-                    expires_in_minutes: Some(settings.auto_ban_duration_min),
-                    expires_at: None,
-                },
-                "auto",
-            );
-            self.reload();
+            let input = BlacklistInput {
+                rule_type: BlacklistType::Ip,
+                pattern: norm_ip.to_string(),
+                reason: Some(format!(
+                    "Auto-banned after {} consecutive rate-limit triggers",
+                    settings.auto_ban_threshold
+                )),
+                enabled: Some(true),
+                expires_in_minutes: Some(settings.auto_ban_duration_min),
+                expires_at: None,
+            };
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                let db = Arc::clone(&self.db);
+                let rules = Arc::clone(&self.rules);
+                handle.spawn_blocking(move || {
+                    if db.upsert_blacklist(&input, "auto").is_ok()
+                        && let Ok(fresh) = db.list_blacklist(None, false)
+                        && let Ok(mut guard) = rules.write()
+                    {
+                        *guard = RuleSet::from_entries(fresh);
+                    }
+                });
+            } else {
+                let _ = self.db.upsert_blacklist(&input, "auto");
+                self.reload();
+            }
         }
     }
 

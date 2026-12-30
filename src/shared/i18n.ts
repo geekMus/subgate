@@ -1,4 +1,4 @@
-import { computed, readonly, ref } from "vue";
+import { computed, readonly, shallowRef } from "vue";
 
 export type Locale = "zh" | "en";
 export type MessageParams = Record<string, string | number | null | undefined>;
@@ -6,14 +6,20 @@ export type MessageParams = Record<string, string | number | null | undefined>;
 const STORAGE_KEY = "sg_locale";
 const DEFAULT_LOCALE: Locale = "zh";
 
-const localeRef = ref<Locale>(DEFAULT_LOCALE);
-const messagesRef = ref<Record<string, string>>({});
-let initialized = false;
+type Schema = typeof import("../web/i18n/zh") & typeof import("../public/i18n/zh");
+export type MessageKey = {
+  [N in keyof Schema]: `${N}.${keyof Schema[N] & string}`;
+}[keyof Schema];
 
-type MessageLoader = () => Promise<Record<string, string>>;
-const localeLoaders = new Map<Locale, MessageLoader>();
-const loadedLocaleMessages = new Set<Locale>();
-const pendingLocaleLoads = new Map<Locale, Promise<void>>();
+type Catalog = Readonly<Record<string, Readonly<Record<string, string>>>>;
+type LoadEnglish = () => Promise<Catalog>;
+
+const localeRef = shallowRef<Locale>(DEFAULT_LOCALE);
+let chinese: Catalog = {};
+let english: Catalog | undefined;
+let loadEnglish: LoadEnglish;
+let pending: Promise<Catalog> | undefined;
+let revision = 0;
 
 export const locale = readonly(localeRef);
 export const isEnglish = computed(() => localeRef.value === "en");
@@ -56,8 +62,17 @@ function selectPlural(message: string, count: number | undefined): string {
   return count === 1 ? one : other;
 }
 
-export function t(key: string, params?: MessageParams): string {
-  const raw = localeRef.value === "en" ? messagesRef.value[key] ?? key : key;
+/** Verbatim help text can describe user-facing syntax such as {date} without interpolating it. */
+export function literalMessage(key: MessageKey): string {
+  const dot = key.indexOf(".");
+  const domain = key.slice(0, dot);
+  const id = key.slice(dot + 1);
+  const translated = localeRef.value === "en" ? english?.[domain]?.[id] : undefined;
+  return translated ?? chinese[domain]?.[id] ?? key;
+}
+
+export function t(key: MessageKey, params?: MessageParams): string {
+  const raw = literalMessage(key);
   let count: number | undefined;
   if (typeof params?.count === "number") count = params.count;
   else if (typeof params?.count === "string" && params.count.trim() !== "") {
@@ -66,36 +81,6 @@ export function t(key: string, params?: MessageParams): string {
   }
   const selected = selectPlural(raw, count);
   return interpolate(selected, params);
-}
-
-export function registerMessages(messages: Record<string, string>): void {
-  messagesRef.value = { ...messagesRef.value, ...messages };
-}
-
-export function registerLocaleLoader(target: Locale, loader: MessageLoader): void {
-  localeLoaders.set(target, loader);
-}
-
-/** Load English (or another locale) messages on demand, keeping the initial bundle language-neutral. */
-export async function ensureLocaleMessages(target: Locale): Promise<void> {
-  if (loadedLocaleMessages.has(target)) return;
-  const pending = pendingLocaleLoads.get(target);
-  if (pending) return pending;
-  const loader = localeLoaders.get(target);
-  if (!loader) {
-    loadedLocaleMessages.add(target);
-    return;
-  }
-  const load = loader()
-    .then((messages) => {
-      registerMessages(messages);
-      loadedLocaleMessages.add(target);
-    })
-    .finally(() => {
-      pendingLocaleLoads.delete(target);
-    });
-  pendingLocaleLoads.set(target, load);
-  return load;
 }
 
 function readStoredLocale(): Locale {
@@ -113,37 +98,45 @@ function applyDocumentLocale(value: Locale): void {
   }
 }
 
-export function initLocale(messages: Record<string, string>): void {
-  if (initialized) {
-    registerMessages(messages);
-    if (Object.keys(messages).length > 0) loadedLocaleMessages.add(localeRef.value);
-    return;
+/** Each entry point supplies only its own namespaces. English stays out of the initial bundle. */
+export async function initLocale<T extends Catalog>(zh: T, loader: () => Promise<NoInfer<T>>): Promise<void> {
+  chinese = zh;
+  loadEnglish = loader;
+  english = undefined;
+  pending = undefined;
+  localeRef.value = DEFAULT_LOCALE;
+  applyDocumentLocale(DEFAULT_LOCALE);
+  await activate(readStoredLocale());
+}
+
+async function activate(next: Locale): Promise<boolean> {
+  // A later choice wins even if an earlier language download is still in flight.
+  const request = ++revision;
+  if (next === "en" && !english) {
+    const loading = (pending ??= Promise.resolve().then(loadEnglish));
+    try {
+      const messages = await loading;
+      if (request !== revision) return false;
+      english = messages;
+    } catch {
+      // Keep the current locale and let the user retry a failed chunk download.
+      return false;
+    } finally {
+      if (pending === loading) pending = undefined;
+    }
   }
-  initialized = true;
-  registerMessages(messages);
-  if (typeof window !== "undefined") {
-    localeRef.value = readStoredLocale();
-  }
-  if (Object.keys(messages).length > 0) loadedLocaleMessages.add(localeRef.value);
-  applyDocumentLocale(localeRef.value);
+  localeRef.value = next;
+  applyDocumentLocale(next);
+  return true;
 }
 
 export async function setLocale(next: Locale): Promise<void> {
-  const value: Locale = next === "en" ? "en" : "zh";
-  if (localeRef.value === value) return;
+  if (!(await activate(next)) || localeRef.value !== next) return;
   try {
-    await ensureLocaleMessages(value);
+    window.localStorage.setItem(STORAGE_KEY, next);
   } catch {
-    return;
+    // Storage may be disabled. The active language still applies to this tab.
   }
-  if (localeRef.value === value) return;
-  localeRef.value = value;
-  try {
-    window.localStorage.setItem(STORAGE_KEY, value);
-  } catch {
-    // 忽略禁用存储时的写入失败，当前会话仍然生效。
-  }
-  applyDocumentLocale(value);
 }
 
 export async function toggleLocale(): Promise<void> {

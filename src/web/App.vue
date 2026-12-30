@@ -60,15 +60,7 @@ import ConfirmDialog from "./components/ui/ConfirmDialog.vue";
 import LocaleToggle from "./components/ui/LocaleToggle.vue";
 import TabPanelTransition from "./components/ui/TabPanelTransition.vue";
 import ThemeToggle from "./components/ui/ThemeToggle.vue";
-import StarVerifyDialog from "./components/StarVerifyDialog.vue";
-import UiDialog from "./components/ui/UiDialog.vue";
 import VersionDialog from "./components/VersionDialog.vue";
-import {
-  clearAfterVerifyCallback,
-  consumeAfterVerifyCallback,
-  OPEN_STAR_VERIFY_EVENT,
-  useStarStatus,
-} from "./composables/useStarStatus";
 
 // 非首屏页面按需加载，减小登录后首屏脚本与内存占用。
 function lazyView(loader: () => Promise<{ default: Component }>) {
@@ -124,30 +116,30 @@ interface NavGroup {
 }
 
 const NAV_ITEMS = computed<NavItem[]>(() => [
-  { key: "overview", label: t("运行概览"), group: t("监控"), icon: LayoutDashboard },
-  { key: "logs", label: t("请求日志"), group: t("监控"), icon: ScrollText },
-  { key: "subscriptions", label: t("订阅统计"), group: t("订阅"), icon: Gauge },
-  { key: "sources", label: t("订阅源"), group: t("订阅"), icon: Rss },
-  { key: "aggregates", label: t("聚合分组"), group: t("订阅"), icon: Layers },
-  { key: "backends", label: t("后端池"), group: t("转换"), icon: Server },
-  { key: "converters", label: t("托管转换器"), group: t("转换"), icon: Boxes },
-  { key: "rules", label: t("规则管理"), group: t("转换"), icon: ListFilter },
-  { key: "settings", label: t("防护与日志"), group: t("安全"), icon: Zap },
-  { key: "blacklist", label: t("黑名单"), group: t("安全"), icon: ShieldBan },
-  { key: "nodemask", label: t("节点脱敏"), group: t("安全"), icon: ShieldCheck },
-  { key: "network", label: t("网络设置"), group: t("系统"), icon: Network },
-  { key: "public", label: t("公开服务配置"), group: t("系统"), icon: Globe },
-  { key: "shortlinks", label: t("短链管理"), group: t("系统"), icon: Link2 },
-  { key: "system", label: t("安全与维护"), group: t("系统"), icon: Wrench },
+  { key: "overview", label: t("admin.overview"), group: t("shell.monitoring"), icon: LayoutDashboard },
+  { key: "logs", label: t("admin.requestLogs"), group: t("shell.monitoring"), icon: ScrollText },
+  { key: "subscriptions", label: t("admin.subscriptionInsights"), group: t("admin.subscriptions"), icon: Gauge },
+  { key: "sources", label: t("admin.sources"), group: t("admin.subscriptions"), icon: Rss },
+  { key: "aggregates", label: t("admin.aggregateGroups"), group: t("admin.subscriptions"), icon: Layers },
+  { key: "backends", label: t("admin.backendPool"), group: t("shell.conversion"), icon: Server },
+  { key: "converters", label: t("shell.managedConverters"), group: t("shell.conversion"), icon: Boxes },
+  { key: "rules", label: t("shell.ruleManagement"), group: t("shell.conversion"), icon: ListFilter },
+  { key: "settings", label: t("shell.protectionLogs"), group: t("shell.security"), icon: Zap },
+  { key: "blacklist", label: t("shell.blacklist"), group: t("shell.security"), icon: ShieldBan },
+  { key: "nodemask", label: t("shell.nodeMasking"), group: t("shell.security"), icon: ShieldCheck },
+  { key: "network", label: t("shell.networkSettings"), group: t("shell.system"), icon: Network },
+  { key: "public", label: t("shell.publicServiceSettings"), group: t("shell.system"), icon: Globe },
+  { key: "shortlinks", label: t("shell.shortLinks"), group: t("shell.system"), icon: Link2 },
+  { key: "system", label: t("shell.securityMaintenance"), group: t("shell.system"), icon: Wrench },
 ]);
 
 const NAV_GROUPS = computed<NavGroup[]>(() => {
   const icons: Record<string, typeof LayoutDashboard> = {
-    [t("监控")]: Activity,
-    [t("订阅")]: LibraryBig,
-    [t("转换")]: ArrowLeftRight,
-    [t("安全")]: Shield,
-    [t("系统")]: Cog,
+    [t("shell.monitoring")]: Activity,
+    [t("admin.subscriptions")]: LibraryBig,
+    [t("shell.conversion")]: ArrowLeftRight,
+    [t("shell.security")]: Shield,
+    [t("shell.system")]: Cog,
   };
   const groups: NavGroup[] = [];
   for (const item of NAV_ITEMS.value) {
@@ -200,9 +192,7 @@ watch(activeTab, (tab) => {
 const checkingAuth = ref(true);
 const authenticated = ref(false);
 const authRequired = ref(false);
-const { starStatus, applyMaskState, loadStarStatus } = useStarStatus();
 const usingDefaultPassword = ref(false);
-const globalStarVerifyOpen = ref(false);
 const appVersion = ref("");
 const versionDialogOpen = ref(false);
 const versionCheckLoading = ref(false);
@@ -326,7 +316,7 @@ async function refreshVersionCheck() {
       image: "ghcr.io/geekmus/subgate",
       imageUrl: "https://github.com/geekMus/subgate/pkgs/container/subgate",
       source: "ghcr",
-      error: err instanceof Error ? err.message : t("未知错误"),
+      error: err instanceof Error ? err.message : t("common.unknownError"),
     };
   } finally {
     versionCheckLoading.value = false;
@@ -345,12 +335,6 @@ async function handleVersionRefresh() {
       usingDefaultPassword.value = state.authenticated && Boolean(state.usingDefaultPassword);
       applyVersion(state.version);
       applyBranding(state);
-      if (state.authenticated) {
-        applyMaskState(
-          state.maskSubscriptionUrls ?? true,
-          state.subscriptionUrlsMasked ?? true,
-        );
-      }
     } catch {
       // 网络短暂抖动时继续尝试版本检查，由 checkVersion 结果兜底同步当前版本
     }
@@ -432,55 +416,6 @@ function scrollToPasswordSection() {
   void nextTick(attempt);
 }
 
-function scrollToStarSection() {
-  const deadline = Date.now() + 2000;
-  const attempt = () => {
-    const section = document.getElementById("system-star");
-    if (section) {
-      section.scrollIntoView({ block: "start", behavior: "smooth" });
-    } else if (Date.now() < deadline) {
-      window.setTimeout(attempt, 60);
-    }
-  };
-  void nextTick(attempt);
-}
-
-function openStarSettings() {
-  versionDialogOpen.value = false;
-  selectTab("system", scrollToStarSection);
-}
-
-function handleOpenGlobalStarVerify() {
-  globalStarVerifyOpen.value = true;
-}
-
-function handleGlobalStarVerifyOpenChange(open: boolean) {
-  globalStarVerifyOpen.value = open;
-  if (!open) clearAfterVerifyCallback();
-}
-
-async function handleGlobalStarVerified() {
-  const current = starStatus.value?.session;
-  if (current && (current.starred || current.ownerExempt)) {
-    const cb = consumeAfterVerifyCallback();
-    if (cb) cb();
-    void loadStarStatus();
-    return;
-  }
-  await loadStarStatus();
-  const session = starStatus.value?.session;
-  if (session && (session.starred || session.ownerExempt)) {
-    const cb = consumeAfterVerifyCallback();
-    if (cb) cb();
-  }
-}
-
-function handleGlobalStarOpenNetwork() {
-  globalStarVerifyOpen.value = false;
-  clearAfterVerifyCallback();
-  selectTab("network");
-}
-
 function goChangePassword() {
   selectTab("system", scrollToPasswordSection);
 }
@@ -531,8 +466,8 @@ async function refreshOverview(silent = false) {
   } catch (err) {
     if (!silent) {
       notify(
-        t("加载概览失败：{reason}", {
-          reason: err instanceof Error ? err.message : t("未知错误"),
+        t("shell.failedLoadOverviewReason", {
+          reason: err instanceof Error ? err.message : t("common.unknownError"),
         }),
         "err",
       );
@@ -562,11 +497,6 @@ async function checkAuth() {
     applyVersion(state.version);
     applyBranding(state);
     if (state.authenticated) {
-      applyMaskState(
-        state.maskSubscriptionUrls ?? true,
-        state.subscriptionUrlsMasked ?? true,
-      );
-      void loadStarStatus();
       ensureVersionCheck();
       await refreshOverview();
       startBackgroundRefresh();
@@ -583,16 +513,11 @@ async function handleAuthenticated(state?: AuthState) {
   if (state) {
     applyVersion(state.version);
     applyBranding(state);
-    applyMaskState(
-      state.maskSubscriptionUrls ?? true,
-      state.subscriptionUrlsMasked ?? true,
-    );
   }
   usingDefaultPassword.value = Boolean(state?.usingDefaultPassword);
   authenticated.value = true;
   authRequired.value = true;
   workspaceBooting.value = true;
-  void loadStarStatus();
   ensureVersionCheck();
   try {
     await refreshOverview();
@@ -607,7 +532,6 @@ async function performLogout() {
   await api.logout().catch(() => {});
   authenticated.value = false;
   usingDefaultPassword.value = false;
-  globalStarVerifyOpen.value = false;
   workspaceBooting.value = false;
   drawerOpen.value = false;
   activeTab.value = "overview";
@@ -633,7 +557,6 @@ function handleAuthExpired() {
   stopBackgroundRefresh();
   authenticated.value = false;
   usingDefaultPassword.value = false;
-  globalStarVerifyOpen.value = false;
   workspaceBooting.value = false;
   authRequired.value = true;
   stats.value = null;
@@ -674,11 +597,11 @@ async function submitBan(payload: BlacklistInput) {
     await api.addBlacklist(payload);
     banModal.value.open = false;
     banError.value = "";
-    notify(t("已添加黑名单规则：{pattern}", { pattern: payload.pattern }), "ok");
+    notify(t("shell.blacklistRuleAddedPattern", { pattern: payload.pattern }), "ok");
     refreshOverview();
     blacklistRef.value?.reload();
   } catch (err) {
-    banError.value = err instanceof Error ? err.message : t("添加黑名单失败");
+    banError.value = err instanceof Error ? err.message : t("shell.failedAddBlacklistRule");
   } finally {
     banSubmitting.value = false;
   }
@@ -727,13 +650,11 @@ function resetSubscriptionDetail() {
 
 function handleConfigImported() {
   refreshOverview();
-  void loadStarStatus();
 }
 
 onMounted(() => {
   window.addEventListener("sg-auth-expired", handleAuthExpired);
   window.addEventListener("beforeunload", handleBeforeUnload);
-  window.addEventListener(OPEN_STAR_VERIFY_EVENT, handleOpenGlobalStarVerify);
   document.addEventListener("keydown", handleDocumentKeydown);
   document.addEventListener("visibilitychange", handleVisibilityChange);
   checkAuth();
@@ -743,7 +664,6 @@ onBeforeUnmount(() => {
   stopBackgroundRefresh();
   window.removeEventListener("sg-auth-expired", handleAuthExpired);
   window.removeEventListener("beforeunload", handleBeforeUnload);
-  window.removeEventListener(OPEN_STAR_VERIFY_EVENT, handleOpenGlobalStarVerify);
   document.removeEventListener("keydown", handleDocumentKeydown);
   document.removeEventListener("visibilitychange", handleVisibilityChange);
 });
@@ -753,7 +673,7 @@ onBeforeUnmount(() => {
   <div v-if="checkingAuth || workspaceBooting" class="st-root st-boot">
     <div class="st-boot-inner">
       <BrandMark size="lg" />
-      <div class="st-boot-text"><el-icon class="is-loading"><RefreshCw class="h-3.5 w-3.5" /></el-icon>{{ t("正在加载后台...") }}</div>
+      <div class="st-boot-text"><el-icon class="is-loading"><RefreshCw class="h-3.5 w-3.5" /></el-icon>{{ t("shell.loadingConsole") }}</div>
     </div>
   </div>
 
@@ -768,7 +688,7 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <nav class="st-sidebar-nav" :aria-label="t('主导航')">
+      <nav class="st-sidebar-nav" :aria-label="t('shell.mainNavigation')">
         <section v-for="group in NAV_GROUPS" :key="group.label" class="st-nav-group">
           <div class="st-nav-group-head">
             <component :is="group.icon" class="st-nav-group-ico" aria-hidden="true" />
@@ -802,18 +722,18 @@ onBeforeUnmount(() => {
           aria-haspopup="dialog"
           :title="
             hasVersionUpdate
-              ? t('发现新版本 {latest} · 查看版本信息', { latest: formatVersionLabel(versionCheckInfo?.latest) })
-              : t('当前版本 {version} · 查看版本信息', { version: versionLabel })
+              ? t('shell.newVersionLatestAvailableViewVersion', { latest: formatVersionLabel(versionCheckInfo?.latest) })
+              : t('shell.versionDetails', { version: versionLabel })
           "
           :aria-label="
             hasVersionUpdate
-              ? t('当前版本 {version}，发现新版本，查看版本信息', { version: versionLabel })
-              : t('当前版本 {version}，查看版本信息', { version: versionLabel })
+              ? t('shell.currentVersionVersionUpdateAvailableView', { version: versionLabel })
+              : t('shell.versionDetailsLabel', { version: versionLabel })
           "
           @click="openVersionDialog"
         >
           <span class="st-version-entry-version">{{ versionLabel }}</span>
-          <span v-if="hasVersionUpdate" class="st-version-entry-badge">{{ t("可更新") }}</span>
+          <span v-if="hasVersionUpdate" class="st-version-entry-badge">{{ t("shell.update") }}</span>
           <ChevronRight class="st-version-entry-chevron" aria-hidden="true" />
         </button>
       </div>
@@ -823,7 +743,7 @@ onBeforeUnmount(() => {
       <header class="st-topbar">
         <el-button
           class="st-el-icon-btn st-burger"
-          :aria-label="drawerOpen ? t('关闭导航') : t('打开导航')"
+          :aria-label="drawerOpen ? t('shell.closeNavigation') : t('shell.openNavigation')"
           @click="drawerOpen = !drawerOpen"
         >
           <Menu v-if="!drawerOpen" class="h-4 w-4" />
@@ -838,12 +758,12 @@ onBeforeUnmount(() => {
             variant="quiet"
             size="sm"
             class="st-topbar-logout"
-            :title="t('退出登录')"
-            :aria-label="t('退出登录')"
+            :title="t('shell.logOut')"
+            :aria-label="t('shell.logOut')"
             @click="handleLogout"
           >
             <LogOut class="h-3.5 w-3.5" />
-            <span>{{ t("退出") }}</span>
+            <span>{{ t("shell.signOut") }}</span>
           </UiButton>
         </div>
       </header>
@@ -851,10 +771,10 @@ onBeforeUnmount(() => {
       <div v-if="usingDefaultPassword" class="st-credential-banner" role="alert">
         <ShieldAlert class="h-4 w-4 shrink-0" aria-hidden="true" />
         <span class="st-credential-banner-text">
-          {{ t("还在使用默认管理密码，请尽快到「安全与维护 → 管理密码」修改。") }}
+          {{ t("shell.stillUsingDefaultAdminPasswordChange") }}
         </span>
         <UiButton class="st-credential-banner-action" variant="primary" size="sm" @click="goChangePassword">
-          {{ t("去修改") }}
+          {{ t("shell.changeNow") }}
         </UiButton>
       </div>
 
@@ -982,6 +902,7 @@ onBeforeUnmount(() => {
             @dirty-change="dirtyHandler('public')"
             @focus-consumed="publicFocusSection = ''"
             @fork-rule="handleForkRule"
+            @open-backends="selectTab('backends')"
           />
 
           <SettingsView
@@ -1005,17 +926,17 @@ onBeforeUnmount(() => {
 
     <Transition name="st-drawer">
       <div v-if="drawerOpen" class="st-drawer-backdrop" @click.self="drawerOpen = false">
-        <aside id="st-mobile-drawer" class="st-mobile-drawer" role="dialog" :aria-label="t('导航菜单')">
+        <aside id="st-mobile-drawer" class="st-mobile-drawer" role="dialog" :aria-label="t('shell.navigationMenu')">
           <div class="st-sidebar-head">
             <BrandMark size="sm" />
             <div class="st-sidebar-brand">
               <span class="st-sidebar-name">{{ branding.name }}</span>
             </div>
-            <el-button class="st-el-icon-btn" :aria-label="t('关闭导航')" @click="drawerOpen = false">
+            <el-button class="st-el-icon-btn" :aria-label="t('shell.closeNavigation')" @click="drawerOpen = false">
               <X class="h-4 w-4" />
             </el-button>
           </div>
-          <nav class="st-sidebar-nav" :aria-label="t('主导航')">
+          <nav class="st-sidebar-nav" :aria-label="t('shell.mainNavigation')">
             <section v-for="group in NAV_GROUPS" :key="group.label" class="st-nav-group">
               <div class="st-nav-group-head">
                 <component :is="group.icon" class="st-nav-group-ico" aria-hidden="true" />
@@ -1049,18 +970,18 @@ onBeforeUnmount(() => {
               aria-haspopup="dialog"
               :title="
                 hasVersionUpdate
-                  ? t('发现新版本 {latest} · 查看版本信息', { latest: formatVersionLabel(versionCheckInfo?.latest) })
-                  : t('当前版本 {version} · 查看版本信息', { version: versionLabel })
+                  ? t('shell.newVersionLatestAvailableViewVersion', { latest: formatVersionLabel(versionCheckInfo?.latest) })
+                  : t('shell.versionDetails', { version: versionLabel })
               "
               :aria-label="
                 hasVersionUpdate
-                  ? t('当前版本 {version}，发现新版本，查看版本信息', { version: versionLabel })
-                  : t('当前版本 {version}，查看版本信息', { version: versionLabel })
+                  ? t('shell.currentVersionVersionUpdateAvailableView', { version: versionLabel })
+                  : t('shell.versionDetailsLabel', { version: versionLabel })
               "
               @click="openVersionDialog"
             >
               <span class="st-version-entry-version">{{ versionLabel }}</span>
-              <span v-if="hasVersionUpdate" class="st-version-entry-badge">{{ t("可更新") }}</span>
+              <span v-if="hasVersionUpdate" class="st-version-entry-badge">{{ t("shell.update") }}</span>
               <ChevronRight class="st-version-entry-chevron" aria-hidden="true" />
             </button>
           </div>
@@ -1075,27 +996,9 @@ onBeforeUnmount(() => {
       :backend-count="pool?.items.length ?? 0"
       @update:open="versionDialogOpen = $event"
       @refresh="handleVersionRefresh"
-      @open-star-settings="openStarSettings"
       @open-network="versionDialogOpen = false; selectTab('network')"
       @notify="notify"
     />
-
-    <UiDialog
-      :open="globalStarVerifyOpen"
-      :title="t('GitHub Star 验证')"
-      :description="t('使用 GitHub Device Flow 零权限验证')"
-      size="sm"
-      @update:open="handleGlobalStarVerifyOpenChange"
-    >
-      <StarVerifyDialog
-        v-if="globalStarVerifyOpen"
-        :repo="starStatus?.repo || 'geekMus/subgate'"
-        @verified="handleGlobalStarVerified"
-        @close="handleGlobalStarVerifyOpenChange(false)"
-        @open-network="handleGlobalStarOpenNetwork"
-        @notify="notify"
-      />
-    </UiDialog>
 
     <LogDetailDialog
       :open="logDetail.open"
@@ -1131,10 +1034,10 @@ onBeforeUnmount(() => {
 
     <ConfirmDialog
       :open="pendingLeave !== null"
-      :title="t('放弃未保存的修改？')"
-      :message="t('还有 {count} 项修改没有保存，离开后会丢失。', { count: activeDirtyCount })"
-      :confirm-label="t('放弃修改并离开')"
-      :cancel-label="t('继续编辑')"
+      :title="t('admin.discardUnsavedChanges')"
+      :message="t('shell.countUnsavedChangeLostIfLeave', { count: activeDirtyCount })"
+      :confirm-label="t('shell.discardLeave')"
+      :cancel-label="t('shell.keepEditing')"
       @update:open="(value) => !value && (pendingLeave = null)"
       @confirm="confirmLeave"
     />

@@ -16,7 +16,7 @@ export const PROJECT = {
   name: "subgate",
   title: "Subgate",
   get description() {
-    return t("Subgate 是一个独立设计实现的订阅转换防护网关与运维控制台。");
+    return t("common.projectDescription");
   },
   author: "geekMus",
   license: "MIT",
@@ -136,20 +136,20 @@ function logProjectAttribution(
   );
   console.log(`%c${description}`, descriptionStyle);
   console.log(
-    `%c${t("源码仓库")}%c ${PROJECT.repository}%c · %c${t("文档")}%c ${PROJECT.docs}`,
+    `%c${t("common.sourceRepository")}%c ${PROJECT.repository}%c · %c${t("common.documentation")}%c ${PROJECT.docs}`,
     labelStyle,
     linkStyle,
     mutedStyle,
     labelStyle,
     linkStyle,
   );
-  const hint = t("控制台输入 __SUBGATE_ATTRIBUTION__ 查看结构化项目信息。");
+  const hint = t("common.attributionHint");
   const tokenAt = hint.indexOf(ATTRIBUTION_TOKEN);
   if (tokenAt >= 0) {
     const prefix = hint.slice(0, tokenAt);
     const suffix = hint.slice(tokenAt + ATTRIBUTION_TOKEN.length);
     console.log(
-      `%c${t("问题反馈")}%c ${PROJECT.issues}%c · %c${prefix}%c${ATTRIBUTION_TOKEN}%c${suffix}`,
+      `%c${t("common.feedback")}%c ${PROJECT.issues}%c · %c${prefix}%c${ATTRIBUTION_TOKEN}%c${suffix}`,
       labelStyle,
       linkStyle,
       mutedStyle,
@@ -159,7 +159,7 @@ function logProjectAttribution(
     );
   } else {
     console.log(
-      `%c${t("问题反馈")}%c ${PROJECT.issues}%c · %c${hint}`,
+      `%c${t("common.feedback")}%c ${PROJECT.issues}%c · %c${hint}`,
       labelStyle,
       linkStyle,
       mutedStyle,

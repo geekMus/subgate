@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
 
 use bytes::Bytes;
 use tokio::sync::watch;
@@ -97,11 +98,6 @@ struct CacheInner {
     order: BTreeMap<(i64, u64), String>,
     next_order_seq: u64,
     total_bytes: usize,
-    hits: u64,
-    misses: u64,
-    coalesced: u64,
-    stale_hits: u64,
-    evictions: u64,
 }
 
 struct CacheEntry {
@@ -113,8 +109,13 @@ struct CacheEntry {
 }
 
 pub struct ResponseCache {
-    inner: Mutex<CacheInner>,
+    inner: RwLock<CacheInner>,
     flights: Mutex<HashMap<String, watch::Receiver<Option<Arc<FlightResult>>>>>,
+    hits: AtomicU64,
+    misses: AtomicU64,
+    coalesced: AtomicU64,
+    stale_hits: AtomicU64,
+    evictions: AtomicU64,
 }
 
 impl Default for ResponseCache {
@@ -126,24 +127,24 @@ impl Default for ResponseCache {
 impl ResponseCache {
     pub fn new() -> Self {
         Self {
-            inner: Mutex::new(CacheInner {
+            inner: RwLock::new(CacheInner {
                 entries: HashMap::new(),
                 order: BTreeMap::new(),
                 next_order_seq: 0,
                 total_bytes: 0,
-                hits: 0,
-                misses: 0,
-                coalesced: 0,
-                stale_hits: 0,
-                evictions: 0,
             }),
             flights: Mutex::new(HashMap::new()),
+            hits: AtomicU64::new(0),
+            misses: AtomicU64::new(0),
+            coalesced: AtomicU64::new(0),
+            stale_hits: AtomicU64::new(0),
+            evictions: AtomicU64::new(0),
         }
     }
 
     pub fn get_fresh(&self, key: &str) -> Option<CachedHit> {
         let now = now_ms();
-        let mut inner = self.inner.lock().ok()?;
+        let inner = self.inner.read().ok()?;
         let now_hit = inner
             .entries
             .get(key)
@@ -153,7 +154,7 @@ impl ResponseCache {
                 meta: Arc::clone(&e.meta),
             });
         if now_hit.is_some() {
-            inner.hits += 1;
+            self.hits.fetch_add(1, Ordering::Relaxed);
         }
         now_hit
     }
@@ -162,7 +163,7 @@ impl ResponseCache {
     /// it is not older than `max_age_ms`. Used for stale-if-error degradation.
     pub fn get_stale(&self, key: &str, max_age_ms: i64) -> Option<CachedHit> {
         let now = now_ms();
-        let inner = self.inner.lock().ok()?;
+        let inner = self.inner.read().ok()?;
         let entry = inner.entries.get(key)?;
         if now - entry.created_at <= max_age_ms {
             Some(CachedHit {
@@ -175,21 +176,15 @@ impl ResponseCache {
     }
 
     pub fn note_miss(&self) {
-        if let Ok(mut inner) = self.inner.lock() {
-            inner.misses += 1;
-        }
+        self.misses.fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn note_coalesced(&self) {
-        if let Ok(mut inner) = self.inner.lock() {
-            inner.coalesced += 1;
-        }
+        self.coalesced.fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn note_stale_hit(&self) {
-        if let Ok(mut inner) = self.inner.lock() {
-            inner.stale_hits += 1;
-        }
+        self.stale_hits.fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn insert(
@@ -201,7 +196,7 @@ impl ResponseCache {
         max_entries: u32,
     ) {
         let now = now_ms();
-        let Ok(mut inner) = self.inner.lock() else {
+        let Ok(mut inner) = self.inner.write() else {
             return;
         };
         let max_entries = max_entries.max(1) as usize;
@@ -226,7 +221,7 @@ impl ResponseCache {
                 inner.total_bytes = inner
                     .total_bytes
                     .saturating_sub(removed.response.body.len());
-                inner.evictions += 1;
+                self.evictions.fetch_add(1, Ordering::Relaxed);
             }
         }
         inner.total_bytes = inner.total_bytes.saturating_add(body_len);
@@ -246,7 +241,7 @@ impl ResponseCache {
     }
 
     pub fn purge(&self) -> usize {
-        match self.inner.lock() {
+        match self.inner.write() {
             Ok(mut inner) => {
                 let n = inner.entries.len();
                 inner.entries.clear();
@@ -259,28 +254,16 @@ impl ResponseCache {
     }
 
     pub fn stats(&self, enabled: bool, max_entries: u32) -> CacheStats {
-        let inner = self.inner.lock().ok();
-        match inner {
-            Some(i) => CacheStats {
-                enabled,
-                entries: i.entries.len(),
-                max_entries,
-                hits: i.hits,
-                misses: i.misses,
-                coalesced: i.coalesced,
-                stale_hits: i.stale_hits,
-                evictions: i.evictions,
-            },
-            None => CacheStats {
-                enabled,
-                entries: 0,
-                max_entries,
-                hits: 0,
-                misses: 0,
-                coalesced: 0,
-                stale_hits: 0,
-                evictions: 0,
-            },
+        let entries = self.inner.read().map(|i| i.entries.len()).unwrap_or(0);
+        CacheStats {
+            enabled,
+            entries,
+            max_entries,
+            hits: self.hits.load(Ordering::Relaxed),
+            misses: self.misses.load(Ordering::Relaxed),
+            coalesced: self.coalesced.load(Ordering::Relaxed),
+            stale_hits: self.stale_hits.load(Ordering::Relaxed),
+            evictions: self.evictions.load(Ordering::Relaxed),
         }
     }
 
@@ -348,6 +331,27 @@ mod tests {
         assert!(cache.get_fresh("d").is_some());
         cache.purge();
         assert_eq!(cache.stats(true, 2).entries, 0);
-        assert!(cache.inner.lock().unwrap().order.is_empty());
+        assert!(cache.inner.read().unwrap().order.is_empty());
+    }
+
+    #[test]
+    fn concurrent_get_fresh_hits_and_atomic_stats() {
+        let cache = Arc::new(ResponseCache::new());
+        cache.insert("hot".into(), response(16), meta(), 60, 10);
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let c = Arc::clone(&cache);
+            handles.push(std::thread::spawn(move || {
+                for _ in 0..50 {
+                    assert!(c.get_fresh("hot").is_some());
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        let stats = cache.stats(true, 10);
+        assert_eq!(stats.hits, 400);
+        assert_eq!(stats.entries, 1);
     }
 }

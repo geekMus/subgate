@@ -20,6 +20,11 @@ use crate::net_guard::OutboundClient;
 use crate::parser::decode_base64_loose;
 use crate::proxy::upstream_user_agent;
 
+mod snapshot;
+mod v2;
+pub use snapshot::{validate_snapshot_body, validate_v2_body};
+pub use v2::{prepare_v2_snapshot, validate_v2_options};
+
 pub const MASK_CALLBACK_PREFIX: &str = "/__sg/f/";
 pub const MASK_SUPPORTED_PATH: &str = "/sub";
 const MASK_UNSUPPORTED_PATHS: &[&str] = &["/sub2clashr", "/surge2clash", "/convert"];
@@ -599,10 +604,6 @@ impl NodeMaskService {
         self.store.create(body, content_type).map(|(token, _)| token)
     }
 
-    pub fn remove_ephemeral_callback(&self, token: &str) {
-        self.store.remove_tokens(&[token.to_string()]);
-    }
-
     pub fn task_json(&self, id: u64) -> Option<serde_json::Value> {
         self.tracker.task_json(id)
     }
@@ -618,29 +619,32 @@ impl NodeMaskService {
         value["enabled"] = json!(settings.node_mask_enabled);
         value["publicBaseUrl"] = json!(settings.node_mask_public_base_url);
         value["callbackPathPrefix"] = json!(MASK_CALLBACK_PREFIX);
-        value["requiresReachableDomain"] = json!(true);
+        value["requiresReachableDomain"] = json!(false);
         value
     }
 
     pub fn status_json_for_state(&self, state: &AppState, settings: &RuntimeSettings) -> serde_json::Value {
         let mut value = self.status_json(settings);
-        let has_internal = pool_has_internal_reachable_backend(&state.pool.backends());
-        let fallback_url = if has_internal {
-            detect_internal_callback_base_url(state.config.port)
-        } else {
-            None
-        };
-        let resolved = resolve_mask_base_url_from_parts(
-            &settings.node_mask_public_base_url,
-            has_internal,
-            fallback_url.as_deref(),
-        )
-        .ok();
-        value["hasInternalBackend"] = json!(has_internal);
+        state.exchange.add_exchange_stats(&mut value["stats"]);
+        let fallback_url = state.pool.backends().iter()
+            .filter(|backend| backend.enabled && !backend.drain)
+            .find_map(|backend| crate::exchange::private_base(state, backend));
+        let explicit = settings.node_mask_public_base_url.trim().trim_end_matches('/');
+        let automatic = explicit.is_empty() || !crate::exchange::legacy_only(state, None);
+        value["hasInternalBackend"] = json!(fallback_url.is_some());
         value["internalFallbackUrl"] = json!(fallback_url);
-        value["effectiveBaseUrl"] = json!(resolved.as_ref().map(|r| r.base_url.as_str()).unwrap_or(""));
-        value["usingInternalFallback"] = json!(resolved.as_ref().is_some_and(|r| r.using_internal_fallback));
-        value["requiresReachableDomain"] = json!(!has_internal);
+        value["effectiveBaseUrl"] = json!(if automatic {
+            fallback_url.as_deref().unwrap_or_default()
+        } else {
+            explicit
+        });
+        value["usingInternalFallback"] = json!(automatic && fallback_url.is_some());
+        value["transportMode"] = json!(if automatic { "auto" } else { "legacy" });
+        value["transportHint"] = json!(if automatic {
+            "按后端能力自动选择私有回读或原生传输，无需配置公网地址"
+        } else {
+            "已配置旧版回调地址"
+        });
         value
     }
 }
@@ -650,7 +654,11 @@ pub fn is_unsupported_path_in_mask_mode(path: &str) -> bool {
 }
 
 pub fn validate_mask_request_query(query_raw: &str) -> Result<(), String> {
-    let mut has_url = false;
+    validate_options(query_raw, false)
+}
+
+fn validate_options(query_raw: &str, aggregate: bool) -> Result<(), String> {
+    let mut has_url = aggregate;
     for (key, value) in url::form_urlencoded::parse(query_raw.as_bytes()) {
         let trimmed = value.trim();
         if key.eq_ignore_ascii_case("url") {
@@ -973,7 +981,7 @@ fn boundary_count(haystack: &str, needle: &str, numeric: bool) -> u32 {
 
 fn build_details(
     map: &MaskMap,
-    fake_bodies: &[(usize, Vec<u8>)],
+    fake_bodies: &[(String, Bytes)],
 ) -> (Vec<MaskTaskDetail>, MaskDetailSummary) {
     let joined = fake_bodies
         .iter()
@@ -1369,6 +1377,9 @@ fn scrub_canonical_names(value: &mut YamlValue, map: &MaskMap) {
                 let norm = key.as_str().map(normalized_key).unwrap_or_default();
                 if is_name_key(&norm) {
                     if let Some(name) = child.as_str() {
+                        if map.strings.contains_key(name) {
+                            continue;
+                        }
                         let mut owned = name.to_string();
                         scrub_text_with_map(map, &mut owned);
                         if owned != name {
@@ -1406,6 +1417,10 @@ fn serialize_canonical_nodes(mut nodes: Vec<YamlValue>, map: &MaskMap) -> Result
 }
 
 fn parse_clash_yaml_nodes(content: &str, ctx: &mut Sanitizer) -> Result<Vec<YamlValue>, String> {
+    sanitize_clash_nodes(clash_proxies(content)?, ctx)
+}
+
+fn clash_proxies(content: &str) -> Result<Vec<YamlValue>, String> {
     let mut doc: YamlValue =
         serde_yaml::from_str(content).map_err(|_| "Clash YAML 解析失败".to_string())?;
     let root = doc
@@ -1422,8 +1437,12 @@ fn parse_clash_yaml_nodes(content: &str, ctx: &mut Sanitizer) -> Result<Vec<Yaml
         .get_mut(&key)
         .and_then(YamlValue::as_sequence_mut)
         .ok_or_else(|| "Clash proxies 字段不是节点列表".to_string())?;
+    Ok(std::mem::take(proxies))
+}
+
+fn sanitize_clash_nodes(proxies: Vec<YamlValue>, ctx: &mut Sanitizer) -> Result<Vec<YamlValue>, String> {
     let mut nodes = Vec::new();
-    for mut proxy in std::mem::take(proxies) {
+    for mut proxy in proxies {
         if proxy.as_mapping().is_none() {
             return Err("Clash 节点格式无效".into());
         }
@@ -2840,6 +2859,9 @@ impl ResponseRestorer {
                 ));
             }
         }
+        if crate::proxy::is_internal_callback_url(&restored) {
+            return Err("还原后仍残留临时回读地址".into());
+        }
         if callback_hits > 0 {
             self.stats.borrow_mut().record_callbacks(callback_hits);
         }
@@ -2891,6 +2913,9 @@ impl ResponseRestorer {
                     out_lines.push(self.restore_line_any(line));
                 }
                 let restored_text = out_lines.join("\n");
+                if crate::proxy::is_internal_callback_url(&restored_text) {
+                    return Err("节点列表中含临时回读地址".into());
+                }
                 let encoded = base64_encode_standard(restored_text.as_bytes());
                 return Ok(encoded);
             }
@@ -3389,6 +3414,10 @@ pub struct MaskedRequest {
     service: Arc<NodeMaskService>,
     task_id: u64,
     forward_query_raw: String,
+    sources: Vec<(String, Bytes)>,
+    source_labels: Vec<String>,
+    originals: Vec<String>,
+    remote_target: bool,
     restorer: Option<ResponseRestorer>,
     tokens: Vec<String>,
     finished: bool,
@@ -3397,6 +3426,27 @@ pub struct MaskedRequest {
 impl MaskedRequest {
     pub fn forward_query_raw(&self) -> &str {
         &self.forward_query_raw
+    }
+
+    /// 标签仅供本地转换使用；匿名传输只发送通过 validate_snapshot_body 的正文。
+    pub fn sources(&self) -> Vec<(String, Bytes)> {
+        self.sources.clone()
+    }
+
+    /// 每次尝试都重新绑定；聚合没有原始 URL，不能把临时地址还给客户端。
+    pub fn bind_urls(&mut self, urls: &[String]) {
+        if let Some(restorer) = &mut self.restorer {
+            restorer.callback_replacements = urls.iter().enumerate()
+                .filter(|(_, url)| !url.is_empty())
+                .map(|(i, url)| {
+                    let original = self.originals.get(i)
+                        .filter(|_| urls.len() == self.originals.len())
+                        .filter(|s| !crate::proxy::is_internal_callback_url(s))
+                        .cloned().unwrap_or_default();
+                    (url.clone(), original)
+                })
+                .collect();
+        }
     }
 
     pub fn mark_dispatching(&self) {
@@ -3425,6 +3475,7 @@ impl MaskedRequest {
             90,
             Some("正在按目标格式还原响应".into()),
         );
+        response.headers.retain(|(_, v)| !crate::proxy::is_internal_callback_url(v));
         if (200..300).contains(&response.status) && !response.body.is_empty() {
             match restorer.restore_text_body(&response.body) {
                 Ok(restored) => response.body = restored.into(),
@@ -3437,21 +3488,24 @@ impl MaskedRequest {
         }
         let report = restorer.report();
         self.service.tracker.apply_restore_report(self.task_id, &report);
-        response
-            .headers
-            .retain(|(k, _)| !k.eq_ignore_ascii_case("subscription-userinfo"));
-        if let Some(userinfo) = &restorer.userinfo {
+        self.apply_local_headers(response);
+        Ok(())
+    }
+
+    pub fn apply_local_headers(&self, response: &mut CachedResponse) {
+        response.headers.retain(|(key, value)| {
+            !key.eq_ignore_ascii_case("subscription-userinfo")
+                && !key.eq_ignore_ascii_case("x-subgate-node-mask")
+                && !crate::proxy::is_internal_callback_url(value)
+        });
+        if let Some(userinfo) = self.restorer.as_ref().and_then(|r| r.userinfo.as_ref()) {
             response
                 .headers
                 .push(("subscription-userinfo".into(), userinfo.clone()));
         }
         response
             .headers
-            .retain(|(k, _)| !k.eq_ignore_ascii_case("x-subgate-node-mask"));
-        response
-            .headers
             .push(("x-subgate-node-mask".into(), "applied".into()));
-        Ok(())
     }
 
     pub fn finish_success(mut self) {
@@ -3738,15 +3792,98 @@ pub async fn prepare_masked_request(
     headers: &HeaderMap,
     short_code: Option<&str>,
 ) -> Result<MaskedRequest, MaskedRequestError> {
-    let settings = state.get_settings();
-    let resolved = resolve_mask_base_url(state, &settings).map_err(MaskedRequestError::config)?;
-    let base_url = resolved.base_url;
-    validate_mask_request_query(query_raw).map_err(MaskedRequestError::bad_request)?;
-    let specs = parse_url_sources(query_raw)?;
+    let base_url = resolve_mask_base_url(state, &state.get_settings())
+        .map_err(MaskedRequestError::config)?.base_url;
+    let mut request = prepare_snapshot(state, query_raw, headers, short_code, None).await?;
+    let mut urls = Vec::with_capacity(request.sources.len());
+    let mut parts = Vec::with_capacity(request.sources.len());
+    for (tag, body) in &request.sources {
+        let token = request.service.put_ephemeral_callback(body.to_vec(), "text/plain; charset=utf-8")
+            .map_err(|msg| {
+                request.service.tracker.finish_failure(request.task_id, &msg);
+                MaskedRequestError::upstream(msg)
+            })?;
+        let callback = format!("{base_url}{MASK_CALLBACK_PREFIX}{token}");
+        request.tokens.push(token);
+        parts.push(format!("{tag}{callback}"));
+        urls.push(callback);
+    }
+    request.bind_urls(&urls);
+    let mut serializer = url::form_urlencoded::Serializer::new(String::new());
+    let mut replaced = false;
+    for (key, value) in url::form_urlencoded::parse(query_raw.as_bytes()) {
+        if key.eq_ignore_ascii_case("url") {
+            if !replaced {
+                serializer.append_pair(&key, &parts.join("|"));
+                replaced = true;
+            }
+        } else {
+            serializer.append_pair(&key, &value);
+        }
+    }
+    request.forward_query_raw = serializer.finish();
+    Ok(request)
+}
+
+pub async fn prepare_snapshot(
+    state: &AppState,
+    query_raw: &str,
+    headers: &HeaderMap,
+    short_code: Option<&str>,
+    aggregate: Option<&[u8]>,
+) -> Result<MaskedRequest, MaskedRequestError> {
+    prepare_sources(state, query_raw, headers, short_code, aggregate, SnapshotMode::Private).await
+}
+
+/// 原生传输专用：不发送原名、标签、原始 URL 或未通过安全校验的扩展字段。
+pub async fn prepare_remote_snapshot(
+    state: &AppState,
+    query_raw: &str,
+    headers: &HeaderMap,
+    short_code: Option<&str>,
+    aggregate: Option<&[u8]>,
+) -> Result<MaskedRequest, MaskedRequestError> {
+    prepare_sources(state, query_raw, headers, short_code, aggregate, SnapshotMode::RemoteV1).await
+}
+
+enum SnapshotMode {
+    Private,
+    RemoteV1,
+    RemoteV2(Box<v2::Options>),
+}
+
+async fn prepare_sources(
+    state: &AppState,
+    query_raw: &str,
+    headers: &HeaderMap,
+    short_code: Option<&str>,
+    aggregate: Option<&[u8]>,
+    mode: SnapshotMode,
+) -> Result<MaskedRequest, MaskedRequestError> {
+    let remote = !matches!(mode, SnapshotMode::Private);
+    let v1 = matches!(mode, SnapshotMode::RemoteV1);
+    validate_options(query_raw, aggregate.is_some()).map_err(MaskedRequestError::bad_request)?;
+    let specs = if aggregate.is_some() {
+        vec![SourceSpec { tag_prefix: String::new(), source: String::new() }]
+    } else {
+        parse_url_sources(query_raw)?
+    };
+    if let SnapshotMode::RemoteV2(options) = &mode {
+        options.check_sources(&specs, aggregate)?;
+    }
+    if v1 && specs.iter().any(|spec| !spec.tag_prefix.is_empty()) {
+        return Err(MaskedRequestError::bad_request("原生传输不支持带标签的订阅来源"));
+    }
     let target = url::form_urlencoded::parse(query_raw.as_bytes())
         .find(|(k, _)| k.eq_ignore_ascii_case("target"))
         .map(|(_, v)| v.trim().to_string())
         .unwrap_or_default();
+    let remote_target = if target.eq_ignore_ascii_case("auto") {
+        let ua = headers.get("user-agent").and_then(|v| v.to_str().ok()).unwrap_or_default();
+        crate::parser::resolve_auto_target(ua).target == "clash"
+    } else {
+        matches!(target.to_ascii_lowercase().as_str(), "clash" | "clashr" | "mihomo")
+    };
     let service = state.node_mask.clone();
     let task_id = service.tracker.begin(&target, short_code);
     let mut task_guard = PrepareTaskGuard {
@@ -3754,13 +3891,16 @@ pub async fn prepare_masked_request(
         task_id,
         armed: true,
     };
-    service.tracker.stage(task_id, "fetch", "拉取原订阅", 20, Some(format!("共 {} 个订阅来源", specs.len())));
+    let label = if aggregate.is_some() { "读取本地聚合" } else { "拉取原订阅" };
+    service.tracker.stage(task_id, "fetch", label, 20, Some(format!("共 {} 个订阅来源", specs.len())));
     service.tracker.set_source_count(task_id, specs.len());
 
     let user_agent = upstream_user_agent(headers);
     let forward_depth = crate::short_links::request_forward_depth(headers).saturating_add(1);
     let outbound = state.outbound.clone();
-    let fetched: Vec<MaskSourceFetch> = if specs.len() <= 1 {
+    let fetched: Vec<MaskSourceFetch> = if let Some(body) = aggregate {
+        vec![Ok((body.to_vec(), None))]
+    } else if specs.len() <= 1 {
         let mut results = Vec::with_capacity(specs.len());
         for (idx, spec) in specs.iter().enumerate() {
             results.push(
@@ -3800,6 +3940,7 @@ pub async fn prepare_masked_request(
     let mut sanitizer = Sanitizer::new();
     let mut fake_sources: Vec<Vec<YamlValue>> = Vec::new();
     let mut first_userinfo: Option<String> = None;
+    let mut total_input = 0usize;
     for (idx, result) in fetched.into_iter().enumerate() {
         let (content, userinfo) = match result {
             Ok(value) => value,
@@ -3814,7 +3955,12 @@ pub async fn prepare_masked_request(
         service
             .tracker
             .stage(task_id, "sanitize", "解析并脱敏节点", 45, Some(format!("正在处理来源 {}", idx + 1)));
-        let nodes = parse_canonical_nodes(&content, &mut sanitizer).map_err(|msg| {
+        let mut nodes = if let SnapshotMode::RemoteV2(options) = &mode {
+            total_input = total_input.saturating_add(content.len());
+            options.parse_source(&content, total_input, &mut sanitizer)
+        } else {
+            parse_canonical_nodes(&content, &mut sanitizer)
+        }.map_err(|msg| {
             let _ = service.tracker.finish_failure(task_id, &msg);
             MaskedRequestError::bad_request(msg)
         })?;
@@ -3823,17 +3969,31 @@ pub async fn prepare_masked_request(
             let _ = service.tracker.finish_failure(task_id, msg);
             return Err(MaskedRequestError::bad_request(msg));
         }
+        if remote {
+            snapshot::protect_names(&mut nodes, &mut sanitizer);
+        }
         fake_sources.push(nodes);
+    }
+    let mut source_labels = Vec::new();
+    if let SnapshotMode::RemoteV2(options) = &mode {
+        let (nodes, labels) = options.process(&specs, fake_sources, &mut sanitizer, headers)
+            .map_err(|msg| {
+                let _ = service.tracker.finish_failure(task_id, msg);
+                MaskedRequestError::bad_request(msg)
+            })?;
+        // Sorting and de-duplication span sources; labels stay exclusively on A.
+        fake_sources = vec![nodes];
+        source_labels = labels;
     }
     let (_node_count, map) = sanitizer.finish_map().map_err(|msg| {
         let _ = service.tracker.finish_failure(task_id, &msg);
         MaskedRequestError::bad_request(msg)
     })?;
-    service.tracker.stage(task_id, "store", "生成假订阅与回调", 60, Some("已生成假订阅与回调".into()));
+    service.tracker.stage(task_id, "store", "生成脱敏快照", 60, Some("已生成假订阅，等待选择传输方式".into()));
 
-    let mut fake_bodies: Vec<(usize, Vec<u8>)> = Vec::new();
+    let mut fake_bodies = Vec::with_capacity(specs.len());
     let mut total_fake_bytes = 0usize;
-    for (idx, nodes) in fake_sources.into_iter().enumerate() {
+    for (spec, nodes) in specs.iter().zip(fake_sources) {
         let fake_body = serialize_canonical_nodes(nodes, &map).map_err(|msg| {
             let _ = service.tracker.finish_failure(task_id, &msg);
             MaskedRequestError::upstream(msg)
@@ -3850,58 +4010,34 @@ pub async fn prepare_masked_request(
             let _ = service.tracker.finish_failure(task_id, msg);
             return Err(MaskedRequestError::bad_request(msg));
         }
+        if v1 && !validate_snapshot_body(&fake_body) {
+            let msg = "节点字段不符合原生传输的安全格式";
+            let _ = service.tracker.finish_failure(task_id, msg);
+            return Err(MaskedRequestError::bad_request(msg));
+        }
         total_fake_bytes = total_fake_bytes.saturating_add(fake_body.len());
-        fake_bodies.push((idx, fake_body));
+        let prefix = if remote { String::new() } else { spec.tag_prefix.clone() };
+        fake_bodies.push((prefix, Bytes::from(fake_body)));
     }
     let (details, summary) = build_details(&map, &fake_bodies);
     service.tracker.set_details(task_id, details, summary);
 
-    let mut callback_replacements = Vec::new();
-    let mut tokens = Vec::new();
-    let mut fake_parts = Vec::new();
-    for ((idx, body), spec) in fake_bodies.into_iter().zip(specs.iter()) {
-        let _ = idx;
-        let (token, _body) = service
-            .store
-            .create(body, "text/plain; charset=utf-8")
-            .map_err(|msg| {
-                for token in &tokens {
-                    service.store.remove_tokens(std::slice::from_ref(token));
-                }
-                let _ = service.tracker.finish_failure(task_id, &msg);
-                MaskedRequestError::upstream(msg)
-            })?;
-        let callback_url = format!("{base_url}{MASK_CALLBACK_PREFIX}{token}");
-        callback_replacements.push((callback_url.clone(), spec.source.clone()));
-        tokens.push(token);
-        fake_parts.push(format!("{}{}", spec.tag_prefix, callback_url));
-    }
-    let rewritten_url_value = fake_parts.join("|");
-    let mut serializer = url::form_urlencoded::Serializer::new(String::with_capacity(query_raw.len() + 64));
-    let mut replaced = false;
-    for (key, value) in url::form_urlencoded::parse(query_raw.as_bytes()) {
-        if key.eq_ignore_ascii_case("url") {
-            if !replaced {
-                serializer.append_pair(&key, &rewritten_url_value);
-                replaced = true;
-            }
-        } else {
-            serializer.append_pair(&key, &value);
-        }
-    }
-    let forward_query_raw = serializer.finish();
     task_guard.armed = false;
     Ok(MaskedRequest {
         service,
         task_id,
-        forward_query_raw,
+        forward_query_raw: String::new(),
+        sources: fake_bodies,
+        source_labels,
+        originals: if remote { Vec::new() } else { specs.into_iter().map(|spec| spec.source).collect() },
+        remote_target,
         restorer: Some(ResponseRestorer {
             map,
-            callback_replacements,
+            callback_replacements: Vec::new(),
             userinfo: first_userinfo,
             stats: RefCell::new(RestoreStats::default()),
         }),
-        tokens,
+        tokens: Vec::new(),
         finished: false,
     })
 }
@@ -4479,6 +4615,8 @@ mod tests {
         let public_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let public_addr = public_listener.local_addr().unwrap();
         let mut settings = state.get_settings().as_ref().clone();
+        // Exercise the explicitly opted-in legacy path; automatic routing must never use the public origin.
+        crate::exchange::opt_in_legacy(&state, state.pool.backends()[0].id).await;
         settings.node_mask_public_base_url = format!("http://{public_addr}");
         state.set_settings(settings);
         let serve_state = state.clone();
@@ -4624,7 +4762,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(nested.status(), StatusCode::BAD_REQUEST);
-        assert!(nested.text().await.unwrap().contains("循环嵌套"));
+        let nested_json: serde_json::Value = nested.json().await.unwrap();
+        assert_eq!(nested_json["code"], "source_cycle_detected");
+        assert!(nested_json["error"].as_str().unwrap().contains("Circular nesting"));
 
         let legacy_hop = client
             .get(format!("http://{public_addr}/sub?{query}"))

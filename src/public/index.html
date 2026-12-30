@@ -2,9 +2,9 @@
 <!--
   Subgate · Copyright (c) 2026 geekMus
   Source: https://github.com/geekMus/subgate
-  独立设计实现的订阅转换防护网关与运维控制台。
+  An independently designed subscription conversion protection gateway and operations console.
 -->
-<html lang="zh-CN">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -16,17 +16,18 @@
     <meta name="copyright" content="Copyright (c) 2026 geekMus" />
     <meta name="source" content="https://github.com/geekMus/subgate" />
     <meta name="generator" content="Vite" />
-    <meta name="description" content="在线订阅转换与本站短链工具" />
+    <meta name="description" content="Online subscription converter and built-in short-link tool" />
     <meta name="theme-color" media="(prefers-color-scheme: light)" content="#edf0f5" />
     <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#080808" />
-    <title>Subgate · 订阅转换</title>
+    <title>Subgate · Subscription Converter</title>
     <script>
       (function () {
         try {
-          if (localStorage.getItem("sg_locale") === "en") {
-            document.title = "Subgate · Subscription Converter";
+          if (localStorage.getItem("sg_locale") !== "en") {
+            document.documentElement.lang = "zh-CN";
+            document.title = "Subgate · \u8ba2\u9605\u8f6c\u6362";
             var m = document.querySelector('meta[name="description"]');
-            if (m) m.content = "Online subscription converter and built-in short-link tool";
+            if (m) m.content = "\u5728\u7ebf\u8ba2\u9605\u8f6c\u6362\u4e0e\u672c\u7ad9\u77ed\u94fe\u5de5\u5177";
           }
         } catch (e) {}
       })();
@@ -36,7 +37,7 @@
         "@context": "https://schema.org",
         "@type": "SoftwareApplication",
         "name": "subgate",
-        "description": "Subgate 是一个独立设计实现的订阅转换防护网关与运维控制台。",
+        "description": "Subgate is an independently designed subscription conversion protection gateway and operations console.",
         "applicationCategory": "WebApplication",
         "codeRepository": "https://github.com/geekMus/subgate",
         "softwareVersion": "dev",

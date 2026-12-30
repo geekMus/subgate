@@ -14,14 +14,11 @@ import {
   Server,
   Star,
 } from "lucide-vue-next";
-import { computed, ref, watch } from "vue";
+import { computed, ref } from "vue";
 import { branding } from "../branding";
-import { useStarStatus } from "../composables/useStarStatus";
 import { formatTime } from "../format";
 import { formatVersionLabel } from "../project";
-import { onStarAvatarError, starAvatarSrc } from "../starAvatar";
 import SelfUpdatePanel from "./SelfUpdatePanel.vue";
-import StarVerifyDialog from "./StarVerifyDialog.vue";
 import BrandMark from "./ui/BrandMark.vue";
 import CodeViewer from "./ui/CodeViewer.vue";
 import UiButton from "./ui/UiButton.vue";
@@ -44,13 +41,10 @@ const props = withDefaults(
 const emit = defineEmits<{
   "update:open": [open: boolean];
   refresh: [];
-  openStarSettings: [];
   openNetwork: [];
   notify: [msg: string, tone?: "ok" | "err"];
 }>();
 
-const { starStatus, loadStarStatus } = useStarStatus();
-const verifyOpen = ref(false);
 const notesExpanded = ref(false);
 
 const currentLabel = computed(() => formatVersionLabel(props.info?.current ?? ""));
@@ -69,29 +63,29 @@ const checkBasis = computed(() => props.info?.checkBasis ?? null);
 const checkBasisLabel = computed(() => {
   if (checkBasis.value === "digest") {
     return props.info?.imageTag
-      ? t("镜像摘要比对（按镜像标签）")
-      : t("镜像摘要比对");
+      ? t("shell.imageDigestComparisonImageTag")
+      : t("shell.imageDigestComparison");
   }
-  if (checkBasis.value === "tag") return t("版本号比对（回退）");
-  if (checkBasis.value === "unknown") return t("无法判定");
+  if (checkBasis.value === "tag") return t("shell.versionTagComparisonFallback");
+  if (checkBasis.value === "unknown") return t("shell.undetermined");
   return "—";
 });
 
 const status = computed(() => {
-  if (props.loading && !props.info) return { label: t("检查中"), className: "", tone: "idle", dot: true, pulse: true };
-  if (!props.info) return { label: t("尚未检查"), className: "", tone: "idle", dot: false, pulse: false };
-  if (props.info.error) return { label: t("检查失败"), className: "st-pill--warn", tone: "warn", dot: true, pulse: false };
-  if (props.info.checkBasis === "unknown") return { label: t("状态未知"), className: "st-pill--warn", tone: "warn", dot: true, pulse: false };
+  if (props.loading && !props.info) return { label: t("shell.checking"), className: "", tone: "idle", dot: true, pulse: true };
+  if (!props.info) return { label: t("admin.notCheckedYet"), className: "", tone: "idle", dot: false, pulse: false };
+  if (props.info.error) return { label: t("shell.checkFailed"), className: "st-pill--warn", tone: "warn", dot: true, pulse: false };
+  if (props.info.checkBasis === "unknown") return { label: t("shell.statusUnknown"), className: "st-pill--warn", tone: "warn", dot: true, pulse: false };
   if (props.info.updateAvailable) {
     return {
-      label: props.info.checkBasis === "digest" ? t("发现镜像更新") : t("发现新版本"),
+      label: props.info.checkBasis === "digest" ? t("shell.imageUpdateAvailable") : t("shell.updateAvailable"),
       className: "st-pill--accent",
       tone: "update",
       dot: true,
       pulse: true,
     };
   }
-  return { label: t("已是最新"), className: "st-pill--ok", tone: "ok", dot: false, pulse: false };
+  return { label: t("shell.upDate"), className: "st-pill--ok", tone: "ok", dot: false, pulse: false };
 });
 
 const commitShort = computed(() => {
@@ -114,27 +108,8 @@ const digestMatchState = computed<"match" | "diff" | null>(() => {
   return local === remote ? "match" : "diff";
 });
 
-const starSession = computed(() => starStatus.value?.session ?? null);
-const starVerified = computed(() => {
-  const session = starSession.value;
-  return Boolean(session && (session.starred || session.ownerExempt));
-});
-const starStateLabel = computed(() => {
-  const session = starSession.value;
-  if (!session) return t("未验证");
-  if (session.ownerExempt || session.starred) return t("已 Star");
-  return t("尚未 Star");
-});
-const starStateClass = computed(() => {
-  const session = starSession.value;
-  if (!session) return "";
-  if (session.ownerExempt || session.starred) return "st-pill--ok";
-  return "st-pill--warn";
-});
-
 const repoUrl = computed(() => props.info?.repoUrl || REPO_URL);
-const repoSlug = computed(() => starStatus.value?.repo || "geekMus/subgate");
-const repoStarUrl = computed(() => `https://github.com/${repoSlug.value}`);
+const repoStarUrl = computed(() => repoUrl.value);
 const imageUrl = computed(() => props.info?.imageUrl || IMAGE_URL);
 const imageName = computed(() => props.info?.image || IMAGE_NAME);
 // 完整镜像引用（含标签），避免只展示 ":latest" 这类片段
@@ -151,7 +126,6 @@ const reportIssueUrl = computed(() => {
     `- Platform: ${props.info?.os || "unknown"}/${props.info?.arch || "unknown"}`,
     `- Backends configured: ${props.backendCount}`,
     `- Locale: ${locale.value}`,
-    `- GitHub Star verified: ${starVerified.value ? "yes" : "no"}`,
     "",
     "### Description",
     "<!-- Please describe the issue and steps to reproduce -->",
@@ -162,30 +136,13 @@ const reportIssueUrl = computed(() => {
   });
   return `${repoUrl.value.replace(/\/$/, "")}/issues/new?${params.toString()}`;
 });
-
-function handleVerified() {
-  void loadStarStatus();
-}
-
-function handleOpenNetwork() {
-  verifyOpen.value = false;
-  emit("openNetwork");
-}
-
-watch(
-  () => props.open,
-  (open) => {
-    if (open) void loadStarStatus();
-  },
-  { immediate: true },
-);
 </script>
 
 <template>
   <UiDialog
     :open="open"
-    :title="t('版本信息')"
-    :description="t('查看当前版本、检查更新与仓库地址')"
+    :title="t('shell.versionInformation')"
+    :description="t('shell.viewCurrentVersionCheckUpdatesOpen')"
     size="lg"
     @update:open="emit('update:open', $event)"
   >
@@ -200,7 +157,7 @@ watch(
             <div class="st-ver-hero-eyebrow">
               <span>{{ branding.name }}</span>
               <span class="st-ver-eyebrow-sep" aria-hidden="true">·</span>
-              <span>{{ t("当前版本") }}</span>
+              <span>{{ t("shell.currentVersion") }}</span>
             </div>
             <div class="st-ver-version-row">
               <span class="st-ver-version-value mono">{{ currentLabel || "—" }}</span>
@@ -238,28 +195,28 @@ watch(
         </span>
         <span class="st-ver-meta-chip">
           <Clock class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          <span>{{ info?.checkedAt ? formatTime(info.checkedAt) : t("尚未检查") }}</span>
+          <span>{{ info?.checkedAt ? formatTime(info.checkedAt) : t("admin.notCheckedYet") }}</span>
         </span>
       </div>
 
       <div v-if="info?.updateAvailable" class="st-ver-callout is-update">
         <p class="st-ver-callout-title">
-          {{ info.checkBasis === "digest" ? t("发现镜像更新") : t("发现新版本") }}
+          {{ info.checkBasis === "digest" ? t("shell.imageUpdateAvailable") : t("shell.updateAvailable") }}
           <span v-if="info.checkBasis !== 'digest' && latestLabel" class="mono">{{ latestLabel }}</span>
         </p>
         <p class="st-ver-callout-text">
           {{
             info.checkBasis === "digest"
-              ? t("当前运行镜像摘要与远端镜像 {ref} 不一致，可以拉取最新镜像并重建容器。", { ref: imageRef })
-              : t("当前版本落后于最新发布版本，可以拉取 {image} 的最新镜像并重建容器。", { image: imageName })
+              ? t("shell.runningImageDigestDiffersRemoteImage", { ref: imageRef })
+              : t("shell.versionBehindLatestReleasePullLatest", { image: imageName })
           }}
         </p>
       </div>
       <div v-else-if="info?.error" class="st-ver-callout is-warn">
-        {{ t("无法检查更新：{error}", { error: info.error }) }}
+        {{ t("shell.failedCheckUpdatesError", { error: info.error }) }}
       </div>
       <div v-if="!info?.error && info?.fallbackReason" class="st-ver-callout is-muted">
-        {{ t("无法比对镜像摘要，已改用版本号检查：{reason}", { reason: info.fallbackReason }) }}
+        {{ t("shell.couldNotCompareImageDigestsFell", { reason: info.fallbackReason }) }}
       </div>
     </div>
 
@@ -267,14 +224,14 @@ watch(
       <CodeViewer
         :code="info.releaseNotes"
         language="changelog"
-        :title="info.releaseTitle || t('更新说明')"
+        :title="info.releaseTitle || t('shell.releaseNotes')"
         :show-line-numbers="false"
         hide-count
         wrap-default
         height-mode="capped"
         :max-height="notesExpanded ? '420px' : '200px'"
-        @copied="emit('notify', t('已复制到剪贴板'), 'ok')"
-        @copy-error="emit('notify', t('复制失败，请手动复制'), 'err')"
+        @copied="emit('notify', t('admin.copiedClipboard'), 'ok')"
+        @copy-error="emit('notify', t('common.copyFailed'), 'err')"
       >
         <template #head-actions>
           <button
@@ -282,7 +239,7 @@ watch(
             class="st-version-notes-toggle"
             @click="notesExpanded = !notesExpanded"
           >
-            {{ notesExpanded ? t("收起") : t("展开") }}
+            {{ notesExpanded ? t("common.collapse") : t("common.expand") }}
           </button>
           <a
             v-if="info.releaseUrl"
@@ -291,7 +248,7 @@ watch(
             rel="noopener noreferrer"
             class="st-version-notes-link"
           >
-            {{ t("完整说明") }}
+            {{ t("shell.fullNotes") }}
             <ExternalLink class="h-3 w-3" />
           </a>
         </template>
@@ -315,35 +272,35 @@ watch(
             <span class="st-ver-card-icon is-brand" aria-hidden="true">
               <Package class="h-3.5 w-3.5" />
             </span>
-            <span>{{ t("镜像与校验") }}</span>
+            <span>{{ t("shell.imageDigest") }}</span>
           </div>
           <span
             v-if="digestMatchState === 'match'"
             class="st-ver-mini-badge is-ok"
           >
-            {{ t("摘要一致") }}
+            {{ t("shell.digestMatched") }}
           </span>
           <span
             v-else-if="digestMatchState === 'diff'"
             class="st-ver-mini-badge is-update"
           >
-            {{ t("有新镜像") }}
+            {{ t("shell.newImage") }}
           </span>
         </div>
 
         <div class="st-ver-card-body">
           <div class="st-ver-field">
-            <span class="st-ver-field-k">{{ t("镜像来源") }}</span>
+            <span class="st-ver-field-k">{{ t("shell.imageSource") }}</span>
             <span class="st-ver-code-pill mono" :title="imageRef">{{ imageRef }}</span>
           </div>
 
           <div class="st-ver-kv-grid">
             <div class="st-ver-kv">
-              <span class="st-ver-field-k">{{ t("最新版本") }}</span>
-              <span class="st-ver-field-v mono">{{ latestLabel || (loading ? t("检查中...") : "—") }}</span>
+              <span class="st-ver-field-k">{{ t("shell.latestVersion") }}</span>
+              <span class="st-ver-field-v mono">{{ latestLabel || (loading ? t("shell.checkingProgress") : "—") }}</span>
             </div>
             <div v-if="checkBasis" class="st-ver-kv">
-              <span class="st-ver-field-k">{{ t("检测依据") }}</span>
+              <span class="st-ver-field-k">{{ t("shell.checkBasis") }}</span>
               <span class="st-ver-field-v">{{ checkBasisLabel }}</span>
             </div>
           </div>
@@ -352,12 +309,12 @@ watch(
             <div class="st-ver-digest-row" :title="info.localDigest || undefined">
               <span class="st-ver-digest-label">
                 <span class="st-ver-digest-dot is-local" aria-hidden="true" />
-                {{ t("本地") }}
+                {{ t("shell.local") }}
               </span>
               <span class="st-ver-digest-val mono">
                 {{ shortDigest(info.localDigest) }}
                 <template v-if="info.localDigestSource === 'history'">
-                  <span class="st-ver-meta-dim">{{ t("（来自本地记录）") }}</span>
+                  <span class="st-ver-meta-dim">{{ t("shell.localRecord") }}</span>
                 </template>
               </span>
             </div>
@@ -368,73 +325,10 @@ watch(
                   :class="digestMatchState === 'diff' ? 'is-diff' : 'is-remote'"
                   aria-hidden="true"
                 />
-                {{ t("远端") }}
+                {{ t("shell.remote") }}
               </span>
               <span class="st-ver-digest-val mono">{{ shortDigest(info.remoteDigest) }}</span>
             </div>
-          </div>
-        </div>
-      </section>
-
-      <section class="st-ver-card">
-        <div class="st-ver-card-head">
-          <div class="st-ver-card-title">
-            <span class="st-ver-card-icon is-star" aria-hidden="true">
-              <Star class="h-3.5 w-3.5" />
-            </span>
-            <span>{{ t("GitHub Star 认证") }}</span>
-          </div>
-          <span class="st-pill" :class="starStateClass">
-            {{ starStateLabel }}
-          </span>
-        </div>
-
-        <div class="st-ver-card-body st-ver-star-body">
-          <div v-if="starSession" class="st-ver-star-profile">
-            <img
-              v-if="starSession.avatarUrl"
-              :src="starAvatarSrc(starSession.login, starSession.avatarUrl)"
-              :alt="starSession.login"
-              class="st-ver-star-avatar"
-              referrerpolicy="no-referrer"
-              @error="onStarAvatarError($event, starSession.login)"
-            />
-            <div v-else class="st-ver-star-avatar is-placeholder" aria-hidden="true">
-              <Star class="h-4 w-4" />
-            </div>
-            <div class="st-ver-star-info">
-              <span v-if="starSession.login" class="st-ver-star-login mono">@{{ starSession.login }}</span>
-              <span v-if="starSession.verifiedAt" class="st-ver-star-time">
-                {{ t("上次核验：{time}", { time: formatTime(starSession.verifiedAt) }) }}
-              </span>
-            </div>
-          </div>
-          <p v-else class="st-ver-star-empty">
-            {{ t("零权限授权，仅核验公开账号与 Star 状态。") }}
-          </p>
-
-          <div class="st-ver-star-actions">
-            <a
-              v-if="starSession && !starVerified"
-              :href="repoStarUrl"
-              target="_blank"
-              rel="noopener noreferrer"
-              class="st-ver-pill-btn is-accent"
-            >
-              <Star class="h-3 w-3" aria-hidden="true" />
-              {{ t("去仓库点亮 Star") }}
-            </a>
-            <button
-              type="button"
-              class="st-ver-pill-btn"
-              :class="{ 'is-accent': !starVerified && !starSession }"
-              @click="verifyOpen = true"
-            >
-              {{ starVerified ? t("重新验证") : t("前往验证") }}
-            </button>
-            <button type="button" class="st-ver-pill-btn is-ghost" @click="emit('openStarSettings')">
-              {{ t("设置") }}
-            </button>
           </div>
         </div>
       </section>
@@ -443,46 +337,29 @@ watch(
     <div class="st-ver-links">
       <a class="st-ver-link" :href="repoUrl" target="_blank" rel="noopener noreferrer">
         <span class="st-ver-link-icon is-brand" aria-hidden="true"><ExternalLink class="h-3.5 w-3.5" /></span>
-        <span>{{ t("GitHub 仓库") }}</span>
+        <span>{{ t("shell.gitHubRepository") }}</span>
       </a>
       <a class="st-ver-link" :href="imageUrl" target="_blank" rel="noopener noreferrer">
         <span class="st-ver-link-icon is-ok" aria-hidden="true"><Server class="h-3.5 w-3.5" /></span>
-        <span>{{ t("镜像仓库") }}</span>
+        <span>{{ t("shell.imageRegistry") }}</span>
       </a>
       <a class="st-ver-link" :href="repoStarUrl" target="_blank" rel="noopener noreferrer">
         <span class="st-ver-link-icon is-warn" aria-hidden="true"><Star class="h-3.5 w-3.5" /></span>
-        <span>{{ t("去仓库点亮 Star") }}</span>
+        <span>{{ t("shell.starGitHub") }}</span>
       </a>
       <a class="st-ver-link" :href="reportIssueUrl" target="_blank" rel="noopener noreferrer">
         <span class="st-ver-link-icon is-muted" aria-hidden="true"><Bug class="h-3.5 w-3.5" /></span>
-        <span>{{ t("反馈问题（已脱敏）") }}</span>
+        <span>{{ t("shell.reportIssueRedacted") }}</span>
       </a>
     </div>
 
     <template #footer>
-      <UiButton variant="quiet" size="sm" @click="emit('update:open', false)">{{ t("关闭") }}</UiButton>
+      <UiButton variant="quiet" size="sm" @click="emit('update:open', false)">{{ t("common.close") }}</UiButton>
       <UiButton variant="primary" size="sm" :loading="loading" @click="emit('refresh')">
         <RefreshCw v-if="!loading" class="h-3.5 w-3.5" />
-        {{ t("检查更新") }}
+        {{ t("admin.checkUpdates") }}
       </UiButton>
     </template>
-  </UiDialog>
-
-  <UiDialog
-    :open="verifyOpen"
-    :title="t('GitHub Star 验证')"
-    :description="t('通过 GitHub 设备验证码进行零权限验证')"
-    size="sm"
-    @update:open="verifyOpen = $event"
-  >
-    <StarVerifyDialog
-      v-if="verifyOpen"
-      :repo="repoSlug"
-      @verified="handleVerified"
-      @close="verifyOpen = false"
-      @open-network="handleOpenNetwork"
-      @notify="(msg, tone) => emit('notify', msg, tone)"
-    />
   </UiDialog>
 </template>
 
@@ -782,7 +659,7 @@ watch(
 
 .st-ver-bento {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
   margin-top: 12px;
 }
@@ -830,20 +707,19 @@ watch(
   color: var(--st-brand-text);
 }
 
-.st-ver-card-icon.is-star {
-  background: var(--st-warn-soft);
-  color: var(--st-warn);
-}
-
 .st-ver-mini-badge {
   display: inline-flex;
   align-items: center;
-  height: 20px;
-  padding: 0 7px;
+  max-width: 100%;
+  min-height: 20px;
+  padding: 2px 7px;
   border-radius: 999px;
   font-size: 10.5px;
   font-weight: 600;
-  white-space: nowrap;
+  line-height: 1.25;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .st-ver-mini-badge.is-ok {
@@ -966,78 +842,6 @@ watch(
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.st-ver-star-body {
-  justify-content: space-between;
-}
-
-.st-ver-star-profile {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-  padding: 8px 10px;
-  border: 1px solid var(--st-line);
-  border-radius: 10px;
-  background: var(--st-bg-soft);
-}
-
-.st-ver-star-avatar {
-  width: 34px;
-  height: 34px;
-  flex: none;
-  border-radius: 999px;
-  border: 2px solid var(--st-bg);
-  box-shadow: 0 0 0 1px var(--st-line-2);
-  object-fit: cover;
-}
-
-.st-ver-star-avatar.is-placeholder {
-  display: inline-grid;
-  place-items: center;
-  background: var(--st-warn-soft);
-  color: var(--st-warn);
-}
-
-.st-ver-star-info {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.st-ver-star-login {
-  color: var(--st-ink);
-  font-size: 12.5px;
-  font-weight: 600;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.st-ver-star-time {
-  color: var(--st-ink-3);
-  font-size: 11px;
-  line-height: 1.3;
-}
-
-.st-ver-star-empty {
-  margin: 0;
-  padding: 8px 10px;
-  border: 1px dashed var(--st-line-2);
-  border-radius: 10px;
-  background: var(--st-bg-soft);
-  color: var(--st-ink-3);
-  font-size: 12px;
-  line-height: 1.5;
-}
-
-.st-ver-star-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
 }
 
 .st-ver-pill-btn {

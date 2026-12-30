@@ -55,7 +55,7 @@ watch(
         :disabled="loading"
         @click="emit('update:open', false)"
       >
-        {{ displayCancelLabel || t("取消") }}
+        {{ displayCancelLabel || t("common.cancel") }}
       </UiButton>
       <UiButton
         :variant="tone === 'danger' ? 'danger' : 'primary'"
@@ -63,7 +63,7 @@ watch(
         :loading="loading"
         @click="emit('confirm')"
       >
-        {{ loading ? t("处理中...") : displayConfirmLabel || t("确认") }}
+        {{ loading ? t("admin.processingProgress") : displayConfirmLabel || t("admin.confirm") }}
       </UiButton>
     </template>
   </UiDialog>

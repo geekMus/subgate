@@ -26,12 +26,12 @@ const {
 } = useHelpTip();
 
 const buttonTitle = computed(() =>
-  pinned.value ? t("已固定说明，点击取消固定") : props.title,
+  pinned.value ? t("common.pinnedTooltipClickUnpin") : props.title,
 );
 
 // 提示行常驻：悬停预览与固定态保持同一行高度，卡片内容不随状态跳动。
 const hintText = computed(() =>
-  pinned.value ? t("再次点击图标可取消固定") : t("点击图标可固定显示"),
+  pinned.value ? t("common.clickIconAgainUnpin") : t("common.clickIconPin"),
 );
 </script>
 
@@ -53,7 +53,7 @@ const hintText = computed(() =>
         native-type="button"
         circle
         :title="buttonTitle"
-        :aria-label="t('查看「{title}」说明', { title })"
+        :aria-label="t('publicTools.viewHelpTitle', { title })"
         :aria-expanded="open"
         :aria-pressed="pinned"
         @pointerdown="onTriggerPointerDown"
@@ -76,12 +76,12 @@ const hintText = computed(() =>
         <span v-if="pinned" class="pub-help-card__pinbar">
           <span class="pub-help-pin">
             <Pin class="pub-help-pin__icon" aria-hidden="true" />
-            {{ t("已固定") }}
+            {{ t("common.pinned") }}
           </span>
           <button
             type="button"
             class="pub-help-close"
-            :aria-label="t('关闭说明')"
+            :aria-label="t('common.closeInfo')"
             @click.stop="closeAll"
           >
             <X class="pub-help-close__icon" aria-hidden="true" />
@@ -89,7 +89,7 @@ const hintText = computed(() =>
         </span>
       </div>
       <p class="pub-help-card__desc">{{ desc }}</p>
-      <p class="pub-help-card__example">{{ t("示例：") }}<code>{{ example }}</code></p>
+      <p class="pub-help-card__example">{{ t("publicTools.example") }}<code>{{ example }}</code></p>
       <p class="pub-help-card__hint">{{ hintText }}</p>
     </div>
   </el-popover>

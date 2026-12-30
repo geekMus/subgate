@@ -1,0 +1,11 @@
+[
+  { "zh": "[secure-store] 字段加密失败，已写入明文", "en": "[secure-store] field encryption failed; the value was stored as plaintext" },
+  { "zh": "[secure-store] 无法打开数据库连接执行加密迁移", "en": "[secure-store] cannot open a database connection for the encryption migration" },
+  { "zh": "已按每日计划复核 GitHub Star 状态", "en": "Rechecked the GitHub star status on the daily schedule" },
+  { "zh": "GitHub 要求降低轮询频率，请稍候", "en": "GitHub asked to slow down polling; please wait" },
+  { "zh": "GitHub Star 状态查询失败", "en": "GitHub star status check failed" },
+  { "zh": "关闭订阅地址脱敏需要先完成 GitHub Star 验证", "en": "GitHub star verification is required before disabling subscription URL masking" },
+  { "zh": "订阅地址或订阅 ID 已脱敏，请先解锁后再加入黑名单", "en": "Subscription URL or ID is masked; unlock before adding it to the blacklist" },
+  { "zh": "来自订阅统计", "en": "From subscription insights" },
+  { "zh": "[secure-store] AES-256-GCM 字段加密失败，拒绝降级为明文", "en": "[secure-store] AES-256-GCM field encryption failed; refusing to fall back to plaintext" }
+]

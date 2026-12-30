@@ -13,8 +13,6 @@ import type {
   AggSourceLogsResponse,
   AggSourceNodesResponse,
   AggSourceView,
-  AlertSettingsInput,
-  AlertSettingsView,
   AuthState,
   BackendListResponse,
   BackendStatus,
@@ -37,6 +35,10 @@ import type {
   ConverterTaskDetail,
   ConverterTaskListResponse,
   ConverterTaskStartResponse,
+  BackendExchange,
+  BackendExchangeInput,
+  ExchangeCredentialInput,
+  ExchangeSettings,
   DockerContainerConfig,
   ConverterTestResult,
   InstallConverterInput,
@@ -73,9 +75,6 @@ import type {
   TotpStatus,
   StorageCleanupTarget,
   StorageOverview,
-  StarDeviceStart,
-  StarGateStatus,
-  StarPollResult,
   SubscriptionInsight,
   SelfUpdateCapability,
   SelfUpdateStatus,
@@ -110,7 +109,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   });
 
   if (!res.ok) {
-    let message = t("请求失败（状态码 {status}）", { status: res.status });
+    let message = t("common.requestFailed", { status: res.status });
     let totpRequired = false;
     try {
       const data = (await res.json()) as { error?: string; totpRequired?: boolean };
@@ -247,6 +246,33 @@ export const api = {
   deleteShortLink: (id: number) =>
     request<{ ok: boolean }>(`/api/admin/short-links/${id}`, { method: "DELETE" }),
 
+  exchange: () => request<ExchangeSettings>("/api/admin/exchange"),
+  setExchangeMode: (mode: ExchangeSettings["mode"]) =>
+    request<{ ok: true }>("/api/admin/exchange", {
+      method: "PUT",
+      body: JSON.stringify({ mode }),
+    }),
+  createExchangeCredential: (input: ExchangeCredentialInput) =>
+    request<{ token: string }>("/api/admin/exchange/credentials", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  setExchangeCredentialEnabled: (id: number, enabled: boolean) =>
+    request<{ ok: true }>(`/api/admin/exchange/credentials/${id}`, {
+      method: "PUT",
+      body: JSON.stringify({ enabled }),
+    }),
+  revokeExchangeCredential: (id: number) =>
+    request<{ ok: true }>(`/api/admin/exchange/credentials/${id}`, { method: "DELETE" }),
+  exchangeBackends: () => request<{ items: BackendExchange[] }>("/api/admin/exchange/backends"),
+  saveBackendExchange: (id: number, input: BackendExchangeInput) =>
+    request<{ ok: true }>(`/api/admin/exchange/backends/${id}`, {
+      method: "PUT",
+      body: JSON.stringify(input),
+    }),
+  probeBackendExchange: (id: number) =>
+    request<{ ok: true }>(`/api/admin/exchange/backends/${id}/probe`, { method: "POST" }),
+
   nodeMaskStatus: () => request<NodeMaskStatus>("/api/admin/node-mask/status"),
   nodeMaskTask: (id: number) => request<NodeMaskTask>(`/api/admin/node-mask/tasks/${id}`),
 
@@ -259,22 +285,6 @@ export const api = {
       body: JSON.stringify({ url }),
     }),
 
-  // GitHub Star 验证（Device Flow）：状态、设备码、轮询与解除。
-  starStatus: () => request<StarGateStatus>("/api/admin/star/status"),
-  starDeviceStart: () =>
-    request<StarDeviceStart>("/api/admin/star/device/start", { method: "POST" }),
-  starDevicePoll: (flowId: string) =>
-    request<StarPollResult>("/api/admin/star/device/poll", {
-      method: "POST",
-      body: JSON.stringify({ flowId }),
-    }),
-  starRefresh: () => request<StarGateStatus>("/api/admin/star/refresh", { method: "POST" }),
-  starReset: () => request<StarGateStatus>("/api/admin/star/reset", { method: "POST" }),
-  setSubscriptionUrlMask: (masked: boolean) =>
-    request<{ masked: boolean; effectiveMasked: boolean }>("/api/admin/subscription-url-mask", {
-      method: "PUT",
-      body: JSON.stringify({ masked }),
-    }),
   checkProxy: (payload: ProxyCheckRequest) =>
     request<ProxyCheckResult>("/api/admin/network/proxy-check", {
       method: "POST",
@@ -373,6 +383,11 @@ export const api = {
     request<import("@shared/types").RuleDetail>("/api/admin/rules/restore-preset", {
       method: "POST",
     }),
+  resetRule: (id: string) =>
+    request<import("@shared/types").RuleDetail>(
+      `/api/admin/rules/${encodeURIComponent(id)}/reset`,
+      { method: "POST" },
+    ),
   deleteRule: (id: string) =>
     request<{ ok: boolean; removedPublicEntries: number }>(
       `/api/admin/rules/${encodeURIComponent(id)}`,
@@ -463,20 +478,9 @@ export const api = {
       `/api/admin/config/export${includeSecrets ? "?includeSecrets=true" : ""}`,
     ),
   importConfig: (config: unknown) =>
-    request<{ ok: boolean; importedBackends: number; alertsImported?: boolean }>("/api/admin/config/import", {
+    request<{ ok: boolean; importedBackends: number }>("/api/admin/config/import", {
       method: "POST",
       body: JSON.stringify(config),
-    }),
-
-  alertSettings: () => request<AlertSettingsView>("/api/admin/alerts/settings"),
-  saveAlertSettings: (input: AlertSettingsInput) =>
-    request<AlertSettingsView>("/api/admin/alerts/settings", {
-      method: "PUT",
-      body: JSON.stringify(input),
-    }),
-  testAlert: () =>
-    request<{ ok: boolean; status?: number; body?: string; error?: string }>("/api/admin/alerts/test", {
-      method: "POST",
     }),
 
   weightSuggestions: () => request<WeightSuggestionsResponse>("/api/admin/backends/weight-suggestions"),

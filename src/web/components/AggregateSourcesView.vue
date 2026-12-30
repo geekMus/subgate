@@ -2,12 +2,9 @@
 import { t } from "@shared/i18n";
 import type { AggProfileView, AggSourceInput, AggSourceView } from "@shared/types";
 import {
-  Check,
   ChevronRight,
   Clock,
-  Copy,
   FileText,
-  Lock,
   Pencil,
   Plus,
   RefreshCw,
@@ -17,14 +14,14 @@ import {
   Trash2,
   Upload,
 } from "lucide-vue-next";
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from "vue";
+import { computed, onMounted, reactive, ref } from "vue";
 import { api } from "../api";
 import { copyToClipboard } from "../clipboard";
 import { useCopyFeedback } from "../composables/useCopyFeedback";
-import { isMaskedUrl, STAR_STATUS_EVENT, URL_MASK_EVENT, useStarStatus } from "../composables/useStarStatus";
 import { formatBytes, formatFullTime, formatTime } from "../format";
 import AggNodesDialog from "./AggNodesDialog.vue";
 import AggSourceLogsDialog from "./AggSourceLogsDialog.vue";
+import AggUrlPreviewBar from "./AggUrlPreviewBar.vue";
 import ConfirmDialog from "./ui/ConfirmDialog.vue";
 import EmptyState from "./ui/EmptyState.vue";
 import UiButton from "./ui/UiButton.vue";
@@ -35,18 +32,11 @@ import UiSegmented from "./ui/UiSegmented.vue";
 import UiSelect from "./ui/UiSelect.vue";
 import UiSwitch from "./ui/UiSwitch.vue";
 
-const HIDDEN_URL = "https://hidden.invalid/star-required";
 const REFRESH_MIN_MINUTES = 1;
 const REFRESH_MAX_MINUTES = 525_600;
 const REFRESH_CONCURRENCY = 6;
 
-const editingUrlMasked = ref(false);
-const { unlockSubscriptionUrls } = useStarStatus();
 const { isCopied, markCopied } = useCopyFeedback();
-
-function unlockMaskedUrl() {
-  void unlockSubscriptionUrls((msg, tone) => emit("notify", msg, tone));
-}
 
 const emit = defineEmits<{
   notify: [msg: string, tone?: "ok" | "err"];
@@ -140,18 +130,18 @@ const batchPercent = computed(() => {
 });
 
 const statusOptions = computed(() => [
-  { label: t("全部"), value: "all" },
-  { label: t("正常"), value: "ok" },
-  { label: t("异常"), value: "error" },
-  { label: t("已停用"), value: "disabled" },
+  { label: t("admin.all"), value: "all" },
+  { label: t("sources.healthy"), value: "ok" },
+  { label: t("admin.error"), value: "error" },
+  { label: t("common.disabled"), value: "disabled" },
 ]);
 
 const sortOptions = computed(() => [
-  { value: "default", label: t("默认顺序") },
-  { value: "nodes", label: t("节点最多") },
-  { value: "expire", label: t("最近到期") },
-  { value: "traffic", label: t("流量占比") },
-  { value: "recent", label: t("最近刷新") },
+  { value: "default", label: t("sources.defaultOrder") },
+  { value: "nodes", label: t("sources.mostNodes") },
+  { value: "expire", label: t("sources.expiringSoon") },
+  { value: "traffic", label: t("sources.trafficUsage") },
+  { value: "recent", label: t("sources.lastRefreshed") },
 ]);
 
 const filteredItems = computed(() => {
@@ -196,20 +186,20 @@ function formatCompactInterval(minutes: number): string {
 function formatIntervalDuration(minutes: number): string {
   const safe = Number.isFinite(minutes) && minutes > 0 ? Math.round(minutes) : 360;
   if (safe >= 60 && safe % 60 === 0) {
-    return t("{hours} 小时", { hours: safe / 60 });
+    return t("sources.hoursH", { hours: safe / 60 });
   }
-  return t("{minutes} 分钟", { minutes: safe });
+  return t("sources.minutesMin", { minutes: safe });
 }
 
 const defaultIntervalLabel = computed(() => formatIntervalDuration(defaultRefreshMinutes.value));
 
 function metaLineText(item: AggSourceView): string {
   const parts: string[] = [];
-  parts.push(item.lastFetchAt ? formatTime(item.lastFetchAt) : t("未刷新"));
+  parts.push(item.lastFetchAt ? formatTime(item.lastFetchAt) : t("sources.notRefreshed"));
   const mins = item.refreshIntervalMinutes > 0 ? item.refreshIntervalMinutes : defaultRefreshMinutes.value;
-  parts.push(t("每 {interval}", { interval: formatCompactInterval(mins) }));
+  parts.push(t("sources.everyInterval", { interval: formatCompactInterval(mins) }));
   const refs = profileRefCountMap.value.get(item.id) ?? 0;
-  if (refs > 0) parts.push(t("被 {count} 个分组引用", { count: refs }));
+  if (refs > 0) parts.push(t("sources.usedCountGroup", { count: refs }));
   return parts.join(" · ");
 }
 
@@ -217,11 +207,11 @@ function parseRefreshMinutes(raw: string): { ok: true; minutes: number } | { ok:
   const trimmed = raw.trim();
   if (trimmed === "") return { ok: true, minutes: 0 };
   if (!/^\d+$/.test(trimmed)) {
-    return { ok: false, error: t("刷新间隔需为 1–525600 分钟的整数") };
+    return { ok: false, error: t("sources.refreshIntervalMustIntegerBetween1") };
   }
   const minutes = Number(trimmed);
   if (!Number.isSafeInteger(minutes) || minutes < REFRESH_MIN_MINUTES || minutes > REFRESH_MAX_MINUTES) {
-    return { ok: false, error: t("刷新间隔需为 1–525600 分钟的整数") };
+    return { ok: false, error: t("sources.refreshIntervalMustIntegerBetween1") };
   }
   return { ok: true, minutes };
 }
@@ -245,22 +235,11 @@ async function load() {
     items.value = sourceRes.items;
     profiles.value = profileRes.items;
     defaultRefreshMinutes.value = sourceRes.defaultRefreshIntervalMinutes || 360;
-    if (formOpen.value && editing.value && editingUrlMasked.value) {
-      const refreshed = sourceRes.items.find((row) => row.id === editing.value!.id);
-      if (refreshed) {
-        editing.value = refreshed;
-        const stillMasked = !refreshed.url || isMaskedUrl(refreshed.url) || refreshed.url === HIDDEN_URL;
-        if (!stillMasked && form.url.trim() === "") {
-          form.url = refreshed.url;
-          editingUrlMasked.value = false;
-        }
-      }
-    }
   } catch (err) {
     emit(
       "notify",
-      t("加载订阅源失败：{reason}", {
-        reason: err instanceof Error ? err.message : t("未知错误"),
+      t("sources.failedLoadSourcesReason", {
+        reason: err instanceof Error ? err.message : t("common.unknownError"),
       }),
       "err",
     );
@@ -272,7 +251,7 @@ async function load() {
 
 function openNodes(item: AggSourceView) {
   nodesDialog.sourceId = item.id;
-  nodesDialog.title = t("节点列表 · {name}", { name: item.name });
+  nodesDialog.title = t("sources.nodesName", { name: item.name });
   nodesDialog.open = true;
 }
 
@@ -288,43 +267,32 @@ function openLogs(item: AggSourceView) {
 
 function openCreate() {
   editing.value = null;
-  editingUrlMasked.value = false;
   Object.assign(form, { name: "", url: "", internalUrl: "", userAgent: "", note: "", refreshInterval: "", enabled: true, pauseRefresh: false });
   formError.value = "";
   formOpen.value = true;
 }
 
-function isSourceUrlMasked(item: AggSourceView): boolean {
-  return !item.url || item.url === HIDDEN_URL || isMaskedUrl(item.url);
-}
-
 function sourceHostText(item: AggSourceView): string {
-  if (item.host) return item.host;
-  if (isSourceUrlMasked(item)) {
-    return t("已隐藏（需完成 Star 验证）");
-  }
-  return t("未知域名");
+  return item.host || t("sources.unknownDomain");
 }
 
 async function copySourceUrl(item: AggSourceView) {
-  if (isSourceUrlMasked(item)) return;
+  if (!item.url) return;
   try {
     await copyToClipboard(item.url);
     markCopied(`agg-source:${item.id}`);
-    emit("notify", t("已复制订阅链接"), "ok");
+    emit("notify", t("common.subscriptionUrlCopied"), "ok");
   } catch {
-    emit("notify", t("复制失败，请手动复制"), "err");
+    emit("notify", t("common.copyFailed"), "err");
   }
 }
 
 function openEdit(item: AggSourceView) {
   editing.value = item;
-  const masked = !item.url || isMaskedUrl(item.url) || item.url === HIDDEN_URL;
-  editingUrlMasked.value = masked;
   Object.assign(form, {
     name: item.name,
-    url: masked ? "" : item.url,
-    internalUrl: !item.internalUrl || isMaskedUrl(item.internalUrl) || item.internalUrl === HIDDEN_URL ? "" : item.internalUrl,
+    url: item.url,
+    internalUrl: item.internalUrl || "",
     userAgent: item.userAgent,
     note: item.note,
     pauseRefresh: item.pauseRefresh,
@@ -350,7 +318,7 @@ async function saveDefaultSettings() {
   if (savingDefault.value) return;
   const parsed = parseRefreshMinutes(defaultForm.refreshInterval);
   if (!parsed.ok || parsed.minutes < REFRESH_MIN_MINUTES) {
-    defaultFormError.value = parsed.ok ? t("刷新间隔需为 1–525600 分钟的整数") : parsed.error;
+    defaultFormError.value = parsed.ok ? t("sources.refreshIntervalMustIntegerBetween1") : parsed.error;
     return;
   }
   savingDefault.value = true;
@@ -365,14 +333,14 @@ async function saveDefaultSettings() {
     defaultDialogOpen.value = false;
     emit(
       "notify",
-      t("默认刷新间隔已更新为 {interval}", {
+      t("sources.defaultRefreshIntervalUpdatedInterval", {
         interval: formatIntervalDuration(defaultRefreshMinutes.value),
       }),
       "ok",
     );
   } catch (err) {
-    defaultFormError.value = t("保存默认刷新间隔失败：{reason}", {
-      reason: err instanceof Error ? err.message : t("未知错误"),
+    defaultFormError.value = t("sources.failedSaveDefaultRefreshIntervalReason", {
+      reason: err instanceof Error ? err.message : t("common.unknownError"),
     });
   } finally {
     savingDefault.value = false;
@@ -388,15 +356,8 @@ async function submitForm() {
   if (saving.value) return;
   const url = form.url.trim();
   const internalUrl = form.internalUrl.trim();
-  const keepMaskedUrl = Boolean(editing.value && editingUrlMasked.value && !url);
-  const keepMaskedInternal = Boolean(
-    editing.value &&
-      editing.value.internalUrl &&
-      (isMaskedUrl(editing.value.internalUrl) || editing.value.internalUrl === HIDDEN_URL) &&
-      !internalUrl,
-  );
-  if (!url && !internalUrl && !keepMaskedUrl && !keepMaskedInternal) {
-    formError.value = t("请至少填写订阅链接或内网地址");
+  if (!url && !internalUrl) {
+    formError.value = t("sources.enterLeastSubscriptionUrlInternalUrl");
     return;
   }
   const interval = parseRefreshMinutes(form.refreshInterval);
@@ -407,13 +368,13 @@ async function submitForm() {
   const prev = editing.value;
   const shouldTriggerFetch =
     !prev ||
-    (!keepMaskedUrl && url !== prev.url) ||
-    (!keepMaskedInternal && internalUrl !== (prev.internalUrl ?? "")) ||
+    url !== prev.url ||
+    internalUrl !== (prev.internalUrl ?? "") ||
     form.userAgent.trim() !== prev.userAgent;
   const payload: AggSourceInput = {
     name: form.name.trim() || undefined,
-    url: keepMaskedUrl ? undefined : url,
-    internalUrl: keepMaskedInternal ? undefined : internalUrl,
+    url,
+    internalUrl,
     userAgent: form.userAgent.trim(),
     note: form.note.trim(),
     enabled: form.enabled,
@@ -432,15 +393,15 @@ async function submitForm() {
     emit(
       "notify",
       prev
-        ? t("订阅源「{name}」已保存", { name: saved.name })
-        : t("订阅源「{name}」已添加，正在后台抓取", { name: saved.name }),
+        ? t("sources.sourceNameSaved", { name: saved.name })
+        : t("sources.sourceNameAddedFetchingBackground", { name: saved.name }),
       "ok",
     );
     if (shouldTriggerFetch && saved.enabled && !saved.pauseRefresh) {
       void refreshOne(saved, false);
     }
   } catch (err) {
-    formError.value = err instanceof Error ? err.message : t("保存订阅源失败");
+    formError.value = err instanceof Error ? err.message : t("sources.failedSaveSource");
   } finally {
     saving.value = false;
   }
@@ -499,7 +460,7 @@ async function submitImport() {
   if (importing.value) return;
   const entries = parsedImportEntries.value;
   if (entries.length === 0) {
-    importError.value = t("未识别到有效的 http/https 订阅链接");
+    importError.value = t("sources.noValidHttpHttpsSubscriptionUrls");
     return;
   }
   importing.value = true;
@@ -526,8 +487,8 @@ async function submitImport() {
     emit(
       "notify",
       failed > 0
-        ? t("已导入 {created} 个订阅源（{failed} 个失败），正在后台抓取", { created: created.length, failed })
-        : t("已导入 {created} 个订阅源，正在后台抓取", { created: created.length }),
+        ? t("sources.importSummary", { created: created.length, failed })
+        : t("sources.importedCreatedSourcesFetchingBackground", { created: created.length }),
       failed > 0 && created.length === 0 ? "err" : "ok",
     );
     if (created.length > 0) {
@@ -547,15 +508,15 @@ async function toggleEnabled(item: AggSourceView, nextEnabled: boolean) {
     emit(
       "notify",
       nextEnabled
-        ? t("已启用「{name}」", { name: saved.name })
-        : t("已停用「{name}」", { name: saved.name }),
+        ? t("sources.enabledName", { name: saved.name })
+        : t("sources.disabledName", { name: saved.name }),
       "ok",
     );
   } catch (err) {
     emit(
       "notify",
-      t("更新状态失败：{reason}", {
-        reason: err instanceof Error ? err.message : t("未知错误"),
+      t("sources.failedUpdateStatusReason", {
+        reason: err instanceof Error ? err.message : t("common.unknownError"),
       }),
       "err",
     );
@@ -574,28 +535,28 @@ function cardToneClass(item: AggSourceView): string {
 
 function rightBadge(item: AggSourceView): { label: string; className: string; title: string } {
   if (refreshingIds.has(item.id)) {
-    return { label: t("刷新中"), className: "st-pill--accent", title: "" };
+    return { label: t("admin.refreshing"), className: "st-pill--accent", title: "" };
   }
   if (!item.enabled) {
-    return { label: t("已停用"), className: "", title: "" };
+    return { label: t("common.disabled"), className: "", title: "" };
   }
   if (item.lastStatus === "error") {
-    return { label: t("抓取失败"), className: "st-pill--danger", title: item.lastError };
+    return { label: t("sources.fetchFailed"), className: "st-pill--danger", title: item.lastError };
   }
   if (item.expireAt != null && item.expireAt > 0) {
     const ms = item.expireAt * 1000;
     const diff = ms - Date.now();
     const title = formatFullTime(ms);
-    if (diff <= 0) return { label: t("已过期"), className: "st-pill--danger", title };
-    if (diff < 86_400_000) return { label: t("不足 1 天"), className: "st-pill--warn", title };
+    if (diff <= 0) return { label: t("admin.expired"), className: "st-pill--danger", title };
+    if (diff < 86_400_000) return { label: t("admin.lessThan1Day"), className: "st-pill--warn", title };
     const days = Math.ceil(diff / 86_400_000);
-    if (days <= 7) return { label: t("{count} 天后到期", { count: days }), className: "st-pill--warn", title };
-    return { label: t("剩余 {count} 天", { count: days }), className: "st-pill--ok", title };
+    if (days <= 7) return { label: t("admin.expiresCountDay", { count: days }), className: "st-pill--warn", title };
+    return { label: t("admin.daysLeft", { count: days }), className: "st-pill--ok", title };
   }
   if (item.lastStatus === "ok") {
-    return { label: t("正常"), className: "st-pill--ok", title: "" };
+    return { label: t("sources.healthy"), className: "st-pill--ok", title: "" };
   }
-  return { label: t("待抓取"), className: "st-pill--warn", title: "" };
+  return { label: t("admin.pendingFetch"), className: "st-pill--warn", title: "" };
 }
 
 function trafficText(item: AggSourceView): string {
@@ -619,7 +580,7 @@ function trafficPercent(item: AggSourceView): number | null {
 async function refreshOne(item: AggSourceView, quiet = false): Promise<boolean> {
   if (refreshingIds.has(item.id)) return false;
   if (item.pauseRefresh) {
-    if (!quiet) emit("notify", t("该订阅源已暂停更新"));
+    if (!quiet) emit("notify", t("sources.sourcePausedNotRefreshed"));
     return false;
   }
   refreshingIds.add(item.id);
@@ -630,7 +591,7 @@ async function refreshOne(item: AggSourceView, quiet = false): Promise<boolean> 
       if (res.ok) {
         emit(
           "notify",
-          t("已刷新「{name}」：{count} 个节点", {
+          t("sources.refreshedNameCountNode", {
             name: res.source.name,
             count: res.source.nodeCount,
           }),
@@ -639,9 +600,9 @@ async function refreshOne(item: AggSourceView, quiet = false): Promise<boolean> 
       } else {
         emit(
           "notify",
-          t("刷新「{name}」失败：{reason}", {
+          t("sources.failedRefreshNameReason", {
             name: res.source.name,
-            reason: res.error || t("未知错误"),
+            reason: res.error || t("common.unknownError"),
           }),
           "err",
         );
@@ -652,8 +613,8 @@ async function refreshOne(item: AggSourceView, quiet = false): Promise<boolean> 
     if (!quiet) {
       emit(
         "notify",
-        t("刷新失败：{reason}", {
-          reason: err instanceof Error ? err.message : t("未知错误"),
+        t("sources.refreshFailedReason", {
+          reason: err instanceof Error ? err.message : t("common.unknownError"),
         }),
         "err",
       );
@@ -680,11 +641,11 @@ async function refreshSourcesBatch(targets: AggSourceView[]) {
     emit(
       "notify",
       batchProgress.failed > 0
-        ? t("已完成并发刷新：{ok} 成功，{failed} 失败", {
+        ? t("sources.concurrentRefreshDoneOkOkFailed", {
             ok: batchProgress.ok,
             failed: batchProgress.failed,
           })
-        : t("已并发刷新 {ok} 个订阅源", { ok: batchProgress.ok }),
+        : t("sources.refreshedOkSourcesConcurrently", { ok: batchProgress.ok }),
       batchProgress.failed > 0 ? "err" : "ok",
     );
   } finally {
@@ -710,12 +671,12 @@ async function confirmDelete() {
       sourceIds: profile.sourceIds.filter((sid) => sid !== target.id),
     }));
     pendingDelete.value = null;
-    emit("notify", t("已删除订阅源「{name}」", { name: target.name }), "ok");
+    emit("notify", t("sources.sourceNameDeleted", { name: target.name }), "ok");
   } catch (err) {
     emit(
       "notify",
-      t("删除失败：{reason}", {
-        reason: err instanceof Error ? err.message : t("未知错误"),
+      t("admin.deleteFailedReason", {
+        reason: err instanceof Error ? err.message : t("common.unknownError"),
       }),
       "err",
     );
@@ -724,51 +685,40 @@ async function confirmDelete() {
   }
 }
 
-function handleVisibilityRefresh() {
-  void load();
-}
-
 onMounted(() => {
-  window.addEventListener(URL_MASK_EVENT, handleVisibilityRefresh);
-  window.addEventListener(STAR_STATUS_EVENT, handleVisibilityRefresh);
   void load();
-});
-
-onBeforeUnmount(() => {
-  window.removeEventListener(URL_MASK_EVENT, handleVisibilityRefresh);
-  window.removeEventListener(STAR_STATUS_EVENT, handleVisibilityRefresh);
 });
 </script>
 
 <template>
   <div class="st-page">
-    <UiPageLoading v-if="!ready" :label="t('正在加载订阅源...')" />
+    <UiPageLoading v-if="!ready" :label="t('sources.loadingSources')" />
     <template v-else>
       <!-- Integrated top bar: KPI + 3 focused actions -->
       <div class="st-conv-top">
-        <section class="st-card st-stats-card" :aria-label="t('订阅源统计')">
+        <section class="st-card st-stats-card" :aria-label="t('sources.sourceStats')">
           <div class="st-stats-grid">
             <div class="st-stat-cell">
-              <p class="st-stat-label">{{ t("订阅源") }}</p>
+              <p class="st-stat-label">{{ t("admin.sources") }}</p>
               <p class="st-stat-value">
                 {{ summary.enabled }} <span class="st-stat-value__unit">/ {{ summary.total }}</span>
               </p>
-              <p class="st-stat-meta">{{ t("已启用 / 总计") }}</p>
+              <p class="st-stat-meta">{{ t("admin.enabledTotal") }}</p>
             </div>
             <div class="st-stat-cell">
-              <p class="st-stat-label">{{ t("可用节点") }}</p>
+              <p class="st-stat-label">{{ t("sources.activeNodes") }}</p>
               <p class="st-stat-value">{{ summary.nodes }}</p>
-              <p class="st-stat-meta">{{ t("已启用源合计") }}</p>
+              <p class="st-stat-meta">{{ t("sources.enabledSourcesTotal") }}</p>
             </div>
             <div class="st-stat-cell">
-              <p class="st-stat-label">{{ t("总剩余流量") }}</p>
+              <p class="st-stat-label">{{ t("sources.totalRemaining") }}</p>
               <p class="st-stat-value st-stat-value--compact">{{ summary.remaining }}</p>
-              <p class="st-stat-meta">{{ t("已统计启用源") }}</p>
+              <p class="st-stat-meta">{{ t("sources.trackedEnabledSources") }}</p>
             </div>
             <div class="st-stat-cell">
-              <p class="st-stat-label">{{ t("异常源") }}</p>
+              <p class="st-stat-label">{{ t("sources.failingSources") }}</p>
               <p class="st-stat-value" :class="summary.errors > 0 ? 'text-danger' : ''">{{ summary.errors }}</p>
-              <p class="st-stat-meta">{{ summary.errors > 0 ? t("点击刷新重试") : t("全部正常") }}</p>
+              <p class="st-stat-meta">{{ summary.errors > 0 ? t("sources.clickRefreshRetry") : t("admin.allOk") }}</p>
             </div>
           </div>
         </section>
@@ -780,15 +730,15 @@ onBeforeUnmount(() => {
             @click="refreshAll"
           >
             <RefreshCw class="h-3.5 w-3.5" :class="{ 'animate-spin': batchRefreshing }" />
-            {{ batchRefreshing ? t("刷新中") : t("刷新全部") }}
+            {{ batchRefreshing ? t("admin.refreshing") : t("sources.refreshAll") }}
           </UiButton>
           <UiButton variant="quiet" size="sm" @click="openImport">
             <Upload class="h-3.5 w-3.5" />
-            {{ t("批量导入") }}
+            {{ t("sources.bulkImport") }}
           </UiButton>
           <UiButton variant="primary" size="sm" @click="openCreate">
             <Plus class="h-3.5 w-3.5" />
-            {{ t("添加订阅源") }}
+            {{ t("sources.addSource") }}
           </UiButton>
         </div>
       </div>
@@ -799,8 +749,8 @@ onBeforeUnmount(() => {
           <el-input
             v-model="search"
             clearable
-            :placeholder="t('搜索名称、域名或备注')"
-            :aria-label="t('搜索订阅源')"
+            :placeholder="t('sources.searchNameDomainNote')"
+            :aria-label="t('sources.searchSources')"
           >
             <template #prefix>
               <Search class="h-3.5 w-3.5 text-ink-3" />
@@ -811,17 +761,17 @@ onBeforeUnmount(() => {
           <UiSegmented v-model="statusFilter" :options="statusOptions" />
         </div>
         <div class="w-[140px] shrink-0">
-          <UiSelect v-model="sortMode" :options="sortOptions" :aria-label="t('排序方式')" />
+          <UiSelect v-model="sortMode" :options="sortOptions" :aria-label="t('admin.sortOrder')" />
         </div>
         <UiButton
           variant="ghost"
           size="sm"
           class="shrink-0"
-          :title="t('设置全局默认自动刷新间隔')"
+          :title="t('sources.setGlobalDefaultAutoRefreshInterval')"
           @click="openDefaultSettings"
         >
           <Clock class="h-3.5 w-3.5 text-ink-3" />
-          {{ t("默认 {interval}", { interval: formatCompactInterval(defaultRefreshMinutes) }) }}
+          {{ t("sources.defaultInterval", { interval: formatCompactInterval(defaultRefreshMinutes) }) }}
         </UiButton>
       </section>
 
@@ -831,10 +781,10 @@ onBeforeUnmount(() => {
           <div class="flex items-center justify-between gap-2 text-[11.5px] text-ink-2">
             <span class="inline-flex items-center gap-1.5 font-medium text-ink">
               <RefreshCw class="h-3 w-3 animate-spin text-brand-text" />
-              {{ t("正在并发刷新 {done}/{total}", { done: batchProgress.done, total: batchProgress.total }) }}
+              {{ t("sources.refreshingDoneTotalConcurrently", { done: batchProgress.done, total: batchProgress.total }) }}
             </span>
             <span class="mono text-ink-3">
-              {{ t("成功 {ok} · 失败 {failed}", { ok: batchProgress.ok, failed: batchProgress.failed }) }}
+              {{ t("sources.okOkFailedFailed", { ok: batchProgress.ok, failed: batchProgress.failed }) }}
             </span>
           </div>
           <div class="st-agg-progress-track">
@@ -843,22 +793,22 @@ onBeforeUnmount(() => {
         </div>
       </UiCollapse>
 
-      <UiPageLoading v-if="loading && items.length === 0" :label="t('正在读取订阅源...')" />
+      <UiPageLoading v-if="loading && items.length === 0" :label="t('sources.readingSources')" />
       <div v-else-if="items.length === 0" class="st-card">
         <EmptyState
           :icon="Rss"
-          :title="t('还没有订阅源')"
-          :description="t('添加或批量导入上游订阅链接，即可查看节点并在聚合分组中组合。')"
+          :title="t('sources.noSourcesYet')"
+          :description="t('sources.addBatchImportUpstreamUrlsInspect')"
         >
           <template #action>
             <div class="flex flex-wrap items-center justify-center gap-2">
               <UiButton variant="quiet" size="sm" @click="openImport">
                 <Upload class="h-3.5 w-3.5" />
-                {{ t("批量导入") }}
+                {{ t("sources.bulkImport") }}
               </UiButton>
               <UiButton variant="primary" size="sm" @click="openCreate">
                 <Plus class="h-3.5 w-3.5" />
-                {{ t("添加订阅源") }}
+                {{ t("sources.addSource") }}
               </UiButton>
             </div>
           </template>
@@ -867,12 +817,12 @@ onBeforeUnmount(() => {
       <div v-else-if="filteredItems.length === 0" class="st-card">
         <EmptyState
           :icon="Search"
-          :title="t('没有匹配的订阅源')"
-          :description="t('尝试清空搜索词或切换状态筛选。')"
+          :title="t('sources.noMatchingSources')"
+          :description="t('admin.tryClearingSearchChangingStatusFilter')"
         >
           <template #action>
             <UiButton variant="quiet" size="sm" @click="search = ''; statusFilter = 'all'">
-              {{ t("重置筛选") }}
+              {{ t("admin.resetFilters") }}
             </UiButton>
           </template>
         </EmptyState>
@@ -905,14 +855,14 @@ onBeforeUnmount(() => {
                 <UiSwitch
                   :model-value="item.enabled"
                   :disabled="togglingIds.has(item.id)"
-                  :label="item.enabled ? t('停用订阅源') : t('启用订阅源')"
+                  :label="item.enabled ? t('sources.disableSource') : t('sources.enableSource')"
                   @update:model-value="(val) => toggleEnabled(item, Boolean(val))"
                 />
                 <span
                   class="text-[10.5px] font-medium leading-none"
                   :class="item.enabled ? 'text-ok' : 'text-ink-3'"
                 >
-                  {{ item.enabled ? t("已启用") : t("已停用") }}
+                  {{ item.enabled ? t("admin.enabled") : t("common.disabled") }}
                 </span>
               </div>
             </div>
@@ -922,21 +872,21 @@ onBeforeUnmount(() => {
               <button
                 type="button"
                 class="st-agg-node-btn"
-                :title="t('点击查看节点')"
+                :title="t('admin.clickInspectNodes')"
                 @click="openNodes(item)"
               >
                 <Server class="h-3.5 w-3.5 shrink-0 text-brand-text" />
                 <span class="mono text-[1.15rem] font-bold leading-none text-ink">{{ item.nodeCount }}</span>
-                <span class="text-[11.5px] font-medium text-ink-2">{{ t("节点") }}</span>
+                <span class="text-[11.5px] font-medium text-ink-2">{{ t("admin.nodes") }}</span>
                 <ChevronRight class="h-3.5 w-3.5 text-ink-3" />
               </button>
               <div class="flex shrink-0 items-center gap-1">
                 <el-tag
                   v-if="item.pauseRefresh"
                   class="st-pill st-pill--compact st-pill--warn"
-                  :title="t('暂停更新中，自动刷新与手动刷新都会跳过')"
+                  :title="t('sources.updatesPaused')"
                 >
-                  {{ t("暂停更新") }}
+                  {{ t("sources.pauseUpdates") }}
                 </el-tag>
                 <el-tag
                   class="st-pill st-pill--dot"
@@ -953,7 +903,7 @@ onBeforeUnmount(() => {
               <div class="flex items-baseline justify-between gap-2 text-[11.5px]">
                 <span class="mono text-ink-3">{{ trafficText(item) }}</span>
                 <span class="font-medium text-ink">
-                  {{ t("剩余 {size}", { size: trafficRemaining(item) ?? "—" }) }}
+                  {{ t("admin.sizeLeft", { size: trafficRemaining(item) ?? "—" }) }}
                 </span>
               </div>
               <div class="st-agg-meter">
@@ -964,7 +914,7 @@ onBeforeUnmount(() => {
                 />
               </div>
             </div>
-            <p v-else class="mt-3 text-[11.5px] text-ink-3">{{ t("未提供流量信息") }}</p>
+            <p v-else class="mt-3 text-[11.5px] text-ink-3">{{ t("admin.noTrafficInfoProvided") }}</p>
 
             <!-- Single-line quiet metadata -->
             <p class="mt-2.5 truncate text-[11.5px] text-ink-3" :title="item.lastFetchAt ? formatFullTime(item.lastFetchAt) : ''">
@@ -985,38 +935,13 @@ onBeforeUnmount(() => {
 
             <!-- Bottom-pinned source subscription URL bar -->
             <div class="mt-auto pt-3">
-              <div v-if="!isSourceUrlMasked(item)" class="st-agg-link-bar">
-                <span class="st-agg-auto-badge">{{ t("订阅地址") }}</span>
-                <code class="mono min-w-0 flex-1 truncate text-[11.5px] text-ink-2" :title="item.url">
-                  {{ item.url }}
-                </code>
-                <button
-                  type="button"
-                  class="st-agg-copy-btn"
-                  :class="{ 'is-copied': isCopied(`agg-source:${item.id}`) }"
-                  :title="isCopied(`agg-source:${item.id}`) ? t('已复制') : t('复制')"
-                  :aria-label="isCopied(`agg-source:${item.id}`) ? t('已复制') : t('复制')"
-                  @click="copySourceUrl(item)"
-                >
-                  <Check v-if="isCopied(`agg-source:${item.id}`)" class="h-3.5 w-3.5" />
-                  <Copy v-else class="h-3.5 w-3.5" />
-                </button>
-              </div>
-              <div v-else class="st-agg-link-bar">
-                <span class="st-agg-auto-badge">{{ t("订阅地址") }}</span>
-                <span class="min-w-0 flex-1 truncate text-[11.5px] text-ink-3">
-                  {{ t("已隐藏（需完成 Star 验证）") }}
-                </span>
-                <button
-                  type="button"
-                  class="st-agg-copy-btn"
-                  :title="t('解锁订阅地址')"
-                  :aria-label="t('解锁订阅地址')"
-                  @click="unlockMaskedUrl"
-                >
-                  <Lock class="h-3.5 w-3.5" />
-                </button>
-              </div>
+              <AggUrlPreviewBar
+                :url="item.url || ''"
+                :copied="isCopied(`agg-source:${item.id}`)"
+                single-line
+                hide-copy-when-empty
+                @copy="copySourceUrl(item)"
+              />
             </div>
           </div>
 
@@ -1027,41 +952,44 @@ onBeforeUnmount(() => {
                 variant="quiet"
                 size="sm"
                 :disabled="refreshingIds.has(item.id) || item.pauseRefresh"
-                :title="item.pauseRefresh ? t('该订阅源已暂停更新') : undefined"
+                :title="item.pauseRefresh ? t('sources.sourcePausedNotRefreshed') : undefined"
                 @click="refreshOne(item)"
               >
                 <RefreshCw class="h-3.5 w-3.5" :class="{ 'animate-spin': refreshingIds.has(item.id) }" />
-                {{ t("刷新") }}
+                {{ t("admin.refresh") }}
               </UiButton>
               <UiButton
                 variant="quiet"
                 size="sm"
-                :title="t('查看抓取日志')"
+                :title="t('sources.viewFetchLogs')"
                 @click="openLogs(item)"
               >
                 <FileText class="h-3.5 w-3.5" />
-                {{ t("日志") }}
+                {{ t("admin.logs") }}
               </UiButton>
             </div>
-            <div class="flex items-center gap-1">
-              <el-button
-                text
-                class="st-el-icon-btn"
-                :title="t('编辑')"
-                :aria-label="t('编辑')"
+            <div class="flex flex-wrap items-center gap-1">
+              <UiButton
+                variant="ghost"
+                size="sm"
+                :title="t('admin.edit')"
+                :aria-label="t('admin.edit')"
                 @click="openEdit(item)"
               >
                 <Pencil class="h-3.5 w-3.5" />
-              </el-button>
-              <el-button
-                text
-                class="st-el-icon-btn text-danger hover:text-danger"
-                :title="t('删除')"
-                :aria-label="t('删除')"
+                <span>{{ t("admin.edit") }}</span>
+              </UiButton>
+              <UiButton
+                variant="ghost"
+                size="sm"
+                class="text-danger hover:text-danger"
+                :title="t('admin.delete')"
+                :aria-label="t('admin.delete')"
                 @click="pendingDelete = item"
               >
                 <Trash2 class="h-3.5 w-3.5" />
-              </el-button>
+                <span>{{ t("admin.delete") }}</span>
+              </UiButton>
             </div>
           </footer>
         </article>
@@ -1085,50 +1013,32 @@ onBeforeUnmount(() => {
 
     <UiDialog
       :open="formOpen"
-      :title="editing ? t('编辑订阅源') : t('添加订阅源')"
-      :description="t('支持 Clash YAML、Sing-Box、Base64 节点列表；保存后将在后台自动抓取')"
+      :title="editing ? t('sources.editSource') : t('sources.addSource')"
+      :description="t('sources.supportsClashYamlSingBoxBase64')"
       size="md"
       @update:open="(value) => !value && closeForm()"
     >
       <form id="agg-source-form" class="space-y-4" @submit.prevent="submitForm">
         <el-alert v-if="formError" :title="formError" type="error" :closable="false" show-icon class="st-el-alert" />
         <div>
-          <label class="st-label">{{ t("订阅源名称") }}</label>
-          <el-input v-model="form.name" maxlength="60" :placeholder="t('留空自动使用域名')" />
+          <label class="st-label">{{ t("sources.sourceName") }}</label>
+          <el-input v-model="form.name" maxlength="60" :placeholder="t('sources.leaveBlankUseDomain')" />
         </div>
         <div>
-          <div class="mb-1 flex items-center justify-between gap-2">
-            <label class="st-label !mb-0" :class="{ 'st-label--required': !editingUrlMasked }">{{ t("订阅链接") }}</label>
-            <UiButton
-              v-if="editingUrlMasked"
-              variant="ghost"
-              size="sm"
-              class="h-6 px-2 text-[0.72rem]"
-              :title="t('解锁')"
-              :aria-label="t('解锁')"
-              @click="unlockMaskedUrl"
-            >
-              <Lock class="h-3 w-3" />
-              {{ t("解锁") }}
-            </UiButton>
-          </div>
+          <label class="st-label st-label--required">{{ t("common.subscriptionUrl") }}</label>
           <el-input
             v-model="form.url"
             class="mono"
-            :placeholder="editingUrlMasked ? t('当前已脱敏，留空则保留原链接') : 'https://sub.example.com/api/v1/client/subscribe?token=...'"
+            placeholder="https://sub.example.com/api/v1/client/subscribe?token=..."
             spellcheck="false"
             autocomplete="off"
           />
           <p class="st-hint">
-            {{
-              editingUrlMasked
-                ? t("留空保留原订阅地址；输入新链接保存后会自动抓取。")
-                : t("支持 http/https；保存后不阻塞弹窗，在列表后台抓取。")
-            }}
+            {{ t("sources.fetchHint") }}
           </p>
         </div>
         <div>
-          <label class="st-label">{{ t("内网地址（可选，优先直连）") }}</label>
+          <label class="st-label">{{ t("admin.internalUrlOptionalPreferred") }}</label>
           <el-input
             v-model="form.internalUrl"
             class="mono"
@@ -1137,76 +1047,76 @@ onBeforeUnmount(() => {
             autocomplete="off"
           />
           <p class="st-hint">
-            {{ t("若订阅源部署在同内网/容器网络，填此项将优先内网直连，不可达时自动回退公网链接。") }}
+            {{ t("sources.ifSourceSameLanContainerNetwork") }}
           </p>
         </div>
         <div>
-          <label class="st-label">{{ t("User-Agent（可选）") }}</label>
-          <el-input v-model="form.userAgent" maxlength="256" :placeholder="t('留空使用 clash-verge/v2.6.0')" spellcheck="false" />
+          <label class="st-label">{{ t("sources.userAgentOptional") }}</label>
+          <el-input v-model="form.userAgent" maxlength="256" :placeholder="t('sources.leaveBlankUseClashVergeV2')" spellcheck="false" />
         </div>
         <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
-            <label class="st-label">{{ t("刷新间隔（分钟）") }}</label>
+            <label class="st-label">{{ t("sources.refreshIntervalMinutes") }}</label>
             <el-input
               v-model="form.refreshInterval"
               inputmode="numeric"
               autocomplete="off"
               spellcheck="false"
               class="mono"
-              :placeholder="t('跟随默认：{interval}', { interval: defaultIntervalLabel })"
+              :placeholder="t('sources.inheritInterval', { interval: defaultIntervalLabel })"
             />
           </div>
           <div>
-            <label class="st-label">{{ t("备注") }}</label>
-            <el-input v-model="form.note" maxlength="120" :placeholder="t('价格、官网等（可选）')" />
+            <label class="st-label">{{ t("admin.note") }}</label>
+            <el-input v-model="form.note" maxlength="120" :placeholder="t('sources.priceWebsiteEtcOptional')" />
           </div>
         </div>
         <div class="flex items-center justify-between gap-4 rounded-field border border-line bg-soft px-3 py-2.5">
           <div>
-            <p class="text-xs font-medium text-ink">{{ t("暂停更新") }}</p>
-            <p class="st-hint !mb-0 !mt-0.5">{{ t("暂停后自动刷新与手动刷新都会跳过，仍参与聚合输出。") }}</p>
+            <p class="text-xs font-medium text-ink">{{ t("sources.pauseUpdates") }}</p>
+            <p class="st-hint !mb-0 !mt-0.5">{{ t("sources.pauseHint") }}</p>
           </div>
-          <UiSwitch v-model="form.pauseRefresh" :label="t('暂停更新')" />
+          <UiSwitch v-model="form.pauseRefresh" :label="t('sources.pauseUpdates')" />
         </div>
       </form>
       <template #footer>
-        <UiButton variant="quiet" size="sm" :disabled="saving" @click="closeForm">{{ t("取消") }}</UiButton>
+        <UiButton variant="quiet" size="sm" :disabled="saving" @click="closeForm">{{ t("common.cancel") }}</UiButton>
         <UiButton type="submit" form="agg-source-form" variant="primary" size="sm" :loading="saving">
-          {{ saving ? t("保存中...") : editing ? t("保存") : t("添加") }}
+          {{ saving ? t("admin.saving") : editing ? t("common.save") : t("admin.add") }}
         </UiButton>
       </template>
     </UiDialog>
 
     <UiDialog
       :open="importOpen"
-      :title="t('批量导入订阅源')"
-      :description="t('每行一条链接，支持「名称 | 链接」或「名称 链接」格式')"
+      :title="t('sources.batchImportSources')"
+      :description="t('sources.onePerLineSupportsName')"
       size="md"
       @update:open="(value) => !value && !importing && (importOpen = false)"
     >
       <form id="agg-import-form" class="space-y-4" @submit.prevent="submitImport">
         <el-alert v-if="importError" :title="importError" type="error" :closable="false" show-icon class="st-el-alert" />
         <div>
-          <label class="st-label st-label--required">{{ t("订阅列表") }}</label>
+          <label class="st-label st-label--required">{{ t("sources.subscriptionList") }}</label>
           <el-input
             v-model="importForm.text"
             type="textarea"
             :rows="6"
             class="mono"
-            :placeholder="t('机场A | https://a.example.com/sub\nhttps://b.example.com/sub')"
+            :placeholder="t('sources.sourcesExample')"
             spellcheck="false"
           />
           <p class="st-hint">
-            {{ t("已识别 {count} 条有效订阅链接；导入后将在后台自动抓取。", { count: parsedImportEntries.length }) }}
+            {{ t("sources.detectedCountValidSubscriptionUrl", { count: parsedImportEntries.length }) }}
           </p>
         </div>
         <div>
-          <label class="st-label">{{ t("统一 User-Agent（可选）") }}</label>
-          <el-input v-model="importForm.userAgent" maxlength="256" :placeholder="t('留空使用 clash-verge/v2.6.0')" spellcheck="false" />
+          <label class="st-label">{{ t("sources.sharedUserAgentOptional") }}</label>
+          <el-input v-model="importForm.userAgent" maxlength="256" :placeholder="t('sources.leaveBlankUseClashVergeV2')" spellcheck="false" />
         </div>
       </form>
       <template #footer>
-        <UiButton variant="quiet" size="sm" :disabled="importing" @click="importOpen = false">{{ t("取消") }}</UiButton>
+        <UiButton variant="quiet" size="sm" :disabled="importing" @click="importOpen = false">{{ t("common.cancel") }}</UiButton>
         <UiButton
           type="submit"
           form="agg-import-form"
@@ -1215,46 +1125,46 @@ onBeforeUnmount(() => {
           :disabled="parsedImportEntries.length === 0"
           :loading="importing"
         >
-          {{ importing ? t("导入中...") : t("导入 {count} 个", { count: parsedImportEntries.length }) }}
+          {{ importing ? t("admin.importing") : t("sources.importCount", { count: parsedImportEntries.length }) }}
         </UiButton>
       </template>
     </UiDialog>
 
     <UiDialog
       :open="defaultDialogOpen"
-      :title="t('默认刷新间隔')"
-      :description="t('用于未单独设置间隔的订阅源，保存后立即生效')"
+      :title="t('sources.defaultRefreshInterval')"
+      :description="t('sources.appliesSourcesWithoutCustomIntervalTakes')"
       size="md"
       @update:open="(value) => !value && closeDefaultSettings()"
     >
       <form id="agg-default-refresh-form" class="space-y-4" @submit.prevent="saveDefaultSettings">
         <el-alert v-if="defaultFormError" :title="defaultFormError" type="error" :closable="false" show-icon class="st-el-alert" />
         <div>
-          <label class="st-label st-label--required">{{ t("默认刷新间隔（分钟）") }}</label>
+          <label class="st-label st-label--required">{{ t("sources.defaultRefreshIntervalMinutes") }}</label>
           <el-input
             v-model="defaultForm.refreshInterval"
             inputmode="numeric"
             autocomplete="off"
             spellcheck="false"
             class="mono"
-            :placeholder="t('例如 360')"
+            :placeholder="t('sources.intervalPlaceholder')"
           />
-          <p class="st-hint">{{ t("最小 1 分钟，当前为 {interval}。", { interval: defaultIntervalLabel }) }}</p>
+          <p class="st-hint">{{ t("sources.minimum1MinuteCurrentInterval", { interval: defaultIntervalLabel }) }}</p>
         </div>
       </form>
       <template #footer>
-        <UiButton variant="quiet" size="sm" :disabled="savingDefault" @click="closeDefaultSettings">{{ t("取消") }}</UiButton>
+        <UiButton variant="quiet" size="sm" :disabled="savingDefault" @click="closeDefaultSettings">{{ t("common.cancel") }}</UiButton>
         <UiButton type="submit" form="agg-default-refresh-form" variant="primary" size="sm" :loading="savingDefault">
-          {{ savingDefault ? t("保存中...") : t("保存") }}
+          {{ savingDefault ? t("admin.saving") : t("common.save") }}
         </UiButton>
       </template>
     </UiDialog>
 
     <ConfirmDialog
       :open="pendingDelete !== null"
-      :title="t('删除订阅源')"
-      :message="pendingDelete ? t('确认删除订阅源「{name}」吗？聚合分组中的引用会一并移除。', { name: pendingDelete.name }) : ''"
-      :confirm-label="t('删除订阅源')"
+      :title="t('sources.deleteSource')"
+      :message="pendingDelete ? t('sources.deleteSourceNameReferencesAggregateGroups', { name: pendingDelete.name }) : ''"
+      :confirm-label="t('sources.deleteSource')"
       :loading="deleting"
       @update:open="(value) => !value && (pendingDelete = null)"
       @confirm="confirmDelete"
@@ -1324,9 +1234,10 @@ onBeforeUnmount(() => {
 }
 .st-agg-card__foot {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px 8px;
   padding: 9px 12px 9px 14px;
   border-top: 1px solid var(--st-line);
   background: color-mix(in srgb, var(--st-bg-soft) 68%, var(--st-bg));
@@ -1408,58 +1319,5 @@ onBeforeUnmount(() => {
 }
 .st-agg-meter__fill.is-danger {
   background: var(--st-danger);
-}
-.st-agg-link-bar {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 6px 6px 6px 9px;
-  border: 1px solid var(--st-line);
-  border-radius: 9px;
-  background: var(--st-bg-soft);
-}
-.st-agg-auto-badge {
-  flex: none;
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: var(--st-brand-soft);
-  color: var(--st-brand-text);
-  font-size: 10.5px;
-  font-weight: 600;
-  line-height: 1.5;
-}
-.st-agg-copy-btn {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  border: 1px solid var(--st-line);
-  border-radius: 6px;
-  background: var(--st-bg);
-  color: var(--st-ink-2);
-  cursor: pointer;
-  transition:
-    border-color var(--st-t-fast) var(--st-ease),
-    color var(--st-t-fast) var(--st-ease),
-    background-color var(--st-t-fast) var(--st-ease);
-}
-@media (hover: hover) and (pointer: fine) {
-  .st-agg-copy-btn:hover {
-    border-color: var(--st-brand-line);
-    color: var(--st-brand-text);
-  }
-}
-.st-agg-copy-btn.is-copied {
-  border-color: color-mix(in srgb, var(--st-ok) 35%, var(--st-line));
-  background: var(--st-ok-soft);
-  color: var(--st-ok);
-}
-@media (max-width: 639px) {
-  .st-agg-copy-btn {
-    width: 34px;
-    height: 34px;
-  }
 }
 </style>

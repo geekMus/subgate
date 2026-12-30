@@ -55,12 +55,12 @@ const {
 } = useHelpTip();
 
 const buttonTitle = computed(() =>
-  pinned.value ? t("已固定说明，点击取消固定") : props.label || t("悬停预览，点击固定说明"),
+  pinned.value ? t("common.pinnedTooltipClickUnpin") : props.label || t("admin.hoverPreviewClickPin"),
 );
 
 // 提示行常驻：固定前后保持同一行高度，避免卡片内容随状态上下跳动。
 const hintText = computed(() =>
-  pinned.value ? t("再次点击图标可取消固定") : t("点击图标可固定显示"),
+  pinned.value ? t("common.clickIconAgainUnpin") : t("common.clickIconPin"),
 );
 </script>
 
@@ -81,7 +81,7 @@ const hintText = computed(() =>
         type="button"
         class="st-help-tip-btn"
         :class="{ 'is-open': open, 'is-pinned': pinned }"
-        :aria-label="label || t('查看说明')"
+        :aria-label="label || t('admin.viewHelp')"
         :aria-expanded="open"
         :aria-pressed="pinned"
         :title="buttonTitle"
@@ -105,17 +105,17 @@ const hintText = computed(() =>
       <header v-if="title || pinned" class="st-help-pop-head">
         <div class="st-help-pop-title">
           <CircleHelp class="h-3.5 w-3.5 shrink-0 text-brand-text" aria-hidden="true" />
-          <span>{{ title || label || t("帮助说明") }}</span>
+          <span>{{ title || label || t("admin.help") }}</span>
         </div>
         <div v-if="pinned" class="st-help-pop-pin-bar">
           <span class="st-help-pin-badge">
             <Pin class="h-2.5 w-2.5" aria-hidden="true" />
-            {{ t("已固定") }}
+            {{ t("common.pinned") }}
           </span>
           <button
             type="button"
             class="st-help-close-btn"
-            :aria-label="t('关闭说明')"
+            :aria-label="t('common.closeInfo')"
             @click.stop="closeAll"
           >
             <X class="h-3 w-3" aria-hidden="true" />

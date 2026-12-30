@@ -41,7 +41,7 @@ pub fn is_guarded_path(path: &str) -> bool {
 pub fn validate_public_preview_path(raw: &str) -> Result<&str, &'static str> {
     let path = raw.trim();
     if path.is_empty() {
-        return Err("缺少转换路径");
+        return Err("Conversion path is required.");
     }
     if path.contains("://")
         || path.starts_with("//")
@@ -50,10 +50,10 @@ pub fn validate_public_preview_path(raw: &str) -> Result<&str, &'static str> {
         || path.contains('\\')
         || path.bytes().any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
     {
-        return Err("仅支持本站公开转换路径，不允许绝对 URL 或非法字符");
+        return Err("Only relative public conversion paths on this gateway are allowed.");
     }
     if !is_guarded_path(path) {
-        return Err("不支持的预览转换路径");
+        return Err("Unsupported preview conversion path.");
     }
     Ok(path)
 }
@@ -591,15 +591,11 @@ fn confirmed_subscription_fields(
     }
 }
 
-fn write_log(state: &AppState, meta: &RequestMeta<'_>, details: LogDetails) {
+async fn write_log(state: &AppState, meta: &RequestMeta<'_>, details: LogDetails) {
     let latency_ms = meta.start.elapsed().as_millis() as u64;
     state.metrics.observe_latency(latency_ms);
     let failover = details.attempts.len() > 1;
-    let attempt_count = if details.attempts.is_empty() {
-        if details.cache_status.is_some() { 0 } else { 1 }
-    } else {
-        details.attempts.len() as i64
-    };
+    let attempt_count = details.attempts.len() as i64;
     let confirmed = {
         let mut c = confirmed_subscription_fields(
             details.response_kind.as_deref(),
@@ -627,7 +623,7 @@ fn write_log(state: &AppState, meta: &RequestMeta<'_>, details: LogDetails) {
         c
     };
     let sanitized_config_url = sanitize_public_rule_url(&meta.parsed.config_url);
-    if let Ok(log) = state.db.insert_log(NewRequestLog {
+    let prepared = state.db.prepare_log(NewRequestLog {
         ts: meta.ts,
         client_ip: meta.client_ip.to_string(),
         user_agent: meta.user_agent.to_string(),
@@ -660,11 +656,13 @@ fn write_log(state: &AppState, meta: &RequestMeta<'_>, details: LogDetails) {
         cache_status: details.cache_status,
         short_code: meta.short_code.map(str::to_string),
         resolved_url: meta.resolved_url.map(public_log_url),
-    }) {
+    });
+    if let Ok(log) = state.log_writer.write(prepared).await {
         let _ = state.log_tx.send(log);
     }
     if details.status_code < 500 && !meta.parsed.sub_urls.is_empty() {
         let mut seen_tokens = std::collections::HashSet::new();
+        let mut access_tasks = Vec::new();
         for sub_url in &meta.parsed.sub_urls {
             if is_internal_callback_url(sub_url) {
                 continue;
@@ -677,48 +675,86 @@ fn write_log(state: &AppState, meta: &RequestMeta<'_>, details: LogDetails) {
                 } else {
                     "convert"
                 };
-                crate::aggregation::record_profile_access_by_token(
-                    &state.db,
-                    &token,
-                    crate::aggregation::AggAccessLogInput {
-                        client_ip: meta.client_ip,
-                        user_agent: meta.user_agent,
-                        format: &meta.parsed.target,
-                        via,
-                        short_code: meta.short_code.unwrap_or(""),
-                        rule_url: &sanitized_config_url,
-                        node_count: confirmed.node_count.unwrap_or(0) as usize,
-                        status: details.status_code,
-                        ts: meta.ts,
-                    },
-                );
+                access_tasks.push((
+                    token,
+                    meta.client_ip.to_string(),
+                    meta.user_agent.to_string(),
+                    meta.parsed.target.clone(),
+                    via,
+                    meta.short_code.unwrap_or("").to_string(),
+                    sanitized_config_url.clone(),
+                    confirmed.node_count.unwrap_or(0) as usize,
+                    details.status_code,
+                    meta.ts,
+                ));
             }
+        }
+        if !access_tasks.is_empty() {
+            let db = Arc::clone(&state.db);
+            let _ = tokio::task::spawn_blocking(move || {
+                for (token, client_ip, user_agent, format, via, short_code, rule_url, node_count, status, ts) in access_tasks {
+                    crate::aggregation::record_profile_access_by_token(
+                        &db,
+                        &token,
+                        crate::aggregation::AggAccessLogInput {
+                            client_ip: &client_ip,
+                            user_agent: &user_agent,
+                            format: &format,
+                            via,
+                            short_code: &short_code,
+                            rule_url: &rule_url,
+                            node_count,
+                            status,
+                            ts,
+                        },
+                    );
+                }
+            })
+            .await;
         }
     }
     let _ = meta.query_raw;
 }
 
-struct DispatchResult {
-    response: CachedResponse,
-    attempts: Vec<AttemptRecord>,
-    backend_id: Option<i64>,
-    backend_name: Option<String>,
-    from_upstream: bool,
+pub(crate) struct DispatchResult {
+    pub(crate) canonical: Option<Bytes>,
+    pub(crate) pending_mask: Option<crate::node_mask::MaskedRequest>,
+    pub(crate) failure: Option<crate::exchange::Failure>,
+    pub(crate) response: CachedResponse,
+    pub(crate) attempts: Vec<AttemptRecord>,
+    pub(crate) backend_id: Option<i64>,
+    pub(crate) backend_name: Option<String>,
+    pub(crate) from_upstream: bool,
     /// Original upstream status code, if an upstream response was received.
-    upstream_status: Option<u16>,
+    pub(crate) upstream_status: Option<u16>,
     /// Detailed failure reason for admin logs; never sent in the public response body.
-    error_detail: Option<String>,
+    pub(crate) error_detail: Option<String>,
 }
 
-/// Public response body for failed gateway requests. Internal connection errors,
-/// upstream addresses and error strings stay in admin-only logs.
-const BAD_GATEWAY_BODY: &str = "Bad Gateway";
-
-fn text_response(status: u16, body: String) -> CachedResponse {
-    CachedResponse {
-        status,
-        headers: vec![("content-type".into(), "text/plain; charset=utf-8".into())],
-        body: Bytes::from(body.into_bytes()),
+impl DispatchResult {
+    pub(crate) fn rejected(f: crate::exchange::Failure) -> Self {
+        let response = f.cached();
+        let id = response
+            .headers
+            .iter()
+            .find(|(k, _)| k == "x-request-id")
+            .map(|(_, v)| v.as_str())
+            .unwrap_or_default();
+        Self {
+            canonical: None,
+            pending_mask: None,
+            failure: Some(f),
+            error_detail: Some(format!(
+                "{}; requestId={id}; retryable={}",
+                f.reason, f.retryable
+            )),
+            response,
+            attempts: Vec::new(),
+            backend_id: None,
+            backend_name: None,
+            from_upstream: false,
+            upstream_status: None,
+        }
     }
 }
 
@@ -1041,6 +1077,9 @@ async fn dispatch_upstream(
                     (response, None)
                 };
                 return DispatchResult {
+                    canonical: None,
+                    pending_mask: None,
+                    failure: None,
                     response,
                     attempts,
                     backend_id: Some(backend.id),
@@ -1095,12 +1134,19 @@ async fn dispatch_upstream(
             None
         };
         let (from_upstream, upstream_status) = if original_status >= 500 {
-            response = text_response(502, BAD_GATEWAY_BODY.into());
+            response = crate::public_error::public_cached_json_error(
+                502,
+                crate::public_error::PublicErrorCode::BadGateway,
+                None,
+            );
             (false, Some(original_status))
         } else {
             (true, Some(original_status))
         };
         return DispatchResult {
+            canonical: None,
+            pending_mask: None,
+            failure: None,
             response,
             attempts,
             backend_id,
@@ -1114,7 +1160,14 @@ async fn dispatch_upstream(
     let detail = last_error.unwrap_or_else(|| "upstream request failed".into());
     let last_attempt = attempts.last();
     DispatchResult {
-        response: text_response(502, BAD_GATEWAY_BODY.into()),
+        canonical: None,
+        pending_mask: None,
+        failure: None,
+        response: crate::public_error::public_cached_json_error(
+            502,
+            crate::public_error::PublicErrorCode::BadGateway,
+            None,
+        ),
         backend_id: last_attempt.map(|a| a.backend_id),
         backend_name: last_attempt.map(|a| a.backend_name.clone()),
         attempts,
@@ -1162,7 +1215,7 @@ fn bump_response_metrics(state: &AppState, status: u16, failover: bool) {
     }
 }
 
-fn log_flight(
+async fn log_flight(
     state: &AppState,
     meta: &RequestMeta<'_>,
     flight: &FlightResult,
@@ -1204,7 +1257,8 @@ fn log_flight(
             attempts: flight.attempts.clone(),
             cache_status: cache_status.map(str::to_string),
         },
-    );
+    )
+    .await;
     bump_response_metrics(state, status, flight.failover());
     response_from_cached(
         response,
@@ -1214,7 +1268,7 @@ fn log_flight(
     )
 }
 
-fn finish_dispatch_response(
+async fn finish_dispatch_response(
     state: &AppState,
     meta: &RequestMeta<'_>,
     result: DispatchResult,
@@ -1240,10 +1294,10 @@ fn finish_dispatch_response(
         upstream_status,
         error_message: error_detail,
     };
-    log_flight(state, meta, &flight, None, None)
+    log_flight(state, meta, &flight, None, None).await
 }
 
-fn log_cache_hit(
+async fn log_cache_hit(
     state: &AppState,
     meta: &RequestMeta<'_>,
     cached: &CachedHit,
@@ -1281,16 +1335,19 @@ fn log_cache_hit(
             attempts: Vec::new(),
             cache_status: Some(cache_status.to_string()),
         },
-    );
+    )
+    .await;
 }
 
-fn mask_block_response(
+async fn mask_block_response(
     state: &AppState,
     meta: &RequestMeta<'_>,
     status: StatusCode,
+    code: crate::public_error::PublicErrorCode,
     message: &str,
 ) -> Response {
     let status_code = status.as_u16();
+    let payload_len = crate::public_error::public_error_body_bytes(status, code, Some(message)).len() as u64;
     state.metrics.blocked_total.fetch_add(1, Ordering::Relaxed);
     write_log(
         state,
@@ -1298,7 +1355,7 @@ fn mask_block_response(
         LogDetails {
             status_code,
             upstream_status: None,
-            response_bytes: message.len() as u64,
+            response_bytes: payload_len,
             action: RequestAction::Block,
             error_message: Some(message.to_string()),
             userinfo: None,
@@ -1312,13 +1369,12 @@ fn mask_block_response(
             attempts: Vec::new(),
             cache_status: None,
         },
-    );
-    Response::builder()
-        .status(status)
-        .header("content-type", "text/plain; charset=utf-8")
-        .header("x-subgate-action", "block")
-        .body(Body::from(message.to_string()))
-        .unwrap()
+    )
+    .await;
+    let mut res = crate::public_error::public_json_error(status, code, Some(message));
+    res.headers_mut()
+        .insert("x-subgate-action", HeaderValue::from_static("block"));
+    res
 }
 
 fn query_target_lower(query_raw: &str) -> String {
@@ -1410,9 +1466,10 @@ fn scrub_upstream_client_error(state: &AppState, response: CachedResponse) -> (C
         return (response, false);
     }
     (
-        text_response(
+        crate::public_error::public_cached_json_error(
             response.status,
-            crate::i18n::localize("上游转换服务处理请求失败"),
+            crate::public_error::PublicErrorCode::UpstreamClientError,
+            None,
         ),
         true,
     )
@@ -1583,14 +1640,10 @@ async fn apply_region_policy_with_profile(
     target: &str,
     rule_id: &str,
     profile: &crate::region_policy::RulePostprocessProfile,
-) {
-    if !(200..300).contains(&response.status) || response.body.is_empty() {
-        return;
-    }
-    if !is_clash_family_target(target) {
-        return;
-    }
-    let settings = state.get_settings();
+    settings: &crate::models::RuntimeSettings,
+) -> bool {
+    if !is_clash_family_target(target) { return true; }
+    if response.body.is_empty() { return false; }
     let config = crate::region_policy::RegionPolicyConfig {
         conflict: crate::region_policy::ConflictPolicy::parse(&settings.region_policy_conflict),
         priority: settings.region_priority.clone(),
@@ -1618,7 +1671,7 @@ async fn apply_region_policy_with_profile(
             let budget = std::time::Duration::from_millis(crate::node_geo::ENRICH_TIMEOUT_MS);
             match tokio::time::timeout(
                 budget,
-                state.node_geo.enrich(&candidates, &state.geo, &settings),
+                state.node_geo.enrich(&candidates, &state.geo, settings),
             )
             .await
             {
@@ -1661,6 +1714,7 @@ async fn apply_region_policy_with_profile(
             .region_policy_errors_total
             .fetch_add(1, Ordering::Relaxed);
     }
+    let success = outcome.report.fallback_reason.is_none();
     state.record_region_diagnostic(outcome.report.clone());
     if let Some(rewritten) = outcome.body {
         response.body = Bytes::from(rewritten);
@@ -1687,56 +1741,101 @@ async fn apply_region_policy_with_profile(
             Ordering::Relaxed,
         );
     }
+    success
 }
 
-async fn apply_builtin_region_policy(
-    state: &AppState,
-    response: &mut CachedResponse,
-    target: &str,
-    rule: &'static crate::builtin_rules::BuiltinRule,
-) {
-    if !rule.has_region_policy() {
-        return;
-    }
-    let settings = state.get_settings();
-    apply_region_policy_with_profile(
-        state,
-        response,
-        target,
-        rule.id,
-        &settings.rule_postprocess,
-    )
-    .await;
+/// Borrow a single settings generation from admission through retries and postprocessing.
+struct RuleExecutionPlan<'a> {
+    settings: &'a crate::models::RuntimeSettings,
+    builtin: Option<&'static crate::builtin_rules::BuiltinRule>,
+    dynamic: Option<&'a crate::rule_center::DynamicRule>,
 }
 
-async fn apply_dynamic_region_policy(
-    state: &AppState,
-    response: &mut CachedResponse,
-    target: &str,
-    rule: &crate::rule_center::DynamicRule,
-) {
-    apply_region_policy_with_profile(state, response, target, &rule.id, &rule.profile).await;
-}
+impl RuleExecutionPlan<'_> {
+    fn check(
+        &self,
+        parsed: &ParsedSubRequest,
+        target: &str,
+        query: &str,
+    ) -> Result<(), crate::exchange::Failure> {
+        use crate::exchange::Failure;
+        if (self.dynamic.is_none()
+            && crate::rule_center::dynamic_rule_id_from_config_url(&parsed.config_url).is_some())
+            || (self.builtin.is_none()
+                && crate::builtin_rules::rule_from_config_url(&parsed.config_url).is_some())
+        {
+            return Err(Failure::RULE);
+        }
+        if matches!(
+            target,
+            "surge" | "loon" | "surfboard" | "quan" | "quanx" | "mellow"
+        ) && (self.dynamic.is_some_and(|r| r.profile.prevent_dns_leak)
+            || (self.builtin.is_some_and(|b| b.has_region_policy())
+                && self.settings.rule_postprocess.prevent_dns_leak))
+        {
+            return Err(crate::exchange::formats::UNREPRESENTABLE);
+        }
+        if self.dynamic.is_some() && !crate::exchange::formats::TARGETS.contains(&target) {
+            return Err(Failure::TARGET);
+        }
+        if self.dynamic.is_some()
+            && (crate::exchange::formats::node_only(target)
+                || crate::exchange::formats::flag(query, "list"))
+        {
+            return Err(crate::exchange::formats::UNREPRESENTABLE);
+        }
+        Ok(())
+    }
 
-async fn apply_response_region_policy(
-    state: &AppState,
-    response: &mut CachedResponse,
-    target: &str,
-    builtin_rule: Option<&'static crate::builtin_rules::BuiltinRule>,
-    dynamic_rule: Option<&crate::rule_center::DynamicRule>,
-    allow_create: bool,
-) {
-    if let Some(rule) = dynamic_rule {
-        apply_dynamic_region_policy(state, response, target, rule).await;
-        return;
+    fn snapshot(&self, query: &str, protected: bool) -> Option<String> {
+        if let Some(rule) = self.dynamic {
+            return Some(crate::rule_center::render_ini(rule));
+        }
+        let rule = self.builtin?;
+        if protected
+            && self.settings.builtin_fetch_mode != "mirror"
+            && !self
+                .settings
+                .rule_postprocess
+                .base_source
+                .eq_ignore_ascii_case("upstream")
+        {
+            return Some(rule.static_config.to_owned());
+        }
+        // Mirror and administrator-selected upstream rules remain normal external resources.
+        let config = parse_subscription_request("/sub", query).config_url;
+        crate::builtin_rules::rule_from_config_url(&config).map(|_| rule.static_config.to_string())
     }
-    if let Some(rule) = builtin_rule
-        && rule.has_region_policy()
-    {
-        apply_builtin_region_policy(state, response, target, rule).await;
-        return;
+
+    async fn finish(
+        &self,
+        state: &AppState,
+        response: &mut CachedResponse,
+        target: &str,
+        allow_create: bool,
+    ) -> bool {
+        let policy = self
+            .dynamic
+            .map(|r| (r.id.as_str(), &r.profile))
+            .or_else(|| {
+                self.builtin
+                    .filter(|b| b.has_region_policy())
+                    .map(|b| (b.id, &self.settings.rule_postprocess))
+            });
+        if let Some((id, profile)) = policy {
+            return apply_region_policy_with_profile(
+                state,
+                response,
+                target,
+                id,
+                profile,
+                self.settings,
+            )
+            .await;
+        }
+        apply_region_group_repair(response, target, allow_create);
+        true
     }
-    apply_region_group_repair(response, target, allow_create);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1751,56 +1850,48 @@ async fn dispatch_with_optional_mask(
     parsed: &ParsedSubRequest,
     pinned_backend: Option<i64>,
     sel_ctx: &SelectionContext,
-    mask_enabled: bool,
+    settings: &crate::models::RuntimeSettings,
     short_code: Option<&str>,
-    explicit_builtin_rule: Option<&'static crate::builtin_rules::BuiltinRule>,
-    explicit_dynamic_rule: Option<crate::rule_center::DynamicRule>,
+    builtin: Option<&'static crate::builtin_rules::BuiltinRule>,
+    dynamic: Option<crate::rule_center::DynamicRule>,
+    aggregate: Option<&crate::aggregation::PreparedAggProfile>,
 ) -> DispatchResult {
-    let allow_create = allow_create_region_groups(state, parsed);
-    let response_target = effective_output_target(query_raw, headers);
-    let (builtin_rule, dynamic_rule) = if explicit_builtin_rule.is_some() || explicit_dynamic_rule.is_some() {
-        (explicit_builtin_rule, explicit_dynamic_rule)
-    } else {
-        let settings = state.get_settings();
-        let builtin = if settings.builtin_rules_enabled {
-            crate::builtin_rules::rule_from_config_url(&parsed.config_url)
-        } else {
-            None
-        };
-        let dynamic = crate::rule_center::dynamic_rule_id_from_config_url(&parsed.config_url)
-            .and_then(|id| {
-                settings
-                    .dynamic_rules
-                    .iter()
-                    .find(|rule| rule.id == id && rule.status == "published")
-                    .cloned()
-            });
-        (builtin, dynamic)
+    use crate::exchange::{Failure, Job};
+    let target = effective_output_target(query_raw, headers);
+    let plan = RuleExecutionPlan {
+        settings,
+        builtin,
+        dynamic: dynamic.as_ref(),
     };
-    if mask_enabled && path == crate::node_mask::MASK_SUPPORTED_PATH {
-        let mut masked = match crate::node_mask::prepare_masked_request(
-            state,
-            query_raw,
-            headers,
-            short_code,
-        )
-        .await
-        {
-            Ok(masked) => masked,
-            Err(err) => {
-                return DispatchResult {
-                    response: text_response(err.status, err.message.clone()),
-                    attempts: Vec::new(),
-                    backend_id: None,
-                    backend_name: None,
-                    from_upstream: false,
-                    upstream_status: None,
-                    error_detail: Some(err.message),
-                };
-            }
-        };
+    let mask = settings.node_mask_enabled && path == crate::node_mask::MASK_SUPPORTED_PATH;
+    let protected =
+        mask || aggregate.is_some() || (path == "/sub" && crate::exchange::requires_native(state));
+    if let Err(e) = plan.check(parsed, &target, query_raw) {
+        return DispatchResult::rejected(e);
+    }
+    let ini = plan.snapshot(query_raw, protected);
+    let legacy_allowed = mask
+        && aggregate.is_none()
+        && ini.is_none()
+        && !settings.node_mask_public_base_url.trim().is_empty()
+        && crate::exchange::legacy_only(state, pinned_backend);
+    let mut result = if legacy_allowed {
+        // This compatibility path is never selected after a private/native failure.
+        let mut masked =
+            match crate::node_mask::prepare_masked_request(state, query_raw, headers, short_code)
+                .await
+            {
+                Ok(masked) => masked,
+                Err(_) => {
+                    return DispatchResult::rejected(Failure::new(
+                        502,
+                        "mask_prepare_failed",
+                        false,
+                    ));
+                }
+            };
         masked.mark_dispatching();
-        let mut result = dispatch_upstream(
+        let mut legacy = dispatch_upstream(
             state,
             method,
             path,
@@ -1813,60 +1904,89 @@ async fn dispatch_with_optional_mask(
             sel_ctx,
         )
         .await;
-        if let Some(name) = result.backend_name.as_deref() {
-            masked.mark_backend(name);
-        }
-        if result.from_upstream && (200..300).contains(&result.response.status) {
-            if let Err(message) = masked.restore_response(&mut result.response) {
-                let detail = format!("节点脱敏响应还原失败：{message}");
-                result.response = text_response(502, "节点脱敏响应还原失败".into());
-                result.from_upstream = false;
-                result.error_detail = Some(detail.clone());
-                masked.finish_failure(&detail);
-                return result;
+        if legacy.from_upstream && (200..300).contains(&legacy.response.status) {
+            if masked.restore_response(&mut legacy.response).is_err() {
+                masked.finish_failure("mask_restore_failed");
+                return DispatchResult::rejected(Failure::new(502, "mask_restore_failed", false));
             }
             masked.finish_success();
-            apply_response_region_policy(
+        } else {
+            masked.finish_failure("backend_unavailable");
+            return DispatchResult::rejected(Failure::UNAVAILABLE);
+        }
+        legacy
+    } else if path == "/sub" && (protected || ini.is_some()) {
+        crate::exchange::execute(
+            state,
+            Job {
+                target: &target,
+                query: query_raw,
+                headers,
+                mask,
+                aggregate: aggregate.map(|a| a.output.body.as_bytes()),
+                canonical: aggregate.and_then(|a| a.canonical.as_ref()),
+                short_code,
+                ini,
+            },
+            sel_ctx,
+            pinned_backend,
+        )
+        .await
+    } else {
+        dispatch_upstream(
+            state,
+            method,
+            path,
+            query_raw,
+            headers,
+            body_bytes,
+            client_ip,
+            parsed,
+            pinned_backend,
+            sel_ctx,
+        )
+        .await
+    };
+    if result.from_upstream && (200..300).contains(&result.response.status) {
+        // V2 normalizes before final serialization; every client receives the same pinned policy.
+        let policy_target = if result.canonical.is_some() {
+            "clash"
+        } else {
+            target.as_str()
+        };
+        let outcome = if !plan
+            .finish(
                 state,
                 &mut result.response,
-                &response_target,
-                builtin_rule,
-                dynamic_rule.as_ref(),
-                allow_create,
+                policy_target,
+                allow_create_region_groups(state, parsed),
             )
-            .await;
+            .await
+        {
+            Err(Failure::new(502, "rule_postprocess_failed", false))
+        } else if result.canonical.is_some() {
+            result.canonical = Some(result.response.body.clone());
+            crate::exchange::formats::finish(&mut result.response, &target, query_raw)
         } else {
-            let reason = result
-                .error_detail
-                .clone()
-                .unwrap_or_else(|| format!("后端返回 HTTP {}", result.response.status));
-            masked.finish_failure(&reason);
+            Ok(())
+        };
+        if let Err(err) = outcome {
+            if let Some(mask) = result.pending_mask.take() {
+                mask.finish_failure(err.reason);
+            }
+            let mut failure = DispatchResult::rejected(err);
+            failure.attempts = result.attempts;
+            failure.backend_id = result.backend_id;
+            failure.backend_name = result.backend_name;
+            failure.upstream_status = result.upstream_status;
+            return failure;
         }
-        return result;
+        if let Some(mask) = result.pending_mask.take() {
+            mask.finish_success();
+        }
     }
-    let mut result = dispatch_upstream(
-        state,
-        method,
-        path,
-        query_raw,
-        headers,
-        body_bytes,
-        client_ip,
-        parsed,
-        pinned_backend,
-        sel_ctx,
-    )
-    .await;
-    if result.from_upstream && (200..300).contains(&result.response.status) {
-        apply_response_region_policy(
-            state,
-            &mut result.response,
-            &response_target,
-            builtin_rule,
-            dynamic_rule.as_ref(),
-            allow_create,
-        )
-        .await;
+    if method == Method::HEAD {
+        result.response.body = Bytes::new();
     }
     result
 }
@@ -1906,13 +2026,15 @@ pub struct PublicPreviewResponse {
 
 #[derive(Debug, Clone)]
 pub struct PublicPreviewError {
+    pub failure: Option<crate::exchange::Failure>,
     pub status: StatusCode,
+    pub code: crate::public_error::PublicErrorCode,
     pub message: String,
 }
 
 enum GuardedReject {
     Guard(Box<crate::guard::GuardDecision>),
-    Block(StatusCode, String),
+    Block(StatusCode, crate::public_error::PublicErrorCode, String),
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1985,17 +2107,25 @@ fn validate_guarded_execution(
     parsed: &ParsedSubRequest,
     has_internal_rule_config: bool,
     peer_trusted_proxy: bool,
+    preflight:bool,
 ) -> Result<SelectionContext, GuardedReject> {
+    if headers.contains_key("x-subgate-executor") {
+        let code = crate::public_error::PublicErrorCode::Forbidden;
+        return Err(GuardedReject::Block(StatusCode::FORBIDDEN,code,code.default_message().into()));
+    }
     if has_multiple_config_params(query_raw) {
         return Err(GuardedReject::Block(
             StatusCode::BAD_REQUEST,
-            "不支持同时传入多个不同的 config 参数".into(),
+            crate::public_error::PublicErrorCode::MultipleConfigParams,
+            crate::public_error::PublicErrorCode::MultipleConfigParams
+                .default_message()
+                .into(),
         ));
     }
 
     let decision = state
         .guard
-        .evaluate(client_ip, user_agent, parsed, settings);
+        .check(client_ip, user_agent, parsed, settings,preflight);
     if !decision.allowed {
         return Err(GuardedReject::Guard(Box::new(decision)));
     }
@@ -2010,17 +2140,18 @@ fn validate_guarded_execution(
         config_for_validation,
         state.outbound.policy(),
     ) {
-        return Err(GuardedReject::Block(
-            StatusCode::BAD_REQUEST,
-            err.message().to_string(),
-        ));
+        let (status, code, msg) = crate::public_error::from_outbound_error(err);
+        return Err(GuardedReject::Block(status, code, msg.to_string()));
     }
 
     let forward_depth = crate::short_links::request_forward_depth(headers);
     if forward_depth > crate::short_links::MAX_SUBGATE_FORWARD_DEPTH {
         return Err(GuardedReject::Block(
             StatusCode::BAD_REQUEST,
-            "转换请求嵌套层级过深，请检查后端配置是否形成循环".into(),
+            crate::public_error::PublicErrorCode::ForwardDepthExceeded,
+            crate::public_error::PublicErrorCode::ForwardDepthExceeded
+                .default_message()
+                .into(),
         ));
     }
     if let Some(message) = crate::short_links::find_source_cycle_request(
@@ -2035,6 +2166,7 @@ fn validate_guarded_execution(
     ) {
         return Err(GuardedReject::Block(
             StatusCode::BAD_REQUEST,
+            crate::public_error::PublicErrorCode::SourceCycleDetected,
             message.to_string(),
         ));
     }
@@ -2043,13 +2175,20 @@ fn validate_guarded_execution(
         if crate::node_mask::is_unsupported_path_in_mask_mode(path) {
             return Err(GuardedReject::Block(
                 StatusCode::FORBIDDEN,
-                "节点脱敏模式开启时暂不支持该接口".into(),
+                crate::public_error::PublicErrorCode::MaskUnsupportedPath,
+                crate::public_error::PublicErrorCode::MaskUnsupportedPath
+                    .default_message()
+                    .into(),
             ));
         }
         if path == crate::node_mask::MASK_SUPPORTED_PATH
             && let Err(message) = crate::node_mask::validate_mask_request_query(query_raw)
         {
-            return Err(GuardedReject::Block(StatusCode::BAD_REQUEST, message));
+            return Err(GuardedReject::Block(
+                StatusCode::BAD_REQUEST,
+                crate::public_error::PublicErrorCode::MaskInvalidRequest,
+                message,
+            ));
         }
     }
 
@@ -2062,6 +2201,89 @@ fn validate_guarded_execution(
             parsed.config_url.clone()
         },
     })
+}
+
+/// Plan only: no subscription downloads, admission counters or short-link access records.
+pub(crate) async fn preflight(
+    state: &AppState,
+    query: &str,
+    headers: &HeaderMap,
+    ip: &str,
+    peer_trusted_proxy: bool,
+) -> Result<crate::exchange::Readiness, crate::exchange::Failure> {
+    use crate::exchange::{self, Failure, Job, Readiness};
+    let settings = state.get_settings();
+    let parsed = parse_subscription_request("/sub", query);
+    if parsed.sub_urls.is_empty() || parsed.target.is_empty() {
+        return Err(Failure::INVALID);
+    }
+    let ua = headers
+        .get("user-agent")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    let (rewritten, builtin, dynamic) = resolve_upstream_query_and_rules(
+        state,
+        &settings,
+        headers,
+        query,
+        None,
+        &parsed,
+        peer_trusted_proxy,
+    );
+    validate_guarded_execution(
+        state,
+        &settings,
+        headers,
+        "/sub",
+        query,
+        ip,
+        ua,
+        &parsed,
+        builtin.is_some() || dynamic.is_some(),
+        peer_trusted_proxy,
+        true,
+    )
+    .map_err(|reason| match reason {
+        GuardedReject::Guard(_) => Failure::new(403, "access_denied", false),
+        GuardedReject::Block(status, code, _) => {
+            Failure::new(status.as_u16(), code.as_str(), false)
+        }
+    })?;
+    let upstream = rewritten.as_deref().unwrap_or(query);
+    let target = effective_output_target(upstream, headers);
+    let plan = RuleExecutionPlan {
+        settings: &settings,
+        builtin: builtin.filter(|_| settings.builtin_rules_enabled),
+        dynamic: dynamic.as_ref(),
+    };
+    plan.check(&parsed, &target, upstream)?;
+    let protected = settings.node_mask_enabled || exchange::requires_native(state);
+    let ini = plan.snapshot(upstream, protected);
+    if !state.pool.backends().iter().any(|b| b.enabled && !b.drain) && !protected {
+        return Err(Failure::UNAVAILABLE);
+    }
+    if ini.is_none()
+        && (!protected
+            || (settings.node_mask_enabled
+                && !settings.node_mask_public_base_url.trim().is_empty()
+                && exchange::legacy_only(state, None)))
+    {
+        return Ok(Readiness::new(&target, "legacy", None));
+    }
+    exchange::preflight(
+        state,
+        &Job {
+            target: &target,
+            query: upstream,
+            headers,
+            mask: settings.node_mask_enabled,
+            aggregate: None,
+            canonical: None,
+            short_code: None,
+            ini,
+        },
+    )
+    .await
 }
 
 /// 公开页订阅快检与转换预览：复用与 `/sub` 相同的 guard / SSRF / 黑名单 / 规则改写 / 后端选择管道，
@@ -2110,17 +2332,31 @@ pub async fn handle_guarded_preview(
         &parsed,
         builtin_config_rule.is_some() || dynamic_config_rule.is_some(),
         peer_trusted_proxy,
+        false,
     ) {
         Ok(ctx) => ctx,
         Err(GuardedReject::Guard(decision)) => {
+            let status =
+                StatusCode::from_u16(decision.status_code).unwrap_or(StatusCode::FORBIDDEN);
+            let code = if decision.action == RequestAction::Ratelimit {
+                crate::public_error::PublicErrorCode::RateLimited
+            } else {
+                crate::public_error::PublicErrorCode::Forbidden
+            };
             return Err(PublicPreviewError {
-                status: StatusCode::from_u16(decision.status_code)
-                    .unwrap_or(StatusCode::FORBIDDEN),
+                failure: None,
+                status,
+                code,
                 message: decision.message.to_string(),
             });
         }
-        Err(GuardedReject::Block(status, message)) => {
-            return Err(PublicPreviewError { status, message });
+        Err(GuardedReject::Block(status, code, message)) => {
+            return Err(PublicPreviewError {
+                failure: None,
+                status,
+                code,
+                message,
+            });
         }
     };
 
@@ -2135,7 +2371,7 @@ pub async fn handle_guarded_preview(
         &parsed,
         None,
         &sel_ctx,
-        settings.node_mask_enabled,
+        &settings,
         None,
         if settings.builtin_rules_enabled {
             builtin_config_rule
@@ -2143,11 +2379,42 @@ pub async fn handle_guarded_preview(
             None
         },
         dynamic_config_rule,
+        None,
     )
     .await;
 
+    if let Some(failure) = result.failure {
+        return Err(PublicPreviewError {
+            status: StatusCode::from_u16(failure.status).unwrap_or(StatusCode::BAD_GATEWAY),
+            code: crate::public_error::code_for_status(
+                StatusCode::from_u16(failure.status).unwrap_or(StatusCode::BAD_GATEWAY),
+            ),
+            message: failure.reason.to_string(),
+            failure: Some(failure),
+        });
+    }
     let effective_target = effective_output_target(upstream_query, headers);
     let elapsed_ms = start.elapsed().as_millis() as u64;
+    if let Some(canonical) = result.canonical.as_ref() {
+        let mut preview = analyze_preview_response(
+            result.response.status,
+            true,
+            result.upstream_status,
+            &[],
+            canonical,
+            "clash",
+            elapsed_ms,
+        );
+        preview.bytes = result.response.body.len();
+        preview.format = match effective_target.as_str() {
+            "clash" | "clashr" | "mihomo" => "clash_yaml",
+            "singbox" => "singbox_json",
+            "mixed" | "v2ray" => "base64",
+            other => other,
+        }
+        .to_owned();
+        return Ok(preview);
+    }
     Ok(analyze_preview_response(
         result.response.status,
         result.from_upstream,
@@ -2162,7 +2429,7 @@ pub async fn handle_guarded_preview(
 fn preview_warning(code: &str, message: &str) -> PreviewWarning {
     PreviewWarning {
         code: code.to_string(),
-        message: crate::i18n::localize(message),
+        message: message.to_string(),
     }
 }
 
@@ -2185,7 +2452,7 @@ fn sanitize_preview_node_name(raw: &str) -> String {
         .take(120)
         .collect();
     if cleaned.is_empty() {
-        crate::i18n::localize("未命名节点")
+        "Unnamed node".to_string()
     } else {
         cleaned
     }
@@ -2273,7 +2540,7 @@ fn parse_clash_yaml_preview(trimmed: &str) -> Option<ParsedClashPreview> {
                 )
             } else {
                 (
-                    crate::i18n::localize("未命名节点"),
+                    "Unnamed node".to_string(),
                     "unknown".to_string(),
                 )
             };
@@ -2375,7 +2642,7 @@ fn extract_uri_node_name(scheme: &str, rest: &str) -> String {
             return sanitize_preview_node_name(&decoded);
         }
     }
-    crate::i18n::localize("未命名节点")
+    "Unnamed node".to_string()
 }
 
 struct ParsedUriPreview {
@@ -2439,16 +2706,16 @@ pub(crate) fn analyze_preview_response(
             rule_count: None,
             warnings: vec![preview_warning(
                 "upstream_unreachable",
-                "上游订阅或转换后端不可达，请检查订阅链接是否有效或稍后重试",
+                "Upstream subscription or conversion backend is unreachable. Verify the URL or try again later.",
             )],
         };
     }
 
     if effective_status >= 400 {
         let msg = if effective_status >= 500 {
-            "上游服务返回 5xx 错误，请稍后重试或检查订阅源状态"
+            "Upstream service returned a 5xx error. Please try again later or check the subscription source."
         } else {
-            "上游返回 4xx 错误，请检查订阅链接、参数或访问权限"
+            "Upstream service returned a 4xx error. Check the subscription URL, parameters, or access permissions."
         };
         return PublicPreviewResponse {
             ok: false,
@@ -2479,7 +2746,7 @@ pub(crate) fn analyze_preview_response(
             rule_count: None,
             warnings: vec![preview_warning(
                 "response_too_large",
-                "转换结果超过 4 MB 预览上限，已跳过正文解析",
+                "Converted output exceeds the 4 MB preview limit; body parsing was skipped.",
             )],
         };
     }
@@ -2501,7 +2768,7 @@ pub(crate) fn analyze_preview_response(
             rule_count: None,
             warnings: vec![preview_warning(
                 "html_response",
-                "上游返回了 HTML 网页而非订阅配置，订阅链接可能已失效、需要登录或被拦截",
+                "Upstream returned an HTML page instead of a subscription configuration. The link may be expired, require login, or be blocked.",
             )],
         };
     }
@@ -2520,7 +2787,7 @@ pub(crate) fn analyze_preview_response(
             rule_count: None,
             warnings: vec![preview_warning(
                 "empty_nodes",
-                "转换结果为空，未解析到可用节点，请检查原订阅或过滤条件",
+                "Converted output is empty with no usable nodes. Check the source subscription or filters.",
             )],
         };
     }
@@ -2532,7 +2799,7 @@ pub(crate) fn analyze_preview_response(
         let ok = if clash.node_count == 0 {
             warnings.push(preview_warning(
                 "empty_nodes",
-                "转换结果中未包含任何节点，请检查原订阅是否有效或过滤条件是否过严",
+                "No nodes were found in the converted output. Check the source subscription or filter rules.",
             ));
             false
         } else {
@@ -2585,7 +2852,7 @@ pub(crate) fn analyze_preview_response(
                 rule_count: None,
                 warnings: vec![preview_warning(
                     "empty_nodes",
-                    "转换结果中未包含任何节点，请检查原订阅是否有效或过滤条件是否过严",
+                    "No nodes were found in the converted output. Check the source subscription or filter rules.",
                 )],
             };
         }
@@ -2623,7 +2890,7 @@ pub(crate) fn analyze_preview_response(
         rule_count: None,
         warnings: vec![preview_warning(
             "unsupported_format",
-            "当前目标格式暂不支持解析节点明细，仅返回响应状态与大小",
+            "Node detail parsing is not supported for this target format; showing status and size only.",
         )],
     }
 }
@@ -2757,6 +3024,7 @@ async fn handle_guarded_request(
         &parsed,
         builtin_config_rule.is_some() || dynamic_config_rule.is_some(),
         peer_trusted_proxy,
+        false,
     ) {
         Ok(ctx) => ctx,
         Err(GuardedReject::Guard(decision)) => {
@@ -2789,16 +3057,22 @@ async fn handle_guarded_request(
                     attempts: Vec::new(),
                     cache_status: None,
                 },
-            );
-            return Response::builder()
-                .status(StatusCode::from_u16(decision.status_code).unwrap_or(StatusCode::FORBIDDEN))
-                .header("content-type", "text/plain; charset=utf-8")
-                .header("x-subgate-action", decision.action.as_str())
-                .body(Body::from(decision.message))
-                .unwrap();
+            )
+            .await;
+            let status = StatusCode::from_u16(decision.status_code).unwrap_or(StatusCode::FORBIDDEN);
+            let code = if decision.action == RequestAction::Ratelimit {
+                crate::public_error::PublicErrorCode::RateLimited
+            } else {
+                crate::public_error::PublicErrorCode::Forbidden
+            };
+            let mut res = crate::public_error::public_json_error(status, code, Some(decision.message));
+            if let Ok(value) = HeaderValue::from_str(decision.action.as_str()) {
+                res.headers_mut().insert("x-subgate-action", value);
+            }
+            return res;
         }
-        Err(GuardedReject::Block(status, message)) => {
-            return mask_block_response(state, &meta, status, &message);
+        Err(GuardedReject::Block(status, code, message)) => {
+            return mask_block_response(state, &meta, status, code, &message).await;
         }
     };
 
@@ -2831,7 +3105,7 @@ async fn handle_guarded_request(
         let cache_key = cache_key_for(path, query_raw, headers, policy_fingerprint.as_deref());
         if let Some(hit) = state.cache.get_fresh(&cache_key) {
             state.metrics.cache_hits.fetch_add(1, Ordering::Relaxed);
-            log_cache_hit(state, &meta, &hit, "hit");
+            log_cache_hit(state, &meta, &hit, "hit").await;
             if hit.response.status < 400 {
                 state.metrics.allowed_total.fetch_add(1, Ordering::Relaxed);
             } else {
@@ -2863,7 +3137,7 @@ async fn handle_guarded_request(
                         &parsed,
                         None,
                         &sel_ctx,
-                        mask_enabled,
+                        &settings,
                         short_code,
                         if settings.builtin_rules_enabled {
                             builtin_config_rule
@@ -2871,13 +3145,15 @@ async fn handle_guarded_request(
                             None
                         },
                         dynamic_config_rule.clone(),
+                        None,
                     )
                     .await;
                     let cacheable = result.from_upstream
                         && (200..300).contains(&result.response.status)
                         && result.response.body.len() as u64 <= routing.cache_max_body_bytes;
                     let stale = if routing.cache_stale_if_error
-                        && (result.response.status >= 500 || !result.from_upstream)
+                        && result.response.status >= 500
+                        && result.failure.is_none_or(|f| f.retryable)
                     {
                         let max_age_ms =
                             (routing.cache_ttl_sec as i64 * 1000 * 10).max(3_600_000);
@@ -2953,7 +3229,8 @@ async fn handle_guarded_request(
                         flight.as_ref(),
                         Some(log_status),
                         Some(log_status),
-                    );
+                    )
+                    .await;
                     apply_default_subscription_filename(
                         state,
                         &mut response,
@@ -2977,7 +3254,7 @@ async fn handle_guarded_request(
                         // Leader was cancelled; re-check cache / become leader.
                         if let Some(hit) = state.cache.get_fresh(&cache_key) {
                             state.metrics.cache_hits.fetch_add(1, Ordering::Relaxed);
-                            log_cache_hit(state, &meta, &hit, "hit");
+                            log_cache_hit(state, &meta, &hit, "hit").await;
                             if hit.response.status < 400 {
                                 state.metrics.allowed_total.fetch_add(1, Ordering::Relaxed);
                             } else {
@@ -3014,7 +3291,8 @@ async fn handle_guarded_request(
                         flight.as_ref(),
                         Some(cache_tag),
                         Some(cache_tag),
-                    );
+                    )
+                    .await;
                     apply_default_subscription_filename(
                         state,
                         &mut response,
@@ -3039,7 +3317,7 @@ async fn handle_guarded_request(
         &parsed,
         None,
         &sel_ctx,
-        mask_enabled,
+        &settings,
         short_code,
         if settings.builtin_rules_enabled {
             builtin_config_rule
@@ -3047,36 +3325,30 @@ async fn handle_guarded_request(
             None
         },
         dynamic_config_rule,
+        None,
     )
     .await;
-    let mut response = finish_dispatch_response(state, &meta, result);
+    let mut response = finish_dispatch_response(state, &meta, result).await;
     apply_default_subscription_filename(state, &mut response, path, query_raw, headers);
     response
 }
 
-struct EphemeralCallbackGuard<'a> {
-    state: &'a AppState,
-    token: String,
-}
-
-impl Drop for EphemeralCallbackGuard<'_> {
-    fn drop(&mut self) {
-        self.state.node_mask.remove_ephemeral_callback(&self.token);
-    }
-}
-
-fn map_agg_target_to_sub(explicit_target: Option<&str>) -> &'static str {
-    match explicit_target
-        .unwrap_or("")
+pub(crate) fn map_agg_target_to_sub(explicit_target: Option<&str>) -> Option<&'static str> {
+    let name = explicit_target
+        .unwrap_or("auto")
         .trim()
-        .to_ascii_lowercase()
-        .as_str()
-    {
-        "clash" | "mihomo" => "clash",
-        "singbox" | "sing-box" => "singbox",
-        "base64" | "mixed" | "shadowrocket" => "mixed",
-        "uri" | "v2ray" | "plain" => "v2ray",
-        _ => "auto",
+        .to_ascii_lowercase();
+    match name.as_str() {
+        "" | "auto" => Some("auto"),
+        "sing-box" | "sfa" | "sfi" | "sfm" | "hiddify" | "karing" | "json" => Some("singbox"),
+        "yaml" => Some("clash"),
+        "vmess" => Some("v2ray"),
+        "base64" | "shadowrocket" | "b64" => Some("mixed"),
+        "plain" | "text" | "links" => Some("uri"),
+        _ => crate::exchange::formats::TARGETS
+            .iter()
+            .copied()
+            .find(|t| *t == name),
     }
 }
 
@@ -3091,6 +3363,7 @@ pub async fn handle_agg_rule_conversion(
     peer_trusted_proxy: bool,
     prepared: crate::aggregation::PreparedAggProfile,
     explicit_target: Option<&str>,
+    version: Option<&str>,
     effective_rule_url: &str,
     via: &str,
     short_code: Option<&str>,
@@ -3119,72 +3392,42 @@ pub async fn handle_agg_rule_conversion(
                 .find(|rule| rule.id == id && rule.status == "published")
                 .cloned()
         });
-    if builtin_config_rule.is_none() && dynamic_config_rule.is_none() {
+    if !effective_rule_url.is_empty() && builtin_config_rule.is_none() && dynamic_config_rule.is_none() {
         if effective_rule_url.starts_with('/') {
-            return Response::builder()
-                .status(StatusCode::BAD_REQUEST)
-                .header("content-type", "text/plain; charset=utf-8")
-                .header("cache-control", "no-store")
-                .body(Body::from(crate::i18n::localize("规则链接格式无效")))
-                .unwrap();
+            return crate::public_error::public_json_error(
+                StatusCode::BAD_REQUEST,
+                crate::public_error::PublicErrorCode::InvalidConfigUrl,
+                None,
+            );
         }
         if let Err(err) = crate::net_guard::validate_forward_targets(
             &[],
             effective_rule_url,
             state.outbound.policy(),
         ) {
-            return Response::builder()
-                .status(StatusCode::BAD_REQUEST)
-                .header("content-type", "text/plain; charset=utf-8")
-                .header("cache-control", "no-store")
-                .body(Body::from(crate::i18n::localize(err.message())))
-                .unwrap();
+            let (status, code, msg) = crate::public_error::from_outbound_error(err);
+            return crate::public_error::public_json_error(status, code, Some(msg));
         }
     }
 
-    let ephemeral_token = match state
-        .node_mask
-        .put_ephemeral_callback(prepared.output.body.into_bytes(), "text/plain; charset=utf-8")
-    {
-        Ok(token) => token,
-        Err(err) => {
-            return Response::builder()
-                .status(StatusCode::INTERNAL_SERVER_ERROR)
-                .header("content-type", "text/plain; charset=utf-8")
-                .header("cache-control", "no-store")
-                .body(Body::from(crate::i18n::localize(&err)))
-                .unwrap();
-        }
-    };
-    let _callback_guard = EphemeralCallbackGuard {
-        state,
-        token: ephemeral_token.clone(),
-    };
-
-    let service_origin =
-        resolve_service_callback_origin_for_peer(state, &settings, headers, peer_trusted_proxy);
-    let callback_url = format!(
-        "{service_origin}{}{ephemeral_token}",
-        crate::node_mask::MASK_CALLBACK_PREFIX
-    );
-    let upstream_config_url = if let Some(rule) = &dynamic_config_rule {
-        crate::rule_center::dynamic_rule_fetch_url(&rule.id, &settings, Some(service_origin.as_str()))
+    // No synthetic public subscription or HTTP self-fetch. The selected backend receives
+    // a fresh, private lease or a verified native payload for this exact aggregation.
+    let upstream_config_url = if dynamic_config_rule.is_some() {
+        effective_rule_url.to_owned()
     } else if let Some(rule) = builtin_config_rule {
-        crate::builtin_rules::upstream_fetch_url_for_request(
-            rule,
-            &settings,
-            safe_request_url.as_deref(),
-        )
+        crate::builtin_rules::upstream_fetch_url_for_request(rule, &settings, safe_request_url.as_deref())
     } else {
-        effective_rule_url.to_string()
+        effective_rule_url.to_owned()
     };
 
-    let requested_target = map_agg_target_to_sub(explicit_target);
+    let Some(requested_target) = map_agg_target_to_sub(explicit_target) else {return axum::response::IntoResponse::into_response(crate::exchange::Failure::TARGET)};
     let base_query = {
         let mut ser = url::form_urlencoded::Serializer::new(String::new());
         ser.append_pair("target", requested_target);
-        ser.append_pair("url", &callback_url);
-        ser.append_pair("config", &upstream_config_url);
+        if let Some(ver)=version{ser.append_pair("ver",ver);}
+        if !upstream_config_url.is_empty() {
+            ser.append_pair("config", &upstream_config_url);
+        }
         ser.append_pair("emoji", "true");
         ser.append_pair("new_name", "true");
         ser.finish()
@@ -3231,8 +3474,6 @@ pub async fn handle_agg_rule_conversion(
         sticky_url: format!("agg:{}", prepared.profile_id),
     };
 
-    // mask_enabled is false because the ephemeral /__sg/f/<token> callback is
-    // already scoped to this request and cleaned up immediately on drop.
     let result = dispatch_with_optional_mask(
         state,
         &method,
@@ -3244,7 +3485,7 @@ pub async fn handle_agg_rule_conversion(
         &parsed,
         None,
         &sel_ctx,
-        false,
+        &settings,
         short_code,
         if settings.builtin_rules_enabled {
             builtin_config_rule
@@ -3252,12 +3493,13 @@ pub async fn handle_agg_rule_conversion(
             None
         },
         dynamic_config_rule,
+        Some(&prepared),
     )
     .await;
 
     let response_status = result.response.status;
     let is_head = method == Method::HEAD;
-    let mut response = finish_dispatch_response(state, &meta, result);
+    let mut response = finish_dispatch_response(state, &meta, result).await;
     response
         .headers_mut()
         .insert(axum::http::header::VARY, HeaderValue::from_static("User-Agent"));
@@ -3306,22 +3548,34 @@ pub async fn handle_agg_rule_conversion(
         *response.body_mut() = Body::empty();
     }
 
-    if response_status < 500 {
-        let _ = crate::aggregation::record_profile_access_by_id(
-            &state.db,
-            prepared.profile_id,
-            crate::aggregation::AggAccessLogInput {
-                client_ip: &client_ip,
-                user_agent,
-                format: &parsed.target,
-                via,
-                short_code: short_code.unwrap_or(""),
-                rule_url: &sanitized_rule_url,
-                node_count: prepared.output.node_count,
-                status: response_status,
-                ts,
-            },
-        );
+    if (200..300).contains(&response_status) {
+        let db = Arc::clone(&state.db);
+        let profile_id = prepared.profile_id;
+        let client_ip_owned = client_ip.clone();
+        let ua_owned = user_agent.to_string();
+        let format_owned = parsed.target.clone();
+        let via_owned = via.to_string();
+        let short_code_owned = short_code.unwrap_or("").to_string();
+        let rule_url_owned = sanitized_rule_url.clone();
+        let node_count = prepared.output.node_count;
+        let _ = tokio::task::spawn_blocking(move || {
+            let _ = crate::aggregation::record_profile_access_by_id(
+                &db,
+                profile_id,
+                crate::aggregation::AggAccessLogInput {
+                    client_ip: &client_ip_owned,
+                    user_agent: &ua_owned,
+                    format: &format_owned,
+                    via: &via_owned,
+                    short_code: &short_code_owned,
+                    rule_url: &rule_url_owned,
+                    node_count,
+                    status: response_status,
+                    ts,
+                },
+            );
+        })
+        .await;
     }
 
     response

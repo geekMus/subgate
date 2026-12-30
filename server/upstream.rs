@@ -8,7 +8,6 @@ use rand::Rng;
 use reqwest::Client;
 use sha2::{Digest, Sha256};
 
-use crate::alert::{AlertEvent, AlertManager};
 use crate::backend_adapter::{BackendAdapter, BackendAdapterKind};
 use crate::db::now_ms;
 use crate::models::{
@@ -356,7 +355,6 @@ impl Drop for AttemptLease {
 
 pub struct BackendPool {
     inner: Mutex<PoolInner>,
-    alerts: Option<Arc<AlertManager>>,
 }
 
 fn fnv1a(input: &str) -> u64 {
@@ -375,11 +373,7 @@ fn rendezvous_score(key: &str, backend_id: i64, weight: u32) -> f64 {
 }
 
 impl BackendPool {
-    pub fn new(
-        backends: Vec<Backend>,
-        routing: RoutingSettings,
-        alerts: Option<Arc<AlertManager>>,
-    ) -> Self {
+    pub fn new(backends: Vec<Backend>, routing: RoutingSettings) -> Self {
         let mut runtime = HashMap::new();
         let mut shared = Vec::with_capacity(backends.len());
         for backend in backends {
@@ -392,7 +386,6 @@ impl BackendPool {
                 routing: Arc::new(routing.normalized()),
                 runtime,
             }),
-            alerts,
         }
     }
 
@@ -440,14 +433,6 @@ impl BackendPool {
             .and_then(|inner| inner.backends.iter().find(|b| b.id == id).map(|b| (**b).clone()))
     }
 
-    fn emit_events(&self, events: Vec<AlertEvent>) {
-        if let Some(alerts) = &self.alerts {
-            for event in events {
-                alerts.emit(event);
-            }
-        }
-    }
-
     fn sticky_value(&self, ctx: &SelectionContext, routing: &RoutingSettings) -> String {
         match routing.sticky_key.as_str() {
             "ip" => ctx.client_ip.clone(),
@@ -471,8 +456,25 @@ impl BackendPool {
         ctx: &SelectionContext,
         tried: &[i64],
     ) -> Option<AttemptLease> {
+        self.pick_filtered(ctx, tried, None)
+    }
+
+    pub fn pick_compatible(
+        self: &Arc<Self>,
+        ctx: &SelectionContext,
+        tried: &[i64],
+        eligible: &[i64],
+    ) -> Option<AttemptLease> {
+        self.pick_filtered(ctx, tried, Some(eligible))
+    }
+
+    fn pick_filtered(
+        self: &Arc<Self>,
+        ctx: &SelectionContext,
+        tried: &[i64],
+        eligible: Option<&[i64]>,
+    ) -> Option<AttemptLease> {
         let now = now_ms();
-        let mut all_down_alert: Option<AlertEvent> = None;
 
         let chosen = {
             let mut inner = match self.inner.lock() {
@@ -484,7 +486,7 @@ impl BackendPool {
                 .backends
                 .iter()
                 .enumerate()
-                .filter(|(_, b)| b.enabled && !b.drain && !tried.contains(&b.id))
+                .filter(|(_, b)| b.enabled && !b.drain && !tried.contains(&b.id) && eligible.is_none_or(|ids| ids.contains(&b.id)))
                 .map(|(i, _)| i)
                 .collect();
             if candidate_indices.is_empty() {
@@ -523,24 +525,6 @@ impl BackendPool {
                 }
 
                 if eligible.is_empty() {
-                    if tried.is_empty() {
-                        let healthy = inner
-                            .backends
-                            .iter()
-                            .filter(|b| b.enabled && !b.drain)
-                            .count();
-                        if healthy > 0 {
-                            all_down_alert = Some(AlertEvent {
-                                key: "pool-all-down".into(),
-                                level: "error".into(),
-                                title: "所有转换后端均不可用".into(),
-                                message: format!(
-                                    "{} 个已启用的后端都处于自动暂停或检测中状态，请检查后端服务",
-                                    healthy
-                                ),
-                            });
-                        }
-                    }
                     None
                 } else {
                     let need_sticky = routing.strategy == "sticky"
@@ -673,10 +657,6 @@ impl BackendPool {
             }
         };
 
-        if let Some(event) = all_down_alert {
-            self.emit_events(vec![event]);
-        }
-
         chosen.map(|(backend, probe)| AttemptLease {
             pool: Arc::clone(self),
             backend,
@@ -701,64 +681,6 @@ impl BackendPool {
             probe: false,
             finished: false,
         })
-    }
-
-    fn contains_private_ip_token(text: &str) -> bool {
-        for token in text.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '.' | ':'))) {
-            let candidate = token.trim_matches(|c: char| matches!(c, '.' | ':'));
-            if candidate.is_empty() {
-                continue;
-            }
-            let host = if let Some((h, port)) = candidate.rsplit_once(':')
-                && !h.contains(':')
-                && port.chars().all(|c| c.is_ascii_digit())
-            {
-                h
-            } else {
-                candidate
-            };
-            if let Ok(ip) = host.parse::<std::net::IpAddr>() {
-                let internal = match ip {
-                    std::net::IpAddr::V4(v4) => {
-                        v4.is_private()
-                            || v4.is_loopback()
-                            || v4.is_link_local()
-                            || v4.is_unspecified()
-                    }
-                    std::net::IpAddr::V6(v6) => {
-                        v6.is_loopback()
-                            || v6.is_unspecified()
-                            || v6.is_unique_local()
-                            || v6.is_unicast_link_local()
-                    }
-                };
-                if internal {
-                    return true;
-                }
-            }
-        }
-        false
-    }
-
-    fn sanitize_alert_error(raw: &str) -> String {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            return "未知错误".to_string();
-        }
-        let lower = trimmed.to_ascii_lowercase();
-        if lower.contains("http://")
-            || lower.contains("https://")
-            || lower.contains("/__sg/")
-            || lower.contains("127.0.0.1")
-            || lower.contains("0.0.0.0")
-            || lower.contains("[::1]")
-            || lower.contains("localhost")
-            || lower.contains("host.docker.internal")
-            || Self::contains_private_ip_token(&lower)
-        {
-            return "请求失败（详情请查看后台日志）".to_string();
-        }
-        trimmed.chars().take(180).collect()
     }
 
     pub fn has_untried_candidate(&self, tried: &[i64]) -> bool {
@@ -789,218 +711,118 @@ impl BackendPool {
     }
 
     fn record_success(&self, backend_id: i64, latency_ms: u64) {
-        let now = now_ms();
-        let mut events = Vec::new();
-        {
-            let Ok(mut inner) = self.inner.lock() else {
-                return;
-            };
-            let backend = inner.backends.iter().find(|b| b.id == backend_id).cloned();
-            let Some(rt) = inner.runtime.get_mut(&backend_id) else {
-                return;
-            };
-            rt.successes += 1;
-            rt.consecutive_failures = 0;
-            rt.probe_failures = 0;
-            rt.last_error = None;
-            rt.update_latency(latency_ms);
-            let _ = now;
-            let was_open = !matches!(rt.circuit, CircuitState::Closed);
-            rt.circuit = CircuitState::Closed;
-            rt.half_open_probe = false;
-            if !rt.online {
-                rt.online = true;
-            }
-            if was_open && let Some(b) = backend {
-                events.push(AlertEvent {
-                    key: format!("backend-up-{}", b.id),
-                    level: "info".into(),
-                    title: "转换后端已恢复".into(),
-                    message: format!("后端 {} (#{}) 已恢复正常并重新加入调度", b.name, b.id),
-                });
-            }
+        let Ok(mut inner) = self.inner.lock() else {
+            return;
+        };
+        let Some(rt) = inner.runtime.get_mut(&backend_id) else {
+            return;
+        };
+        rt.successes += 1;
+        rt.consecutive_failures = 0;
+        rt.probe_failures = 0;
+        rt.last_error = None;
+        rt.update_latency(latency_ms);
+        rt.circuit = CircuitState::Closed;
+        rt.half_open_probe = false;
+        if !rt.online {
+            rt.online = true;
         }
-        self.emit_events(events);
     }
 
     fn record_neutral(&self, backend_id: i64, latency_ms: u64) {
-        let now = now_ms();
-        let mut events = Vec::new();
-        {
-            let Ok(mut inner) = self.inner.lock() else {
-                return;
-            };
-            let backend = inner.backends.iter().find(|b| b.id == backend_id).cloned();
-            let Some(rt) = inner.runtime.get_mut(&backend_id) else {
-                return;
-            };
-            rt.update_latency(latency_ms);
-            let _ = now;
-            rt.consecutive_failures = 0;
-            rt.probe_failures = 0;
-            rt.last_error = None;
-            rt.online = true;
-            let was_open = !matches!(rt.circuit, CircuitState::Closed);
-            if matches!(rt.circuit, CircuitState::HalfOpen) {
-                rt.circuit = CircuitState::Closed;
-            }
-            rt.half_open_probe = false;
-            if was_open && matches!(rt.circuit, CircuitState::Closed) && let Some(b) = backend {
-                events.push(AlertEvent {
-                    key: format!("backend-up-{}", b.id),
-                    level: "info".into(),
-                    title: "转换后端已恢复".into(),
-                    message: format!("后端 {} (#{}) 已恢复响应", b.name, b.id),
-                });
-            }
+        let Ok(mut inner) = self.inner.lock() else {
+            return;
+        };
+        let Some(rt) = inner.runtime.get_mut(&backend_id) else {
+            return;
+        };
+        rt.update_latency(latency_ms);
+        rt.consecutive_failures = 0;
+        rt.probe_failures = 0;
+        rt.last_error = None;
+        rt.online = true;
+        if matches!(rt.circuit, CircuitState::HalfOpen) {
+            rt.circuit = CircuitState::Closed;
         }
-        self.emit_events(events);
+        rt.half_open_probe = false;
     }
 
     fn record_failure(&self, backend_id: i64, _latency_ms: u64, error: &str) {
         let now = now_ms();
-        let mut events = Vec::new();
-        {
-            let Ok(mut inner) = self.inner.lock() else {
-                return;
-            };
-            let routing = inner.routing.clone();
-            let backend = inner.backends.iter().find(|b| b.id == backend_id).cloned();
-            let Some(rt) = inner.runtime.get_mut(&backend_id) else {
-                return;
-            };
-            rt.failures += 1;
-            rt.consecutive_failures += 1;
-            rt.last_error = Some(error.chars().take(300).collect());
-            rt.mark_bucket_failure(now);
-            rt.half_open_probe = false;
-            let cooldown_ms = routing.cooldown_sec as i64 * 1000;
-            let mut opened = false;
-            match rt.circuit {
-                CircuitState::Closed => {
-                    if rt.consecutive_failures >= routing.failure_threshold {
-                        rt.circuit = CircuitState::Open {
-                            until_ms: now + cooldown_ms,
-                        };
-                        opened = true;
-                    }
-                }
-                CircuitState::HalfOpen => {
-                    rt.circuit = CircuitState::Open {
-                        until_ms: now + cooldown_ms,
-                    };
-                    opened = true;
-                }
-                CircuitState::Open { .. } => {
+        let Ok(mut inner) = self.inner.lock() else {
+            return;
+        };
+        let routing = inner.routing.clone();
+        let Some(rt) = inner.runtime.get_mut(&backend_id) else {
+            return;
+        };
+        rt.failures += 1;
+        rt.consecutive_failures += 1;
+        rt.last_error = Some(error.chars().take(300).collect());
+        rt.mark_bucket_failure(now);
+        rt.half_open_probe = false;
+        let cooldown_ms = routing.cooldown_sec as i64 * 1000;
+        match rt.circuit {
+            CircuitState::Closed => {
+                if rt.consecutive_failures >= routing.failure_threshold {
                     rt.circuit = CircuitState::Open {
                         until_ms: now + cooldown_ms,
                     };
                 }
             }
-            if opened
-                && let Some(b) = backend
-            {
-                events.push(AlertEvent {
-                    key: format!("backend-down-{}", b.id),
-                    level: "error".into(),
-                    title: "转换后端已自动暂停".into(),
-                    message: format!(
-                        "后端 {} (#{}) 连续失败 {} 次，已暂停分配请求 {} 秒：{}",
-                        b.name,
-                        b.id,
-                        rt.consecutive_failures,
-                        routing.cooldown_sec,
-                        Self::sanitize_alert_error(error)
-                    ),
-                });
+            CircuitState::HalfOpen | CircuitState::Open { .. } => {
+                rt.circuit = CircuitState::Open {
+                    until_ms: now + cooldown_ms,
+                };
             }
         }
-        self.emit_events(events);
     }
 
     pub fn record_probe(&self, backend_id: i64, result: Result<(String, u64), String>) {
         let now = now_ms();
-        let mut events = Vec::new();
-        {
-            let Ok(mut inner) = self.inner.lock() else {
-                return;
-            };
-            let routing = inner.routing.clone();
-            let backend = inner.backends.iter().find(|b| b.id == backend_id).cloned();
-            let Some(rt) = inner.runtime.get_mut(&backend_id) else {
-                return;
-            };
-            match result {
-                Ok((version, latency_ms)) => {
-                    let was_online = rt.online;
-                    let was_open = !matches!(rt.circuit, CircuitState::Closed);
-                    rt.online = true;
-                    rt.version = Some(version);
-                    rt.probe_latency_ms = Some(latency_ms);
-                    rt.checked_at = Some(now);
-                    rt.probe_failures = 0;
-                    rt.consecutive_failures = 0;
-                    rt.last_error = None;
-                    // 探测确认后端可用时同步关闭熔断，避免界面长期停留在“正在尝试恢复”。
-                    rt.circuit = CircuitState::Closed;
-                    rt.half_open_probe = false;
-                    if (!was_online || was_open)
-                        && let Some(b) = backend
-                    {
-                        events.push(AlertEvent {
-                            key: format!("backend-probe-up-{}", b.id),
-                            level: "info".into(),
-                            title: if was_open {
-                                "转换后端已恢复".into()
-                            } else {
-                                "转换后端连接检测恢复".into()
-                            },
-                            message: format!("后端 {} (#{}) 连接检测恢复正常并重新加入调度", b.name, b.id),
-                        });
-                    }
-                }
-                Err(err) => {
-                    let was_online = rt.online;
-                    rt.online = false;
-                    rt.checked_at = Some(now);
-                    rt.last_error = Some(err.chars().take(300).collect());
-                    rt.probe_failures += 1;
-                    let mut just_opened = false;
-                    let cooldown_ms = routing.cooldown_sec as i64 * 1000;
-                    match rt.circuit {
-                        CircuitState::Closed => {
-                            if rt.probe_failures >= routing.failure_threshold {
-                                rt.circuit = CircuitState::Open {
-                                    until_ms: now + cooldown_ms,
-                                };
-                                just_opened = true;
-                            }
-                        }
-                        CircuitState::Open { .. } | CircuitState::HalfOpen => {
+        let Ok(mut inner) = self.inner.lock() else {
+            return;
+        };
+        let routing = inner.routing.clone();
+        let Some(rt) = inner.runtime.get_mut(&backend_id) else {
+            return;
+        };
+        match result {
+            Ok((version, latency_ms)) => {
+                rt.online = true;
+                rt.version = Some(version);
+                rt.probe_latency_ms = Some(latency_ms);
+                rt.checked_at = Some(now);
+                rt.probe_failures = 0;
+                rt.consecutive_failures = 0;
+                rt.last_error = None;
+                // 探测确认后端可用时同步关闭熔断，避免界面长期停留在“正在尝试恢复”。
+                rt.circuit = CircuitState::Closed;
+                rt.half_open_probe = false;
+            }
+            Err(err) => {
+                rt.online = false;
+                rt.checked_at = Some(now);
+                rt.last_error = Some(err.chars().take(300).collect());
+                rt.probe_failures += 1;
+                let cooldown_ms = routing.cooldown_sec as i64 * 1000;
+                match rt.circuit {
+                    CircuitState::Closed => {
+                        if rt.probe_failures >= routing.failure_threshold {
                             rt.circuit = CircuitState::Open {
                                 until_ms: now + cooldown_ms,
                             };
-                            rt.half_open_probe = false;
                         }
                     }
-                    if let Some(b) = backend
-                        && (was_online || just_opened) {
-                            events.push(AlertEvent {
-                                key: format!("backend-probe-down-{}", b.id),
-                                level: "warn".into(),
-                                title: "转换后端连接检测失败".into(),
-                                message: format!(
-                                    "后端 {} (#{}) 连接检测失败：{}",
-                                    b.name,
-                                    b.id,
-                                    Self::sanitize_alert_error(&err)
-                                ),
-                            });
-                        }
+                    CircuitState::Open { .. } | CircuitState::HalfOpen => {
+                        rt.circuit = CircuitState::Open {
+                            until_ms: now + cooldown_ms,
+                        };
+                        rt.half_open_probe = false;
+                    }
                 }
             }
         }
-        self.emit_events(events);
     }
 
     pub fn snapshot(&self) -> BackendListResponse {
@@ -1213,13 +1035,12 @@ pub fn build_pool_from_records_with_store(
     routing: RoutingSettings,
     secret: Option<&str>,
     store: Option<&crate::secure_store::SecureStore>,
-    alerts: Option<Arc<AlertManager>>,
 ) -> BackendPool {
     let backends = records
         .into_iter()
         .map(|r| Backend::from_record_with_store(r, secret, store))
         .collect();
-    BackendPool::new(backends, routing, alerts)
+    BackendPool::new(backends, routing)
 }
 
 #[cfg(test)]
@@ -1246,7 +1067,7 @@ mod tests {
     }
 
     fn pool(backends: Vec<Backend>, routing: RoutingSettings) -> Arc<BackendPool> {
-        Arc::new(BackendPool::new(backends, routing, None))
+        Arc::new(BackendPool::new(backends, routing))
     }
 
     #[test]

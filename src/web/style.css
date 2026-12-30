@@ -1219,16 +1219,22 @@
     display: inline-flex;
     align-items: center;
     gap: 4px;
-    height: 20px;
-    padding: 0 7px;
+    max-width: 100%;
+    min-height: 20px;
+    padding: 2px 7px;
     border: 1px solid var(--st-line);
     border-radius: 999px;
     background: var(--st-bg-soft);
     color: var(--st-ink-2);
     font-size: 11px;
     font-weight: 500;
-    line-height: 1;
-    white-space: nowrap;
+    line-height: 1.25;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+  .st-pill svg {
+    flex: none;
   }
   .st-pill--dot::before {
     content: "";
@@ -2262,8 +2268,8 @@
     }
   }
   .st-pill {
-    height: 21px;
-    padding: 0 8px;
+    min-height: 21px;
+    padding: 2px 8px;
     font-weight: 600;
   }
   .st-pill--ok {

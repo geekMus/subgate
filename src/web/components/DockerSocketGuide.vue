@@ -20,19 +20,19 @@ const MOUNT_SNIPPET = "/var/run/docker.sock:/var/run/docker.sock:rw";
     class="st-socket-guide"
     :class="{ 'st-socket-guide--compact': compact, 'st-socket-guide--embedded': embedded }"
   >
-    <div class="st-socket-guide-flow" role="group" :aria-label="t('Docker socket 挂载对应关系')">
+    <div class="st-socket-guide-flow" role="group" :aria-label="t('docker.dockerSocketMountMapping')">
       <div class="st-socket-guide-cell">
-        <span class="st-socket-guide-label">{{ t("宿主机文件") }}</span>
+        <span class="st-socket-guide-label">{{ t("docker.hostFile") }}</span>
         <code class="st-socket-guide-path">/var/run/docker.sock</code>
       </div>
       <span class="st-socket-guide-arrow" aria-hidden="true">
         <ArrowRight class="h-4 w-4" />
       </span>
       <div class="st-socket-guide-cell">
-        <span class="st-socket-guide-label">{{ t("容器内路径") }}</span>
+        <span class="st-socket-guide-label">{{ t("docker.containerPath") }}</span>
         <code class="st-socket-guide-path">/var/run/docker.sock</code>
       </div>
-      <el-tag class="st-pill st-pill--warn st-socket-guide-rw">{{ t("读写 (rw)") }}</el-tag>
+      <el-tag class="st-pill st-pill--warn st-socket-guide-rw">{{ t("docker.readWriteRw") }}</el-tag>
     </div>
 
     <CodeSnippetBar
@@ -42,7 +42,7 @@ const MOUNT_SNIPPET = "/var/run/docker.sock:/var/run/docker.sock:rw";
     />
 
     <p v-if="showNote" class="st-socket-guide-note">
-      {{ t("面板挂载请选「读写」；需收敛权限时改用 docker-socket-proxy（") }}<code class="mono">docker-compose.managed.yml</code>{{ t("）。") }}
+      {{ t("docker.selectReadWritePanelsStricterPermissions") }}<code class="mono">docker-compose.managed.yml</code>{{ t("docker.closingPeriod") }}
     </p>
   </div>
 </template>

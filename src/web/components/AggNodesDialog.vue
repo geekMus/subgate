@@ -12,6 +12,7 @@ import { api } from "../api";
 import { copyToClipboard } from "../clipboard";
 import { useCopyFeedback } from "../composables/useCopyFeedback";
 import { formatFullTime } from "../format";
+import { useTablePageSize } from "../tablePageSize";
 import DataTable from "./ui/DataTable.vue";
 import type { DataTableColumn } from "./ui/dataTable";
 import EmptyState from "./ui/EmptyState.vue";
@@ -67,7 +68,7 @@ const selectedSourceId = ref("");
 const hideInfo = ref(false);
 const onlyUnsupported = ref(false);
 const page = ref(1);
-const pageSize = ref(50);
+const pageSize = useTablePageSize();
 
 let loadSeq = 0;
 
@@ -118,7 +119,7 @@ async function load() {
     }
   } catch (err) {
     if (seq !== loadSeq) return;
-    error.value = err instanceof Error ? err.message : t("加载节点列表失败");
+    error.value = err instanceof Error ? err.message : t("profiles.failedLoadNodes");
     nodes.value = [];
   } finally {
     if (seq === loadSeq) loading.value = false;
@@ -140,7 +141,7 @@ watch([search, selectedRegion, selectedProtocol, selectedSourceId, hideInfo, onl
 });
 
 const protocolOptions = computed(() => [
-  { value: "", label: t("全部协议") },
+  { value: "", label: t("profiles.allProtocols") },
   ...protocols.value.map((item) => ({
     value: item.name,
     label: `${item.name.toUpperCase()} (${item.count})`,
@@ -148,7 +149,7 @@ const protocolOptions = computed(() => [
 ]);
 
 const sourceOptions = computed(() => [
-  { value: "", label: t("全部订阅源") },
+  { value: "", label: t("profiles.allSources") },
   ...sources.value.map((item) => ({
     value: String(item.id),
     label: `${item.name} (${item.count})`,
@@ -195,11 +196,11 @@ const hasActiveFilter = computed(
 const dialogDescription = computed(() => {
   if (props.mode === "source") {
     const updated = sourceMeta.value.lastFetchAt
-      ? t("最近抓取：{time}", { time: formatFullTime(sourceMeta.value.lastFetchAt) })
-      : t("尚未抓取");
+      ? t("profiles.lastFetchedTime", { time: formatFullTime(sourceMeta.value.lastFetchAt) })
+      : t("profiles.notFetchedYet");
     return sourceMeta.value.format ? `${sourceMeta.value.format.toUpperCase()} · ${updated}` : updated;
   }
-  return t("展示经过过滤、去重与命名后的最终输出节点（已隐藏凭证信息）");
+  return t("profiles.finalOutputNodesAfterFilteringDedup");
 });
 
 function protocolPillClass(protocol: string): string {
@@ -240,40 +241,40 @@ const nodeColumns = computed<DataTableColumn<AggNodeItem>[]>(() => [
   },
   {
     key: "region",
-    label: t("地区"),
-    width: 96,
-    maxWidth: 116,
+    label: t("profiles.region"),
+    width: 90,
+    maxWidth: 112,
     grow: 0.2,
     tdClass: "whitespace-nowrap text-[12px] text-ink-2",
   },
   {
     key: "name",
-    label: t("节点名称"),
-    minWidth: 160,
+    label: t("profiles.nodeName"),
+    minWidth: 148,
     grow: 2.2,
     tdClass: "min-w-0",
   },
   {
     key: "protocol",
-    label: t("协议"),
-    width: 104,
-    maxWidth: 120,
+    label: t("admin.protocol"),
+    width: 92,
+    maxWidth: 112,
     grow: 0,
     tdClass: "whitespace-nowrap",
   },
   {
     key: "server",
-    label: t("服务器"),
-    minWidth: 150,
-    maxWidth: 230,
+    label: t("profiles.server"),
+    minWidth: 136,
+    maxWidth: 220,
     grow: 1.2,
     tdClass: "mono min-w-0 text-[12px] text-ink-2",
   },
   {
     key: "transport",
-    label: t("传输 / 安全"),
-    width: 108,
-    maxWidth: 120,
+    label: t("profiles.transportTls"),
+    width: 96,
+    maxWidth: 112,
     grow: 0,
     tdClass: "whitespace-nowrap",
   },
@@ -281,9 +282,9 @@ const nodeColumns = computed<DataTableColumn<AggNodeItem>[]>(() => [
     ? [
         {
           key: "sourceName",
-          label: t("来源"),
-          width: 104,
-          maxWidth: 136,
+          label: t("profiles.source"),
+          width: 96,
+          maxWidth: 128,
           grow: 0.4,
           tdClass: "min-w-0 text-[12px] text-ink-2",
         } satisfies DataTableColumn<AggNodeItem>,
@@ -291,10 +292,10 @@ const nodeColumns = computed<DataTableColumn<AggNodeItem>[]>(() => [
     : []),
   {
     key: "actions",
-    label: t("操作"),
+    label: t("admin.actions"),
     align: "right",
-    width: 56,
-    maxWidth: 64,
+    width: 84,
+    maxWidth: 96,
     grow: 0,
     tdClass: "whitespace-nowrap",
   },
@@ -313,9 +314,9 @@ async function copyNode(node: AggNodeItem) {
   try {
     await copyToClipboard(text);
     markCopied(`agg-node:${node.index}`);
-    emit("notify", t("已复制节点信息"), "ok");
+    emit("notify", t("profiles.nodeInfoCopied"), "ok");
   } catch {
-    emit("notify", t("复制失败，请手动复制"), "err");
+    emit("notify", t("common.copyFailed"), "err");
   }
 }
 const regionsEl = ref<HTMLElement | null>(null);
@@ -375,6 +376,7 @@ onBeforeUnmount(() => {
     :title="title"
     :description="dialogDescription"
     size="xl"
+    dialog-class="st-nodes-el-dialog"
     @update:open="emit('update:open', $event)"
   >
     <template #icon>
@@ -389,49 +391,49 @@ onBeforeUnmount(() => {
         <template v-if="mode === 'source'">
           <span class="st-nodes-stat">
             <span class="st-nodes-stat-dot" aria-hidden="true" />
-            <span class="st-nodes-stat-label">{{ t("总节点") }}</span>
+            <span class="st-nodes-stat-label">{{ t("profiles.totalNodes") }}</span>
             <strong class="mono">{{ sourceMeta.total }}</strong>
           </span>
           <span class="st-nodes-stat is-ok">
             <span class="st-nodes-stat-dot" aria-hidden="true" />
-            <span class="st-nodes-stat-label">{{ t("Clash 支持") }}</span>
+            <span class="st-nodes-stat-label">{{ t("profiles.clashSupported") }}</span>
             <strong class="mono text-ok">{{ sourceMeta.supportedCount }}</strong>
           </span>
           <span v-if="sourceMeta.infoCount > 0" class="st-nodes-stat is-warn">
             <span class="st-nodes-stat-dot" aria-hidden="true" />
-            <span class="st-nodes-stat-label">{{ t("信息节点") }}</span>
+            <span class="st-nodes-stat-label">{{ t("profiles.infoNodes") }}</span>
             <strong class="mono text-warn">{{ sourceMeta.infoCount }}</strong>
           </span>
           <span v-if="sourceMeta.total - sourceMeta.supportedCount > 0" class="st-nodes-stat is-danger">
             <span class="st-nodes-stat-dot" aria-hidden="true" />
-            <span class="st-nodes-stat-label">{{ t("未支持") }}</span>
+            <span class="st-nodes-stat-label">{{ t("profiles.unsupported") }}</span>
             <strong class="mono text-danger">{{ sourceMeta.total - sourceMeta.supportedCount }}</strong>
           </span>
         </template>
         <template v-else>
           <span class="st-nodes-stat is-ok">
             <span class="st-nodes-stat-dot" aria-hidden="true" />
-            <span class="st-nodes-stat-label">{{ t("输出节点") }}</span>
+            <span class="st-nodes-stat-label">{{ t("profiles.outputNodes") }}</span>
             <strong class="mono text-ok">{{ profileMeta.total }}</strong>
           </span>
           <span class="st-nodes-stat">
             <span class="st-nodes-stat-dot" aria-hidden="true" />
-            <span class="st-nodes-stat-label">{{ t("原始节点") }}</span>
+            <span class="st-nodes-stat-label">{{ t("profiles.rawNodes") }}</span>
             <strong class="mono">{{ profileMeta.totalRaw }}</strong>
           </span>
           <span v-if="profileMeta.filteredOutCount > 0" class="st-nodes-stat is-warn">
             <span class="st-nodes-stat-dot" aria-hidden="true" />
-            <span class="st-nodes-stat-label">{{ t("已过滤") }}</span>
+            <span class="st-nodes-stat-label">{{ t("profiles.filtered") }}</span>
             <strong class="mono">{{ profileMeta.filteredOutCount }}</strong>
           </span>
           <span v-if="profileMeta.dedupedCount > 0" class="st-nodes-stat is-brand">
             <span class="st-nodes-stat-dot" aria-hidden="true" />
-            <span class="st-nodes-stat-label">{{ t("已去重") }}</span>
+            <span class="st-nodes-stat-label">{{ t("profiles.deduped") }}</span>
             <strong class="mono text-brand-text">{{ profileMeta.dedupedCount }}</strong>
           </span>
         </template>
         <span class="st-nodes-stat ml-auto" :class="hasActiveFilter ? 'is-brand is-highlight' : ''">
-          <span class="st-nodes-stat-label">{{ hasActiveFilter ? t("匹配") : t("当前") }}</span>
+          <span class="st-nodes-stat-label">{{ hasActiveFilter ? t("profiles.matched") : t("profiles.shown") }}</span>
           <strong class="mono" :class="hasActiveFilter ? 'text-brand-text' : 'text-ink-2'">{{ filteredNodes.length }}</strong>
         </span>
       </div>
@@ -442,8 +444,8 @@ onBeforeUnmount(() => {
           <el-input
             v-model="search"
             clearable
-            :placeholder="t('搜索节点名称、地址或协议')"
-            :aria-label="t('搜索节点')"
+            :placeholder="t('profiles.searchNodeNameHostProtocol')"
+            :aria-label="t('profiles.searchNodes')"
           >
             <template #prefix>
               <Search class="h-3.5 w-3.5 text-ink-3" />
@@ -454,27 +456,27 @@ onBeforeUnmount(() => {
           <UiSelect
             v-model="selectedProtocol"
             :options="protocolOptions"
-            :aria-label="t('筛选协议')"
+            :aria-label="t('profiles.filterProtocol')"
           />
         </div>
         <div v-if="mode === 'profile' && sources.length > 1" class="w-full sm:w-[180px]">
           <UiSelect
             v-model="selectedSourceId"
             :options="sourceOptions"
-            :aria-label="t('筛选订阅源')"
+            :aria-label="t('profiles.filterSource')"
           />
         </div>
         <div v-if="mode === 'source'" class="flex flex-wrap items-center gap-3 text-xs text-ink-2">
           <label class="flex cursor-pointer items-center gap-1.5 whitespace-nowrap">
-            <UiSwitch v-model="hideInfo" :label="t('隐藏信息节点')" />
-            <span>{{ t("隐藏信息节点") }}</span>
+            <UiSwitch v-model="hideInfo" :label="t('profiles.hideInfoNodes')" />
+            <span>{{ t("profiles.hideInfoNodes") }}</span>
           </label>
           <label
             v-if="sourceMeta.total - sourceMeta.supportedCount > 0"
             class="flex cursor-pointer items-center gap-1.5 whitespace-nowrap"
           >
-            <UiSwitch v-model="onlyUnsupported" :label="t('仅看未支持')" />
-            <span>{{ t("仅看未支持") }}</span>
+            <UiSwitch v-model="onlyUnsupported" :label="t('profiles.unsupportedOnly')" />
+            <span>{{ t("profiles.unsupportedOnly") }}</span>
           </label>
         </div>
       </div>
@@ -492,7 +494,7 @@ onBeforeUnmount(() => {
             ref="regionsEl"
             class="st-nodes-regions"
             role="tablist"
-            :aria-label="t('按地区筛选')"
+            :aria-label="t('profiles.filterRegion')"
             @scroll.passive="updateRegionsScrollState"
           >
             <button
@@ -501,7 +503,7 @@ onBeforeUnmount(() => {
               :class="{ 'is-active': selectedRegion === '' }"
               @click="selectedRegion = ''"
             >
-              {{ t("全部地区") }}
+              {{ t("profiles.allRegions") }}
               <span class="mono">{{ nodes.length }}</span>
             </button>
             <button
@@ -518,27 +520,27 @@ onBeforeUnmount(() => {
           </div>
         </div>
         <p v-if="regionsScrollable" class="st-nodes-regions-hint">
-          {{ t("左右滑动查看更多") }}
+          {{ t("profiles.swipeSeeMore") }}
         </p>
       </div>
 
       <!-- Body -->
       <div v-if="loading" class="st-nodes-state">
         <RefreshCw class="h-4 w-4 animate-spin text-ink-3" />
-        <span>{{ t("正在加载节点...") }}</span>
+        <span>{{ t("profiles.loadingNodes") }}</span>
       </div>
       <div v-else-if="error" class="st-nodes-state text-danger">
         <span>{{ error }}</span>
-        <UiButton variant="quiet" size="sm" @click="load">{{ t("重试") }}</UiButton>
+        <UiButton variant="quiet" size="sm" @click="load">{{ t("admin.retry") }}</UiButton>
       </div>
       <div v-else-if="filteredNodes.length === 0" class="st-nodes-empty">
         <EmptyState
           :icon="Server"
-          :title="nodes.length === 0 ? t('暂无可用节点') : t('没有匹配的节点')"
-          :description="nodes.length === 0 ? t('请先刷新订阅源后再查看。') : t('尝试清空搜索词或切换筛选条件。')"
+          :title="nodes.length === 0 ? t('profiles.noNodesAvailable') : t('profiles.noMatchingNodes')"
+          :description="nodes.length === 0 ? t('profiles.refreshSubscriptionSourceFirstViewNodes') : t('profiles.tryClearingSearchChangingFilters')"
         >
           <template v-if="hasActiveFilter" #action>
-            <UiButton variant="quiet" size="sm" @click="resetFilters">{{ t("重置筛选") }}</UiButton>
+            <UiButton variant="quiet" size="sm" @click="resetFilters">{{ t("admin.resetFilters") }}</UiButton>
           </template>
         </EmptyState>
       </div>
@@ -556,8 +558,8 @@ onBeforeUnmount(() => {
             <template #cell-name="{ row }">
               <div class="flex min-w-0 items-center gap-1.5">
                 <span class="truncate font-medium text-ink" :title="row.name">{{ row.name }}</span>
-                <el-tag v-if="row.isInfoNode" class="st-pill st-pill--compact st-pill--warn shrink-0">{{ t("信息") }}</el-tag>
-                <el-tag v-if="!row.clashSupported" class="st-pill st-pill--compact st-pill--danger shrink-0">{{ t("未支持") }}</el-tag>
+                <el-tag v-if="row.isInfoNode" class="st-pill st-pill--compact st-pill--warn shrink-0">{{ t("profiles.info") }}</el-tag>
+                <el-tag v-if="!row.clashSupported" class="st-pill st-pill--compact st-pill--danger shrink-0">{{ t("profiles.unsupported") }}</el-tag>
               </div>
             </template>
             <template #cell-protocol="{ row }">
@@ -583,16 +585,18 @@ onBeforeUnmount(() => {
               <span class="block truncate" :title="row.sourceName">{{ row.sourceName }}</span>
             </template>
             <template #cell-actions="{ row }">
-              <el-button
-                text
-                class="st-el-icon-btn st-el-icon-btn--sm"
-                :title="isCopied(`agg-node:${row.index}`) ? t('已复制') : t('复制节点信息')"
-                :aria-label="isCopied(`agg-node:${row.index}`) ? t('已复制') : t('复制节点信息')"
+              <UiButton
+                variant="ghost"
+                size="sm"
+                class="st-nodes-copy-btn"
+                :title="isCopied(`agg-node:${row.index}`) ? t('common.copied') : t('profiles.copyNodeInfo')"
+                :aria-label="isCopied(`agg-node:${row.index}`) ? t('common.copied') : t('profiles.copyNodeInfo')"
                 @click="copyNode(row)"
               >
                 <Check v-if="isCopied(`agg-node:${row.index}`)" class="h-3.5 w-3.5 text-ok" />
                 <Copy v-else class="h-3.5 w-3.5" />
-              </el-button>
+                <span>{{ isCopied(`agg-node:${row.index}`) ? t("common.copied") : t("common.copy") }}</span>
+              </UiButton>
             </template>
             <template #mobile="{ row }">
               <div
@@ -602,16 +606,18 @@ onBeforeUnmount(() => {
                 <div class="st-nodes-mobile-head">
                   <p class="min-w-0 flex-1 truncate text-[13px] font-medium leading-snug text-ink" :title="row.name">{{ row.name }}</p>
                   <span class="mono shrink-0 text-[11px] text-ink-3">#{{ row.index }}</span>
-                  <el-button
-                    text
-                    class="st-el-icon-btn st-nodes-mobile-copy shrink-0"
-                    :title="isCopied(`agg-node:${row.index}`) ? t('已复制') : t('复制节点信息')"
-                    :aria-label="isCopied(`agg-node:${row.index}`) ? t('已复制') : t('复制节点信息')"
+                  <UiButton
+                    variant="ghost"
+                    size="sm"
+                    class="st-nodes-mobile-copy shrink-0"
+                    :title="isCopied(`agg-node:${row.index}`) ? t('common.copied') : t('profiles.copyNodeInfo')"
+                    :aria-label="isCopied(`agg-node:${row.index}`) ? t('common.copied') : t('profiles.copyNodeInfo')"
                     @click="copyNode(row)"
                   >
-                    <Check v-if="isCopied(`agg-node:${row.index}`)" class="h-4 w-4 text-ok" />
-                    <Copy v-else class="h-4 w-4" />
-                  </el-button>
+                    <Check v-if="isCopied(`agg-node:${row.index}`)" class="h-3.5 w-3.5 text-ok" />
+                    <Copy v-else class="h-3.5 w-3.5" />
+                    <span>{{ isCopied(`agg-node:${row.index}`) ? t("common.copied") : t("common.copy") }}</span>
+                  </UiButton>
                 </div>
                 <p class="st-nodes-mobile-endpoint mono truncate" :title="endpointText(row)">{{ endpointText(row) }}</p>
                 <div class="st-nodes-mobile-meta">
@@ -625,8 +631,8 @@ onBeforeUnmount(() => {
                   </el-tag>
                   <el-tag v-if="row.network" class="st-pill st-pill--compact mono uppercase">{{ row.network }}</el-tag>
                   <el-tag v-if="row.tls" class="st-pill st-pill--compact st-pill--ok">TLS</el-tag>
-                  <el-tag v-if="row.isInfoNode" class="st-pill st-pill--compact st-pill--warn">{{ t("信息") }}</el-tag>
-                  <el-tag v-if="!row.clashSupported" class="st-pill st-pill--compact st-pill--danger">{{ t("未支持") }}</el-tag>
+                  <el-tag v-if="row.isInfoNode" class="st-pill st-pill--compact st-pill--warn">{{ t("profiles.info") }}</el-tag>
+                  <el-tag v-if="!row.clashSupported" class="st-pill st-pill--compact st-pill--danger">{{ t("profiles.unsupported") }}</el-tag>
                   <span v-if="mode === 'profile' && row.sourceName" class="text-[11px] text-ink-3 truncate max-w-[140px]" :title="row.sourceName">· {{ row.sourceName }}</span>
                 </div>
               </div>
@@ -645,7 +651,7 @@ onBeforeUnmount(() => {
     </div>
 
     <template #footer>
-      <UiButton variant="quiet" size="sm" @click="emit('update:open', false)">{{ t("关闭") }}</UiButton>
+      <UiButton variant="quiet" size="sm" @click="emit('update:open', false)">{{ t("common.close") }}</UiButton>
     </template>
   </UiDialog>
 </template>
@@ -708,8 +714,6 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  max-height: 76px;
-  overflow-y: auto;
 }
 .st-nodes-chip {
   display: inline-flex;
@@ -776,11 +780,9 @@ onBeforeUnmount(() => {
   flex: none;
   flex-direction: column;
   min-width: 0;
-  max-height: min(52dvh, 460px);
   border: 1px solid var(--st-line);
   border-radius: 10px;
   background: var(--st-bg);
-  overflow-y: auto;
   overflow-x: hidden;
 }
 .st-nodes-regions-block {
@@ -829,18 +831,37 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 6px;
 }
+.st-nodes-copy-btn.el-button {
+  min-height: 28px;
+  padding: 0 8px;
+  font-size: 11.5px;
+}
 .st-nodes-mobile-copy.el-button {
-  width: 32px;
-  height: 32px;
-  padding: 0;
+  min-height: 32px;
+  padding: 0 9px;
+  font-size: 11.5px;
 }
 .st-nodes-pagination {
   flex: none;
   padding-top: 2px;
 }
+@media (min-width: 640px) and (min-height: 580px) {
+  .st-nodes-dialog {
+    flex: 1 1 auto;
+    min-height: 0;
+  }
+  .st-nodes-table-card {
+    flex: 0 1 auto;
+    min-height: 0;
+    max-height: none;
+    overflow-y: auto;
+    overflow-x: hidden;
+  }
+}
 @media (min-width: 640px) and (max-height: 579px) {
   .st-nodes-table-card {
     max-height: clamp(200px, 50vh, 340px);
+    overflow-y: auto;
   }
 }
 @media (max-width: 639px) {
@@ -914,6 +935,19 @@ onBeforeUnmount(() => {
   }
   .st-nodes-table-card :deep(.st-mobile-list-item + .st-mobile-list-item) {
     border-top: 0;
+  }
+}
+</style>
+
+<style>
+@media (min-width: 640px) and (min-height: 580px) {
+  .st-el-dialog.el-dialog.st-nodes-el-dialog {
+    max-height: 92dvh;
+  }
+  .st-el-dialog.el-dialog.st-nodes-el-dialog .st-dialog-body {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
   }
 }
 </style>

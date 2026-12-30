@@ -11,6 +11,7 @@ const VALID_TARGET_KEYS = new Set(TARGET_OPTIONS.map((item) => item.key));
 export interface PublicPresetOptions {
   targetKey: string;
   remoteConfig: string;
+  skipDefaultRule?: boolean;
   includeRemarks: string;
   excludeRemarks: string;
   filename: string;
@@ -106,6 +107,7 @@ function sanitizePresetOptions(raw: unknown): PublicPresetOptions | null {
   return {
     targetKey,
     remoteConfig: clampString(obj.remoteConfig, 2048),
+    skipDefaultRule: obj.skipDefaultRule === true,
     includeRemarks: clampString(obj.includeRemarks, 512),
     excludeRemarks: clampString(obj.excludeRemarks, 512),
     filename: clampString(obj.filename, 128),
@@ -178,6 +180,7 @@ export function extractPresetOptions(form: ConverterForm): PublicPresetOptions {
   return {
     targetKey: VALID_TARGET_KEYS.has(form.targetKey) ? form.targetKey : "auto",
     remoteConfig: clampString(form.remoteConfig, 2048),
+    skipDefaultRule: form.skipDefaultRule,
     includeRemarks: clampString(form.includeRemarks, 512),
     excludeRemarks: clampString(form.excludeRemarks, 512),
     filename: clampString(form.filename, 128),
@@ -207,6 +210,7 @@ export function extractPresetOptions(form: ConverterForm): PublicPresetOptions {
 export function applyPresetOptionsToForm(form: ConverterForm, options: PublicPresetOptions): void {
   form.targetKey = VALID_TARGET_KEYS.has(options.targetKey) ? options.targetKey : "auto";
   form.remoteConfig = options.remoteConfig;
+  form.skipDefaultRule = options.skipDefaultRule === true;
   form.includeRemarks = options.includeRemarks;
   form.excludeRemarks = options.excludeRemarks;
   form.filename = options.filename;

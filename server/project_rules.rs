@@ -68,6 +68,9 @@ pub struct CatalogItem {
     pub description: String,
     /// 相对 `rules/` 的文件路径，例如 `presets/subgate-online-full-cf.ini`。
     pub file: String,
+    /// 对外公开地址（由来源基址、通道分支与 `file` 推导，不参与内容指纹）。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub url: String,
     pub sha256: String,
     pub kind: String,
     pub tags: Vec<RemoteConfigTag>,
@@ -315,6 +318,70 @@ fn catalog_url(settings: &crate::models::RuntimeSettings, channel: Channel) -> S
     )
 }
 
+pub fn default_public_rule_url(file: &str) -> String {
+    format!(
+        "{}/{}/rules/{}",
+        DEFAULT_SOURCE_BASE,
+        STABLE_BRANCH,
+        file.trim_start_matches('/')
+    )
+}
+
+pub fn public_rule_url(
+    settings: &crate::models::RuntimeSettings,
+    channel: Channel,
+    file: &str,
+) -> String {
+    rule_url(settings, channel, file)
+}
+
+fn normalize_comparable_url(raw: &str) -> String {
+    raw.trim()
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(raw)
+        .trim_end_matches('/')
+        .to_ascii_lowercase()
+}
+
+/// 将公开规则地址（当前来源或默认仓库 raw 地址）反查为 `(CatalogItem, Channel, 规范公开地址)`。
+pub fn match_public_url(
+    settings: &crate::models::RuntimeSettings,
+    raw_url: &str,
+) -> Option<(CatalogItem, Channel, String)> {
+    let target = normalize_comparable_url(raw_url);
+    if target.is_empty() || !(target.starts_with("http://") || target.starts_with("https://")) {
+        return None;
+    }
+    let embedded = embedded_catalog();
+    let (stable_cached, test_cached) = {
+        let guard = cache().lock().unwrap_or_else(|e| e.into_inner());
+        (guard.stable.items.clone(), guard.test.items.clone())
+    };
+    for (channel, cached) in [
+        (Channel::Stable, &stable_cached),
+        (Channel::Test, &test_cached),
+    ] {
+        for item in cached.iter().chain(embedded.items.iter()) {
+            let current_url = public_rule_url(settings, channel, &item.file);
+            let default_url = format!(
+                "{}/{}/rules/{}",
+                DEFAULT_SOURCE_BASE,
+                channel.branch(),
+                item.file.trim_start_matches('/')
+            );
+            if target == normalize_comparable_url(&current_url)
+                || target == normalize_comparable_url(&default_url)
+            {
+                let mut enriched = item.clone();
+                enriched.url = current_url.clone();
+                return Some((enriched, channel, current_url));
+            }
+        }
+    }
+    None
+}
+
 fn rule_url(
     settings: &crate::models::RuntimeSettings,
     channel: Channel,
@@ -522,6 +589,21 @@ async fn refresh_channel(
     Ok(())
 }
 
+fn enrich_items_with_public_urls(
+    settings: &crate::models::RuntimeSettings,
+    channel: Channel,
+    items: &[CatalogItem],
+) -> Vec<CatalogItem> {
+    items
+        .iter()
+        .cloned()
+        .map(|mut item| {
+            item.url = public_rule_url(settings, channel, &item.file);
+            item
+        })
+        .collect()
+}
+
 /// 从当前缓存生成快照（无网络 IO）。`include_test` 为 false 时不暴露测试通道。
 pub fn snapshot(settings: &crate::models::RuntimeSettings) -> Vec<ChannelSnapshot> {
     let guard = cache().lock().unwrap_or_else(|e| e.into_inner());
@@ -531,7 +613,7 @@ pub fn snapshot(settings: &crate::models::RuntimeSettings) -> Vec<ChannelSnapsho
         channel: Channel::Stable.as_str().to_string(),
         branch: STABLE_BRANCH.to_string(),
         fetched_at: stable.fetched_at,
-        items: stable.items.clone(),
+        items: enrich_items_with_public_urls(settings, Channel::Stable, &stable.items),
         error: stable.last_error.clone(),
         stale: stable.last_error.is_some(),
     });
@@ -541,7 +623,7 @@ pub fn snapshot(settings: &crate::models::RuntimeSettings) -> Vec<ChannelSnapsho
             channel: Channel::Test.as_str().to_string(),
             branch: TEST_BRANCH.to_string(),
             fetched_at: test.fetched_at,
-            items: test.items.clone(),
+            items: enrich_items_with_public_urls(settings, Channel::Test, &test.items),
             error: test.last_error.clone(),
             stale: test.last_error.is_some(),
         });
@@ -632,6 +714,14 @@ fn embedded_content(file: &str) -> Option<&'static str> {
     }
 }
 
+/// 按项目规则 ID 读取编译期内嵌规则正文（不受 `project_rules_enabled` 开关影响，用于离线比对与重置预设）。
+pub fn embedded_item_content(id: &str) -> Option<&'static str> {
+    let trimmed = id.trim();
+    let catalog = embedded_catalog();
+    let item = catalog.items.iter().find(|item| item.id == trimmed)?;
+    embedded_content(&item.file)
+}
+
 /// 路由是否属于项目规则（用于规则配置的地址合法性校验，离线也可用）。
 pub fn is_known_route(path: &str) -> bool {
     let trimmed = path.trim();
@@ -661,7 +751,7 @@ fn snapshot_from_embedded(settings: &crate::models::RuntimeSettings) -> Vec<Chan
         channel: Channel::Stable.as_str().to_string(),
         branch: STABLE_BRANCH.to_string(),
         fetched_at: 0,
-        items: catalog.items.clone(),
+        items: enrich_items_with_public_urls(settings, Channel::Stable, &catalog.items),
         error: None,
         stale: false,
     };
@@ -812,7 +902,11 @@ pub async fn admin_refresh_handler(State(state): State<AppState>, headers: Heade
 pub async fn public_catalog_handler(State(state): State<AppState>) -> Response {
     let settings = state.get_settings();
     if !settings.project_rules_enabled || !settings.public_page_enabled {
-        return err(StatusCode::NOT_FOUND, "项目规则目录未启用");
+        return crate::public_error::public_json_error(
+            StatusCode::NOT_FOUND,
+            crate::public_error::PublicErrorCode::ProjectRulesDisabled,
+            None,
+        );
     }
     let channels = report(&settings);
     let same = test_matches_stable();
@@ -828,8 +922,16 @@ pub async fn public_catalog_handler(State(state): State<AppState>) -> Response {
                 "label": item.label,
                 "description": item.description,
                 "chapter": channel.channel,
-                "channelLabel": if channel.channel == "test" { "测试版" } else { "正式版" },
-                "url": format!("/__sg/rules/{}.ini", route_id(&item.id, if channel.channel == "test" { Channel::Test } else { Channel::Stable })),
+                "channelLabel": if channel.channel == "test" { "Test" } else { "Stable" },
+                "url": if item.url.is_empty() {
+                    public_rule_url(
+                        &settings,
+                        if channel.channel == "test" { Channel::Test } else { Channel::Stable },
+                        &item.file,
+                    )
+                } else {
+                    item.url.clone()
+                },
                 "tags": item.tags,
             }));
         }
@@ -941,6 +1043,7 @@ mod tests {
             label: format!("规则 {id}"),
             description: String::new(),
             file: format!("presets/{id}.ini"),
+            url: String::new(),
             sha256: sha.into(),
             kind: "full".into(),
             tags: Vec::new(),
@@ -1051,5 +1154,57 @@ mod tests {
         ));
         assert!(is_known_route("/__sg/rules/subgate-default--dev.ini"));
         assert!(!is_known_route("/__sg/rules/subgate-online-full-cf--dev.ini"));
+    }
+
+    #[test]
+    fn public_rule_url_and_match_respect_custom_base_and_default_repo() {
+        let mut settings = crate::models::RuntimeSettings::default();
+        let stable_url = public_rule_url(
+            &settings,
+            Channel::Stable,
+            "presets/subgate-online-full-cf.ini",
+        );
+        assert_eq!(
+            stable_url,
+            format!("{DEFAULT_SOURCE_BASE}/{STABLE_BRANCH}/rules/presets/subgate-online-full-cf.ini")
+        );
+        let test_url = public_rule_url(
+            &settings,
+            Channel::Test,
+            "presets/subgate-online-full-cf.ini",
+        );
+        assert_eq!(
+            test_url,
+            format!("{DEFAULT_SOURCE_BASE}/{TEST_BRANCH}/rules/presets/subgate-online-full-cf.ini")
+        );
+
+        let matched = match_public_url(&settings, &format!(" {stable_url}?raw=1#top "))
+            .expect("should match stable public url");
+        assert_eq!(matched.0.id, "subgate-default");
+        assert_eq!(matched.1, Channel::Stable);
+        assert_eq!(matched.2, stable_url);
+
+        let matched_test = match_public_url(&settings, &test_url)
+            .expect("should match test public url");
+        assert_eq!(matched_test.0.id, "subgate-default");
+        assert_eq!(matched_test.1, Channel::Test);
+
+        settings.project_rules_source = "custom".into();
+        settings.project_rules_custom_base_url = "https://rules.example.com/subgate".into();
+        let custom_url = public_rule_url(
+            &settings,
+            Channel::Stable,
+            "presets/subgate-online-full-cf.ini",
+        );
+        assert_eq!(
+            custom_url,
+            "https://rules.example.com/subgate/main/rules/presets/subgate-online-full-cf.ini"
+        );
+        // 切换自定义基址后，仍可匹配默认仓库公开地址并归一到当前基址
+        let matched_from_default = match_public_url(&settings, &stable_url)
+            .expect("should match default url even with custom base");
+        assert_eq!(matched_from_default.2, custom_url);
+        assert!(match_public_url(&settings, "https://example.com/other.ini").is_none());
+        assert!(match_public_url(&settings, "/__sg/rules/subgate-default.ini").is_none());
     }
 }

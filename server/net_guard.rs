@@ -42,16 +42,21 @@ pub enum OutboundError {
 }
 
 impl OutboundError {
-    pub fn message(self) -> &'static str {
+    pub fn code(self) -> crate::public_error::PublicErrorCode {
+        use crate::public_error::PublicErrorCode;
         match self {
-            Self::InvalidUrl => "目标地址格式无效",
-            Self::UnsupportedScheme => "仅支持 http 或 https 协议",
-            Self::MissingHost => "目标地址缺少主机名",
-            Self::BlockedMetadata => "目标地址指向受保护的元数据服务",
-            Self::BlockedPrivate => "目标地址指向本地、内网或其他受保护网络",
-            Self::ResolvedBlocked => "目标主机解析到了本地、内网或其他受保护地址",
-            Self::ResolveFailed => "目标主机解析失败",
+            Self::InvalidUrl => PublicErrorCode::InvalidUrl,
+            Self::UnsupportedScheme => PublicErrorCode::UnsupportedScheme,
+            Self::MissingHost => PublicErrorCode::MissingHost,
+            Self::BlockedMetadata => PublicErrorCode::SsrfMetadataBlocked,
+            Self::BlockedPrivate => PublicErrorCode::SsrfPrivateBlocked,
+            Self::ResolvedBlocked => PublicErrorCode::SsrfResolvedBlocked,
+            Self::ResolveFailed => PublicErrorCode::DnsResolveFailed,
         }
+    }
+
+    pub fn message(self) -> &'static str {
+        self.code().default_message()
     }
 }
 
@@ -494,12 +499,6 @@ impl OutboundClient {
         Ok(target.get(url.clone()))
     }
 
-    pub fn post(&self, url: &Url) -> Result<RequestBuilder, OutboundError> {
-        self.validate_url(url)?;
-        let target = self.current_proxied().unwrap_or_else(|| self.http.clone());
-        Ok(target.post(url.clone()))
-    }
-
     /// Shared direct HTTP client for explicitly configured admin internal endpoints.
     /// Uses `OutboundPolicy::AllowPrivate` (direct, no external proxy) while keeping
     /// cloud-metadata, link-local, scheme, DNS-rebinding, and redirect guards active.
@@ -589,14 +588,14 @@ pub fn format_endpoint_failure(
 ) -> String {
     match (internal_err, public_err) {
         (Some(ie), Some(pe)) => format!(
-            "内网地址不可达（{ie}），公网备选地址也失败（{pe}）；请检查内网连通性或配置可达的公网地址"
+            "Internal endpoint unreachable ({ie}), public fallback also failed ({pe}); check internal connectivity or configure a reachable public URL"
         ),
         (Some(ie), None) if !has_public => format!(
-            "内网地址不可达（{ie}），且未配置公网备选地址，请检查内网连通性或配置公网地址"
+            "Internal endpoint unreachable ({ie}), and no public fallback URL is configured; check internal connectivity or configure a public URL"
         ),
-        (Some(ie), None) => format!("内网地址不可达（{ie}）"),
+        (Some(ie), None) => format!("Internal endpoint unreachable ({ie})"),
         (None, Some(pe)) => pe.to_string(),
-        (None, None) => "未配置可用的访问地址".to_string(),
+        (None, None) => "No reachable endpoint URL configured".to_string(),
     }
 }
 
@@ -916,13 +915,13 @@ mod tests {
 
         // Actionable error formatting
         let both_err = format_endpoint_failure(Some("connection refused"), Some("HTTP 502"), true);
-        assert!(both_err.contains("内网地址不可达"));
-        assert!(both_err.contains("公网备选地址也失败"));
-        assert!(both_err.contains("配置可达的公网地址"));
+        assert!(both_err.contains("Internal endpoint unreachable"));
+        assert!(both_err.contains("public fallback also failed"));
+        assert!(both_err.contains("configure a reachable public URL"));
 
         let internal_only_err = format_endpoint_failure(Some("timeout"), None, false);
-        assert!(internal_only_err.contains("未配置公网备选地址"));
-        assert!(internal_only_err.contains("配置公网地址"));
+        assert!(internal_only_err.contains("no public fallback URL is configured"));
+        assert!(internal_only_err.contains("configure a public URL"));
 
         let legacy_err = format_endpoint_failure(None, Some("HTTP 500"), true);
         assert_eq!(legacy_err, "HTTP 500");

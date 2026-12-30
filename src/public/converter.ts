@@ -1,10 +1,11 @@
-import { t } from "@shared/i18n";
-import { normalizeSourceUrls } from "@shared/urlScheme";
-import type { RemoteConfigTag } from "@shared/types";
+import { t } from "../shared/i18n";
+import { normalizeSourceUrls } from "../shared/urlScheme";
+import type { RemoteConfigTag } from "../shared/types";
 export interface ConverterForm {
   sourceSubUrl: string;
   targetKey: string;
   remoteConfig: string;
+  skipDefaultRule: boolean;
   includeRemarks: string;
   excludeRemarks: string;
   filename: string;
@@ -47,10 +48,10 @@ export const TARGET_OPTIONS: TargetOption[] = [
   {
     key: "auto",
     get label() {
-      return t("自动判断客户端");
+      return t("common.autoDetectClient");
     },
     get tags() {
-      return [{ text: t("推荐"), color: "#2563eb" }];
+      return [{ text: t("common.recommended"), color: "#2563eb" }];
     },
     target: "auto",
     group: "popular",
@@ -60,7 +61,7 @@ export const TARGET_OPTIONS: TargetOption[] = [
   {
     key: "mixed",
     get label() {
-      return t("Shadowrocket（小火箭）/ 混合订阅");
+      return t("converter.shadowrocketMixedSubscription");
     },
     target: "mixed",
     group: "popular",
@@ -73,7 +74,7 @@ export const TARGET_OPTIONS: TargetOption[] = [
   {
     key: "surge4",
     get label() {
-      return t("Surge 4（旧版）");
+      return t("converter.surge4Legacy");
     },
     target: "surge",
     ver: "4",
@@ -82,7 +83,7 @@ export const TARGET_OPTIONS: TargetOption[] = [
   {
     key: "surge3",
     get label() {
-      return t("Surge 3（旧版）");
+      return t("converter.surge3Legacy");
     },
     target: "surge",
     ver: "3",
@@ -91,7 +92,7 @@ export const TARGET_OPTIONS: TargetOption[] = [
   {
     key: "quan",
     get label() {
-      return t("Quantumult（旧版）");
+      return t("converter.quantumultLegacy");
     },
     target: "quan",
     group: "legacy",
@@ -99,7 +100,7 @@ export const TARGET_OPTIONS: TargetOption[] = [
   {
     key: "clashr",
     get label() {
-      return t("ClashR（旧版）");
+      return t("converter.clashRLegacy");
     },
     target: "clashr",
     group: "legacy",
@@ -107,7 +108,7 @@ export const TARGET_OPTIONS: TargetOption[] = [
   {
     key: "mellow",
     get label() {
-      return t("Mellow（旧版）");
+      return t("converter.mellowLegacy");
     },
     target: "mellow",
     group: "legacy",
@@ -115,7 +116,7 @@ export const TARGET_OPTIONS: TargetOption[] = [
   {
     key: "surge2",
     get label() {
-      return t("Surge 2（旧版）");
+      return t("converter.surge2Legacy");
     },
     target: "surge",
     ver: "2",
@@ -137,9 +138,9 @@ export interface TargetOptionGroup {
 /** 将生成类型按定位分组，供公开页下拉分组展示；自动判断客户端位于主流客户端分组首位，同 target 的客户端已合并到同一项。 */
 export function targetOptionGroups(): TargetOptionGroup[] {
   const groups: TargetOptionGroup[] = [
-    { key: "popular", label: t("主流客户端"), options: [] },
-    { key: "legacy", label: t("其他客户端"), options: [] },
-    { key: "format", label: t("节点链接格式"), options: [] },
+    { key: "popular", label: t("converter.popularClients"), options: [] },
+    { key: "legacy", label: t("converter.otherClients"), options: [] },
+    { key: "format", label: t("converter.nodeLinkFormats"), options: [] },
   ];
   for (const option of TARGET_OPTIONS) {
     const group = groups.find((item) => item.key === option.group);
@@ -153,6 +154,7 @@ export function createDefaultForm(): ConverterForm {
     sourceSubUrl: "",
     targetKey: "auto",
     remoteConfig: "",
+    skipDefaultRule: false,
     includeRemarks: "",
     excludeRemarks: "",
     filename: "",
@@ -182,19 +184,33 @@ export function targetOptionByKey(key: string): TargetOption {
   return TARGET_OPTIONS.find((option) => option.key === key) ?? TARGET_OPTIONS[0]!;
 }
 
+const NODE_ONLY_TARGETS = new Set(["mixed", "v2ray", "ss", "sssub", "ssr", "ssd", "trojan"]);
+
+export function isNodeOnlyOutput(form: ConverterForm): boolean {
+  return form.nodeList || NODE_ONLY_TARGETS.has(form.targetKey);
+}
+
+/** An empty selection follows the site default only for formats that support rules. */
+export function effectiveRule(form: ConverterForm, defaultRule: string): string {
+  return form.remoteConfig.trim() || (form.skipDefaultRule || isNodeOnlyOutput(form) ? "" : defaultRule.trim());
+}
+
 export type FormErrors = Partial<Record<"sourceSubUrl" | "targetKey" | "interval" | "remoteConfig", string>>;
 
 export function validateConverterForm(form: ConverterForm): FormErrors {
   const errors: FormErrors = {};
   if (!form.sourceSubUrl.trim()) {
-    errors.sourceSubUrl = t("请填写订阅链接或单节点链接");
+    errors.sourceSubUrl = t("converter.enterSubscriptionUrlSingleNodeLink");
   }
   if (!form.targetKey) {
-    errors.targetKey = t("请选择生成类型");
+    errors.targetKey = t("converter.outputRequired");
+  }
+  if (isNodeOnlyOutput(form) && form.remoteConfig.trim()) {
+    errors.remoteConfig = t("publicErrors.ruleNotRepresentable");
   }
   const interval = form.interval.trim();
   if (interval && (!/^[1-9]\d*$/.test(interval) || Number(interval) > 3650)) {
-    errors.interval = t("更新间隔需为 1–3650 的整数天数");
+    errors.interval = t("converter.updateIntervalMustInteger13650");
   }
   return errors;
 }
@@ -204,13 +220,13 @@ export function sourceUrlsForForm(raw: string, preferredBaseUrl?: string): strin
 }
 
 /** Build a same-site /sub?... link; the backend is always the current gateway. */
-export function buildSubPath(form: ConverterForm, preferredBaseUrl?: string): string {
+export function buildSubPath(form: ConverterForm, preferredBaseUrl?: string, defaultRule = ""): string {
   const option = targetOptionByKey(form.targetKey);
   const params: Array<[string, string]> = [["target", option.target]];
   if (option.ver) params.push(["ver", option.ver]);
   params.push(["url", sourceUrlsForForm(form.sourceSubUrl, preferredBaseUrl)]);
 
-  const config = (form.remoteConfig ?? "").trim();
+  const config = effectiveRule(form, defaultRule);
   if (config) params.push(["config", config]);
   if (form.excludeRemarks.trim()) params.push(["exclude", form.excludeRemarks.trim()]);
   if (form.includeRemarks.trim()) params.push(["include", form.includeRemarks.trim()]);
@@ -224,11 +240,12 @@ export function buildSubPath(form: ConverterForm, preferredBaseUrl?: string): st
   params.push(["insert", String(form.insert)]);
   params.push(["emoji", String(form.emoji)]);
   params.push(["list", String(form.nodeList)]);
-  params.push(["xudp", String(form.xudp)]);
-  params.push(["udp", String(form.udp)]);
-  params.push(["tfo", String(form.tfo)]);
+  // Unchecked overrides must preserve source settings and protocol defaults.
+  if (form.xudp) params.push(["xudp", "true"]);
+  if (form.udp) params.push(["udp", "true"]);
+  if (form.tfo) params.push(["tfo", "true"]);
   params.push(["expand", String(form.expand)]);
-  params.push(["scv", String(form.scv)]);
+  if (form.scv) params.push(["scv", "true"]);
   params.push(["fdn", String(form.fdn)]);
   if (form.appendType) params.push(["append_type", "true"]);
   if (form.tls13) params.push(["tls13", "true"]);
@@ -264,26 +281,26 @@ function readBool(params: URLSearchParams, key: string, fallback: boolean): bool
 /** Parse a /sub?... long link client-side. Short links are intentionally not resolved. */
 export function parseSubPath(raw: string): ConverterForm {
   const trimmed = raw.trim();
-  if (!trimmed) throw new Error(t("请粘贴订阅转换链接"));
+  if (!trimmed) throw new Error(t("converter.pasteSubscriptionConversionLink"));
   let parsed: URL;
   try {
     parsed = new URL(trimmed, "https://subgate.local");
   } catch {
-    throw new Error(t("链接格式不正确，请粘贴完整的 /sub?... 链接"));
+    throw new Error(t("converter.invalidLinkFormatPasteFullSub"));
   }
   if (parsed.pathname.startsWith("/d/")) {
-    throw new Error(t("为保护订阅链接隐私，公开页不会解析短链背后的原始地址，请粘贴完整的 /sub?... 链接。"));
+    throw new Error(t("converter.privacyHint"));
   }
   if (parsed.pathname !== "/sub") {
-    throw new Error(t("请输入 /sub?... 格式的转换链接"));
+    throw new Error(t("converter.enterSubConversionLink"));
   }
 
   const params = parsed.searchParams;
   const targetRaw = (params.get("target") ?? "").trim().toLowerCase();
-  if (!targetRaw) throw new Error(t("链接缺少 target 参数"));
+  if (!targetRaw) throw new Error(t("converter.linkMissingTargetParameter"));
   const candidates = TARGET_OPTIONS.filter((option) => option.target === targetRaw);
   const first = candidates[0];
-  if (!first) throw new Error(t("暂不支持解析该生成类型：{target}", { target: targetRaw }));
+  if (!first) throw new Error(t("converter.outputTypeNotSupportedParsingYet", { target: targetRaw }));
   const ver = (params.get("ver") ?? "").trim();
   let option = first;
   if (targetRaw === "surge") {
@@ -294,7 +311,7 @@ export function parseSubPath(raw: string): ConverterForm {
   }
 
   const urlValue = params.get("url");
-  if (!urlValue || !urlValue.trim()) throw new Error(t("链接缺少 url 参数"));
+  if (!urlValue || !urlValue.trim()) throw new Error(t("converter.linkMissingUrlParameter"));
 
   const form = createDefaultForm();
   form.targetKey = option.key;
@@ -304,6 +321,7 @@ export function parseSubPath(raw: string): ConverterForm {
     .filter(Boolean)
     .join("\n");
   form.remoteConfig = params.get("config")?.trim() ?? "";
+  form.skipDefaultRule = !form.remoteConfig;
   form.excludeRemarks = params.get("exclude")?.trim() ?? "";
   form.includeRemarks = params.get("include")?.trim() ?? "";
   form.filename = params.get("filename")?.trim() ?? "";

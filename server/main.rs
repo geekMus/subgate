@@ -1,6 +1,5 @@
 mod admin;
 mod aggregation;
-mod alert;
 mod app;
 mod assets;
 mod auth;
@@ -11,6 +10,7 @@ mod config;
 mod converters;
 mod db;
 mod docker;
+mod exchange;
 mod geo;
 mod guard;
 #[cfg(test)]
@@ -27,6 +27,7 @@ mod nodes;
 mod parser;
 mod project_rules;
 mod proxy;
+mod public_error;
 mod region_groups;
 mod region_policy;
 mod regions;
@@ -35,7 +36,6 @@ mod secure_store;
 mod self_check;
 mod self_update;
 mod short_links;
-mod star_gate;
 mod upstream;
 mod version_check;
 
@@ -86,6 +86,30 @@ async fn main() {
     let admin_local = admin_listener.local_addr().unwrap();
 
     let state = AppState::new(config).expect("failed to initialize database and state");
+    let exchange_host = std::env::var("EXCHANGE_HOST").unwrap_or_else(|_| {
+        if std::path::Path::new("/.dockerenv").exists() {
+            "0.0.0.0".into()
+        } else {
+            "127.0.0.1".into()
+        }
+    });
+    let exchange_port = std::env::var("EXCHANGE_PORT")
+        .map(|s| s.parse::<u16>().expect("invalid EXCHANGE_PORT"))
+        .unwrap_or(27104);
+    let exchange_listener = bind_listener(
+        "exchange",
+        &socket_addr(&exchange_host, exchange_port),
+        "EXCHANGE_HOST/EXCHANGE_PORT",
+    )
+    .await;
+    let exchange_addr = exchange_listener.local_addr().unwrap();
+    state
+        .exchange
+        .listen
+        .set(exchange_addr)
+        .expect("exchange listener already bound");
+    let exchange_app = exchange::private_router(state.clone());
+    println!("[subgate] private exchange listening on {exchange_addr} (do not publish)");
     let backend_count = state.pool.backends().len();
     let using_default_admin_password = state.using_default_admin_password();
     let admin_is_dev_default = cfg!(debug_assertions)
@@ -149,6 +173,11 @@ async fn main() {
         let _ = shutdown_tx.send(true);
     });
 
+    let exchange_server = axum::serve(
+        exchange_listener,
+        exchange_app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(wait_shutdown(shutdown_rx.clone()));
     let public_server = axum::serve(
         public_listener,
         public_app.into_make_service_with_connect_info::<SocketAddr>(),
@@ -160,7 +189,12 @@ async fn main() {
     )
     .with_graceful_shutdown(wait_shutdown(shutdown_rx));
 
-    let (public_res, admin_res) = tokio::join!(public_server, admin_server);
+    let (public_res, admin_res, exchange_res) =
+        tokio::join!(public_server, admin_server, exchange_server);
+    if let Err(err) = exchange_res {
+        eprintln!("[subgate] exchange listener error: {err}");
+        std::process::exit(1);
+    }
     if let Err(err) = public_res {
         eprintln!("[subgate] public listener error: {err}");
         std::process::exit(1);

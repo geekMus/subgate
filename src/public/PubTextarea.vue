@@ -23,7 +23,7 @@ const emit = defineEmits<{
 }>();
 
 const rootRef = ref<HTMLElement | null>(null);
-const resizeLabelText = computed(() => props.resizeLabel || t("拖拽调整输入框高度"));
+const resizeLabelText = computed(() => props.resizeLabel || t("publicTools.dragResizeInputHeight"));
 const resizing = ref(false);
 
 let activePointerId: number | null = null;

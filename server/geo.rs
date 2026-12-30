@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::str::FromStr;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use reqwest::Client;
@@ -18,6 +18,7 @@ const GEO_CACHE_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 const GEO_FAILURE_TTL: Duration = Duration::from_secs(300);
 const GEO_REQUEST_TIMEOUT: Duration = Duration::from_secs(4);
 const GEO_MAX_CONCURRENCY_CHUNK: usize = 3;
+const GEO_MEM_CACHE_MAX_ENTRIES: usize = 4096;
 const GEO_CLUSTER_RADIUS_KM: f64 = 150.0;
 const GEO_FAR_RADIUS_KM: f64 = 500.0;
 
@@ -187,8 +188,9 @@ pub fn normalize_geo_settings(mode: &str, path: &str) -> Result<(String, String)
 pub struct IpGeoResolver {
     client: crate::net_proxy::DynamicClient,
     db: Arc<GuardDatabase>,
+    mem_cache: Arc<RwLock<HashMap<String, (IpGeoInfo, i64)>>>,
     failed: Arc<Mutex<HashMap<String, Instant>>>,
-    local: Arc<Mutex<Option<LocalGeoDb>>>,
+    local: Arc<RwLock<Option<LocalGeoDb>>>,
 }
 
 impl IpGeoResolver {
@@ -199,8 +201,36 @@ impl IpGeoResolver {
         Self {
             client: client.into(),
             db,
+            mem_cache: Arc::new(RwLock::new(HashMap::new())),
             failed: Arc::new(Mutex::new(HashMap::new())),
-            local: Arc::new(Mutex::new(None)),
+            local: Arc::new(RwLock::new(None)),
+        }
+    }
+
+    fn get_mem_cached(&self, key: &str, min_updated_at: i64) -> Option<IpGeoInfo> {
+        let guard = self.mem_cache.read().ok()?;
+        let (info, updated_at) = guard.get(key)?;
+        if *updated_at >= min_updated_at {
+            Some(info.clone())
+        } else {
+            None
+        }
+    }
+
+    fn put_mem_cached(&self, key: String, info: IpGeoInfo, updated_at: i64) {
+        if let Ok(mut guard) = self.mem_cache.write() {
+            if guard.len() >= GEO_MEM_CACHE_MAX_ENTRIES && !guard.contains_key(&key) {
+                let target = GEO_MEM_CACHE_MAX_ENTRIES / 2;
+                let mut entries: Vec<(String, i64)> = guard
+                    .iter()
+                    .map(|(k, (_, ts))| (k.clone(), *ts))
+                    .collect();
+                entries.sort_by_key(|(_, ts)| *ts);
+                for (old_key, _) in entries.into_iter().take(guard.len().saturating_sub(target)) {
+                    guard.remove(&old_key);
+                }
+            }
+            guard.insert(key, (info, updated_at));
         }
     }
 
@@ -210,19 +240,24 @@ impl IpGeoResolver {
             return None;
         }
         let modified = fs::metadata(trimmed).and_then(|meta| meta.modified()).ok();
-        let mut guard = self.local.lock().ok()?;
-        let reload = match guard.as_ref() {
-            Some(db) => db.path != trimmed || db.modified != modified,
-            None => true,
+        let needs_reload = {
+            let guard = self.local.read().ok()?;
+            match guard.as_ref() {
+                Some(db) => db.path != trimmed || db.modified != modified,
+                None => true,
+            }
         };
-        if reload {
+        if needs_reload {
             let reader = maxminddb::Reader::open_readfile(trimmed).ok()?;
-            *guard = Some(LocalGeoDb {
-                path: trimmed.to_string(),
-                modified,
-                reader,
-            });
+            if let Ok(mut guard) = self.local.write() {
+                *guard = Some(LocalGeoDb {
+                    path: trimmed.to_string(),
+                    modified,
+                    reader,
+                });
+            }
         }
+        let guard = self.local.read().ok()?;
         let db = guard.as_ref()?;
         let lookup = db.reader.lookup(ip).ok()?;
         let record = lookup.decode::<MmdbCityRecord>().ok().flatten()?;
@@ -304,6 +339,9 @@ impl IpGeoResolver {
         let mut legacy_fallback: HashMap<String, (String, IpGeoInfo)> = HashMap::new();
         let mut seen = HashSet::new();
 
+        let min_updated_at = now_ms() - GEO_CACHE_TTL_MS;
+        let mut candidates_for_db: Vec<(String, String)> = Vec::new();
+
         for raw in raw_ips {
             let raw = raw.trim();
             if raw.is_empty() || !seen.insert(raw.to_string()) {
@@ -322,34 +360,74 @@ impl IpGeoResolver {
                 continue;
             }
             let key = parsed.to_string();
-            if let Some(mut info) = self
-                .db
-                .get_ip_geo(&key, now_ms() - GEO_CACHE_TTL_MS)
-            {
-                // Legacy single-provider online cache entries are refreshed once with
-                // the consensus scorer; the old value remains a fallback if all
-                // providers fail. Local MMDB and offline modes keep cached data.
+            if let Some(mut info) = self.get_mem_cached(&key, min_updated_at) {
                 if mode == "off" || !is_legacy_online_source(info.source.as_deref()) {
                     info.ip = raw.to_string();
                     results.push(info);
                     continue;
                 }
                 legacy_fallback.insert(key.clone(), (raw.to_string(), info));
+            } else {
+                candidates_for_db.push((raw.to_string(), key));
             }
-            if mode == "off" {
+        }
+
+        // 对内存未命中的 IP 一次性批量查询只读数据库。
+        if !candidates_for_db.is_empty() {
+            let db_keys: Vec<String> = candidates_for_db.iter().map(|(_, k)| k.clone()).collect();
+            let db = Arc::clone(&self.db);
+            let batch_found = tokio::task::spawn_blocking(move || {
+                db.get_ip_geo_batch(&db_keys, min_updated_at)
+            })
+            .await
+            .unwrap_or_default();
+            let cached_at = now_ms();
+            for (raw, key) in candidates_for_db {
+                if let Some(mut info) = batch_found.get(&key).cloned() {
+                    let is_legacy = is_legacy_online_source(info.source.as_deref());
+                    if !is_legacy {
+                        self.put_mem_cached(key.clone(), info.clone(), cached_at);
+                    }
+                    if mode == "off" || !is_legacy {
+                        info.ip = raw;
+                        results.push(info);
+                        continue;
+                    }
+                    legacy_fallback.insert(key.clone(), (raw.clone(), info));
+                }
+                if mode == "off" {
+                    continue;
+                }
+                if let Ok(guard) = self.failed.lock()
+                    && let Some(at) = guard.get(&key).copied()
+                    && at.elapsed() < GEO_FAILURE_TTL
+                {
+                    if let Some((raw_ip, mut info)) = legacy_fallback.remove(&key) {
+                        info.ip = raw_ip;
+                        results.push(info);
+                    }
+                    continue;
+                }
+                missing.push((raw, key));
+            }
+        }
+
+        // Also move any legacy-only mem_cache entries into missing when not off/failed.
+        for (key, (raw, info)) in legacy_fallback.clone() {
+            if mode == "off" || missing.iter().any(|(_, k)| k == &key) {
                 continue;
             }
             if let Ok(guard) = self.failed.lock()
                 && let Some(at) = guard.get(&key).copied()
                 && at.elapsed() < GEO_FAILURE_TTL
             {
-                if let Some((raw_ip, mut info)) = legacy_fallback.remove(&key) {
-                    info.ip = raw_ip;
-                    results.push(info);
-                }
+                let mut fallback = info;
+                fallback.ip = raw;
+                results.push(fallback);
+                legacy_fallback.remove(&key);
                 continue;
             }
-            missing.push((raw.to_string(), key));
+            missing.push((raw, key));
         }
 
         for chunk in missing.chunks(GEO_MAX_CONCURRENCY_CHUNK) {
@@ -399,7 +477,15 @@ impl IpGeoResolver {
             if let Ok(ip) = key.parse::<IpAddr>()
                 && let Some(geo) = self.lookup_local(&original, ip, local_path)
             {
-                let _ = self.db.save_ip_geo(&key, &geo, now_ms());
+                let saved_at = now_ms();
+                self.put_mem_cached(key.clone(), geo.clone(), saved_at);
+                let db = Arc::clone(&self.db);
+                let db_key = key.clone();
+                let db_geo = geo.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    let _ = db.save_ip_geo(&db_key, &db_geo, saved_at);
+                })
+                .await;
                 return Some(geo);
             }
             if mode == "local" {
@@ -408,9 +494,16 @@ impl IpGeoResolver {
         }
         match self.lookup_public(&key).await {
             Some(mut geo) => {
-                if self.db.save_ip_geo(&key, &geo, now_ms()).is_err() {
+                let saved_at = now_ms();
+                self.put_mem_cached(key.clone(), geo.clone(), saved_at);
+                let db = Arc::clone(&self.db);
+                let db_key = key.clone();
+                let db_geo = geo.clone();
+                let _ = tokio::task::spawn_blocking(move || {
                     // Cache write failure must not hide a successful lookup.
-                }
+                    let _ = db.save_ip_geo(&db_key, &db_geo, saved_at);
+                })
+                .await;
                 geo.ip = original;
                 Some(geo)
             }
@@ -423,8 +516,11 @@ impl IpGeoResolver {
         }
     }
 
-    /// Drop both the in-memory failure cache and the persisted IP geo cache.
+    /// Drop the in-memory geo cache, failure cache, and persisted IP geo cache.
     pub fn clear_cache(&self) -> rusqlite::Result<usize> {
+        if let Ok(mut mem) = self.mem_cache.write() {
+            mem.clear();
+        }
         if let Ok(mut failed) = self.failed.lock() {
             failed.clear();
         }
@@ -1757,5 +1853,41 @@ mod tests {
             "expected IPv6 local lookup, got: {:?}",
             results.iter().map(|item| item.ip.clone()).collect::<Vec<_>>()
         );
+    }
+
+    #[tokio::test]
+    async fn mem_cache_and_batch_db_lookup_roundtrip() {
+        let db = Arc::new(GuardDatabase::open(":memory:").unwrap());
+        let client = Client::new();
+        let resolver = IpGeoResolver::new(Arc::clone(&db), client);
+        let now = now_ms();
+        let info = IpGeoInfo {
+            ip: "8.8.4.4".into(),
+            country: Some("Singapore".into()),
+            country_code: Some("SG".into()),
+            region: None,
+            city: Some("Singapore".into()),
+            isp: None,
+            organization: None,
+            asn: None,
+            timezone: None,
+            postal_code: None,
+            special: None,
+            source: Some("consensus:test".into()),
+        };
+        db.save_ip_geo("8.8.4.4", &info, now).unwrap();
+
+        // First call loads via batch DB lookup and populates mem_cache.
+        let first = resolver
+            .resolve_many(&["8.8.4.4".into()], "off", "")
+            .await;
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].country_code.as_deref(), Some("SG"));
+        assert!(resolver.get_mem_cached("8.8.4.4", 0).is_some());
+
+        // clear_cache drops both mem_cache and DB rows.
+        resolver.clear_cache().unwrap();
+        assert!(resolver.get_mem_cached("8.8.4.4", 0).is_none());
+        assert!(db.get_ip_geo("8.8.4.4", 0).is_none());
     }
 }

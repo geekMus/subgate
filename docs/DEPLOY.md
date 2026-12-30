@@ -1,6 +1,6 @@
 # 部署指南
 
-Subgate 以单进程双端口运行，推荐使用 GHCR 多架构镜像 `ghcr.io/geekmus/subgate:latest`（支持 `linux/amd64`、`linux/arm64`、`linux/386`、`linux/arm/v7`）。
+Subgate 在一个进程中分别监听公网、管理和私有回读端口，推荐使用 GHCR 多架构镜像 `ghcr.io/geekmus/subgate:latest`（支持 `linux/amd64`、`linux/arm64`、`linux/386`、`linux/arm/v7`）。
 
 > 初始管理密码：`password`（未设置 `ADMIN_PASSWORD` 时生效；首次登录后请立即修改）。
 > 忘记密码可执行 `subgate set-admin-password`（Docker 内：`docker exec -it subgate subgate set-admin-password`）。
@@ -14,6 +14,7 @@ docker compose up -d
 
 默认配置说明：
 - 公网入口：`0.0.0.0:27100`；管理后台：`127.0.0.1:27101`（仅回环，远程用 `ssh -L 27101:127.0.0.1:27101 user@server`）。
+- 私有回读：容器内 `0.0.0.0:27104`，不发布宿主机端口，不为回读新增网络。只让可信转换器访问该端口。
 - 持久化：`./data:/data` 保存 `subgate.db` 与加密密钥 `db.key`。
 - 托管转换器：默认读写挂载 `/var/run/docker.sock`，自动检测 Docker 与网络。首次启动后端池为空，请登录后台安装托管转换器或添加外部后端。
 
@@ -25,7 +26,9 @@ docker compose -f docker-compose.yml -f docker-compose.managed.yml up -d
 
 ## 2. 直接使用 `docker run`
 
-镜像内置 `HOST=0.0.0.0`、`PORT=27100`、`ADMIN_HOST=0.0.0.0`、`ADMIN_PORT=27101`、`DATA_DIR=/data`、`TZ=Asia/Shanghai`，声明 `EXPOSE 27100 27101` 且不声明 `VOLUME`。请使用宿主机 bind mount 持久化 `/data`：
+镜像默认配置为 `HOST=0.0.0.0`、`PORT=27100`、`ADMIN_HOST=0.0.0.0`、`ADMIN_PORT=27101`、`EXCHANGE_HOST=0.0.0.0`、`EXCHANGE_PORT=27104`、`DATA_DIR=/data`、`TZ=Asia/Shanghai`。原生与交叉构建镜像均声明 `EXPOSE 27100 27101 27104`（TCP），不声明 `VOLUME`。
+
+**声明不等于发布。** `EXPOSE` 记录镜像默认端口，不会自行创建宿主机映射，也不会限制同网络容器访问。不要使用 `docker run -P` 或面板的「发布所有端口」。覆盖端口环境变量时，实际监听会变化，镜像元数据不随之更新。请按实际监听配置映射，并使用宿主机 bind mount 持久化 `/data`：
 
 ```bash
 mkdir -p /opt/subgate/data
@@ -37,7 +40,7 @@ docker run -d --name subgate --restart unless-stopped \
   ghcr.io/geekmus/subgate:latest
 ```
 
-在 DPanel / Portainer 中部署时，请手动指定固定宿主机端口（不要留空随机分配），管理口绑定 `127.0.0.1`，并按需以读写（rw）挂载 `/var/run/docker.sock`。
+在 DPanel / Portainer 中，删除自动预填的 `27104` 端口映射行，不要只清空宿主机端口。为 `27100` 指定固定宿主机端口，管理口 `27101` 绑定 `127.0.0.1`，并按需以读写（rw）挂载 `/var/run/docker.sock`。
 
 ## 3. OpenClash / Fake-IP 环境
 
@@ -58,10 +61,20 @@ services:
 - **只反代公网端口（27100）**：前置 HTTPS；管理口（27101）禁止暴露到公网或被公网反代转发。
 - **真实客户端 IP**：在后台「安全 → 防护与日志」开启反代透传，并按精确 IP/CIDR 配置可信代理（默认 `127.0.0.1,::1`），同时在代理层清理客户端伪造的转发头。
 - **上游隔离**：外部 `subconverter`（25500）仅监听内网或本机。
-- **节点脱敏回调**：开启节点脱敏后，后端必须能访问 `NODE_MASK_PUBLIC_BASE_URL` 下的 `/__sg/f/<token>`（容器内网场景亦可用 `NODE_MASK_INTERNAL_BASE_URL` 覆盖内部回调基址）；反代需放行并禁用缓存/WAF/验证码。托管 Docker 容器不能访问 `127.0.0.1`，请填容器可达地址。
+- **私有回读**：`EXCHANGE_HOST` 在普通主机默认 `127.0.0.1`，检测到 `/.dockerenv` 时默认 `0.0.0.0`，`EXCHANGE_PORT` 默认 `27104`。这一路只监听 HTTP，不要添加端口映射或公网反代。使用 `host` 网络时必须按宿主机实际情况限制监听地址和来源。
+- **容器互通**：让网关和转换器复用已有可信 Docker 网络。通常留空回读基址，网关按到该后端的路由选取自己的实际私有 IP。多网卡需要指定时，在「转换 → 后端池 → 交换能力」填写 `callbackBase`（优先于全局 `NODE_MASK_INTERNAL_BASE_URL`），例如 `http://172.18.0.2:27104`，替换为实际网关地址。不要填 `0.0.0.0`、另一个容器内的 `127.0.0.1` 或公网展示地址。回读失败不会自动改用公网。
+- **原生转换**：公网 B 的 HTTPS 反代同时允许 `GET /api/exchange/v2/capabilities`、`POST /api/exchange/v2/convert` 及对应的 `/api/exchange/v1/` 路径。保留 `Authorization` 和探测头 `X-Subgate-Cascade`，允许最长 16 MiB 的未压缩 JSON 正文，不缓存、不记录请求体、完整查询串或凭证。原生服务不需要对端访问 `27104`，不用时可在后台单独关闭。
 - **密钥与备份**：`subgate.db` 必须与同目录 `db.key` 一并备份；如设置了 `SUBGATE_SECRET_KEY` 也须保持不变，否则已加密字段无法解密。
 
+### 4.1 本地 A 只使用一台公网 B
+
+B 可配置可信私有转换器，或只配置下一台 HTTPS Subgate C。级联时从末端开始逐级检测；中继支持 `cascade-v2`，末端具备私有回读能力。B、C 各自开启订阅转换接口和原生服务，私用时建议使用各自的凭证模式，避免匿名请求占用下游配额。A 只需能出站访问源站、允许的规则依赖和 B；在后端池添加 B 的 HTTPS 主地址，选择 `native_push` 并检测 v2。保持 TLS 证书与主机名校验，不为此开放 A 的公网回调、增加 Docker 网络或映射私有端口。A 的用户仍须能通过局域网或 VPN 访问 A；不要把 A 的公开页展示地址改为 B。详见[能力矩阵](EXCHANGE.md#内网与公网能力报告)。
+
+**可选默认节点**：仅在 A 确需支持 `insert=true` 时设置 `EXCHANGE_INSERT_FILE`，使用进程可读的本地普通订阅文件路径。Compose 可在 `.env` 指定容器内路径（如 `/data/public-nodes.txt`），默认不启用、不新增卷。建议将该文件放在管理员维护的只读数据子目录或限制为只读，**不要将数据库所在的整个 `/data` 改为只读**。只在启动时读取一次，非空且不超过 1 MiB；更新后重启，变更环境变量后重建容器。所有可用插入功能的用户都能获得这些节点，禁止放私人节点。不能由客户端传路径、加载脚本或通过 URL 指定此文件。
+
 ## 5. 升级与回滚
+
+首次升级前备份数据与密钥，确认私有监听端口可用。原订阅转换接口开启时，首次初始化原生服务默认为公开；只允许指定网关时，可先在反代同时限制 `/api/exchange/v1/`、`/api/exchange/v2/`，升级后配置凭证模式再放行。在「安全 → 节点脱敏」清空旧版兼容回调地址并保存，检查后端交换能力；确认无旧版调用后移除原公网 `/__sg/f/` 放行规则。详见[迁移与排错](EXCHANGE.md)。
 
 ### 5.1 后台一键容器自更新
 

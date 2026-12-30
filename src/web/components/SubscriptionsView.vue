@@ -1,17 +1,11 @@
 <script setup lang="ts">
 import { localeTag, t } from "@shared/i18n";
 import type { BlacklistType, SubscriptionInsight } from "@shared/types";
-import { Check, ChevronRight, Copy, Eye, Gauge, Lock, RefreshCw, Search, ShieldBan } from "lucide-vue-next";
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { Check, ChevronRight, Copy, Eye, Gauge, RefreshCw, Search, ShieldBan } from "lucide-vue-next";
+import { computed, onMounted, ref, watch } from "vue";
 import { api } from "../api";
 import { copyToClipboard } from "../clipboard";
 import { useCopyFeedback } from "../composables/useCopyFeedback";
-import {
-  isMaskedUrl,
-  STAR_STATUS_EVENT,
-  URL_MASK_EVENT,
-  useStarStatus,
-} from "../composables/useStarStatus";
 import { formatBytes, formatShortTime, formatTime, formatTimeWindow } from "../format";
 import DataTable from "./ui/DataTable.vue";
 import EmptyState from "./ui/EmptyState.vue";
@@ -37,31 +31,19 @@ const emit = defineEmits<{
 }>();
 
 const { isCopied, markCopied } = useCopyFeedback();
-const { subscriptionUrlsMasked, isStarVerified, unlockSubscriptionUrls } = useStarStatus();
-
-function handleMaskRefresh() {
-  void load();
-}
-
-function unlockFromSubscriptions() {
-  void unlockSubscriptionUrls((msg, tone) => emit("notify", msg, tone));
-}
 
 const items = ref<SubscriptionInsight[]>([]);
 const urlDialogItem = ref<SubscriptionInsight | null>(null);
 const urlDialogOpen = ref(false);
 
 function displayTitle(item: SubscriptionInsight): string {
-  if (item.subId && isMaskedUrl(item.subId) && item.domains[0]) {
-    return `${item.domains[0]} · ${item.subId}`;
-  }
-  return item.subId || item.subUrls[0] || item.domains[0] || t("未知订阅");
+  return item.subId || item.subUrls[0] || item.domains[0] || t("subscriptions.unknownSubscription");
 }
 
 const subscriptionColumnsAll = computed<DataTableColumn<SubscriptionInsight>[]>(() => [
   {
     key: "sub",
-    label: t("订阅 / 域名"),
+    label: t("subscriptions.subscriptionDomain"),
     fixed: "left",
     tdClass: "min-w-0 align-middle",
     minWidth: 200,
@@ -72,7 +54,7 @@ const subscriptionColumnsAll = computed<DataTableColumn<SubscriptionInsight>[]>(
   },
   {
     key: "url",
-    label: t("订阅链接"),
+    label: t("common.subscriptionUrl"),
     minWidth: 216,
     tabletMinWidth: 150,
     grow: 2.6,
@@ -80,7 +62,7 @@ const subscriptionColumnsAll = computed<DataTableColumn<SubscriptionInsight>[]>(
   },
   {
     key: "traffic",
-    label: t("流量使用"),
+    label: t("subscriptions.trafficUsage"),
     tdClass: "st-sub-traffic min-w-[90px] sm:min-w-[130px]",
     width: 148,
     mobileWidth: 94,
@@ -90,7 +72,7 @@ const subscriptionColumnsAll = computed<DataTableColumn<SubscriptionInsight>[]>(
   },
   {
     key: "expire",
-    label: t("到期时间"),
+    label: t("admin.expiryTime"),
     tdClass: "whitespace-nowrap",
     width: 144,
     mobileWidth: 104,
@@ -100,7 +82,7 @@ const subscriptionColumnsAll = computed<DataTableColumn<SubscriptionInsight>[]>(
   },
   {
     key: "requests",
-    label: t("请求"),
+    label: t("admin.requests"),
     tdClass: "mono whitespace-nowrap text-ink",
     width: 86,
     tabletWidth: 80,
@@ -109,7 +91,7 @@ const subscriptionColumnsAll = computed<DataTableColumn<SubscriptionInsight>[]>(
   },
   {
     key: "nodes",
-    label: t("节点"),
+    label: t("admin.nodes"),
     tdClass: "mono whitespace-nowrap text-ink",
     width: 68,
     tabletWidth: 64,
@@ -119,7 +101,7 @@ const subscriptionColumnsAll = computed<DataTableColumn<SubscriptionInsight>[]>(
   },
   {
     key: "lastSeen",
-    label: t("最近出现"),
+    label: t("subscriptions.lastSeen"),
     tdClass: "mono whitespace-nowrap text-[11.5px] text-ink-3",
     width: 124,
     tabletWidth: 112,
@@ -129,7 +111,7 @@ const subscriptionColumnsAll = computed<DataTableColumn<SubscriptionInsight>[]>(
   },
   {
     key: "actions",
-    label: t("操作"),
+    label: t("admin.actions"),
     align: "right",
     fixed: "right",
     tdClass: "whitespace-nowrap",
@@ -154,24 +136,24 @@ const query = ref("");
 const statusFilter = ref("all");
 const sortBy = ref("recent");
 const STATUS_OPTIONS = computed(() => [
-  { value: "all", label: t("全部状态") },
-  { value: "expiring", label: t("7 天内到期") },
-  { value: "expired", label: t("已过期") },
-  { value: "lowTraffic", label: t("流量紧张") },
+  { value: "all", label: t("admin.allStatuses") },
+  { value: "expiring", label: t("subscriptions.expiringWithin7Days") },
+  { value: "expired", label: t("admin.expired") },
+  { value: "lowTraffic", label: t("subscriptions.lowTraffic") },
 ]);
 const SORT_OPTIONS = computed(() => [
-  { value: "recent", label: t("最近出现") },
-  { value: "expire", label: t("到期由近到远") },
-  { value: "traffic", label: t("流量使用最高") },
-  { value: "requests", label: t("请求次数最多") },
+  { value: "recent", label: t("subscriptions.lastSeen") },
+  { value: "expire", label: t("subscriptions.expiringSoonestFirst") },
+  { value: "traffic", label: t("subscriptions.highestTrafficUsage") },
+  { value: "requests", label: t("subscriptions.mostRequests") },
 ]);
 const SUBSCRIPTION_LIMIT = 500;
 const DAY_MS = 86_400_000;
 const hours = ref(24 * 30);
 const HOURS_OPTIONS = computed(() => [
-  { value: "24", label: t("近 24 小时") },
-  { value: "168", label: t("近 7 天") },
-  { value: "720", label: t("近 30 天") },
+  { value: "24", label: t("admin.last24Hours") },
+  { value: "168", label: t("admin.last7Days") },
+  { value: "720", label: t("admin.last30Days") },
 ]);
 const hoursValue = computed({
   get: () => String(hours.value),
@@ -280,13 +262,13 @@ const summary = computed(() => {
 });
 
 function expiryMeta(expire: number | null): { label: string; className: string } {
-  if (!expire || expire <= 0) return { label: t("未知"), className: "" };
+  if (!expire || expire <= 0) return { label: t("common.unknown"), className: "" };
   const diff = expire * 1000 - Date.now();
-  if (diff <= 0) return { label: t("已过期"), className: "st-pill--danger" };
-  if (diff < DAY_MS) return { label: t("不足 1 天"), className: "st-pill--warn" };
+  if (diff <= 0) return { label: t("admin.expired"), className: "st-pill--danger" };
+  if (diff < DAY_MS) return { label: t("admin.lessThan1Day"), className: "st-pill--warn" };
   if (diff <= 7 * DAY_MS) {
     return {
-      label: t("{count} 天后到期", { count: Math.ceil(diff / DAY_MS) }),
+      label: t("admin.expiresCountDay", { count: Math.ceil(diff / DAY_MS) }),
       className: "st-pill--warn",
     };
   }
@@ -297,11 +279,11 @@ function expiryMeta(expire: number | null): { label: string; className: string }
 }
 
 const hasActiveFilter = computed(() => Boolean(query.value.trim()) || statusFilter.value !== "all");
-const emptyTitle = computed(() => (hasActiveFilter.value ? t("没有匹配的订阅") : t("暂无订阅数据")));
+const emptyTitle = computed(() => (hasActiveFilter.value ? t("subscriptions.noMatchingSubscriptions") : t("subscriptions.noSubscriptionData")));
 const emptyDesc = computed(() => {
-  if (query.value.trim()) return t("换个订阅 ID、地址或域名关键词试试");
-  if (statusFilter.value !== "all") return t("当前筛选没有结果，换个状态或调整时间范围试试");
-  return t("只有后端确认是订阅配置的请求才会出现在这里");
+  if (query.value.trim()) return t("subscriptions.tryDifferentSubscriptionIdUrlDomain");
+  if (statusFilter.value !== "all") return t("subscriptions.noResultsCurrentFiltersTryAnother");
+  return t("subscriptions.confirmedRequestsHint");
 });
 
 function trafficInfo(item: SubscriptionInsight) {
@@ -335,15 +317,15 @@ function onUrlDialogClosed() {
 }
 
 function banPayloadFor(item: SubscriptionInsight): { type: BlacklistType; pattern: string } | null {
-  if (item.subId && !isMaskedUrl(item.subId)) return { type: "sub_id", pattern: item.subId };
-  if (item.subUrls[0] && !isMaskedUrl(item.subUrls[0])) return { type: "url", pattern: item.subUrls[0] };
+  if (item.subId) return { type: "sub_id", pattern: item.subId };
+  if (item.subUrls[0]) return { type: "url", pattern: item.subUrls[0] };
   if (item.domains[0]) return { type: "domain", pattern: item.domains[0] };
   return null;
 }
 
 function banInsight(
   item: SubscriptionInsight,
-  reason = t("来自订阅统计 {id}", { id: displayTitle(item) }),
+  reason = t("subscriptions.subscriptionInsightsId", { id: displayTitle(item) }),
 ) {
   const payload = banPayloadFor(item);
   if (!payload) return;
@@ -355,7 +337,7 @@ function banUrlFromDialog(url: string) {
   emit("quickBan", {
     type: "url",
     pattern: url,
-    reason: t("来自订阅统计 {id}", { id: displayTitle(urlDialogItem.value) }),
+    reason: t("subscriptions.subscriptionInsightsId", { id: displayTitle(urlDialogItem.value) }),
   });
 }
 
@@ -363,9 +345,9 @@ async function copyText(text: string, key = "") {
   try {
     await copyToClipboard(text);
     if (key) markCopied(key);
-    emit("notify", t("已复制到剪贴板"), "ok");
+    emit("notify", t("admin.copiedClipboard"), "ok");
   } catch {
-    emit("notify", t("复制失败，请手动复制"), "err");
+    emit("notify", t("common.copyFailed"), "err");
   }
 }
 
@@ -397,8 +379,8 @@ async function load() {
     if (seq === loadSeq) {
       emit(
         "notify",
-        t("加载订阅统计失败：{reason}", {
-          reason: err instanceof Error ? err.message : t("未知错误"),
+        t("subscriptions.failedLoadSubscriptionInsightsReason", {
+          reason: err instanceof Error ? err.message : t("common.unknownError"),
         }),
         "err",
       );
@@ -416,98 +398,75 @@ watch(hours, () => {
 });
 
 onMounted(() => {
-  window.addEventListener(STAR_STATUS_EVENT, handleMaskRefresh);
-  window.addEventListener(URL_MASK_EVENT, handleMaskRefresh);
   void load();
-});
-
-onBeforeUnmount(() => {
-  window.removeEventListener(STAR_STATUS_EVENT, handleMaskRefresh);
-  window.removeEventListener(URL_MASK_EVENT, handleMaskRefresh);
 });
 </script>
 
 <template>
   <div class="st-page st-page--fill st-page--list">
-    <UiPageLoading v-if="!ready" :label="t('正在加载订阅统计...')" />
+    <UiPageLoading v-if="!ready" :label="t('subscriptions.loadingSubscriptionInsights')" />
     <template v-else>
-    <section class="st-card st-stats-card" :aria-label="t('订阅概览指标')">
+    <section class="st-card st-stats-card" :aria-label="t('subscriptions.subscriptionOverviewMetrics')">
       <div class="st-stats-grid">
         <div class="st-stat-cell">
-          <p class="st-stat-label">{{ t("订阅总数") }}</p>
+          <p class="st-stat-label">{{ t("subscriptions.totalSubscriptions") }}</p>
           <p class="st-stat-value">{{ summary.total }}</p>
           <p class="st-stat-meta">
             {{
               summary.limited
-                ? t("{range}内最近 {count} 个已确认订阅", {
+                ? t("subscriptions.recentConfirmed", {
                     range: hoursLabel,
                     count: SUBSCRIPTION_LIMIT,
                   })
-                : t("{range}内已确认的订阅", { range: hoursLabel })
+                : t("subscriptions.confirmedSubscriptionsRange", { range: hoursLabel })
             }}
           </p>
         </div>
         <div class="st-stat-cell">
-          <p class="st-stat-label">{{ t("到期提醒") }}</p>
+          <p class="st-stat-label">{{ t("subscriptions.expiryAlerts") }}</p>
           <p class="st-stat-value">
             {{ summary.expiringSoon }}
             <span class="st-stat-value__unit">/ {{ summary.expired }}</span>
           </p>
-          <p class="st-stat-meta">{{ t("7 天内到期 / 已过期") }}</p>
+          <p class="st-stat-meta">{{ t("subscriptions.expiringWithin7DaysExpired") }}</p>
         </div>
         <div class="st-stat-cell">
-          <p class="st-stat-label">{{ t("累计请求") }}</p>
+          <p class="st-stat-label">{{ t("subscriptions.totalRequests") }}</p>
           <p class="st-stat-value">{{ summary.requests.toLocaleString() }}</p>
-          <p class="st-stat-meta">{{ t("已确认的订阅请求次数") }}</p>
+          <p class="st-stat-meta">{{ t("subscriptions.confirmedSubscriptionRequests") }}</p>
         </div>
         <div class="st-stat-cell">
           <p class="st-stat-label">
-            <span class="sm:hidden">{{ t("有流量") }}</span>
-            <span class="hidden sm:inline">{{ t("有流量数据") }}</span>
+            <span class="sm:hidden">{{ t("subscriptions.hasTraffic") }}</span>
+            <span class="hidden sm:inline">{{ t("subscriptions.trafficDataAvailable") }}</span>
           </p>
           <p class="st-stat-value">{{ summary.withTraffic }}</p>
-          <p class="st-stat-meta">{{ t("能读取到流量用量的订阅") }}</p>
+          <p class="st-stat-meta">{{ t("subscriptions.subscriptionsReadableTrafficUsage") }}</p>
         </div>
       </div>
     </section>
 
-    <div v-if="subscriptionUrlsMasked" class="st-card st-mask-banner">
-      <div class="st-mask-banner__main">
-        <Lock class="h-3.5 w-3.5 shrink-0 text-warn" />
-        <span>
-          {{
-            isStarVerified
-              ? t("当前已开启订阅地址脱敏（仅保留域名），可在「系统 → 安全与维护」关闭。")
-              : t("订阅地址默认已打码（仅保留域名），完成 GitHub Star 验证后可关闭脱敏查看完整地址。")
-          }}
-        </span>
-      </div>
-      <UiButton variant="primary" size="sm" class="st-mask-banner__btn" @click="unlockFromSubscriptions">
-        {{ t("解锁") }}
-      </UiButton>
-    </div>
-
     <div class="st-card st-toolbar-card">
       <div class="st-subs-filters flex flex-wrap items-end gap-2">
         <label class="st-filter-field min-w-0 flex-1 sm:min-w-[200px]">
-          <span class="st-filter-label">{{ t("搜索订阅") }}</span>
-          <el-input v-model="query" :placeholder="t('订阅 ID / 地址 / 域名')" clearable>
+          <span class="st-filter-label">{{ t("subscriptions.searchSubscriptions") }}</span>
+          <el-input v-model="query" :placeholder="t('subscriptions.subscriptionIdUrlDomain')" clearable>
             <template #prefix>
               <Search class="h-3.5 w-3.5" />
             </template>
           </el-input>
         </label>
         <div class="st-filter-field w-full sm:w-[136px] sm:shrink-0">
-          <span class="st-filter-label">{{ t("状态") }}</span>
-          <UiSelect v-model="statusFilter" :options="STATUS_OPTIONS" :aria-label="t('订阅状态筛选')" />
+          <span class="st-filter-label">{{ t("admin.status") }}</span>
+          <UiSelect v-model="statusFilter" :options="STATUS_OPTIONS" :aria-label="t('subscriptions.filterSubscriptionStatus')" />
         </div>
         <div class="st-filter-field w-full sm:w-[164px] sm:shrink-0">
-          <span class="st-filter-label">{{ t("排序") }}</span>
-          <UiSelect v-model="sortBy" :options="SORT_OPTIONS" :aria-label="t('订阅排序')" />
+          <span class="st-filter-label">{{ t("subscriptions.sort") }}</span>
+          <UiSelect v-model="sortBy" :options="SORT_OPTIONS" :aria-label="t('subscriptions.sortSubscriptions')" />
         </div>
         <div class="st-filter-field w-full sm:w-[142px] sm:shrink-0">
-          <span class="st-filter-label">{{ t("时间范围") }}</span>
-          <UiSelect v-model="hoursValue" :options="HOURS_OPTIONS" :aria-label="t('时间范围')" />
+          <span class="st-filter-label">{{ t("admin.timeRange") }}</span>
+          <UiSelect v-model="hoursValue" :options="HOURS_OPTIONS" :aria-label="t('admin.timeRange')" />
         </div>
         <div class="st-subs-actions flex w-full items-center gap-2 sm:contents">
           <TableColumnFilter
@@ -525,7 +484,7 @@ onBeforeUnmount(() => {
             class="min-w-0 flex-1 sm:flex-none sm:shrink-0"
           >
             <RefreshCw class="h-3.5 w-3.5" :class="{ 'animate-spin': loading }" />
-            {{ t("刷新") }}
+            {{ t("admin.refresh") }}
           </UiButton>
         </div>
       </div>
@@ -536,7 +495,7 @@ onBeforeUnmount(() => {
         :columns="subscriptionColumns"
         :rows="paged"
         :row-key="(row) => row.key"
-        :label="t('订阅统计')"
+        :label="t('admin.subscriptionInsights')"
         :loading="loading && items.length === 0"
         :skeleton-rows="5"
         :empty="!loading && filtered.length === 0"
@@ -571,21 +530,21 @@ onBeforeUnmount(() => {
               v-if="item.subUrls.length > 1"
               type="button"
               class="st-table-link mt-0.5"
-              :title="t('查看全部 {count} 个订阅链接', { count: item.subUrls.length })"
+              :title="t('subscriptions.viewAllCountSubscriptionUrls', { count: item.subUrls.length })"
               @click.stop="openUrlDialog(item)"
             >
-              {{ t("查看全部 {count} 个地址", { count: item.subUrls.length }) }}
+              {{ t("subscriptions.viewAllCountAddresses", { count: item.subUrls.length }) }}
               <ChevronRight class="h-3 w-3" aria-hidden="true" />
             </button>
           </div>
           <span v-else class="text-ink-3">—</span>
         </template>
         <template #head-nodes>
-          <span :title="t('只统计能识别的订阅格式；旧日志或未知格式会显示 —')">{{ t("节点") }}</span>
+          <span :title="t('subscriptions.nodeStatsHint')">{{ t("admin.nodes") }}</span>
         </template>
         <template #cell-requests="{ row: item }">{{ item.requests }}</template>
         <template #cell-nodes="{ row: item }">
-          <span v-if="item.nodeCount != null" :title="t('最近一次可识别的订阅响应节点数量')">{{ item.nodeCount }}</span>
+          <span v-if="item.nodeCount != null" :title="t('subscriptions.latestNodeCount')">{{ item.nodeCount }}</span>
           <span v-else class="text-ink-3">—</span>
         </template>
         <template #cell-traffic="{ row: item }">
@@ -625,23 +584,23 @@ onBeforeUnmount(() => {
             <UiButton
               variant="ghost"
               size="sm"
-              :title="t('查看订阅详情')"
-              :aria-label="t('查看订阅详情')"
+              :title="t('admin.viewSubscriptionDetails')"
+              :aria-label="t('admin.viewSubscriptionDetails')"
               @click.stop="emit('openDetail', item)"
             >
               <Eye class="h-3.5 w-3.5" />
-              {{ t("详情") }}
+              {{ t("admin.details") }}
             </UiButton>
             <UiButton
               v-if="banPayloadFor(item)"
               variant="danger-quiet"
               size="sm"
-              :title="t('将该订阅加入黑名单')"
-              :aria-label="t('将该订阅加入黑名单')"
+              :title="t('subscriptions.addSubscriptionBlacklist')"
+              :aria-label="t('subscriptions.addSubscriptionBlacklist')"
               @click.stop="banInsight(item)"
             >
               <ShieldBan class="h-3.5 w-3.5" />
-              {{ t("拉黑") }}
+              {{ t("admin.block") }}
             </UiButton>
           </div>
         </template>
@@ -649,7 +608,7 @@ onBeforeUnmount(() => {
           <MobileCard
             clickable
             :active="activeSubscriptionKey === item.key"
-            :aria-label="t('查看订阅详情')"
+            :aria-label="t('admin.viewSubscriptionDetails')"
             @click="emit('openDetail', item)"
           >
             <template #title>
@@ -681,11 +640,11 @@ onBeforeUnmount(() => {
                 />
               </div>
             </div>
-            <span v-else class="text-[12px] text-ink-3">{{ t("无流量数据") }}</span>
+            <span v-else class="text-[12px] text-ink-3">{{ t("subscriptions.noTrafficData") }}</span>
             <div class="st-mcard-facts">
-              <span class="st-mcard-facts__item">{{ t("请求") }} <span class="mono">{{ item.requests.toLocaleString() }}</span></span>
-              <span class="st-mcard-facts__item">{{ t("节点") }} <span class="mono">{{ item.nodeCount ?? "—" }}</span></span>
-              <span class="st-mcard-facts__item">{{ t("最近") }} <span class="mono">{{ formatShortTime(item.lastSeen) }}</span></span>
+              <span class="st-mcard-facts__item">{{ t("admin.requests") }} <span class="mono">{{ item.requests.toLocaleString() }}</span></span>
+              <span class="st-mcard-facts__item">{{ t("admin.nodes") }} <span class="mono">{{ item.nodeCount ?? "—" }}</span></span>
+              <span class="st-mcard-facts__item">{{ t("admin.last") }} <span class="mono">{{ formatShortTime(item.lastSeen) }}</span></span>
             </div>
             <template #footer>
               <div class="st-mcard-actions st-mcard-actions--end">
@@ -696,7 +655,7 @@ onBeforeUnmount(() => {
                   @click.stop="banInsight(item)"
                 >
                   <ShieldBan class="h-3.5 w-3.5" />
-                  {{ t("加入黑名单") }}
+                  {{ t("admin.addBlacklist") }}
                 </UiButton>
               </div>
             </template>
@@ -710,7 +669,7 @@ onBeforeUnmount(() => {
         :total="filtered.length"
         :page="page"
         :page-size="pageSize"
-        :unit="t('个订阅')"
+        :unit="t('subscriptions.subscriptions')"
         :disabled="loading"
         @update:page="page = $event"
         @update:page-size="onPageSizeChange"
@@ -719,8 +678,8 @@ onBeforeUnmount(() => {
 
     <UiDialog
       :open="urlDialogOpen"
-      :title="t('订阅链接')"
-      :description="urlDialogItem ? t('订阅：{id} · 共 {count} 个地址', { id: displayTitle(urlDialogItem), count: urlDialogItem.subUrls.length }) : undefined"
+      :title="t('common.subscriptionUrl')"
+      :description="urlDialogItem ? t('subscriptions.subscriptionIdCountUrls', { id: displayTitle(urlDialogItem), count: urlDialogItem.subUrls.length }) : undefined"
       size="xl"
       @update:open="(open) => (open ? (urlDialogOpen = true) : closeUrlDialog())"
       @closed="onUrlDialogClosed"
@@ -734,7 +693,6 @@ onBeforeUnmount(() => {
           <div class="mono break-all text-[11px] leading-relaxed text-ink">{{ u }}</div>
           <div class="mt-2 flex flex-wrap items-center gap-1">
             <UiButton
-              v-if="!isMaskedUrl(u)"
               @click="copyText(u, `url:${u}`)"
               variant="ghost"
               size="sm"
@@ -743,25 +701,15 @@ onBeforeUnmount(() => {
             >
               <Check v-if="isCopied(`url:${u}`)" class="h-3 w-3" />
               <Copy v-else class="h-3 w-3" />
-              {{ isCopied(`url:${u}`) ? t("已复制") : t("复制地址") }}
+              {{ isCopied(`url:${u}`) ? t("common.copied") : t("admin.copyUrl") }}
             </UiButton>
             <UiButton
-              v-if="!isMaskedUrl(u)"
               @click="banUrlFromDialog(u)"
               variant="ghost"
               size="sm"
               class="h-7 px-2 text-[0.72rem] hover:text-danger"
             >
-              <ShieldBan class="h-3 w-3" /> {{ t("加入黑名单") }}
-            </UiButton>
-            <UiButton
-              v-else
-              @click="unlockFromSubscriptions"
-              variant="ghost"
-              size="sm"
-              class="h-7 px-2 text-[0.72rem]"
-            >
-              <Lock class="h-3 w-3" /> {{ t("解锁") }}
+              <ShieldBan class="h-3 w-3" /> {{ t("admin.addBlacklist") }}
             </UiButton>
           </div>
         </div>
@@ -771,48 +719,3 @@ onBeforeUnmount(() => {
     </template>
   </div>
 </template>
-
-<style scoped>
-.st-mask-banner {
-  flex: none;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px 14px;
-  padding: 10px 14px;
-}
-
-.st-mask-banner__main {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  min-width: 0;
-  flex: 1 1 auto;
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--st-ink-2);
-}
-
-.st-mask-banner__main svg {
-  margin-top: 2px;
-}
-
-.st-mask-banner__btn {
-  flex: none;
-}
-
-@media (max-width: 639px) {
-  .st-mask-banner {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 8px;
-    padding: 10px 12px;
-  }
-
-  .st-mask-banner__btn {
-    width: 100%;
-    min-height: 36px;
-    justify-content: center;
-  }
-}
-</style>

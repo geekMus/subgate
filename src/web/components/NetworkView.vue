@@ -85,9 +85,9 @@ const PROXY_MODE_VALUES: ProxyMode[] = ["system", "direct", "proxy"];
 const PROXY_MODES = computed<
   { value: ProxyMode; label: string; hint: string; icon: typeof Monitor }[]
 >(() => [
-  { value: "system", label: t("系统代理"), hint: t("跟随 HTTP_PROXY 等系统变量"), icon: Monitor },
-  { value: "direct", label: t("直连"), hint: t("忽略所有代理，直接连接"), icon: Zap },
-  { value: "proxy", label: t("自定义代理"), hint: t("使用下方自定义地址"), icon: Globe },
+  { value: "system", label: t("network.systemProxy"), hint: t("network.followSystemVariablesSuchHttpProxy"), icon: Monitor },
+  { value: "direct", label: t("common.direct"), hint: t("network.ignoreEveryProxyConnectDirectly"), icon: Zap },
+  { value: "proxy", label: t("network.customProxy"), hint: t("network.useCustomAddressBelow"), icon: Globe },
 ]);
 const isProxyMode = computed(() => form.proxyMode === "proxy");
 const modeButtons = ref<(HTMLButtonElement | null)[]>([]);
@@ -151,7 +151,7 @@ async function runProxyCheck() {
     });
   } catch (err) {
     proxyCheckResult.value = null;
-    proxyCheckError.value = err instanceof Error ? err.message : t("未知错误");
+    proxyCheckError.value = err instanceof Error ? err.message : t("common.unknownError");
   } finally {
     proxyChecking.value = false;
   }
@@ -186,21 +186,21 @@ function onProxyModeKeydown(event: KeyboardEvent) {
 
 function validateProxyUrl(raw: string, mode: ProxyMode): string {
   const value = raw.trim();
-  if (!value) return mode === "proxy" ? t("选择自定义代理时请填写代理地址") : "";
+  if (!value) return mode === "proxy" ? t("network.enterProxyUrlCustomProxyMode") : "";
   if (value.length > MAX_PROXY_URL_CHARS) {
-    return t("代理地址不能超过 {max} 个字符", { max: MAX_PROXY_URL_CHARS });
+    return t("network.proxyUrlCannotExceedMaxCharacters", { max: MAX_PROXY_URL_CHARS });
   }
   try {
     const url = new URL(value);
     if (!PROXY_SCHEMES.includes(url.protocol.toLowerCase())) {
-      return t("代理地址仅支持 http、https、socks5 或 socks5h 协议");
+      return t("network.proxyUrlOnlySupportsHttpHttps");
     }
-    if (!url.hostname) return t("代理地址缺少主机名");
+    if (!url.hostname) return t("network.proxyUrlMissingHostname");
     if ((url.pathname && url.pathname !== "/") || url.search || url.hash) {
-      return t("代理地址不能包含路径、查询参数或片段");
+      return t("network.proxyUrlCannotContainPathQuery");
     }
   } catch {
-    return t("代理地址格式无效");
+    return t("network.invalidProxyUrlFormat");
   }
   return "";
 }
@@ -209,11 +209,11 @@ function validateBypass(raw: string): string {
   const value = raw.trim();
   if (!value) return "";
   if (value.length > MAX_PROXY_BYPASS_CHARS) {
-    return t("不使用代理的地址不能超过 {max} 个字符", { max: MAX_PROXY_BYPASS_CHARS });
+    return t("network.proxyBypassListCannotExceedMax", { max: MAX_PROXY_BYPASS_CHARS });
   }
   const entries = value.split(/[,\s;]+/).filter(Boolean);
   if (entries.length > MAX_PROXY_BYPASS_ENTRIES) {
-    return t("不使用代理的地址最多支持 256 个条目");
+    return t("network.proxyBypassListSupportsUp256");
   }
   return "";
 }
@@ -246,10 +246,10 @@ async function loadSettings() {
     commit(settings);
     loaded.value = true;
   } catch (err) {
-    const message = err instanceof Error ? err.message : t("未知错误");
+    const message = err instanceof Error ? err.message : t("common.unknownError");
     loadError.value = message;
     if (loaded.value) {
-      emit("notify", t("加载网络设置失败：{reason}", { reason: message }), "err");
+      emit("notify", t("network.failedLoadNetworkSettingsReason", { reason: message }), "err");
     }
   } finally {
     loading.value = false;
@@ -274,9 +274,9 @@ async function save() {
       proxyBypass: form.proxyBypass.trim(),
     });
     commit({ ...DEFAULT_SETTINGS, ...saved });
-    emit("notify", t("网络设置已保存并立即生效"), "ok");
+    emit("notify", t("network.networkSettingsSavedAppliedImmediately"), "ok");
   } catch (err) {
-    const message = err instanceof Error ? err.message : t("未知错误");
+    const message = err instanceof Error ? err.message : t("common.unknownError");
     if (/绕过|不使用代理|bypass/i.test(message)) {
       clearFieldErrors();
       fieldErrors.proxyBypass = message;
@@ -300,7 +300,7 @@ function discardChanges() {
   reset();
   clearFieldErrors();
   saveError.value = "";
-  emit("notify", t("已放弃未保存的更改"), "ok");
+  emit("notify", t("admin.discardedUnsavedChanges"), "ok");
 }
 
 onMounted(() => {
@@ -314,23 +314,23 @@ onMounted(() => {
       :dirty="dirty"
       :dirty-count="dirtyCount"
       :saving="saving"
-      :hint="t('保存后立即生效，支持 Ctrl/⌘ + S 快捷保存')"
-      :compact-hint="t('保存后立即生效')"
-      :save-label="t('保存设置')"
+      :hint="t('admin.takesEffectImmediatelyAfterSavingPress')"
+      :compact-hint="t('admin.takesEffectImmediatelyAfterSaving')"
+      :save-label="t('admin.saveSettings')"
       @save="save"
       @reset="discardChanges"
     />
 
-    <UiPageLoading v-if="loading && !loaded" :label="t('正在加载网络设置...')" />
+    <UiPageLoading v-if="loading && !loaded" :label="t('network.loadingNetworkSettings')" />
 
     <div
       v-else-if="loadError && !loaded"
       class="st-card flex flex-col items-center gap-3 px-5 py-14 text-center"
     >
-      <p class="text-sm font-medium text-danger">{{ t("加载网络设置失败：{reason}", { reason: loadError }) }}</p>
+      <p class="text-sm font-medium text-danger">{{ t("network.failedLoadNetworkSettingsReason", { reason: loadError }) }}</p>
       <UiButton @click="loadSettings" variant="quiet" size="sm">
         <RefreshCw class="h-3.5 w-3.5" />
-        {{ t("重新加载") }}
+        {{ t("common.reload") }}
       </UiButton>
     </div>
 
@@ -338,7 +338,7 @@ onMounted(() => {
       <form id="network-form" class="st-settings-grid" @submit.prevent="save">
         <el-alert
           v-if="saveError"
-          :title="t('保存设置失败：{error}', { error: saveError })"
+          :title="t('admin.failedSaveSettingsError', { error: saveError })"
           type="error"
           :closable="false"
           show-icon
@@ -350,13 +350,13 @@ onMounted(() => {
             <div class="st-settings-head-main">
               <span class="st-head-icon st-head-icon--blue"><Network class="h-3.5 w-3.5" /></span>
               <div>
-                <h3>{{ t("网络代理") }}</h3>
-                <p class="st-network-head-desc">{{ t("选择 Subgate 自身对外 HTTP(S) 请求的出口方式，保存后立即生效") }}</p>
+                <h3>{{ t("network.networkProxy") }}</h3>
+                <p class="st-network-head-desc">{{ t("network.chooseHowSubgateSendsOutboundHttp") }}</p>
               </div>
             </div>
           </header>
           <div class="st-settings-section-body">
-            <div class="st-network-modes" role="radiogroup" :aria-label="t('网络出口方式')">
+            <div class="st-network-modes" role="radiogroup" :aria-label="t('network.outboundNetworkMode')">
               <button
                 v-for="(option, index) in PROXY_MODES"
                 :key="option.value"
@@ -389,13 +389,13 @@ onMounted(() => {
               <div class="st-network-reveal-inner">
                 <div class="st-network-fields">
                   <div class="st-network-field">
-                    <label class="st-label st-label--required" for="network-proxy-url">{{ t("代理地址") }}</label>
+                    <label class="st-label st-label--required" for="network-proxy-url">{{ t("network.proxyUrl") }}</label>
                     <el-input
                       id="network-proxy-url"
                       v-model="form.proxyUrl"
                       class="mono"
                       placeholder="http://127.0.0.1:7890"
-                      :aria-label="t('代理地址')"
+                      :aria-label="t('network.proxyUrl')"
                       :class="{ 'st-field-invalid': Boolean(fieldErrors.proxyUrl) }"
                       :aria-invalid="Boolean(fieldErrors.proxyUrl)"
                     />
@@ -403,12 +403,12 @@ onMounted(() => {
                       {{ fieldErrors.proxyUrl }}
                     </p>
                     <p v-else class="st-hint">
-                      {{ t("常见写法：http://127.0.0.1:7890（HTTP/HTTPS 代理）、socks5h://127.0.0.1:1080（SOCKS5，域名交给代理解析），均可携带用户名与密码。") }}
+                      {{ t("network.commonFormsHttp12700") }}
                     </p>
                   </div>
 
                   <div class="st-network-field">
-                    <label class="st-label" for="network-proxy-bypass">{{ t("不使用代理的地址（可选）") }}</label>
+                    <label class="st-label" for="network-proxy-bypass">{{ t("network.proxyBypassOptional") }}</label>
                     <el-input
                       id="network-proxy-bypass"
                       v-model="form.proxyBypass"
@@ -416,7 +416,7 @@ onMounted(() => {
                       :rows="3"
                       class="mono"
                       placeholder="example.com, .internal, 192.168.1.0/24"
-                      :aria-label="t('不使用代理的地址（可选）')"
+                      :aria-label="t('network.proxyBypassOptional')"
                       :class="{ 'st-field-invalid': Boolean(fieldErrors.proxyBypass) }"
                       :aria-invalid="Boolean(fieldErrors.proxyBypass)"
                     />
@@ -424,7 +424,7 @@ onMounted(() => {
                       {{ fieldErrors.proxyBypass }}
                     </p>
                     <p v-else class="st-hint">
-                      {{ t("支持域名（含子域）、IP 与 CIDR，多个条目用逗号或换行分隔；回环、内网网段与 Docker 内部主机始终直连，无需重复填写。") }}
+                      {{ t("network.supportsDomainsIncludingSubdomainsIpsCidr") }}
                     </p>
                   </div>
                 </div>
@@ -433,7 +433,7 @@ onMounted(() => {
 
             <div class="st-network-check-bar">
               <p class="st-network-foot">
-                {{ t("系统代理读取 HTTP_PROXY / HTTPS_PROXY / ALL_PROXY / NO_PROXY；直连忽略所有代理；本机回环、内网地址与 Docker 内部通信始终直连。") }}
+                {{ t("network.systemProxyReadsHttpProxyHttps") }}
               </p>
               <UiButton
                 type="button"
@@ -444,7 +444,7 @@ onMounted(() => {
                 @click="runProxyCheck"
               >
                 <Wifi class="h-3.5 w-3.5" />
-                {{ proxyChecking ? t("检测中…") : t("检测出口") }}
+                {{ proxyChecking ? t("network.checking") : t("network.checkExit") }}
               </UiButton>
             </div>
 
@@ -454,16 +454,16 @@ onMounted(() => {
                   <p v-if="proxyCheckError" class="st-field-error" role="alert">{{ proxyCheckError }}</p>
                   <template v-else-if="proxyCheckResult">
                     <p class="st-network-check-head">
-                      {{ dirty ? t("出口检测（基于未保存草稿）") : t("出口检测（当前已保存设置）") }} · {{ proxyCheckModeLabel }}
+                      {{ dirty ? t("network.exitCheckUnsavedDraft") : t("network.exitCheckSavedSettings") }} · {{ proxyCheckModeLabel }}
                     </p>
                     <div v-if="proxyCheckResult.exit.ok" class="st-network-exit">
-                      <span class="st-network-exit-label">{{ t("出口 IP") }}</span>
+                      <span class="st-network-exit-label">{{ t("network.exitIp") }}</span>
                       <strong class="st-network-exit-ip mono">{{ proxyCheckResult.exit.ip }}</strong>
                       <p v-if="proxyExitLocation" class="st-network-exit-geo">{{ proxyExitLocation }}</p>
                       <p v-if="proxyExitOperator" class="st-network-exit-isp">{{ proxyExitOperator }}</p>
                       <p class="st-network-check-meta">
                         {{
-                          t("来源 {source} · {ms} 毫秒", {
+                          t("network.sourceSourceMsMs", {
                             source: proxyCheckResult.exit.source,
                             ms: proxyCheckResult.exit.elapsedMs,
                           })
@@ -471,7 +471,7 @@ onMounted(() => {
                       </p>
                     </div>
                     <p v-else class="st-field-error" role="alert">
-                      {{ proxyCheckResult.exit.error || t("未能获取出口 IP") }}
+                      {{ proxyCheckResult.exit.error || t("network.couldNotReadExitIp") }}
                     </p>
                     <div v-if="proxyCheckSystemRows.length" class="st-network-check-env">
                       <div
@@ -484,7 +484,7 @@ onMounted(() => {
                       </div>
                     </div>
                     <p v-else-if="proxyCheckResult.mode === 'system'" class="st-hint">
-                      {{ t("未检测到系统代理环境变量") }}
+                      {{ t("network.noSystemProxyEnvironmentVariablesDetected") }}
                     </p>
                   </template>
                 </div>
@@ -497,34 +497,34 @@ onMounted(() => {
           <header class="st-settings-section-head">
             <div class="st-settings-head-main">
               <span class="st-head-icon st-head-icon--blue"><ShieldCheck class="h-3.5 w-3.5" /></span>
-              <h3>{{ t("代理生效范围") }}</h3>
+              <h3>{{ t("network.proxyScope") }}</h3>
             </div>
           </header>
           <div class="st-settings-section-body">
             <div class="st-network-scope">
               <div class="st-network-scope-card">
-                <h4>{{ t("统一走代理") }}</h4>
+                <h4>{{ t("network.routedThroughProxy") }}</h4>
                 <ul>
-                  <li>{{ t("规则检验与规则解析的外部规则地址、规则集拉取") }}</li>
-                  <li>{{ t("订阅源抓取、聚合分组拉取与节点脱敏来源抓取") }}</li>
-                  <li>{{ t("告警 Webhook、版本检查、后端探测与远程转换后端请求") }}</li>
-                  <li>{{ t("托管转换器镜像仓库摘要查询等后端 HTTP(S) 请求") }}</li>
+                  <li>{{ t("network.externalRuleUrlsRulesetFetchingRule") }}</li>
+                  <li>{{ t("network.fetchScope") }}</li>
+                  <li>{{ t("network.versionChecksBackendProbes") }}</li>
+                  <li>{{ t("network.backendHttpRequestsSuchRegistryDigest") }}</li>
                 </ul>
               </div>
               <div class="st-network-scope-card">
-                <h4>{{ t("始终直连") }}</h4>
+                <h4>{{ t("network.alwaysDirect") }}</h4>
                 <ul>
-                  <li>{{ t("本地回环、内网地址、本地域名与您填写的绕过地址") }}</li>
-                  <li>{{ t("系统代理模式下由 NO_PROXY 命中的地址") }}</li>
-                  <li>{{ t("Docker Engine API、托管容器健康检查与 Docker 内部通信") }}</li>
+                  <li>{{ t("network.localNetworkHint") }}</li>
+                  <li>{{ t("network.addressesMatchedNoProxySystemProxy") }}</li>
+                  <li>{{ t("network.dockerEngineApiManagedContainerHealth") }}</li>
                 </ul>
               </div>
             </div>
             <p class="st-hint mt-3">
-              {{ t("注意：选择自定义代理或系统代理后，若代理不可用，外部请求会直接失败，不会自动回退直连。") }}
+              {{ t("network.noteCustomSystemProxyModeActive") }}
             </p>
             <p class="st-hint mt-1.5">
-              {{ t("宿主机运行 OpenClash / mihomo 并开启 Fake-IP 时，容器默认继承宿主机 DNS；建议在容器启动参数中指定真实 DNS，若 DNS 仍被劫持，可选择自定义代理并填写 http / socks5h 地址，由代理解析域名。") }}
+              {{ t("network.hostRunsOpenClashMihomoFake") }}
             </p>
           </div>
         </section>

@@ -600,9 +600,9 @@ const templateForm = reactive({
 });
 
 const targetHintOptions = computed(() => [
-  { value: "proxy", label: t("代理分组") },
-  { value: "direct", label: t("直连（DIRECT）") },
-  { value: "reject", label: t("拦截（REJECT）") },
+  { value: "proxy", label: t("ruleEditor.proxyGroup") },
+  { value: "direct", label: t("ruleEditor.directDirect") },
+  { value: "reject", label: t("ruleEditor.rejectReject") },
 ]);
 
 function syncTemplateTargets() {
@@ -657,11 +657,11 @@ function saveTemplatePack() {
     .map((line) => line.trim())
     .filter(Boolean);
   if (!label) {
-    templateFormError.value = t("请填写模板名称");
+    templateFormError.value = t("ruleEditor.enterTemplateName");
     return;
   }
   if (!rules.length) {
-    templateFormError.value = t("请至少填写一条规则");
+    templateFormError.value = t("ruleEditor.enterLeastOneRule");
     return;
   }
   const payload = {
@@ -703,8 +703,8 @@ function handleRestoreAllPresets() {
           v-model="searchQuery"
           size="small"
           clearable
-          :aria-label="t('搜索规则内容或目标')"
-          :placeholder="t('搜索域名、规则集或策略组')"
+          :aria-label="t('ruleEditor.searchRuleContentTarget')"
+          :placeholder="t('ruleEditor.searchDomainRulesetGroup')"
         >
           <template #prefix>
             <Search class="h-3.5 w-3.5" />
@@ -715,11 +715,11 @@ function handleRestoreAllPresets() {
       <div v-if="!disabled" class="sg-entry-actions">
         <UiButton v-if="showTemplateBtn" type="button" variant="quiet" size="sm" @click="openTemplateDialog">
           <LayoutTemplate class="h-3.5 w-3.5" />
-          <span>{{ t("常用模板") }}</span>
+          <span>{{ t("ruleEditor.templates") }}</span>
         </UiButton>
         <UiButton v-if="showBulkBtn" type="button" variant="quiet" size="sm" @click="openBulkDialog">
           <ClipboardPaste class="h-3.5 w-3.5" />
-          <span>{{ t("批量粘贴") }}</span>
+          <span>{{ t("ruleEditor.bulkPaste") }}</span>
         </UiButton>
         <UiButton
           v-if="isExtraOnlyView"
@@ -729,7 +729,7 @@ function handleRestoreAllPresets() {
           @click="addExtraRule"
         >
           <Plus class="h-3.5 w-3.5" />
-          <span>{{ t("追加动态规则") }}</span>
+          <span>{{ t("ruleEditor.appendDynamicRule") }}</span>
         </UiButton>
         <UiButton
           v-else-if="isFinalView && !hasFinalEntry"
@@ -739,7 +739,7 @@ function handleRestoreAllPresets() {
           @click="handleAddStatic('final')"
         >
           <Plus class="h-3.5 w-3.5" />
-          <span>{{ t("添加兜底规则") }}</span>
+          <span>{{ t("ruleEditor.addFallbackRule") }}</span>
         </UiButton>
         <template v-else-if="!isFinalView">
           <UiButton
@@ -750,7 +750,7 @@ function handleRestoreAllPresets() {
             @click="handleAddStatic('url')"
           >
             <Plus class="h-3.5 w-3.5" />
-            <span>{{ t("添加规则集") }}</span>
+            <span>{{ t("ruleEditor.addRuleset") }}</span>
           </UiButton>
           <UiButton
             v-if="showAddInlineBtn"
@@ -760,21 +760,21 @@ function handleRestoreAllPresets() {
             @click="handleAddStatic('inline')"
           >
             <Plus class="h-3.5 w-3.5" />
-            <span>{{ kindFilter === "inline" ? t("添加内联规则") : t("添加规则") }}</span>
+            <span>{{ kindFilter === "inline" ? t("ruleEditor.addInlineRule") : t("admin.addRule") }}</span>
           </UiButton>
         </template>
       </div>
     </div>
 
     <div class="sg-entry-subbar">
-      <div v-if="showKindPills" class="sg-entry-kinds" role="group" :aria-label="t('规则类型筛选')">
+      <div v-if="showKindPills" class="sg-entry-kinds" role="group" :aria-label="t('ruleEditor.filterRuleType')">
         <button
           type="button"
           class="sg-kind-pill"
           :class="{ 'is-active': kindFilter === 'all' }"
           @click="kindFilter = 'all'"
         >
-          {{ t("全部") }}
+          {{ t("admin.all") }}
         </button>
         <button
           type="button"
@@ -782,7 +782,7 @@ function handleRestoreAllPresets() {
           :class="{ 'is-active': kindFilter === 'inline' }"
           @click="kindFilter = 'inline'"
         >
-          {{ t("内联") }}
+          {{ t("ruleEditor.inline") }}
         </button>
         <button
           type="button"
@@ -790,7 +790,7 @@ function handleRestoreAllPresets() {
           :class="{ 'is-active': kindFilter === 'url' }"
           @click="kindFilter = 'url'"
         >
-          {{ t("规则集") }}
+          {{ t("inspection.rulesets") }}
         </button>
         <button
           type="button"
@@ -798,50 +798,50 @@ function handleRestoreAllPresets() {
           :class="{ 'is-active': kindFilter === 'extra' }"
           @click="kindFilter = 'extra'"
         >
-          {{ t("动态") }}
+          {{ t("admin.dynamic") }}
         </button>
       </div>
       <span v-else class="sg-subbar-view-label">
-        {{ selectedFilter === "__extra__" ? t("动态追加规则") : t("兜底规则") }}
+        {{ selectedFilter === "__extra__" ? t("inspection.dynamicExtraRules") : t("admin.fallbackRule") }}
       </span>
 
       <div v-if="!disabled" class="sg-subbar-meta">
         <label v-if="filteredEntries.length" class="sg-select-all">
           <input type="checkbox" :checked="allVisibleSelected" @change="toggleSelectAll" />
-          <span>{{ t("全选当前列表") }} ({{ filteredEntries.length }})</span>
+          <span>{{ t("ruleEditor.selectAllVisible") }} ({{ filteredEntries.length }})</span>
         </label>
         <span class="sg-drag-hint">
-          {{ t("按住左上角拖拽点排序") }}
+          {{ t("ruleEditor.dragTopLeftHandleReorder") }}
         </span>
       </div>
     </div>
 
     <div v-if="!disabled && selectedIds.length" class="sg-batch-bar">
       <span class="sg-batch-count">
-        {{ t("已选 {count} 条", { count: selectedIds.length }) }}
+        {{ t("ruleEditor.countSelected", { count: selectedIds.length }) }}
       </span>
       <div class="sg-batch-actions">
         <UiSelect
           v-model="batchTargetValue"
           :options="targetOptions"
           class="sg-batch-select"
-          :aria-label="t('批量修改目标分组')"
+          :aria-label="t('ruleEditor.batchChangeTargetGroup')"
         />
         <UiButton type="button" variant="quiet" size="sm" :disabled="!batchTargetValue" @click="applyBatchTarget">
-          {{ t("改目标") }}
+          {{ t("ruleEditor.setTarget") }}
         </UiButton>
         <UiButton type="button" variant="quiet" size="sm" @click="applyBatchEnable(true)">
-          {{ t("启用") }}
+          {{ t("admin.enable") }}
         </UiButton>
         <UiButton type="button" variant="quiet" size="sm" @click="applyBatchEnable(false)">
-          {{ t("停用") }}
+          {{ t("admin.disable") }}
         </UiButton>
         <UiConfirmPopover
           :width="256"
           placement="top-end"
           tone="danger"
-          :confirm-label="t('确认删除')"
-          :text="t('确认删除已选中的 {count} 条规则？', { count: selectedIds.length })"
+          :confirm-label="t('ruleEditor.confirmDelete')"
+          :text="t('ruleEditor.deleteCountSelectedRules', { count: selectedIds.length })"
           @confirm="applyBatchDelete"
         >
           <template #reference="{ open: confirmOpen }">
@@ -852,13 +852,13 @@ function handleRestoreAllPresets() {
               :aria-expanded="confirmOpen"
             >
               <Trash2 class="h-3.5 w-3.5" />
-              {{ t("删除") }}
+              {{ t("admin.delete") }}
             </UiButton>
           </template>
         </UiConfirmPopover>
-        <button type="button" class="sg-clear-btn" :aria-label="t('取消选择')" @click="selectedIds = []">
+        <button type="button" class="sg-clear-btn" :aria-label="t('ruleEditor.clearSelection')" @click="selectedIds = []">
           <X class="h-3.5 w-3.5" />
-          <span>{{ t("取消选择") }}</span>
+          <span>{{ t("ruleEditor.clearSelection") }}</span>
         </button>
       </div>
     </div>
@@ -869,28 +869,28 @@ function handleRestoreAllPresets() {
         v-if="!filteredEntries.length && (!showExtraSection || !filteredExtraRules.length)"
         class="sg-entry-empty"
       >
-        <p class="text-sm text-ink-3">{{ t("当前筛选下没有规则") }}</p>
+        <p class="text-sm text-ink-3">{{ t("ruleEditor.noRulesMatchCurrentFilter") }}</p>
         <div v-if="!disabled" class="mt-3 flex flex-wrap justify-center gap-2">
           <UiButton v-if="isExtraOnlyView" type="button" variant="primary" size="sm" @click="addExtraRule">
             <Plus class="h-3.5 w-3.5" />
-            {{ t("追加动态规则") }}
+            {{ t("ruleEditor.appendDynamicRule") }}
           </UiButton>
           <UiButton v-else-if="isFinalView && !hasFinalEntry" type="button" variant="primary" size="sm" @click="handleAddStatic('final')">
             <Plus class="h-3.5 w-3.5" />
-            {{ t("添加兜底规则") }}
+            {{ t("ruleEditor.addFallbackRule") }}
           </UiButton>
           <template v-else-if="!isFinalView">
             <UiButton v-if="showAddInlineBtn" type="button" variant="primary" size="sm" @click="handleAddStatic('inline')">
               <Plus class="h-3.5 w-3.5" />
-              {{ t("添加内联规则") }}
+              {{ t("ruleEditor.addInlineRule") }}
             </UiButton>
             <UiButton v-if="showAddUrlBtn" type="button" :variant="kindFilter === 'url' ? 'primary' : 'quiet'" size="sm" @click="handleAddStatic('url')">
               <Plus class="h-3.5 w-3.5" />
-              {{ t("添加规则集") }}
+              {{ t("ruleEditor.addRuleset") }}
             </UiButton>
             <UiButton v-if="showTemplateBtn" type="button" variant="quiet" size="sm" @click="openTemplateDialog">
               <LayoutTemplate class="h-3.5 w-3.5" />
-              {{ t("常用模板") }}
+              {{ t("ruleEditor.templates") }}
             </UiButton>
           </template>
         </div>
@@ -898,10 +898,10 @@ function handleRestoreAllPresets() {
 
       <div v-if="showExtraSection && filteredExtraRules.length" class="sg-extra-section">
         <div class="sg-section-label">
-          <span>{{ t("动态追加规则") }} ({{ filteredExtraRules.length }})</span>
+          <span>{{ t("inspection.dynamicExtraRules") }} ({{ filteredExtraRules.length }})</span>
           <UiButton v-if="!disabled && !isExtraOnlyView" type="button" variant="quiet" size="sm" @click="addExtraRule">
             <Plus class="h-3 w-3" />
-            {{ t("追加动态规则") }}
+            {{ t("ruleEditor.appendDynamicRule") }}
           </UiButton>
         </div>
         <article
@@ -918,20 +918,20 @@ function handleRestoreAllPresets() {
             <span
               v-if="canDrag"
               class="sg-drag-handle"
-              :title="t('拖拽调整顺序')"
-              :aria-label="t('拖拽调整顺序')"
+              :title="t('admin.dragReorder')"
+              :aria-label="t('admin.dragReorder')"
               @pointerdown="onExtraHandlePointerDown(item.visIdx, $event)"
             >
               <GripVertical class="h-4 w-4" />
             </span>
-            <span class="sg-badge sg-badge--dynamic">{{ t("动态") }}</span>
+            <span class="sg-badge sg-badge--dynamic">{{ t("admin.dynamic") }}</span>
             <input
               :ref="(el) => setExtraInputRef(item.index, el)"
               type="text"
               :value="item.value"
               :disabled="disabled"
               class="mono sg-inline-input sg-rule-input"
-              :aria-label="t('动态追加规则内容')"
+              :aria-label="t('ruleEditor.dynamicExtraRuleContent')"
               placeholder="DOMAIN-SUFFIX,example.com"
               @input="updateExtraRuleField(item.index, 'value', ($event.target as HTMLInputElement).value)"
               @keydown.enter="($event.target as HTMLInputElement).blur()"
@@ -940,13 +940,13 @@ function handleRestoreAllPresets() {
           </div>
           <div class="sg-rule-card-foot">
             <div class="sg-rule-target-wrap">
-              <span class="sg-foot-label">{{ t("目标") }}</span>
+              <span class="sg-foot-label">{{ t("common.target") }}</span>
               <button
                 type="button"
                 class="sg-target-trigger sg-rule-target"
                 :class="{ 'is-open': targetPickerOpen && targetPicker?.kind === 'extra' && targetPicker.index === item.index }"
                 :disabled="disabled"
-                :aria-label="t('目标分组')"
+                :aria-label="t('admin.destinationGroup')"
                 :aria-expanded="targetPickerOpen && targetPicker?.kind === 'extra' && targetPicker.index === item.index"
                 @click="openTargetPicker('extra', item.index, item.target, $event)"
               >
@@ -961,7 +961,7 @@ function handleRestoreAllPresets() {
               @click="removeExtraRule(item.index)"
             >
               <Trash2 class="h-3.5 w-3.5" />
-              <span>{{ t("删除") }}</span>
+              <span>{{ t("admin.delete") }}</span>
             </button>
           </div>
         </article>
@@ -984,8 +984,8 @@ function handleRestoreAllPresets() {
             <span
               v-if="canDrag"
               class="sg-drag-handle"
-              :title="t('拖拽调整顺序')"
-              :aria-label="t('拖拽调整顺序')"
+              :title="t('admin.dragReorder')"
+              :aria-label="t('admin.dragReorder')"
               @pointerdown="onEntryHandlePointerDown(visIdx, $event)"
             >
               <GripVertical class="h-4 w-4" />
@@ -995,7 +995,7 @@ function handleRestoreAllPresets() {
               type="checkbox"
               class="sg-row-check"
               :checked="selectedIdSet.has(entry.id)"
-              :aria-label="t('选择第 {index} 条规则', { index: index + 1 })"
+              :aria-label="t('ruleEditor.selectRuleIndex', { index: index + 1 })"
               @change="toggleSelectOne(entry.id)"
             />
             <span class="sg-entry-index">{{ index + 1 }}</span>
@@ -1003,7 +1003,7 @@ function handleRestoreAllPresets() {
               class="sg-badge"
               :class="entry.kind === 'url' ? 'sg-badge--url' : 'sg-badge--inline'"
             >
-              {{ entry.kind === "url" ? t("规则集") : t("内联") }}
+              {{ entry.kind === "url" ? t("inspection.rulesets") : t("ruleEditor.inline") }}
             </span>
             <input
               :ref="(el) => setEntryInputRef(entry.id, el)"
@@ -1011,7 +1011,7 @@ function handleRestoreAllPresets() {
               :value="entry.value"
               :disabled="disabled"
               class="mono sg-inline-input sg-rule-input"
-              :aria-label="entry.kind === 'url' ? t('规则集地址') : t('规则匹配内容')"
+              :aria-label="entry.kind === 'url' ? t('ruleEditor.rulesetUrl') : t('ruleEditor.ruleMatchValue')"
               :placeholder="entry.kind === 'url' ? 'https://example.com/rules.list' : 'DOMAIN-SUFFIX,example.com'"
               @input="emit('updateEntry', index, { value: ($event.target as HTMLInputElement).value })"
               @keydown.enter="($event.target as HTMLInputElement).blur()"
@@ -1025,13 +1025,13 @@ function handleRestoreAllPresets() {
 
           <div class="sg-rule-card-foot">
             <div class="sg-rule-target-wrap">
-              <span class="sg-foot-label">{{ t("目标") }}</span>
+              <span class="sg-foot-label">{{ t("common.target") }}</span>
               <button
                 type="button"
                 class="sg-target-trigger sg-rule-target"
                 :class="{ 'is-open': targetPickerOpen && targetPicker?.kind === 'entry' && targetPicker.index === index }"
                 :disabled="disabled"
-                :aria-label="t('目标分组')"
+                :aria-label="t('admin.destinationGroup')"
                 :aria-expanded="targetPickerOpen && targetPicker?.kind === 'entry' && targetPicker.index === index"
                 @click="openTargetPicker('entry', index, entry.target, $event)"
               >
@@ -1048,7 +1048,7 @@ function handleRestoreAllPresets() {
                 :class="{ 'is-on': entry.enabled }"
                 :disabled="disabled"
                 :aria-checked="entry.enabled"
-                :aria-label="t('启用该规则')"
+                :aria-label="t('ruleEditor.enableRule')"
                 @click="emit('updateEntry', index, { enabled: !entry.enabled })"
               >
                 <span class="sg-switch-thumb" aria-hidden="true" />
@@ -1060,7 +1060,7 @@ function handleRestoreAllPresets() {
                 @click="emit('removeEntry', index)"
               >
                 <Trash2 class="h-3.5 w-3.5" />
-                <span>{{ t("删除") }}</span>
+                <span>{{ t("admin.delete") }}</span>
               </button>
             </div>
           </div>
@@ -1100,18 +1100,18 @@ function handleRestoreAllPresets() {
     <UiDialog
       :open="bulkOpen"
       size="lg"
-      :title="t('批量粘贴规则')"
-      :description="t('每行一条，支持 Clash 规则、ruleset=分组,地址、纯域名、CIDR 或规则集 URL，自动去重并插入到兜底规则前。')"
+      :title="t('ruleEditor.bulkPasteRules')"
+      :description="t('ruleEditor.onePerLineSupportsClashRules')"
       @update:open="(val) => !val && (bulkOpen = false)"
     >
       <div class="space-y-3">
         <div class="flex flex-wrap items-center gap-3">
-          <label class="st-label mb-0">{{ t("默认目标分组") }}</label>
+          <label class="st-label mb-0">{{ t("ruleEditor.defaultTargetGroup") }}</label>
           <UiSelect
             v-model="bulkDefaultTarget"
             :options="targetOptions"
             class="w-48"
-            :aria-label="t('默认目标分组')"
+            :aria-label="t('ruleEditor.defaultTargetGroup')"
           />
         </div>
         <el-input
@@ -1119,12 +1119,12 @@ function handleRestoreAllPresets() {
           type="textarea"
           :rows="8"
           class="mono"
-          :aria-label="t('粘贴规则内容')"
+          :aria-label="t('ruleEditor.pasteRuleLines')"
           placeholder="example.com&#10;DOMAIN-SUFFIX,openai.com,PROXY&#10;https://example.com/rules.list&#10;192.168.0.0/16"
         />
         <p class="st-hint">
           {{
-            t("将识别 {count} 条新规则（忽略 {skipped} 条重复或无效行）", {
+            t("ruleEditor.countNewRulesDetectedSkippedDuplicates", {
               count: bulkPreview.entries.length,
               skipped: bulkPreview.skipped,
             })
@@ -1133,7 +1133,7 @@ function handleRestoreAllPresets() {
       </div>
       <template #footer>
         <UiButton type="button" variant="quiet" size="sm" @click="bulkOpen = false">
-          {{ t("取消") }}
+          {{ t("common.cancel") }}
         </UiButton>
         <UiButton
           type="button"
@@ -1142,7 +1142,7 @@ function handleRestoreAllPresets() {
           :disabled="!bulkPreview.entries.length"
           @click="confirmBulkInsert"
         >
-          {{ t("插入 {count} 条规则", { count: bulkPreview.entries.length }) }}
+          {{ t("ruleEditor.insertCountRules", { count: bulkPreview.entries.length }) }}
         </UiButton>
       </template>
     </UiDialog>
@@ -1151,15 +1151,15 @@ function handleRestoreAllPresets() {
     <UiDialog
       :open="templateOpen"
       size="lg"
-      :title="t('常用规则模板')"
-      :description="t('支持一键插入预设模板，也可以自定义增删改查；删除预设后可随时找回。')"
+      :title="t('ruleEditor.ruleTemplates')"
+      :description="t('ruleEditor.insertPresetPacksManageCustomTemplates')"
       @update:open="(val) => !val && (templateOpen = false)"
     >
       <div class="space-y-3">
         <div class="sg-tpl-bar">
           <UiButton type="button" variant="primary" size="sm" @click="openCreateTemplate">
             <Plus class="h-3.5 w-3.5" />
-            <span>{{ t("新建模板") }}</span>
+            <span>{{ t("ruleEditor.newTemplate") }}</span>
           </UiButton>
           <UiButton
             v-if="deletedPresets.length"
@@ -1169,16 +1169,16 @@ function handleRestoreAllPresets() {
             @click="showRecoverPanel = !showRecoverPanel"
           >
             <RotateCcw class="h-3.5 w-3.5" />
-            <span>{{ t("找回已删预设（{count}）", { count: deletedPresets.length }) }}</span>
+            <span>{{ t("ruleEditor.restoreDeletedCount", { count: deletedPresets.length }) }}</span>
           </UiButton>
         </div>
 
         <div v-if="showRecoverPanel && deletedPresets.length" class="sg-recover-box">
           <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
-            <span class="text-xs font-semibold text-ink">{{ t("已删除的预设模板") }}</span>
+            <span class="text-xs font-semibold text-ink">{{ t("ruleEditor.deletedPresetTemplates") }}</span>
             <UiButton type="button" variant="quiet" size="sm" @click="handleRestoreAllPresets">
               <RotateCcw class="h-3 w-3" />
-              {{ t("全部恢复") }}
+              {{ t("ruleEditor.restoreAll") }}
             </UiButton>
           </div>
           <div class="space-y-1.5">
@@ -1189,14 +1189,14 @@ function handleRestoreAllPresets() {
               </div>
               <UiButton type="button" variant="quiet" size="sm" @click="handleRestorePreset(dp.id)">
                 <RotateCcw class="h-3 w-3" />
-                <span>{{ t("恢复") }}</span>
+                <span>{{ t("admin.restore") }}</span>
               </UiButton>
             </div>
           </div>
         </div>
 
         <div v-if="!templatePacks.length" class="sg-entry-empty">
-          <p class="text-sm text-ink-3">{{ t("暂无可用模板，请新建模板或找回已删除的预设。") }}</p>
+          <p class="text-sm text-ink-3">{{ t("ruleEditor.noTemplatesAvailableCreateOneRestore") }}</p>
         </div>
 
         <div v-else class="space-y-2.5">
@@ -1205,10 +1205,10 @@ function handleRestoreAllPresets() {
               <div class="flex flex-wrap items-center gap-2">
                 <strong class="text-sm text-ink">{{ pack.label }}</strong>
                 <span class="sg-badge" :class="pack.isPreset ? 'sg-badge--inline' : 'sg-badge--dynamic'">
-                  {{ pack.isPreset ? t("预设") : t("自定义") }}
+                  {{ pack.isPreset ? t("common.preset") : t("admin.custom") }}
                 </span>
                 <span class="sg-badge sg-badge--muted">
-                  {{ t("{count} 条规则", { count: pack.rules.length }) }}
+                  {{ t("common.countRules", { count: pack.rules.length }) }}
                 </span>
               </div>
               <p v-if="pack.description" class="mt-1 text-xs text-ink-3">{{ pack.description }}</p>
@@ -1220,28 +1220,28 @@ function handleRestoreAllPresets() {
                   :model-value="templateTargetMap[pack.id] ?? 'DIRECT'"
                   :options="targetOptions"
                   class="sg-pack-select"
-                  :aria-label="t('目标分组')"
+                  :aria-label="t('admin.destinationGroup')"
                   @update:model-value="(val: string) => (templateTargetMap[pack.id] = val)"
                 />
                 <UiButton type="button" variant="primary" size="sm" @click="insertPack(pack)">
-                  {{ t("插入") }}
+                  {{ t("ruleEditor.insert") }}
                 </UiButton>
               </div>
               <div class="sg-pack-ops">
                 <button type="button" class="sg-pack-action" @click="openEditTemplate(pack)">
                   <Pencil class="h-3 w-3" />
-                  <span>{{ t("编辑") }}</span>
+                  <span>{{ t("admin.edit") }}</span>
                 </button>
                 <button
                   v-if="pack.isPreset"
                   type="button"
                   class="sg-pack-action"
                   :disabled="!pack.isModified"
-                  :title="pack.isModified ? t('重置预设') : t('当前已是默认预设，无需重置')"
+                  :title="pack.isModified ? t('admin.resetPreset') : t('ruleEditor.alreadyDefaultPreset')"
                   @click="handleRestorePreset(pack.id)"
                 >
                   <RotateCcw class="h-3 w-3" />
-                  <span>{{ t("重置预设") }}</span>
+                  <span>{{ t("admin.resetPreset") }}</span>
                 </button>
                 <button
                   type="button"
@@ -1249,7 +1249,7 @@ function handleRestoreAllPresets() {
                   @click="handleDeletePack(pack)"
                 >
                   <Trash2 class="h-3 w-3" />
-                  <span>{{ t("删除") }}</span>
+                  <span>{{ t("admin.delete") }}</span>
                 </button>
               </div>
             </div>
@@ -1259,7 +1259,7 @@ function handleRestoreAllPresets() {
 
       <template #footer>
         <UiButton type="button" variant="quiet" size="sm" @click="templateOpen = false">
-          {{ t("关闭") }}
+          {{ t("common.close") }}
         </UiButton>
       </template>
     </UiDialog>
@@ -1268,46 +1268,46 @@ function handleRestoreAllPresets() {
     <UiDialog
       :open="templateEditorOpen"
       size="md"
-      :title="editingPackId ? t('编辑规则模板') : t('新建规则模板')"
-      :description="t('每行一条规则，保存后可在常用模板列表中一键插入。')"
+      :title="editingPackId ? t('ruleEditor.editRuleTemplate') : t('ruleEditor.newRuleTemplate')"
+      :description="t('ruleEditor.oneRulePerLineSaveInsert')"
       @update:open="(val) => !val && (templateEditorOpen = false)"
     >
       <div class="space-y-3">
         <p v-if="templateFormError" class="st-field-error" role="alert">{{ templateFormError }}</p>
         <div>
-          <label class="st-label st-label--required">{{ t("模板名称") }}</label>
-          <el-input v-model="templateForm.label" :aria-label="t('模板名称')" maxlength="40" />
+          <label class="st-label st-label--required">{{ t("ruleEditor.templateName") }}</label>
+          <el-input v-model="templateForm.label" :aria-label="t('ruleEditor.templateName')" maxlength="40" />
         </div>
         <div>
-          <label class="st-label">{{ t("模板说明") }}</label>
-          <el-input v-model="templateForm.description" :aria-label="t('模板说明')" maxlength="120" />
+          <label class="st-label">{{ t("ruleEditor.description") }}</label>
+          <el-input v-model="templateForm.description" :aria-label="t('ruleEditor.description')" maxlength="120" />
         </div>
         <div>
-          <label class="st-label">{{ t("默认目标类型") }}</label>
+          <label class="st-label">{{ t("ruleEditor.defaultTargetType") }}</label>
           <UiSelect
             v-model="templateForm.defaultTargetHint"
             :options="targetHintOptions"
-            :aria-label="t('默认目标类型')"
+            :aria-label="t('ruleEditor.defaultTargetType')"
           />
         </div>
         <div>
-          <label class="st-label st-label--required">{{ t("规则列表") }}</label>
+          <label class="st-label st-label--required">{{ t("ruleEditor.ruleList") }}</label>
           <el-input
             v-model="templateForm.rulesText"
             type="textarea"
             :rows="7"
             class="mono"
-            :aria-label="t('规则列表')"
+            :aria-label="t('ruleEditor.ruleList')"
             placeholder="DOMAIN-SUFFIX,example.com&#10;IP-CIDR,10.0.0.0/8,no-resolve"
           />
         </div>
       </div>
       <template #footer>
         <UiButton type="button" variant="quiet" size="sm" @click="templateEditorOpen = false">
-          {{ t("取消") }}
+          {{ t("common.cancel") }}
         </UiButton>
         <UiButton type="button" variant="primary" size="sm" @click="saveTemplatePack">
-          {{ t("保存模板") }}
+          {{ t("ruleEditor.saveTemplate") }}
         </UiButton>
       </template>
     </UiDialog>

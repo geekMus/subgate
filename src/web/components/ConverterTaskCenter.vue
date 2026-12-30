@@ -100,9 +100,9 @@ async function copyLogs() {
   try {
     await copyToClipboard(text);
     markCopied(logsCopyKey.value);
-    emit("notify", t("操作日志已复制到剪贴板"), "ok");
+    emit("notify", t("converters.taskLogCopiedClipboard"), "ok");
   } catch {
-    emit("notify", t("复制失败，请手动复制"), "err");
+    emit("notify", t("common.copyFailed"), "err");
   }
 }
 </script>
@@ -110,8 +110,8 @@ async function copyLogs() {
 <template>
   <UiDialog
     :open="open"
-    :title="t('任务记录')"
-    :description="t('查看安装、更新、回滚等任务的实时日志；关闭后任务仍在后台执行')"
+    :title="t('converters.taskHistory')"
+    :description="t('converters.liveLogsInstallUpdateRollbackTasks')"
     size="xl"
     @update:open="emit('update:open', $event)"
   >
@@ -123,17 +123,17 @@ async function copyLogs() {
     <div class="st-task-center">
       <aside class="st-task-sidebar">
         <div class="st-task-sidebar-head">
-          <span class="st-task-sidebar-title">{{ t("最近操作") }}</span>
+          <span class="st-task-sidebar-title">{{ t("converters.recentTasks") }}</span>
           <span class="st-task-sidebar-count">
-            {{ activeCount > 0 ? t("{count} 个进行中", { count: activeCount }) : t("{count} 条记录", { count: tasks.length }) }}
+            {{ activeCount > 0 ? t("converters.countRunning", { count: activeCount }) : t("converters.countRecord", { count: tasks.length }) }}
           </span>
         </div>
         <div v-if="tasks.length === 0" class="st-task-list-empty">
           <FileText class="h-5 w-5" />
-          <p>{{ t("暂无任务记录") }}</p>
-          <p>{{ t("安装转换器或执行启动、更新、卸载等操作后，会在这里显示进度与日志。") }}</p>
+          <p>{{ t("converters.noTaskRecordsYet") }}</p>
+          <p>{{ t("converters.taskLogsHint") }}</p>
         </div>
-        <div v-else class="st-task-list" role="listbox" :aria-label="t('任务记录列表')">
+        <div v-else class="st-task-list" role="listbox" :aria-label="t('converters.taskRecordList')">
           <el-button
             v-for="task in tasks"
             :key="task.id"
@@ -172,11 +172,11 @@ async function copyLogs() {
       <section class="st-task-detail">
         <div v-if="!detail && detailLoading" class="st-task-detail-empty">
           <RefreshCw class="h-4 w-4 animate-spin" />
-          <p>{{ t("正在加载操作详情...") }}</p>
+          <p>{{ t("converters.loadingTaskDetails") }}</p>
         </div>
         <div v-else-if="!detail" class="st-task-detail-empty">
           <FileText class="h-5 w-5" />
-          <p>{{ t("从左侧选择一条任务记录查看进度与日志") }}</p>
+          <p>{{ t("converters.selectTaskRecordLeftViewProgress") }}</p>
         </div>
         <template v-else>
           <header class="st-task-detail-head" :class="converterTaskStatusClass(detail.status)">
@@ -201,7 +201,7 @@ async function copyLogs() {
                 <el-tag class="st-pill st-pill--dot" :class="statusPillClass">
                   {{ converterTaskStatusLabel(detail.status) }}
                 </el-tag>
-                <span class="st-task-elapsed">{{ t("耗时 {duration}", { duration: elapsedText }) }}</span>
+                <span class="st-task-elapsed">{{ t("converters.durationDuration", { duration: elapsedText }) }}</span>
               </div>
             </div>
             <div v-if="detailActive" class="st-task-progress" aria-hidden="true">
@@ -213,8 +213,8 @@ async function copyLogs() {
           <LogCodeViewer
             v-model:auto-scroll="autoScroll"
             :lines="detail.logs"
-            :title="t('实时日志')"
-            :empty-text="t('等待日志输出...')"
+            :title="t('admin.liveLogs')"
+            :empty-text="t('converters.waitingLogOutput')"
             :copied="isCopied(logsCopyKey)"
             :active-key="detail.id"
             :open="open"
@@ -222,10 +222,10 @@ async function copyLogs() {
           />
 
           <footer class="st-task-detail-foot">
-            <span class="mono">{{ t("任务 #{id}", { id: detail.id }) }}</span>
-            <span>{{ t("创建于 {time}", { time: formatTime(detail.createdAt) }) }}</span>
-            <span v-if="detail.finishedAt">{{ t("结束于 {time}", { time: formatTime(detail.finishedAt) }) }}</span>
-            <span v-else-if="detail.startedAt">{{ t("开始于 {time}", { time: formatTime(detail.startedAt) }) }}</span>
+            <span class="mono">{{ t("converters.taskId", { id: detail.id }) }}</span>
+            <span>{{ t("admin.createdTime", { time: formatTime(detail.createdAt) }) }}</span>
+            <span v-if="detail.finishedAt">{{ t("converters.finishedTime", { time: formatTime(detail.finishedAt) }) }}</span>
+            <span v-else-if="detail.startedAt">{{ t("converters.startedTime", { time: formatTime(detail.startedAt) }) }}</span>
           </footer>
         </template>
       </section>
@@ -233,9 +233,9 @@ async function copyLogs() {
     <template #footer>
       <UiButton variant="quiet" size="sm" :loading="detailLoading" @click="emit('refresh')">
         <RefreshCw v-if="!detailLoading" class="h-3.5 w-3.5" />
-        {{ t("刷新") }}
+        {{ t("admin.refresh") }}
       </UiButton>
-      <UiButton variant="quiet" size="sm" @click="emit('update:open', false)">{{ t("关闭") }}</UiButton>
+      <UiButton variant="quiet" size="sm" @click="emit('update:open', false)">{{ t("common.close") }}</UiButton>
     </template>
   </UiDialog>
 </template>

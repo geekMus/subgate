@@ -1985,16 +1985,19 @@ html.pub-textarea-resizing body {
   align-items: center;
   flex: none;
   gap: 6px;
-  height: 24px;
-  padding: 0 9px;
+  max-width: 100%;
+  min-height: 24px;
+  padding: 3px 9px;
   border-radius: 999px;
   border: 1px solid var(--pub-line);
   background: var(--pub-panel-bg);
   color: var(--pub-muted);
   font-size: 11.5px;
   font-weight: 600;
-  line-height: 1;
-  white-space: nowrap;
+  line-height: 1.25;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .pub-result-state__dot {
@@ -2218,15 +2221,19 @@ html.pub-textarea-resizing body {
 .pub-quick-import__source {
   display: inline-flex;
   align-items: center;
-  height: 20px;
-  padding: 0 8px;
+  max-width: 100%;
+  min-height: 20px;
+  padding: 2px 8px;
   border: 1px solid var(--pub-line);
   border-radius: 999px;
   background: var(--pub-field-bg);
   color: var(--pub-muted);
   font-size: 11px;
   font-weight: 600;
-  line-height: 1;
+  line-height: 1.25;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .pub-quick-import__source.is-short {
@@ -2241,7 +2248,12 @@ html.pub-textarea-resizing body {
   gap: 8px;
 }
 
+.pub-import-btn:disabled {
+  cursor: wait;
+  opacity: 0.65;
+}
 .pub-import-btn {
+  cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -2639,6 +2651,10 @@ html.pub-textarea-resizing body {
   border-radius: 10px;
 }
 
+.pub-note .pub-inline-action {
+  min-height: 36px;
+  white-space: normal;
+}
 .pub-note .el-alert__title {
   font-size: 12.5px;
   line-height: 1.4;
@@ -3519,8 +3535,9 @@ html.dark .pub-safety-item {
 .pub-preview-format-pill {
   display: inline-flex;
   align-items: center;
-  height: 22px;
-  padding: 0 8px;
+  max-width: 100%;
+  min-height: 22px;
+  padding: 2px 8px;
   border-radius: 999px;
   border: 1px solid var(--pub-line);
   background: var(--pub-panel-bg);
@@ -3528,7 +3545,10 @@ html.dark .pub-safety-item {
   font-family: var(--pub-mono);
   font-size: 11px;
   font-weight: 600;
-  line-height: 1;
+  line-height: 1.25;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .pub-preview-head-actions {
@@ -3722,15 +3742,17 @@ html.dark .pub-safety-item {
 
 .pub-preview-pill {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
-  height: 26px;
-  padding: 0 10px;
+  gap: 4px 6px;
+  max-width: 100%;
+  min-height: 26px;
+  padding: 3px 10px;
   border-radius: 999px;
   border: 1px solid var(--pub-line);
   background: var(--pub-panel-bg);
   font-size: 12px;
-  line-height: 1;
+  line-height: 1.25;
 }
 
 .pub-preview-pill__name {
@@ -4262,12 +4284,16 @@ html.dark .pub-safety-item {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 30px;
+  gap: 4px;
   height: 30px;
+  padding: 0 10px;
   border: 1px solid var(--pub-line);
   border-radius: 8px;
   background: transparent;
   color: var(--pub-muted);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
   cursor: pointer;
 }
 

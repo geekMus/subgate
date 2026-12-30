@@ -349,6 +349,8 @@ export interface RulePreview {
 export interface RuleDetail extends DynamicRule {
   publicGroups: string[];
   publicUrl: string;
+  isPreset?: boolean;
+  presetModified?: boolean;
 }
 
 export interface RuleRevisionMeta {
@@ -378,6 +380,7 @@ export interface RuleSummary {
   publishedAt?: number | null;
   publicGroups: string[];
   publicUrl: string;
+  isPreset?: boolean;
   presetModified?: boolean;
 }
 
@@ -557,11 +560,8 @@ export interface RuntimeSettings {
   proxyMode: "system" | "direct" | "proxy";
   proxyUrl: string;
   proxyBypass: string;
-  maskSubscriptionUrls: boolean;
-  starGate: StarGateSettings;
 }
 
-/** GitHub Star 验证配置（Device Flow；仅保留可选的 Client ID / 仓库覆盖）。 */
 export interface RemoteConfigPresetItem {
   id: string;
   label: string;
@@ -569,49 +569,6 @@ export interface RemoteConfigPresetItem {
   url: string;
   format: string;
   kind: string;
-}
-
-export interface StarGateSettings {
-  clientId: string;
-  repo: string;
-}
-
-/** 当前后台验证结果（不含任何 GitHub 令牌）。 */
-export interface StarSessionView {
-  login: string;
-  avatarUrl: string;
-  starred: boolean;
-  ownerExempt: boolean;
-  verifiedAt: number;
-  expiresAt: number | null;
-}
-
-export interface StarGateStatus {
-  maskSubscriptionUrls: boolean;
-  subscriptionUrlsMasked: boolean;
-  rechecking?: boolean;
-  clientId: string;
-  clientIdSource: "builtin";
-  repo: string;
-  repoSource: "builtin";
-  owner: string | null;
-  session: StarSessionView | null;
-}
-
-export interface StarDeviceStart {
-  flowId: string;
-  userCode: string;
-  verificationUri: string;
-  verificationUriComplete: string | null;
-  expiresIn: number;
-  interval: number;
-}
-
-export interface StarPollResult {
-  state: "pending" | "complete" | "expired" | "denied" | "error";
-  message: string;
-  interval: number | null;
-  session: StarSessionView | null;
 }
 
 export interface ProxyCheckSystemEnv {
@@ -781,6 +738,74 @@ export interface ShortLinkUpdateInput {
   maxAccessCount?: number | null;
 }
 
+export interface ExchangeCredentialInput {
+  name: string;
+  expiresAt: number | null;
+  rpm: number;
+}
+
+export interface ExchangeCredential extends ExchangeCredentialInput {
+  id: number;
+  enabled: boolean;
+  lastUsedAt: number | null;
+  createdAt: number;
+}
+
+export interface ExchangeRuntimeInfo {
+  protocolVersion?: number;
+  privateExecutors: number;
+  v2RelaysReady: number;
+  v2RelayCandidates: number;
+  v1Ready: boolean;
+  v2Ready: boolean;
+  privateListen: string | null;
+  insertLoaded: boolean;
+  maxHops: number;
+  maxBytes: number;
+  maxSourceBytes: number;
+  maxSources: number;
+  maxNodes: number;
+  anonymousRpm: number;
+  concurrencyPerLane: number;
+  v2Targets: string[];
+  v1Targets: string[];
+  protocols: string[];
+  features: string[];
+}
+
+export interface ExchangeSettings {
+  mode: "public" | "credential" | "disabled";
+  credentials: ExchangeCredential[];
+  runtime?: ExchangeRuntimeInfo;
+}
+
+export interface BackendExchangeInput {
+  allowLegacy?: boolean;
+  callbackBase?: string;
+  /** Omit to keep the existing outbound credential; an empty string clears it. */
+  credential?: string;
+}
+
+export interface BackendExchange {
+  id: number;
+  mode: "auto" | "legacy";
+  autoTransport: "private_pull" | "native_push" | "legacy";
+  allowLegacy: boolean;
+  canAllowLegacy: boolean;
+  callbackBase: string;
+  hasCredential: boolean;
+  transport: "private_pull" | "native_push" | "legacy" | "unknown";
+  mask: boolean;
+  ruleSnapshot: boolean;
+  version: number | null;
+  targets: string[];
+  features: string[];
+  protocols?: string[];
+  maxBytes: number | null;
+  reason: string;
+  checkedAt: number | null;
+}
+
 export interface BackendStatus {
   online: boolean;
   upstreamUrl: string;
@@ -806,8 +831,6 @@ export interface AuthState {
   version?: string;
   brandName?: string;
   brandIcon?: string;
-  maskSubscriptionUrls?: boolean;
-  subscriptionUrlsMasked?: boolean;
 }
 
 export interface BackendUpsert {
@@ -904,17 +927,6 @@ export interface CacheStats {
   coalesced: number;
   staleHits: number;
   evictions: number;
-}
-
-export interface AlertSettingsView {
-  configured: boolean;
-  webhookUrl: string;
-  cooldownSec: number;
-}
-
-export interface AlertSettingsInput {
-  webhookUrl: string;
-  cooldownSec: number;
 }
 
 export interface AuditLogRecord {
@@ -1056,6 +1068,7 @@ export interface ProjectRuleItem {
   label: string;
   description: string;
   file: string;
+  url?: string;
   sha256: string;
   kind: string;
   tags: RemoteConfigTag[];
@@ -1434,6 +1447,7 @@ export interface AggProfileListResponse {
 export interface AggProfileInput {
   name?: string;
   description?: string;
+  token?: string;
   sourceIds?: number[];
   includeKeywords?: string;
   excludeKeywords?: string;
@@ -1536,7 +1550,7 @@ export interface AggSourceRefreshLogItem {
   ts: number;
   attempt: number;
   endpointKind: "internal" | "public" | string;
-  maskedUrl: string;
+  url: string;
   httpStatus: number | null;
   durationMs: number;
   responseBytes: number;

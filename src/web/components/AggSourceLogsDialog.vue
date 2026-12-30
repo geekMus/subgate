@@ -42,6 +42,8 @@ const total = ref(0);
 const failedTotal = ref(0);
 const hasMore = ref(false);
 const failedOnly = ref(false);
+const appliedFailedOnly = ref(false);
+const initialized = ref(false);
 const loading = ref(false);
 const loadingMore = ref(false);
 const loadError = ref("");
@@ -49,7 +51,7 @@ const loadError = ref("");
 let reqSeq = 0;
 
 const dialogTitle = computed(() =>
-  props.source ? t("抓取日志 · {name}", { name: props.source.name }) : t("抓取日志"),
+  props.source ? t("sources.fetchLogsName", { name: props.source.name }) : t("sources.fetchLogs"),
 );
 
 const successRate = computed<number | null>(() => {
@@ -84,27 +86,27 @@ const latestTone = computed<"green" | "rose" | "blue">(() => {
 });
 
 function endpointLabel(kind: string): string {
-  return kind === "internal" ? t("内网") : t("公网");
+  return kind === "internal" ? t("sources.internal") : t("sources.public");
 }
 
 function errorKindLabel(kind: string): string {
   switch (kind) {
     case "network":
-      return t("网络错误");
+      return t("sources.networkError");
     case "timeout":
-      return t("请求超时");
+      return t("sources.timeout");
     case "decode":
-      return t("解码失败");
+      return t("sources.decodeFailed");
     case "http_status":
-      return t("HTTP 异常");
+      return t("sources.httpError");
     case "too_large":
-      return t("内容过大");
+      return t("sources.responseTooLarge");
     case "parse":
-      return t("解析失败");
+      return t("sources.parseFailed");
     case "blocked":
-      return t("策略拦截");
+      return t("sources.policyBlocked");
     default:
-      return kind || t("抓取失败");
+      return kind || t("sources.fetchFailed");
   }
 }
 
@@ -128,6 +130,7 @@ function statusPillTone(row: AggSourceRefreshLogItem): "success" | "warn" | "err
 async function fetchLogs(append = false) {
   if (!props.source) return;
   const seq = ++reqSeq;
+  const requestedFailedOnly = failedOnly.value;
   if (append) {
     loadingMore.value = true;
   } else {
@@ -139,16 +142,18 @@ async function fetchLogs(append = false) {
     const res = await api.aggSourceLogs(props.source.id, {
       limit: PAGE_SIZE,
       offset,
-      failedOnly: failedOnly.value,
+      failedOnly: requestedFailedOnly,
     });
     if (seq !== reqSeq) return;
     items.value = append ? [...items.value, ...res.items] : res.items;
     total.value = res.total;
     failedTotal.value = res.failedTotal;
     hasMore.value = res.hasMore;
+    appliedFailedOnly.value = requestedFailedOnly;
+    initialized.value = true;
   } catch (err) {
     if (seq !== reqSeq) return;
-    loadError.value = err instanceof Error ? err.message : t("加载抓取日志失败");
+    loadError.value = err instanceof Error ? err.message : t("sources.failedLoadFetchLogs");
   } finally {
     if (seq === reqSeq) {
       loading.value = false;
@@ -158,26 +163,26 @@ async function fetchLogs(append = false) {
 }
 
 async function copyUrl(item: AggSourceRefreshLogItem) {
-  const url = item.maskedUrl?.trim();
+  const url = item.url?.trim();
   if (!url) return;
   try {
     await copyToClipboard(url);
     markCopied(`agg-log-url:${item.id}`);
-    emit("notify", t("已复制地址"), "ok");
+    emit("notify", t("sources.urlCopied"), "ok");
   } catch {
-    emit("notify", t("复制失败，请手动复制"), "err");
+    emit("notify", t("common.copyFailed"), "err");
   }
 }
 
 async function copyError(item: AggSourceRefreshLogItem) {
-  const detail = item.errorDetail || item.maskedUrl;
+  const detail = item.errorDetail || item.url;
   if (!detail) return;
   try {
     await copyToClipboard(detail);
     markCopied(`agg-log-err:${item.id}`);
-    emit("notify", t("已复制错误详情"), "ok");
+    emit("notify", t("admin.errorDetailsCopied"), "ok");
   } catch {
-    emit("notify", t("复制失败，请手动复制"), "err");
+    emit("notify", t("common.copyFailed"), "err");
   }
 }
 
@@ -189,6 +194,9 @@ watch(
       total.value = 0;
       failedTotal.value = 0;
       hasMore.value = false;
+      failedOnly.value = false;
+      appliedFailedOnly.value = false;
+      initialized.value = false;
       clearCopyFeedback();
       void fetchLogs(false);
     }
@@ -206,7 +214,7 @@ watch(failedOnly, () => {
   <UiDialog
     :open="open"
     :title="dialogTitle"
-    :description="t('展示最近 7 天内最多 200 条订阅抓取与重试记录（请求地址跟随全局脱敏开关显示）。')"
+    :description="t('sources.showsUp200FetchRetryRecords')"
     size="xl"
     @update:open="(v) => emit('update:open', v)"
   >
@@ -221,18 +229,18 @@ watch(failedOnly, () => {
       <div class="st-src-kpis">
         <div class="st-src-kpi is-blue">
           <div class="st-src-kpi-head">
-            <span class="st-src-kpi-label">{{ t("总抓取次数") }}</span>
+            <span class="st-src-kpi-label">{{ t("sources.totalFetches") }}</span>
             <span class="st-head-icon st-head-icon--blue st-src-kpi-icon" aria-hidden="true">
               <Activity class="h-3.5 w-3.5" />
             </span>
           </div>
           <strong class="st-src-kpi-val mono">{{ total }}</strong>
-          <span class="st-src-kpi-sub">{{ t("已加载 {count} 条", { count: items.length }) }}</span>
+          <span class="st-src-kpi-sub">{{ t("sources.countLoaded", { count: items.length }) }}</span>
         </div>
 
         <div class="st-src-kpi" :class="'is-' + successRateTone">
           <div class="st-src-kpi-head">
-            <span class="st-src-kpi-label">{{ t("成功率") }}</span>
+            <span class="st-src-kpi-label">{{ t("sources.successRate") }}</span>
             <span
               class="st-head-icon st-src-kpi-icon"
               :class="'st-head-icon--' + successRateTone"
@@ -244,26 +252,26 @@ watch(failedOnly, () => {
           </div>
           <strong class="st-src-kpi-val mono">{{ successRateText }}</strong>
           <span class="st-src-kpi-sub">
-            {{ failedTotal > 0 ? t("失败 {count} 条", { count: failedTotal }) : t("无失败") }}
+            {{ failedTotal > 0 ? t("sources.countFailed", { count: failedTotal }) : t("sources.noFailures") }}
           </span>
         </div>
 
         <div class="st-src-kpi is-violet">
           <div class="st-src-kpi-head">
-            <span class="st-src-kpi-label">{{ t("平均耗时") }}</span>
+            <span class="st-src-kpi-label">{{ t("admin.avgLatency") }}</span>
             <span class="st-head-icon st-head-icon--violet st-src-kpi-icon" aria-hidden="true">
               <Timer class="h-3.5 w-3.5" />
             </span>
           </div>
           <strong class="st-src-kpi-val mono">{{ avgDurationText }}</strong>
           <span class="st-src-kpi-sub">
-            {{ items.length > 0 ? t("最近 {count} 次均值", { count: items.length }) : "—" }}
+            {{ items.length > 0 ? t("sources.avgLastCount", { count: items.length }) : "—" }}
           </span>
         </div>
 
         <div class="st-src-kpi" :class="'is-' + latestTone">
           <div class="st-src-kpi-head">
-            <span class="st-src-kpi-label">{{ t("最近一次") }}</span>
+            <span class="st-src-kpi-label">{{ t("sources.latestAttempt") }}</span>
             <span
               class="st-head-icon st-src-kpi-icon"
               :class="'st-head-icon--' + latestTone"
@@ -274,7 +282,7 @@ watch(failedOnly, () => {
           </div>
           <strong class="st-src-kpi-val st-src-kpi-val--compact">
             <template v-if="latestAttempt">
-              <span>{{ latestAttempt.outcome === "ok" ? t("成功") : t("失败") }}</span>
+              <span>{{ latestAttempt.outcome === "ok" ? t("admin.success") : t("admin.failed") }}</span>
               <span v-if="latestAttempt.httpStatus" class="mono st-src-kpi-http">{{ latestAttempt.httpStatus }}</span>
             </template>
             <template v-else>—</template>
@@ -289,23 +297,23 @@ watch(failedOnly, () => {
       <div class="st-agg-toolbar">
         <div class="st-agg-toolbar-counts flex flex-wrap items-center gap-2 text-[12px]">
           <span class="st-pill st-pill--compact">
-            {{ t("共 {count} 条", { count: total }) }}
+            {{ t("sources.countTotal", { count: total }) }}
           </span>
           <span
             class="st-pill st-pill--compact"
             :class="failedTotal > 0 ? 'st-pill--danger' : 'st-pill--ok'"
           >
-            {{ t("失败 {count} 条", { count: failedTotal }) }}
+            {{ t("sources.countFailed", { count: failedTotal }) }}
           </span>
         </div>
         <div class="st-agg-toolbar-actions flex items-center gap-3">
           <label class="inline-flex min-h-9 cursor-pointer items-center gap-2 text-[12px] text-ink-2">
             <UiSwitch
               :model-value="failedOnly"
-              :label="t('只看失败')"
+              :label="t('sources.failuresOnly')"
               @update:model-value="(val) => (failedOnly = Boolean(val))"
             />
-            <span>{{ t("只看失败") }}</span>
+            <span>{{ t("sources.failuresOnly") }}</span>
           </label>
           <UiButton
             variant="quiet"
@@ -315,7 +323,7 @@ watch(failedOnly, () => {
             @click="fetchLogs(false)"
           >
             <RefreshCw class="h-3.5 w-3.5" :class="{ 'animate-spin': loading }" />
-            {{ t("刷新") }}
+            {{ t("admin.refresh") }}
           </UiButton>
         </div>
       </div>
@@ -325,107 +333,110 @@ watch(failedOnly, () => {
         {{ loadError }}
       </div>
 
-      <!-- Loading -->
-      <div v-if="loading && items.length === 0" class="st-agg-state text-[13px] text-ink-3">
-        {{ t("正在加载抓取日志…") }}
-      </div>
+      <!-- Content area with smooth switch transition -->
+      <div class="st-log-stage" :class="{ 'is-switching': initialized && loading }">
+        <Transition name="st-log-fade" mode="out-in">
+          <div v-if="!initialized && loading && items.length === 0" key="loading" class="st-agg-state text-[13px] text-ink-3">
+            {{ t("sources.loadingFetchLogs") }}
+          </div>
 
-      <!-- Empty -->
-      <div v-else-if="items.length === 0" class="st-agg-state">
-        <EmptyState
-          :icon="FileText"
-          :title="failedOnly ? t('暂无失败记录') : t('暂无抓取日志')"
-          :description="
-            failedOnly
-              ? t('最近抓取记录均未发生错误，可关闭「只看失败」查看全部历史。')
-              : t('刷新该订阅源后，这里会记录每次尝试的端点、耗时、状态码与错误详情。')
-          "
-        />
-      </div>
+          <div v-else-if="items.length === 0" :key="`empty-${appliedFailedOnly ? 'failed' : 'all'}`" class="st-agg-state">
+            <EmptyState
+              :icon="FileText"
+              :title="appliedFailedOnly ? t('sources.noFailedRecords') : t('sources.noFetchLogsYet')"
+              :description="
+                appliedFailedOnly
+                  ? t('sources.noErrorsRecentFetchesTurnOff')
+                  : t('sources.afterRefreshingSourceEachAttemptEndpoint')
+              "
+            />
+          </div>
 
-      <!-- Content: vertical fetch trace timeline -->
-      <div v-else class="st-trace-scroll" role="region" :aria-label="t('抓取日志')">
-        <ol class="st-trace-timeline">
-          <li
-            v-for="row in items"
-            :key="row.id"
-            class="st-trace-item"
-            :class="'is-' + rowTone(row)"
-          >
-            <div class="st-trace-axis" aria-hidden="true">
-              <span class="st-trace-node" :class="'is-' + rowTone(row)">
-                <CheckCircle2 v-if="row.outcome === 'ok' && rowTone(row) === 'success'" class="h-3.5 w-3.5" />
-                <AlertTriangle v-else-if="rowTone(row) === 'warn'" class="h-3.5 w-3.5" />
-                <XCircle v-else class="h-3.5 w-3.5" />
-              </span>
-            </div>
-
-            <article class="st-trace-card" :class="'is-' + rowTone(row)">
-              <div class="st-trace-head">
-                <div class="st-trace-title-group">
-                  <span class="st-trace-title" :class="'is-' + rowTone(row)">
-                    {{ row.outcome === "ok" ? t("抓取成功") : errorKindLabel(row.errorKind) }}
-                  </span>
-                  <span v-if="row.httpStatus != null && row.httpStatus > 0" class="st-trace-http mono" :class="'is-' + statusPillTone(row)">
-                    HTTP {{ row.httpStatus }}
-                  </span>
-                  <span class="st-pill st-pill--compact" :class="row.endpointKind === 'internal' ? 'st-pill--accent' : ''">
-                    {{ endpointLabel(row.endpointKind) }}
-                  </span>
-                  <span class="st-trace-attempt">
-                    {{ t("第 {attempt} 次尝试", { attempt: row.attempt }) }}
+          <div v-else :key="`list-${appliedFailedOnly ? 'failed' : 'all'}`" class="st-trace-scroll" role="region" :aria-label="t('sources.fetchLogs')">
+            <ol class="st-trace-timeline">
+              <li
+                v-for="row in items"
+                :key="row.id"
+                class="st-trace-item"
+                :class="'is-' + rowTone(row)"
+              >
+                <div class="st-trace-axis" aria-hidden="true">
+                  <span class="st-trace-node" :class="'is-' + rowTone(row)">
+                    <CheckCircle2 v-if="row.outcome === 'ok' && rowTone(row) === 'success'" class="h-3.5 w-3.5" />
+                    <AlertTriangle v-else-if="rowTone(row) === 'warn'" class="h-3.5 w-3.5" />
+                    <XCircle v-else class="h-3.5 w-3.5" />
                   </span>
                 </div>
 
-                <div class="st-trace-meta-right">
-                  <span class="st-trace-duration mono">{{ row.durationMs }} ms</span>
-                  <span class="st-trace-time" :title="formatFullTime(row.ts)">{{ formatTime(row.ts) }}</span>
-                  <button
-                    v-if="row.maskedUrl"
-                    type="button"
-                    class="st-trace-icon-btn"
-                    :class="{ 'is-copied': isCopied(`agg-log-url:${row.id}`) }"
-                    :title="isCopied(`agg-log-url:${row.id}`) ? t('已复制') : t('复制地址')"
-                    :aria-label="isCopied(`agg-log-url:${row.id}`) ? t('已复制') : t('复制地址')"
-                    @click="copyUrl(row)"
-                  >
-                    <Check v-if="isCopied(`agg-log-url:${row.id}`)" class="h-3.5 w-3.5" />
-                    <Copy v-else class="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              </div>
+                <article class="st-trace-card" :class="'is-' + rowTone(row)">
+                  <div class="st-trace-head">
+                    <div class="st-trace-title-group">
+                      <span class="st-trace-title" :class="'is-' + rowTone(row)">
+                        {{ row.outcome === "ok" ? t("sources.fetchSucceeded") : errorKindLabel(row.errorKind) }}
+                      </span>
+                      <span v-if="row.httpStatus != null && row.httpStatus > 0" class="st-trace-http mono" :class="'is-' + statusPillTone(row)">
+                        HTTP {{ row.httpStatus }}
+                      </span>
+                      <span class="st-pill st-pill--compact" :class="row.endpointKind === 'internal' ? 'st-pill--accent' : ''">
+                        {{ endpointLabel(row.endpointKind) }}
+                      </span>
+                      <span class="st-trace-attempt">
+                        {{ t("sources.attemptAttempt", { attempt: row.attempt }) }}
+                      </span>
+                    </div>
 
-              <!-- Direct content row (no collapse drawer needed) -->
-              <div v-if="row.outcome === 'ok'" class="st-trace-summary">
-                <span class="st-trace-url mono" :title="row.maskedUrl || undefined">{{ row.maskedUrl || "—" }}</span>
-                <span class="st-trace-facts">
-                  <span class="st-trace-fact">{{ t("{count} 节点", { count: row.nodeCount }) }}</span>
-                  <span v-if="row.responseBytes > 0" class="st-trace-fact mono">{{ formatBytes(row.responseBytes) }}</span>
-                </span>
-              </div>
-
-              <div v-else class="st-trace-fail-body">
-                <span v-if="row.maskedUrl" class="st-trace-url mono" :title="row.maskedUrl">{{ row.maskedUrl }}</span>
-                <div class="st-trace-box is-error">
-                  <div class="st-trace-box-head">
-                    <span>{{ t("错误详情") }} · {{ errorKindLabel(row.errorKind) }}</span>
-                    <button
-                      type="button"
-                      class="st-trace-box-btn is-error"
-                      :class="{ 'is-copied': isCopied(`agg-log-err:${row.id}`) }"
-                      @click="copyError(row)"
-                    >
-                      <Check v-if="isCopied(`agg-log-err:${row.id}`)" class="h-3.5 w-3.5" />
-                      <Copy v-else class="h-3.5 w-3.5" />
-                      <span>{{ isCopied(`agg-log-err:${row.id}`) ? t("已复制") : t("复制错误") }}</span>
-                    </button>
+                    <div class="st-trace-meta-right">
+                      <span class="st-trace-duration mono">{{ row.durationMs }} ms</span>
+                      <span class="st-trace-time" :title="formatFullTime(row.ts)">{{ formatTime(row.ts) }}</span>
+                      <button
+                        v-if="row.url"
+                        type="button"
+                        class="st-trace-icon-btn"
+                        :class="{ 'is-copied': isCopied(`agg-log-url:${row.id}`) }"
+                        :title="isCopied(`agg-log-url:${row.id}`) ? t('common.copied') : t('admin.copyUrl')"
+                        :aria-label="isCopied(`agg-log-url:${row.id}`) ? t('common.copied') : t('admin.copyUrl')"
+                        @click="copyUrl(row)"
+                      >
+                        <Check v-if="isCopied(`agg-log-url:${row.id}`)" class="h-3.5 w-3.5" />
+                        <Copy v-else class="h-3.5 w-3.5" />
+                        <span>{{ isCopied(`agg-log-url:${row.id}`) ? t("common.copied") : t("common.copy") }}</span>
+                      </button>
+                    </div>
                   </div>
-                  <p class="st-trace-box-text mono">{{ row.errorDetail || t("未知错误") }}</p>
-                </div>
-              </div>
-            </article>
-          </li>
-        </ol>
+
+                  <!-- Direct content row (no collapse drawer needed) -->
+                  <div v-if="row.outcome === 'ok'" class="st-trace-summary">
+                    <span class="st-trace-url mono" :title="row.url || undefined">{{ row.url || "—" }}</span>
+                    <span class="st-trace-facts">
+                      <span class="st-trace-fact">{{ t("common.countNodes", { count: row.nodeCount }) }}</span>
+                      <span v-if="row.responseBytes > 0" class="st-trace-fact mono">{{ formatBytes(row.responseBytes) }}</span>
+                    </span>
+                  </div>
+
+                  <div v-else class="st-trace-fail-body">
+                    <span v-if="row.url" class="st-trace-url mono" :title="row.url">{{ row.url }}</span>
+                    <div class="st-trace-box is-error">
+                      <div class="st-trace-box-head">
+                        <span>{{ t("admin.errorDetails") }} · {{ errorKindLabel(row.errorKind) }}</span>
+                        <button
+                          type="button"
+                          class="st-trace-box-btn is-error"
+                          :class="{ 'is-copied': isCopied(`agg-log-err:${row.id}`) }"
+                          @click="copyError(row)"
+                        >
+                          <Check v-if="isCopied(`agg-log-err:${row.id}`)" class="h-3.5 w-3.5" />
+                          <Copy v-else class="h-3.5 w-3.5" />
+                          <span>{{ isCopied(`agg-log-err:${row.id}`) ? t("common.copied") : t("sources.copyError") }}</span>
+                        </button>
+                      </div>
+                      <p class="st-trace-box-text mono">{{ row.errorDetail || t("common.unknownError") }}</p>
+                    </div>
+                  </div>
+                </article>
+              </li>
+            </ol>
+          </div>
+        </Transition>
       </div>
     </div>
 
@@ -442,12 +453,12 @@ watch(failedOnly, () => {
           >
             {{
               loadingMore
-                ? t("加载中…")
-                : t("加载更多（已显示 {shown}/{total}）", { shown: items.length, total })
+                ? t("sources.loading")
+                : t("sources.loadMoreShownTotalShown", { shown: items.length, total })
             }}
           </UiButton>
           <span v-else-if="items.length > 0" class="text-[12px] text-ink-3">
-            {{ t("共 {count} 条", { count: total }) }}
+            {{ t("sources.countTotal", { count: total }) }}
           </span>
         </div>
         <UiButton
@@ -456,7 +467,7 @@ watch(failedOnly, () => {
           class="min-h-9"
           @click="emit('update:open', false)"
         >
-          {{ t("关闭") }}
+          {{ t("common.close") }}
         </UiButton>
       </div>
     </template>
@@ -610,10 +621,50 @@ watch(failedOnly, () => {
   display: flex;
   align-items: center;
   justify-content: center;
+  min-height: 180px;
   padding: 28px 16px;
   border: 1px dashed var(--st-line);
   border-radius: 12px;
   background: var(--st-bg-soft);
+}
+
+.st-log-stage {
+  min-height: 180px;
+  transition: opacity 160ms ease;
+}
+
+.st-log-stage.is-switching {
+  opacity: 0.58;
+  pointer-events: none;
+}
+
+.st-log-fade-enter-active,
+.st-log-fade-leave-active {
+  transition:
+    opacity 150ms ease-out,
+    transform 150ms ease-out;
+}
+
+.st-log-fade-enter-from {
+  opacity: 0;
+  transform: translateY(2px);
+}
+
+.st-log-fade-leave-to {
+  opacity: 0;
+  transform: translateY(-2px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .st-log-stage,
+  .st-log-fade-enter-active,
+  .st-log-fade-leave-active {
+    transition: none;
+  }
+  .st-log-fade-enter-from,
+  .st-log-fade-leave-to {
+    transform: none;
+  }
 }
 
 .st-trace-scroll {
@@ -794,12 +845,16 @@ watch(failedOnly, () => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 26px;
+  gap: 4px;
   height: 26px;
+  padding: 0 8px;
   border: 1px solid var(--st-line);
   border-radius: 7px;
   background: var(--st-bg);
   color: var(--st-ink-2);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
   cursor: pointer;
   transition: border-color var(--st-t-fast) var(--st-ease), background-color var(--st-t-fast) var(--st-ease), color var(--st-t-fast) var(--st-ease);
 }
@@ -1018,7 +1073,7 @@ watch(failedOnly, () => {
   }
 
   .st-trace-head:has(.st-trace-icon-btn) .st-trace-title-group {
-    padding-right: 42px;
+    padding-right: 76px;
   }
 
   .st-trace-meta-right {
@@ -1032,8 +1087,10 @@ watch(failedOnly, () => {
     top: 0;
     right: 0;
     margin-left: 0;
-    width: 34px;
-    height: 34px;
+    width: auto;
+    height: 32px;
+    padding: 0 9px;
+    font-size: 11.5px;
   }
 
   .st-trace-summary {
