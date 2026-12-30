@@ -12,8 +12,9 @@ const props = withDefaults(
     size?: "sm" | "md" | "lg" | "xl";
     fullscreen?: boolean;
     fillHeight?: boolean;
+    dialogClass?: string;
   }>(),
-  { size: "md", fullscreen: false, fillHeight: false },
+  { size: "md", fullscreen: false, fillHeight: false, dialogClass: "" },
 );
 
 const emit = defineEmits<{
@@ -53,7 +54,7 @@ watch(
     role="dialog"
     aria-modal="true"
     :aria-labelledby="titleId"
-    :class="['st-el-dialog', { 'st-el-dialog--fill': fillHeight }]"
+    :class="['st-el-dialog', { 'st-el-dialog--fill': fillHeight }, dialogClass]"
     modal-class="st-el-overlay"
     @update:model-value="emit('update:open', $event)"
     @closed="emit('closed')"

@@ -12,6 +12,7 @@ import { api } from "../api";
 import { copyToClipboard } from "../clipboard";
 import { useCopyFeedback } from "../composables/useCopyFeedback";
 import { formatFullTime } from "../format";
+import { useTablePageSize } from "../tablePageSize";
 import DataTable from "./ui/DataTable.vue";
 import type { DataTableColumn } from "./ui/dataTable";
 import EmptyState from "./ui/EmptyState.vue";
@@ -67,7 +68,7 @@ const selectedSourceId = ref("");
 const hideInfo = ref(false);
 const onlyUnsupported = ref(false);
 const page = ref(1);
-const pageSize = ref(50);
+const pageSize = useTablePageSize();
 
 let loadSeq = 0;
 
@@ -241,39 +242,39 @@ const nodeColumns = computed<DataTableColumn<AggNodeItem>[]>(() => [
   {
     key: "region",
     label: t("profiles.region"),
-    width: 96,
-    maxWidth: 116,
+    width: 90,
+    maxWidth: 112,
     grow: 0.2,
     tdClass: "whitespace-nowrap text-[12px] text-ink-2",
   },
   {
     key: "name",
     label: t("profiles.nodeName"),
-    minWidth: 160,
+    minWidth: 148,
     grow: 2.2,
     tdClass: "min-w-0",
   },
   {
     key: "protocol",
     label: t("admin.protocol"),
-    width: 104,
-    maxWidth: 120,
+    width: 92,
+    maxWidth: 112,
     grow: 0,
     tdClass: "whitespace-nowrap",
   },
   {
     key: "server",
     label: t("profiles.server"),
-    minWidth: 150,
-    maxWidth: 230,
+    minWidth: 136,
+    maxWidth: 220,
     grow: 1.2,
     tdClass: "mono min-w-0 text-[12px] text-ink-2",
   },
   {
     key: "transport",
     label: t("profiles.transportTls"),
-    width: 108,
-    maxWidth: 120,
+    width: 96,
+    maxWidth: 112,
     grow: 0,
     tdClass: "whitespace-nowrap",
   },
@@ -282,8 +283,8 @@ const nodeColumns = computed<DataTableColumn<AggNodeItem>[]>(() => [
         {
           key: "sourceName",
           label: t("profiles.source"),
-          width: 104,
-          maxWidth: 136,
+          width: 96,
+          maxWidth: 128,
           grow: 0.4,
           tdClass: "min-w-0 text-[12px] text-ink-2",
         } satisfies DataTableColumn<AggNodeItem>,
@@ -293,8 +294,8 @@ const nodeColumns = computed<DataTableColumn<AggNodeItem>[]>(() => [
     key: "actions",
     label: t("admin.actions"),
     align: "right",
-    width: 88,
-    maxWidth: 100,
+    width: 84,
+    maxWidth: 96,
     grow: 0,
     tdClass: "whitespace-nowrap",
   },
@@ -375,6 +376,7 @@ onBeforeUnmount(() => {
     :title="title"
     :description="dialogDescription"
     size="xl"
+    dialog-class="st-nodes-el-dialog"
     @update:open="emit('update:open', $event)"
   >
     <template #icon>
@@ -712,8 +714,6 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  max-height: 76px;
-  overflow-y: auto;
 }
 .st-nodes-chip {
   display: inline-flex;
@@ -780,11 +780,9 @@ onBeforeUnmount(() => {
   flex: none;
   flex-direction: column;
   min-width: 0;
-  max-height: min(52dvh, 460px);
   border: 1px solid var(--st-line);
   border-radius: 10px;
   background: var(--st-bg);
-  overflow-y: auto;
   overflow-x: hidden;
 }
 .st-nodes-regions-block {
@@ -847,9 +845,23 @@ onBeforeUnmount(() => {
   flex: none;
   padding-top: 2px;
 }
+@media (min-width: 640px) and (min-height: 580px) {
+  .st-nodes-dialog {
+    flex: 1 1 auto;
+    min-height: 0;
+  }
+  .st-nodes-table-card {
+    flex: 0 1 auto;
+    min-height: 0;
+    max-height: none;
+    overflow-y: auto;
+    overflow-x: hidden;
+  }
+}
 @media (min-width: 640px) and (max-height: 579px) {
   .st-nodes-table-card {
     max-height: clamp(200px, 50vh, 340px);
+    overflow-y: auto;
   }
 }
 @media (max-width: 639px) {
@@ -923,6 +935,19 @@ onBeforeUnmount(() => {
   }
   .st-nodes-table-card :deep(.st-mobile-list-item + .st-mobile-list-item) {
     border-top: 0;
+  }
+}
+</style>
+
+<style>
+@media (min-width: 640px) and (min-height: 580px) {
+  .st-el-dialog.el-dialog.st-nodes-el-dialog {
+    max-height: 92dvh;
+  }
+  .st-el-dialog.el-dialog.st-nodes-el-dialog .st-dialog-body {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
   }
 }
 </style>
