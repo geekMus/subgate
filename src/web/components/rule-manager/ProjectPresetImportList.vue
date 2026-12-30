@@ -25,7 +25,7 @@ const emit = defineEmits<{
   refresh: [];
   import: [payload: { card: MergedPresetCard; channel: "stable" | "test" }];
   openExisting: [ruleId: string];
-  copyLink: [payload: { id: string; channel: "stable" | "test" }];
+  copyLink: [payload: { id: string; channel: "stable" | "test"; url: string }];
 }>();
 </script>
 
@@ -88,6 +88,13 @@ const emit = defineEmits<{
             </span>
           </div>
           <p v-if="card.description" class="sg-preset-desc">{{ card.description }}</p>
+          <p
+            v-if="card.stableUrl || card.testUrl"
+            class="sg-preset-url mono"
+            :title="card.stableUrl || card.testUrl"
+          >
+            {{ card.stableUrl || card.testUrl }}
+          </p>
         </div>
         <div class="sg-preset-actions">
           <template v-if="card.hasStable">
@@ -161,7 +168,13 @@ const emit = defineEmits<{
             variant="quiet"
             size="sm"
             class="sg-preset-act-btn"
-            @click="emit('copyLink', { id: card.id, channel: card.hasStable ? 'stable' : 'test' })"
+            @click="
+              emit('copyLink', {
+                id: card.id,
+                channel: card.hasStable ? 'stable' : 'test',
+                url: card.hasStable ? card.stableUrl : card.testUrl,
+              })
+            "
           >
             <Copy class="h-3.5 w-3.5" aria-hidden="true" />
             <span>{{ t("common.copyLink") }}</span>
@@ -326,6 +339,15 @@ const emit = defineEmits<{
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
+}
+.sg-preset-url {
+  margin: 4px 0 0;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--st-ink-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .sg-preset-actions {
   display: flex;

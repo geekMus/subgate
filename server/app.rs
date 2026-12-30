@@ -3185,6 +3185,10 @@ pub fn build_admin_router(state: AppState) -> Router {
             get(crate::rule_center::export_rule_handler),
         )
         .route(
+            "/api/admin/rules/{id}/reset",
+            post(crate::rule_center::reset_rule_handler),
+        )
+        .route(
             "/api/admin/rules/{id}/publish",
             post(crate::rule_center::publish_rule_handler),
         )

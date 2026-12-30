@@ -167,4 +167,77 @@ describe("buildMergedPresetCards", () => {
     expect(buildMergedPresetCards({ ...sampleReport, enabled: false }, () => null)).toEqual([]);
     expect(buildMergedPresetCards(null, () => null)).toEqual([]);
   });
+
+  test("matches rules by public raw URL and exposes stableUrl/testUrl on cards", () => {
+    const stablePublicUrl =
+      "https://raw.githubusercontent.com/geekMus/subgate/main/rules/presets/subgate-online-full-cf.ini";
+    const testPublicUrl =
+      "https://raw.githubusercontent.com/geekMus/subgate/dev/rules/presets/subgate-online-full-cf.ini";
+    const rules = [
+      {
+        id: "imported-copy",
+        source: { kind: "remote", url: `${stablePublicUrl}?raw=1#top` },
+      },
+    ];
+    expect(findExistingPresetRule(rules, "subgate-default", "stable", stablePublicUrl)?.id).toBe(
+      "imported-copy",
+    );
+    expect(findExistingPresetRule(rules, "subgate-default", "test", testPublicUrl)).toBeNull();
+
+    const publicReport: ProjectRulesReport = {
+      enabled: true,
+      source: "auto",
+      includeTest: true,
+      ttlSecs: 1800,
+      applied: [],
+      testMatchesStable: false,
+      channels: [
+        {
+          channel: "stable",
+          branch: "main",
+          fetchedAt: 1,
+          stale: false,
+          items: [
+            {
+              id: "subgate-default",
+              label: "默认规则",
+              description: "desc",
+              file: "presets/subgate-online-full-cf.ini",
+              url: stablePublicUrl,
+              sha256: "abc",
+              kind: "full",
+              tags: [],
+            },
+          ],
+        },
+        {
+          channel: "test",
+          branch: "dev",
+          fetchedAt: 2,
+          stale: false,
+          items: [
+            {
+              id: "subgate-default",
+              label: "默认规则",
+              description: "desc",
+              file: "presets/subgate-online-full-cf.ini",
+              url: testPublicUrl,
+              sha256: "def",
+              kind: "full",
+              tags: [],
+            },
+          ],
+        },
+      ],
+    };
+    const cards = buildMergedPresetCards(
+      publicReport,
+      (id, channel, url) => findExistingPresetRule(rules, id, channel, url)?.id ?? null,
+    );
+    expect(cards).toHaveLength(1);
+    expect(cards[0]?.stableUrl).toBe(stablePublicUrl);
+    expect(cards[0]?.testUrl).toBe(testPublicUrl);
+    expect(cards[0]?.existingStableId).toBe("imported-copy");
+    expect(cards[0]?.existingTestId).toBeNull();
+  });
 });

@@ -110,5 +110,9 @@
   { "zh": "导入规则必须是 JSON 对象", "en": "Imported rule must be a JSON object" },
   { "zh": "规则导入地址必须是字符串", "en": "Rule import URL must be a string" },
   { "zh": "请填写规则导入地址", "en": "Enter a rule import URL" },
-  { "zh": "项目预设标识无效", "en": "Invalid project preset ID" }
+  { "zh": "项目预设标识无效", "en": "Invalid project preset ID" },
+  { "zh": "远程规则", "en": "Remote rules" },
+  { "zh": "导入规则", "en": "Imported rule" },
+  { "zh": "该规则没有可重置的预设或远程来源", "en": "This rule has no preset or remote source to reset from" },
+  { "zh": "{}（测试版）", "en": "{} (Test)" }
 ]

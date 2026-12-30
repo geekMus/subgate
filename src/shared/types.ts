@@ -349,6 +349,8 @@ export interface RulePreview {
 export interface RuleDetail extends DynamicRule {
   publicGroups: string[];
   publicUrl: string;
+  canReset?: boolean;
+  resetKind?: "preset" | "remote" | "";
 }
 
 export interface RuleRevisionMeta {
@@ -379,6 +381,8 @@ export interface RuleSummary {
   publicGroups: string[];
   publicUrl: string;
   presetModified?: boolean;
+  canReset?: boolean;
+  resetKind?: "preset" | "remote" | "";
 }
 
 export interface RuleSourceOption {
@@ -1071,6 +1075,7 @@ export interface ProjectRuleItem {
   label: string;
   description: string;
   file: string;
+  url?: string;
   sha256: string;
   kind: string;
   tags: RemoteConfigTag[];

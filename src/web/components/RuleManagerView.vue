@@ -240,6 +240,8 @@ const savedSnapshot = ref<RuleDraftSnapshot | null>(null);
 const savedSignature = ref("");
 const publicGroups = ref<string[]>([]);
 const publicUrl = ref("");
+const currentCanReset = ref(false);
+const currentResetKind = ref<"preset" | "remote" | "">("");
 const errorsName = ref("");
 const savingDraft = ref(false);
 
@@ -393,6 +395,8 @@ function setDetail(detail: RuleDetail) {
   draft.value = detailToDraft(detail);
   publicGroups.value = [...(detail.publicGroups ?? [])];
   publicUrl.value = detail.publicUrl ?? "";
+  currentCanReset.value = Boolean(detail.canReset);
+  currentResetKind.value = detail.resetKind ?? "";
   applyBaseline();
 }
 
@@ -1336,13 +1340,26 @@ function closeConfirm() {
 
 const PRESET_RULE_ID = "subgate-default";
 const restoringPreset = ref(false);
+const hasDefaultPresetRule = computed(() =>
+  rules.value.some((rule) => rule.id === PRESET_RULE_ID),
+);
+const currentPresetModified = computed(() => {
+  const match = rules.value.find((rule) => rule.id === currentRuleId.value);
+  return Boolean(match?.presetModified || workspaceDirty.value);
+});
 
-function requestRestorePreset() {
+function ruleResetActionLabel(resetKind: "preset" | "remote" | "" | undefined, isDefault: boolean): string {
+  if (isDefault) return t("admin.resetPreset");
+  if (resetKind === "preset") return t("rules.resetFromPreset");
+  return t("rules.resetFromSource");
+}
+
+function requestRestoreDefaultPreset() {
   if (restoringPreset.value) return;
   askConfirm(
-    t("rules.resetPresetRule"),
-    t("rules.confirmResetPreset"),
-    t("admin.resetPreset"),
+    t("rules.restoreDefaultPreset"),
+    t("rules.confirmRestoreDefaultPreset"),
+    t("rules.restoreDefaultPreset"),
     async () => {
       restoringPreset.value = true;
       try {
@@ -1357,6 +1374,72 @@ function requestRestorePreset() {
     },
     "primary",
   );
+}
+
+function requestResetRule(target: {
+  id: string;
+  name: string;
+  sourceUrl?: string;
+  resetKind?: "preset" | "remote" | "";
+}) {
+  if (restoringPreset.value || !target.id) return;
+  const isDefault = target.id === PRESET_RULE_ID;
+  const title = isDefault
+    ? t("rules.resetPresetRule")
+    : target.resetKind === "preset"
+      ? t("rules.resetFromPreset")
+      : t("rules.resetFromSource");
+  const message = isDefault
+    ? t("rules.confirmResetPreset")
+    : target.resetKind === "preset"
+      ? t("rules.confirmResetPresetWithUrl", {
+          name: target.name,
+          url: target.sourceUrl || "",
+        })
+      : t("rules.confirmResetFromSource", {
+          name: target.name,
+          url: target.sourceUrl || "",
+        });
+  const confirmLabel = ruleResetActionLabel(target.resetKind, isDefault);
+  askConfirm(
+    title,
+    message,
+    confirmLabel,
+    async () => {
+      restoringPreset.value = true;
+      try {
+        const detail = await api.resetRule(target.id);
+        if (view.value === "workspace" && currentRuleId.value === target.id) {
+          setDetail(detail);
+          validation.value = null;
+          preview.value = null;
+          errorsName.value = "";
+          void runValidate();
+        }
+        emit(
+          "notify",
+          isDefault ? t("rules.presetRuleRestored") : t("rules.ruleResetDone", { name: detail.name }),
+          "ok",
+        );
+        await loadRules();
+      } catch (err) {
+        emit("notify", err instanceof Error ? err.message : t("common.unknownError"), "err");
+      } finally {
+        restoringPreset.value = false;
+      }
+    },
+    "primary",
+  );
+}
+
+function requestResetCurrent() {
+  if (!currentRuleId.value || !currentCanReset.value) return;
+  requestResetRule({
+    id: currentRuleId.value,
+    name: draft.value.name,
+    sourceUrl: draft.value.source.url,
+    resetKind: currentResetKind.value,
+  });
 }
 
 function requestDeleteRule(rule: RuleSummary) {
@@ -1452,7 +1535,12 @@ function handleRuleCommand(command: string | number | object, rule: RuleSummary)
       void openRulePublicDialog(rule);
       break;
     case "reset":
-      requestRestorePreset();
+      requestResetRule({
+        id: rule.id,
+        name: rule.name,
+        sourceUrl: rule.source.url,
+        resetKind: rule.resetKind,
+      });
       break;
     case "delete":
       requestDeleteRule(rule);
@@ -1473,6 +1561,9 @@ function handleWorkspaceCommand(command: string | number | object) {
       break;
     case "import":
       importDialogOpen.value = true;
+      break;
+    case "reset":
+      requestResetCurrent();
       break;
     case "delete":
       requestDeleteCurrent();
@@ -1566,6 +1657,17 @@ onBeforeUnmount(() => {
           </div>
         </div>
         <div class="st-page-intro-actions">
+          <UiButton
+            v-if="rulesLoaded && !hasDefaultPresetRule"
+            type="button"
+            variant="quiet"
+            size="sm"
+            :disabled="restoringPreset"
+            @click="requestRestoreDefaultPreset"
+          >
+            <RotateCcw class="h-3.5 w-3.5" />
+            {{ t("rules.restoreDefaultPreset") }}
+          </UiButton>
           <UiButton type="button" variant="quiet" size="sm" @click="importDialogOpen = true">
             <Upload class="h-3.5 w-3.5" />
             {{ t("admin.importRule") }}
@@ -1823,8 +1925,15 @@ onBeforeUnmount(() => {
                       <el-dropdown-item command="export">
                         <span class="sg-rule-menu-item"><Download class="h-3.5 w-3.5" />{{ t("rules.exportRule") }}</span>
                       </el-dropdown-item>
-                      <el-dropdown-item v-if="rule.id === PRESET_RULE_ID" command="reset" :disabled="!rule.presetModified">
-                        <span class="sg-rule-menu-item"><RotateCcw class="h-3.5 w-3.5" />{{ t("admin.resetPreset") }}</span>
+                      <el-dropdown-item
+                        v-if="rule.canReset || rule.id === PRESET_RULE_ID"
+                        command="reset"
+                        :disabled="restoringPreset || (rule.id === PRESET_RULE_ID && !rule.presetModified)"
+                      >
+                        <span class="sg-rule-menu-item">
+                          <RotateCcw class="h-3.5 w-3.5" />
+                          {{ ruleResetActionLabel(rule.resetKind, rule.id === PRESET_RULE_ID) }}
+                        </span>
                       </el-dropdown-item>
 
                       <div class="sg-menu-divider" role="separator" />
@@ -2015,6 +2124,16 @@ onBeforeUnmount(() => {
                     <el-dropdown-item command="import">
                       <span class="sg-rule-menu-item"><Upload class="h-3.5 w-3.5" />{{ t("admin.importRule") }}</span>
                     </el-dropdown-item>
+                    <el-dropdown-item
+                      v-if="currentRuleId && currentCanReset"
+                      command="reset"
+                      :disabled="restoringPreset || (currentRuleId === PRESET_RULE_ID && !currentPresetModified)"
+                    >
+                      <span class="sg-rule-menu-item">
+                        <RotateCcw class="h-3.5 w-3.5" />
+                        {{ ruleResetActionLabel(currentResetKind, currentRuleId === PRESET_RULE_ID) }}
+                      </span>
+                    </el-dropdown-item>
 
                     <template v-if="currentRuleId">
                       <div class="sg-menu-divider" role="separator" />
@@ -2045,6 +2164,13 @@ onBeforeUnmount(() => {
             <FileText class="h-3.5 w-3.5 shrink-0" />
             <span class="truncate">{{ draft.source.label }}</span>
             <span v-if="draft.source.group" class="st-rule-chip">{{ draft.source.group }}</span>
+            <span
+              v-if="draft.source.url && /^https?:\/\//i.test(draft.source.url)"
+              class="sg-head-meta-url mono truncate"
+              :title="draft.source.url"
+            >
+              {{ draft.source.url }}
+            </span>
           </div>
         </div>
       </header>
@@ -2620,6 +2746,13 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
+}
+
+.sg-head-meta-url {
+  max-width: min(460px, 60vw);
+  font-size: 11px;
+  color: var(--st-ink-3);
+  opacity: 0.9;
 }
 
 .sg-lib-card {

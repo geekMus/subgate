@@ -5,7 +5,6 @@ import { t } from "@shared/i18n";
 import type { ProjectRulesReport, RuleDetail, RuleSummary } from "@shared/types";
 import {
   buildMergedPresetCards,
-  buildProjectPresetRoute,
   findExistingPresetRule,
   type MergedPresetCard,
 } from "./presetMatch";
@@ -49,7 +48,8 @@ const fileInputRef = ref<HTMLInputElement | null>(null);
 const presetCards = computed<MergedPresetCard[]>(() =>
   buildMergedPresetCards(
     presetReport.value,
-    (id, channel) => findExistingPresetRule(props.existingRules, id, channel)?.id ?? null,
+    (id, channel, publicUrl) =>
+      findExistingPresetRule(props.existingRules, id, channel, publicUrl)?.id ?? null,
   ),
 );
 
@@ -116,9 +116,10 @@ async function importPreset(payload: { card: MergedPresetCard; channel: "stable"
   }
 }
 
-async function copyPresetLink(payload: { id: string; channel: "stable" | "test" }): Promise<void> {
+async function copyPresetLink(payload: { id: string; channel: "stable" | "test"; url: string }): Promise<void> {
+  if (!payload.url) return;
   try {
-    await copyToClipboard(buildProjectPresetRoute(payload.id, payload.channel));
+    await copyToClipboard(payload.url);
     emit("notify", t("ruleHistory.ruleLinkCopied"), "ok");
   } catch {
     emit("notify", t("common.copyFailed"), "err");
@@ -263,7 +264,7 @@ function onDropFile(event: DragEvent): void {
             class="mono sg-imp-url-input"
             spellcheck="false"
             clearable
-            placeholder="https://example.com/subgate-rule.json"
+            placeholder="https://raw.githubusercontent.com/geekMus/subgate/main/rules/presets/subgate-online-full-cf.ini"
             :aria-label="t('ruleHistory.ruleJsonUrl')"
             @keyup.enter="submitUrlImport"
           >

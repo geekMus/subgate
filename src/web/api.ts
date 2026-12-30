@@ -385,6 +385,11 @@ export const api = {
     request<import("@shared/types").RuleDetail>("/api/admin/rules/restore-preset", {
       method: "POST",
     }),
+  resetRule: (id: string) =>
+    request<import("@shared/types").RuleDetail>(
+      `/api/admin/rules/${encodeURIComponent(id)}/reset`,
+      { method: "POST" },
+    ),
   deleteRule: (id: string) =>
     request<{ ok: boolean; removedPublicEntries: number }>(
       `/api/admin/rules/${encodeURIComponent(id)}`,

@@ -1004,7 +1004,7 @@ function applyProjectRulesReport(res: ProjectRulesReport): void {
   const list: ProjectRuleOption[] = [];
   const stable = (res.channels ?? []).find((item) => item.channel === "stable");
   for (const item of stable?.items ?? []) {
-    const url = buildProjectPresetRoute(item.id, "stable");
+    const url = item.url?.trim() || buildProjectPresetRoute(item.id, "stable");
     list.push({
       value: url,
       id: item.id,
@@ -1020,7 +1020,7 @@ function applyProjectRulesReport(res: ProjectRulesReport): void {
   if (res.includeTest && !res.testMatchesStable) {
     const test = (res.channels ?? []).find((item) => item.channel === "test");
     for (const item of test?.items ?? []) {
-      const url = buildProjectPresetRoute(item.id, "test");
+      const url = item.url?.trim() || buildProjectPresetRoute(item.id, "test");
       list.push({
         value: url,
         id: item.id,

@@ -21,6 +21,8 @@ export interface MergedPresetCard {
   hasTest: boolean;
   stableItem: ProjectRuleItem | null;
   testItem: ProjectRuleItem | null;
+  stableUrl: string;
+  testUrl: string;
   existingStableId: string | null;
   existingTestId: string | null;
 }
@@ -34,6 +36,12 @@ export function buildProjectPresetRoute(
   return channel === "test"
     ? `/__sg/rules/${normalizedId}--dev.ini`
     : `/__sg/rules/${normalizedId}.ini`;
+}
+
+export function normalizeComparableRuleUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return "";
+  return (trimmed.split(/[?#]/, 1)[0] ?? "").replace(/\/+$/, "").toLowerCase();
 }
 
 export function normalizeProjectRuleRoutePath(rawUrl: string): string {
@@ -51,16 +59,35 @@ export function normalizeProjectRuleRoutePath(rawUrl: string): string {
   return clean.replace(/\/+$/, "").toLowerCase();
 }
 
+export function resolveProjectPresetPublicUrl(
+  item: Pick<ProjectRuleItem, "id" | "url"> | null | undefined,
+  channel: "stable" | "test",
+): string {
+  if (!item) return "";
+  const url = item.url?.trim() ?? "";
+  if (url) return url;
+  return buildProjectPresetRoute(item.id, channel);
+}
+
 export function findExistingPresetRule<T extends PresetMatchRule>(
   rules: readonly T[],
   presetId: string,
   channel: "stable" | "test",
+  publicUrl?: string,
 ): T | null {
   const normalizedId = presetId.trim().toLowerCase();
   if (!normalizedId) return null;
   const expectedRoute = buildProjectPresetRoute(normalizedId, channel);
+  const expectedPublicUrl = publicUrl ? normalizeComparableRuleUrl(publicUrl) : "";
   for (const rule of rules) {
-    const sourcePath = normalizeProjectRuleRoutePath(rule.source?.url ?? "");
+    const rawUrl = rule.source?.url ?? "";
+    if (expectedPublicUrl && rawUrl) {
+      const normalizedRaw = normalizeComparableRuleUrl(rawUrl);
+      if (normalizedRaw === expectedPublicUrl) {
+        return rule;
+      }
+    }
+    const sourcePath = normalizeProjectRuleRoutePath(rawUrl);
     if (sourcePath === expectedRoute) {
       return rule;
     }
@@ -79,18 +106,19 @@ export function findExistingPresetRemoteConfig<T extends PresetMatchRemoteConfig
   configs: readonly T[],
   presetId: string,
   channel: "stable" | "test",
+  publicUrl?: string,
 ): T | null {
   const wrapped = configs.map((config) => ({
     id: config.dynamicRuleId || config.builtinId || "",
     source: { url: config.url },
     config,
   }));
-  return findExistingPresetRule(wrapped, presetId, channel)?.config ?? null;
+  return findExistingPresetRule(wrapped, presetId, channel, publicUrl)?.config ?? null;
 }
 
 export function buildMergedPresetCards(
   report: ProjectRulesReport | null,
-  matchExisting: (presetId: string, channel: "stable" | "test") => string | null,
+  matchExisting: (presetId: string, channel: "stable" | "test", publicUrl?: string) => string | null,
 ): MergedPresetCard[] {
   if (!report || report.enabled === false) return [];
   const stableItems: ProjectRuleItem[] =
@@ -101,6 +129,7 @@ export function buildMergedPresetCards(
     : [];
   const map = new Map<string, MergedPresetCard>();
   for (const item of stableItems) {
+    const stableUrl = resolveProjectPresetPublicUrl(item, "stable");
     map.set(item.id, {
       id: item.id,
       label: item.label,
@@ -109,16 +138,20 @@ export function buildMergedPresetCards(
       hasTest: false,
       stableItem: item,
       testItem: null,
-      existingStableId: matchExisting(item.id, "stable"),
+      stableUrl,
+      testUrl: "",
+      existingStableId: matchExisting(item.id, "stable", stableUrl),
       existingTestId: null,
     });
   }
   for (const item of testItems) {
-    const existingTestId = matchExisting(item.id, "test");
+    const testUrl = resolveProjectPresetPublicUrl(item, "test");
+    const existingTestId = matchExisting(item.id, "test", testUrl);
     const existing = map.get(item.id);
     if (existing) {
       existing.hasTest = true;
       existing.testItem = item;
+      existing.testUrl = testUrl;
       existing.existingTestId = existingTestId;
     } else {
       map.set(item.id, {
@@ -129,6 +162,8 @@ export function buildMergedPresetCards(
         hasTest: true,
         stableItem: null,
         testItem: item,
+        stableUrl: "",
+        testUrl,
         existingStableId: null,
         existingTestId,
       });
