@@ -36,11 +36,17 @@ struct Config {
     callback: String,
     encrypted: String,
     destination: String,
+    #[cfg(test)]
+    #[serde(skip)]
+    test_force_legacy: bool,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Update {
-    mode: Mode,
+    #[serde(default)]
+    allow_legacy: Option<bool>,
+    #[serde(default)]
+    mode: Option<Mode>,
     #[serde(default)]
     callback_base: String,
     credential: Option<String>,
@@ -151,20 +157,44 @@ fn endpoint(b: &Backend) -> &str {
         &b.url
     }
 }
+fn is_private_backend(b: &Backend) -> bool {
+    b.source == "managed"
+        || !b.internal_url.is_empty()
+        || Url::parse(&b.url).is_ok_and(|u| internal_name(&u))
+}
+
+fn auto_transport(b: &Backend) -> Transport {
+    if is_private_backend(b) {
+        Transport::PrivatePull
+    } else if b.url.starts_with("https://") {
+        Transport::NativePush
+    } else {
+        Transport::Legacy
+    }
+}
+
+fn can_allow_legacy(b: &Backend, checked: Option<&Check>) -> bool {
+    !is_private_backend(b)
+        && b.url.starts_with("https://")
+        && !checked.is_some_and(|v| v.transport == Transport::NativePush && v.failure.is_none())
+}
+
 fn preferred(b: &Backend, c: &Config) -> Transport {
-    match c.mode {
-        Mode::PrivatePull => Transport::PrivatePull,
-        Mode::NativePush => Transport::NativePush,
-        Mode::Legacy => Transport::Legacy,
-        Mode::Auto
-            if b.source == "managed"
-                || !b.internal_url.is_empty()
-                || Url::parse(&b.url).is_ok_and(|u| internal_name(&u)) =>
-        {
-            Transport::PrivatePull
+    #[cfg(test)]
+    if c.test_force_legacy {
+        return Transport::Legacy;
+    }
+    if is_private_backend(b) {
+        return Transport::PrivatePull;
+    }
+    if b.url.starts_with("https://") {
+        if c.mode == Mode::Legacy {
+            Transport::Legacy
+        } else {
+            Transport::NativePush
         }
-        Mode::Auto if b.url.starts_with("https://") => Transport::NativePush,
-        Mode::Auto => Transport::Legacy,
+    } else {
+        Transport::Legacy
     }
 }
 fn checked_base(raw: &str) -> Option<String> {
@@ -442,10 +472,16 @@ async fn list(State(s): State<AppState>) -> Json<Value> {
         let c = r.config(b);
         let checked = r.check(b);
         let transport = checked.as_ref().map(|v| v.transport).unwrap_or(Transport::Unknown);
+        let auto_tr = auto_transport(b);
+        let allow_legacy = !is_private_backend(b) && b.url.starts_with("https://") && c.mode == Mode::Legacy;
+        let can_legacy = can_allow_legacy(b, checked.as_ref());
+        let effective_mode = if allow_legacy { Mode::Legacy } else { Mode::Auto };
         let caps=checked.as_ref().and_then(|v|v.caps.as_ref());
         let ok = checked.as_ref().is_some_and(|v| v.failure.is_none());
         json!({
-            "id": b.id, "mode": c.mode, "callbackBase": c.callback,
+            "id": b.id, "mode": effective_mode, "autoTransport": auto_tr,
+            "allowLegacy": allow_legacy, "canAllowLegacy": can_legacy,
+            "callbackBase": c.callback,
             "hasCredential": !c.encrypted.is_empty() && b.url == c.destination,
             "version":caps.map(|c|c.version),"targets":caps.map(|c|c.targets.as_slice()).unwrap_or_default(),
             "features":caps.map(|c|c.features.as_slice()).unwrap_or_default(),"protocols":caps.map(|c|c.protocols.as_slice()).unwrap_or_default(),"maxBytes":caps.map(|c|c.max_bytes),
@@ -463,6 +499,18 @@ async fn update(
     Json(body): Json<Update>,
 ) -> Result<Json<Value>, Failure> {
     let b = s.pool.backend_by_id(id).ok_or(Failure::INVALID)?;
+    if matches!(body.mode, Some(Mode::PrivatePull | Mode::NativePush)) {
+        return Err(Failure::INVALID);
+    }
+    if let (Some(allow), Some(mode)) = (body.allow_legacy, body.mode)
+        && ((allow && mode == Mode::Auto) || (!allow && mode == Mode::Legacy))
+    {
+        return Err(Failure::INVALID);
+    }
+    let want_legacy = body
+        .allow_legacy
+        .unwrap_or(body.mode == Some(Mode::Legacy));
+    let private_backend = is_private_backend(&b);
     let _scan = s.exchange.backends.scan[id as usize % 8].lock().await;
     let mut data = s
         .exchange
@@ -470,18 +518,38 @@ async fn update(
         .inner
         .lock()
         .map_err(|_| Failure::BUSY)?;
-    let mut configs = data.configs.clone();
-    let c = configs.entry(id).or_default();
-    c.mode = body.mode;
-    c.callback = if body.callback_base.trim().is_empty() {
+    if want_legacy {
+        let checked = data.checks.get(&id).filter(|v| v.key == identity(&b));
+        if !can_allow_legacy(&b, checked) {
+            return Err(Failure::INVALID);
+        }
+    }
+    let trimmed_callback = body.callback_base.trim();
+    let callback = if trimmed_callback.is_empty() {
         String::new()
     } else {
-        checked_base(&body.callback_base).ok_or(Failure::INVALID)?
+        if !private_backend {
+            return Err(Failure::INVALID);
+        }
+        checked_base(trimmed_callback).ok_or(Failure::INVALID)?
+    };
+    let mut configs = data.configs.clone();
+    let c = configs.entry(id).or_default();
+    c.mode = if want_legacy {
+        Mode::Legacy
+    } else {
+        Mode::Auto
+    };
+    c.callback = if private_backend {
+        callback
+    } else {
+        String::new()
     };
     if let Some(key) = body.credential {
         if key.len() > 512
             || !key.bytes().all(|b| b.is_ascii_graphic())
-            || (!key.is_empty() && !b.url.starts_with("https://"))
+            || (!key.is_empty()
+                && (!b.url.starts_with("https://") || private_backend || want_legacy))
         {
             return Err(Failure::INVALID);
         }
@@ -495,9 +563,6 @@ async fn update(
     if !c.encrypted.is_empty() && c.destination != b.url {
         c.encrypted.clear();
         c.destination.clear();
-    }
-    if c.mode == Mode::NativePush && !b.url.starts_with("https://") {
-        return Err(Failure::INVALID);
     }
     s.db.set_app_setting(
         KEY,
@@ -515,7 +580,11 @@ async fn update(
         "",
         "exchange.backend.update",
         &id.to_string(),
-        "transport policy updated",
+        if want_legacy {
+            "allowLegacy=true"
+        } else {
+            "auto"
+        },
     );
     Ok(Json(json!({"ok":true})))
 }
@@ -589,22 +658,20 @@ pub fn legacy_only(state: &AppState, pinned: Option<i64>) -> bool {
         .iter()
         .filter(|b| b.enabled && !b.drain && pinned.is_none_or(|id| b.id == id))
         .peekable();
-    enabled.peek().is_some() && enabled.all(|b| reg.config(b).mode == Mode::Legacy)
+    enabled.peek().is_some() && enabled.all(|b| preferred(b, &reg.config(b)) == Transport::Legacy)
 }
 
 #[cfg(test)]
 pub(crate) async fn opt_in_legacy(state: &AppState, id: i64) {
-    let _ = update(
-        State(state.clone()),
-        Path(id),
-        Json(Update {
-            mode: Mode::Legacy,
-            callback_base: String::new(),
-            credential: None,
-        }),
-    )
-    .await
-    .unwrap();
+    let _scan = state.exchange.backends.scan[id as usize % 8].lock().await;
+    let mut data = state.exchange.backends.inner.lock().unwrap();
+    let c = data.configs.entry(id).or_default();
+    c.mode = Mode::Legacy;
+    c.test_force_legacy = true;
+    data.checks.remove(&id);
+    data.relay_after.remove(&id);
+    drop(data);
+    state.cache.purge();
 }
 
 pub(super) fn negotiated(s: &AppState, b: &Backend) -> Option<native::Capabilities> {

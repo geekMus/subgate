@@ -780,14 +780,19 @@ export interface ExchangeSettings {
 }
 
 export interface BackendExchangeInput {
-  mode: "auto" | "private_pull" | "native_push" | "legacy";
-  callbackBase: string;
+  allowLegacy?: boolean;
+  callbackBase?: string;
   /** Omit to keep the existing outbound credential; an empty string clears it. */
   credential?: string;
 }
 
-export interface BackendExchange extends Omit<BackendExchangeInput, "credential"> {
+export interface BackendExchange {
   id: number;
+  mode: "auto" | "legacy";
+  autoTransport: "private_pull" | "native_push" | "legacy";
+  allowLegacy: boolean;
+  canAllowLegacy: boolean;
+  callbackBase: string;
   hasCredential: boolean;
   transport: "private_pull" | "native_push" | "legacy" | "unknown";
   mask: boolean;

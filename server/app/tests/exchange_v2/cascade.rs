@@ -176,7 +176,7 @@ impl Chain {
                 self.http
                     .put(format!("{}/api/admin/exchange/backends/{id}", src.admin)),
             )
-            .json(&json!({"mode":"native_push","credential":key["token"]})),
+            .json(&json!({"credential":key["token"]})),
         )
         .await;
     }

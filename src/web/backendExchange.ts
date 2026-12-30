@@ -1,4 +1,4 @@
-import type { BackendExchangeInput } from "@shared/types";
+import type { BackendExchange, BackendExchangeInput } from "@shared/types";
 
 /** Mirror the backend’s internal IP and hostname policy; the server remains authoritative. */
 export function validCallbackBase(raw: string): boolean {
@@ -20,16 +20,23 @@ export function validCallbackBase(raw: string): boolean {
   }
 }
 
-export function backendExchangeInput(
-  mode: BackendExchangeInput["mode"],
-  callbackBase: string,
-  outbound: string,
-  clear: boolean,
-): BackendExchangeInput {
-  const input: BackendExchangeInput = { mode, callbackBase: callbackBase.trim() };
-  if (clear) input.credential = "";
-  else if (outbound.trim()) input.credential = outbound.trim();
-  return input;
+export function backendExchangeInput(params: {
+  autoTransport: BackendExchange["autoTransport"];
+  allowLegacy: boolean;
+  callbackBase: string;
+  outbound: string;
+  clear: boolean;
+}): BackendExchangeInput {
+  if (params.autoTransport === "private_pull") {
+    return { callbackBase: params.callbackBase.trim() };
+  }
+  if (params.autoTransport === "native_push") {
+    const input: BackendExchangeInput = { allowLegacy: params.allowLegacy };
+    if (params.clear) input.credential = "";
+    else if (!params.allowLegacy && params.outbound.trim()) input.credential = params.outbound.trim();
+    return input;
+  }
+  return {};
 }
 
 const TARGET_LABELS: Record<string, string> = {

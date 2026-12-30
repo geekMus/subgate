@@ -172,12 +172,12 @@ function exchangeBadge(id: number): { label: string; cls: string } {
   return { label: t("exchange.legacyOnly"), cls: "st-ex-badge--legacy" };
 }
 
-function exchangeModeLabel(mode: BackendExchange["mode"]): string {
-  switch (mode) {
+function exchangeModeLabel(ex: BackendExchange): string {
+  if (ex.allowLegacy) return t("exchange.legacyOnly");
+  switch (ex.autoTransport) {
     case "private_pull": return t("exchange.privatePull");
     case "native_push": return t("exchange.nativePush");
-    case "legacy": return t("exchange.legacyOnly");
-    default: return t("admin.autoDetect");
+    default: return t("exchange.legacy");
   }
 }
 
@@ -189,7 +189,7 @@ function exchangeTransportTitle(ex: BackendExchange): string {
   }
   if (ex.transport === "private_pull") return t("exchange.privatePull");
   if (ex.transport === "legacy") return t("exchange.legacy");
-  return t("exchange.uncheckedTitle", { mode: exchangeModeLabel(ex.mode) });
+  return t("exchange.uncheckedTitle", { mode: exchangeModeLabel(ex) });
 }
 
 function exchangeCapabilities(ex: BackendExchange): Array<{ key: string; label: string; cls: string; title?: string }> {

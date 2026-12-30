@@ -159,7 +159,7 @@ impl Gateways {
                 &b,
                 http.put(format!("{admin_b}/api/admin/exchange/backends/{id}")),
             )
-            .json(&json!({"mode":"private_pull","callbackBase":private})),
+            .json(&json!({"callbackBase":private})),
         )
         .await;
         let (remote, tls) = https::start(public_b, mode, seen.clone()).await;
@@ -631,4 +631,43 @@ async fn every_advertised_target_renders_a_matching_subscription() {
         assert!(valid && !text.contains("sgmask-"), "{target}");
         app.assert_callbacks(usize::from(!local));
     }
+}
+
+#[tokio::test]
+async fn verified_native_https_backend_cannot_be_downgraded_to_legacy() {
+    let app = Gateways::new(Mode::V2("clash"), false).await;
+    let query = app.query(false);
+    app.preflight(&query, 2).await;
+
+    let remote_id = app.a.pool.backends()[0].id;
+    let items = ok_json(
+        admin(
+            &app.a,
+            app.http
+                .get(format!("{}/api/admin/exchange/backends", app.admin)),
+        ),
+    )
+    .await["items"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let entry = items.iter().find(|v| v["id"] == remote_id).unwrap();
+    assert_eq!(entry["transport"], "native_push");
+    assert_eq!(entry["version"], 2);
+    assert_eq!(entry["autoTransport"], "native_push");
+    assert_eq!(entry["canAllowLegacy"], false);
+    assert_eq!(entry["allowLegacy"], false);
+
+    let downgrade = send(
+        admin(
+            &app.a,
+            app.http.put(format!(
+                "{}/api/admin/exchange/backends/{remote_id}",
+                app.admin
+            )),
+        )
+        .json(&json!({"allowLegacy": true})),
+    )
+    .await;
+    assert_eq!(downgrade.status(), StatusCode::BAD_REQUEST);
 }

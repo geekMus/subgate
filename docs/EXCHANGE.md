@@ -22,16 +22,15 @@
 
 ## 选哪种方式
 
-传输方式与全局脱敏开关是两个设置。对普通 `/sub`，所有启用且未排空的后端均显式为 `native_push` 时使用受保护路径；唯一 `auto` 候选指向公网 HTTPS 且协商出 v2 时也使用受保护路径。旧 v1、普通转换器或混合池在未开启脱敏、无内部规则时仍可能传统转发。需要明确禁止普通链接外发时，使用上述单一显式原生配置并开启脱敏，不要把 `auto` 当作全局隐私保证。
+后端池不再提供 4 选 1 的手动传输方式，而是由网关按网络位置与探测结果**自动选择最优方式（私有回读 > 原生推送 v2 > v1）**：
 
-| 方式 | 适用场景 | 数据流向 |
+| 自动识别结果 | 判定条件 | 数据流向与约束 |
 | --- | --- | --- |
-| `private_pull` 私有回读 | 可信本机、局域网或托管转换器 | 后端回读网关临时资源。启用脱敏时回读假订阅；未启用时，聚合内容可能含真实节点，内部规则转换也可保留原订阅 URL。 |
-| `native_push` 原生推送 | 主地址为 HTTPS 的兼容 Subgate | 优先 v2：匿名节点入、匿名 ID 顺序回执出；旧 v1 走受限快照。v2 可受控级联至本机后端池的 HTTPS v2 节点；v1 仅单跳。还原映射不离开 A。 |
-| `legacy` 仅传统 | 只需普通转换的后端 | 不具备私有回读或原生快照能力，不作为交换失败的降级路径。 |
-| `auto` 自动（默认） | 按后端配置判断 | 托管、有内部地址、主地址为私网 IP 或内部名称时优先私有回读；其余 HTTPS 地址探测原生能力，其他地址走传统。`/version` 可达不等于支持交换。 |
+| `private_pull` 私有回读 | 托管容器、配置了内网地址，或主地址为私网 IP / 内网名称 | 强制锁定私有回读（后端回读网关临时资源），不允许手动降级为 `legacy` 或改走 `native_push`。 |
+| `native_push` 原生推送 | 主地址为公网 HTTPS | 自动探测并优选 v2（匿名节点入、匿名 ID 顺序回执出，支持透明级联）> v1。**一旦探测通过即锁定原生协议，禁止降级为传统明文转发**；探测失败也不会自动明文降级。 |
+| `legacy` 传统转发 | 主地址为公网明文 HTTP，或未通过原生探测且管理员显式开启「允许作为传统转换后端」的公网 HTTPS 后端 | 仅用于普通转换，不具备私有回读、原生脱敏或规则快照能力，也不会作为原生交换失败的降级路径。 |
 
-**旧站迁移**：自动模式中的公网 HTTPS 候选即使探测失败、返回 404 或仅支持 v1，也不会收到原始订阅地址。若后端确实是传统 HTTPS 转换器，须显式选择 `legacy`，并避免和原生候选混用。建议清空「安全 → 节点脱敏 → 旧版兼容回调地址」并保存，同时移除 `NODE_MASK_PUBLIC_BASE_URL` 初始值。仅当显式设置 `nodeMaskPublicBaseUrl`（后端字段 `node_mask_public_base_url`）、候选后端非空且全部显式设为 `legacy`，普通 `/sub` 脱敏才可使用旧公开回调。聚合或内部规则不适用；私有回读或原生推送失败不会自动公开回调、改发真实订阅或改用 `data:` URI。
+**旧站迁移**：建议清空「安全 → 节点脱敏 → 旧版兼容回调地址」并保存，同时移除 `NODE_MASK_PUBLIC_BASE_URL` 初始值。仅当显式设置 `nodeMaskPublicBaseUrl`（后端字段 `node_mask_public_base_url`）、候选后端非空且全部为 `legacy` 时，普通 `/sub` 脱敏才可使用旧公开回调。聚合或内部规则不适用；私有回读或原生推送失败不会自动公开回调、改发真实订阅或改用 `data:` URI。
 
 ## 配置私有回读
 
@@ -122,8 +121,8 @@ A 按请求选择本地已发布规则，或下载受保护的公网 HTTPS `conf
 | `PUT /api/admin/exchange` | 例如 `{"mode":"credential"}`，只更新原生模式。 |
 | `POST /api/admin/exchange/credentials` | `{name, rpm, expiresAt}`；名称去空白后 1–64 字符，无控制字符；过期时间须在未来，省略或 `null` 表示永不过期。只在创建时返回 `{token}`。 |
 | `PUT /api/admin/exchange/credentials/{id}` / `DELETE /api/admin/exchange/credentials/{id}` | PUT 传 `{"enabled":false}` 或 `{"enabled":true}` 切换状态；DELETE 永久撤销。 |
-| `GET /api/admin/exchange/backends` | `items` 含 `id`、`mode`、`callbackBase`、`hasCredential`、`transport`、`mask`、`ruleSnapshot`、`reason`、`checkedAt`，以及协商的 `version`、`targets`、`features`、`protocols`、`maxBytes`。无版本或大小时为 `null`，未声明列表为空。结果通常缓存 5 分钟，可重试失败约 30 秒；`unknown` 表示尚无有效结果。 |
-| `PUT /api/admin/exchange/backends/{id}` | `{mode, callbackBase, credential}`；省略或留空 `callbackBase` 取消后端覆盖；省略 `credential` 保留，空字符串清除，非空须为最多 512 个不含空格的可见 ASCII 字符且后端主地址为 HTTPS。 |
+| `GET /api/admin/exchange/backends` | `items` 含 `id`、`mode`（`auto` / `legacy`）、`autoTransport`（`private_pull` / `native_push` / `legacy`）、`allowLegacy`、`canAllowLegacy`、`callbackBase`、`hasCredential`、`transport`、`mask`、`ruleSnapshot`、`reason`、`checkedAt`，以及协商的 `version`、`targets`、`features`、`protocols`、`maxBytes`。无版本或大小时为 `null`，未声明列表为空。结果通常缓存 5 分钟，可重试失败约 30 秒；`unknown` 表示尚无有效结果。 |
+| `PUT /api/admin/exchange/backends/{id}` | `{allowLegacy, callbackBase, credential}`（兼容可选 `mode`: `auto` / `legacy`，拒绝 `private_pull` / `native_push` 手动覆盖）。仅托管/内网后端可设置 `callbackBase`；仅未通过原生探测的公网 HTTPS 后端可设置 `allowLegacy: true`（与非空 `credential` 互斥）；省略 `credential` 保留，空字符串清除，非空须为最多 512 个不含空格的可见 ASCII 字符。 |
 | `POST /api/admin/exchange/backends/{id}/probe` | 强制检测。`{"ok":true}` 仅表示检测完成，重新读取后端列表查看能力与原因。 |
 
 ## 错误排查

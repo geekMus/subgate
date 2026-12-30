@@ -267,7 +267,7 @@ async fn bearer_conversion_pulls_private_snapshot_once_and_preserves_converter_o
         client
             .put(format!("{admin}{ADMIN}/backends/{id}"))
             .header(header::COOKIE, &cookie)
-            .json(&json!({"mode":"private_pull", "callbackBase":private})),
+            .json(&json!({"callbackBase":private})),
     )
     .await;
     assert_eq!(
@@ -351,7 +351,11 @@ impl SubRoute {
     async fn backend(&self, mode: &str, router: Router) -> (i64, Arc<AtomicU64>) {
         let (origin, hits) = counted_server(router).await;
         let id = seed_test_backend(&self.state, mode, &origin, "");
-        let mut config = json!({"mode":mode});
+        if mode == "legacy" {
+            crate::exchange::opt_in_legacy(&self.state, id).await;
+            return (id, hits);
+        }
+        let mut config = json!({});
         if mode == "private_pull" {
             config["callbackBase"] = json!(format!(
                 "http://{}",
@@ -611,4 +615,98 @@ async fn private_retry_replaces_lease_and_reuses_same_masked_snapshot() {
         .status_json_for_state(&app.state, &app.state.get_settings());
     assert_eq!(stats["stats"]["tokensActive"], 0);
     assert_eq!(stats["stats"]["callbackHits"], 2);
+}
+
+#[tokio::test]
+async fn exchange_backend_policy_enforces_auto_transport_and_legacy_guard() {
+    let app = SubRoute::new().await;
+    let cookie = admin_cookie(&app.state);
+    let private_id = seed_test_backend(&app.state, "lan", "http://127.0.0.1:25501", "");
+    let http_id = seed_test_backend(&app.state, "pub-http", "http://converter.example.com", "");
+    let https_id = seed_test_backend(&app.state, "pub-https", "https://third-party.example.com", "");
+
+    let get_items = || async {
+        ok_json(
+            app.client
+                .get(format!("{}{ADMIN}/backends", app.admin))
+                .header(header::COOKIE, &cookie),
+        )
+        .await["items"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    let put_backend = |id: i64, body: Value| {
+        app.client
+            .put(format!("{}{ADMIN}/backends/{id}", app.admin))
+            .header(header::COOKIE, &cookie)
+            .json(&body)
+    };
+
+    let items = get_items().await;
+    let item = |list: &[Value], id: i64| list.iter().find(|v| v["id"] == id).unwrap().clone();
+    assert_eq!(item(&items, private_id)["autoTransport"], "private_pull");
+    assert_eq!(item(&items, private_id)["canAllowLegacy"], false);
+    assert_eq!(item(&items, http_id)["autoTransport"], "legacy");
+    assert_eq!(item(&items, http_id)["canAllowLegacy"], false);
+    assert_eq!(item(&items, https_id)["autoTransport"], "native_push");
+    assert_eq!(item(&items, https_id)["canAllowLegacy"], true);
+    assert_eq!(item(&items, https_id)["allowLegacy"], false);
+    assert!(crate::exchange::requires_native(&app.state));
+
+    // Private backend forbids manual overrides and legacy downgrade.
+    for body in [
+        json!({"allowLegacy": true}),
+        json!({"mode": "private_pull"}),
+        json!({"mode": "native_push"}),
+        json!({"mode": "legacy"}),
+    ] {
+        assert_eq!(send(put_backend(private_id, body)).await.status(), StatusCode::BAD_REQUEST);
+    }
+    let private_cb = format!("http://{}", app.state.exchange.listen.get().unwrap());
+    assert_eq!(
+        send(put_backend(private_id, json!({"callbackBase": private_cb}))).await.status(),
+        StatusCode::OK
+    );
+
+    // Public HTTP backend forbids allowLegacy and callbackBase.
+    assert_eq!(
+        send(put_backend(http_id, json!({"allowLegacy": true}))).await.status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(put_backend(http_id, json!({"callbackBase": private_cb}))).await.status(),
+        StatusCode::BAD_REQUEST
+    );
+
+    // Public HTTPS backend rejects contradictory legacy+credential, allows explicit legacy toggle.
+    assert_eq!(
+        send(put_backend(https_id, json!({"allowLegacy": true, "credential": "secret"})))
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(put_backend(https_id, json!({"allowLegacy": true, "mode": "auto"})))
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(put_backend(https_id, json!({"allowLegacy": true}))).await.status(),
+        StatusCode::OK
+    );
+    let items = get_items().await;
+    assert_eq!(item(&items, https_id)["allowLegacy"], true);
+    assert_eq!(item(&items, https_id)["mode"], "legacy");
+    assert!(!crate::exchange::requires_native(&app.state));
+
+    assert_eq!(
+        send(put_backend(https_id, json!({"allowLegacy": false}))).await.status(),
+        StatusCode::OK
+    );
+    let items = get_items().await;
+    assert_eq!(item(&items, https_id)["allowLegacy"], false);
+    assert_eq!(item(&items, https_id)["mode"], "auto");
+    assert!(crate::exchange::requires_native(&app.state));
 }

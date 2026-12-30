@@ -6,6 +6,7 @@ import {
   Info,
   KeyRound,
   Link2,
+  Lock,
   RefreshCw,
   ShieldCheck,
   TriangleAlert,
@@ -25,41 +26,12 @@ const emit = defineEmits<{ close: []; updated: []; notify: [msg: string, tone: "
 const open = shallowRef(true);
 const busy = shallowRef<"load" | "save" | "probe" | null>(null);
 const current = shallowRef<BackendExchange | null>(null);
-const mode = shallowRef<BackendExchange["mode"]>("auto");
+const allowLegacy = shallowRef(false);
 const callbackBase = shallowRef("");
 const outbound = shallowRef("");
 const clear = shallowRef(false);
 
-const modeCards = computed(() => [
-  {
-    value: "auto" as const,
-    label: t("admin.autoDetect"),
-    tag: t("publicPage.default"),
-    desc: t("exchange.modeAutoDesc"),
-    disabled: false,
-  },
-  {
-    value: "private_pull" as const,
-    label: t("exchange.privatePull"),
-    tag: t("exchange.tagInternal"),
-    desc: t("exchange.modePrivateDesc"),
-    disabled: false,
-  },
-  {
-    value: "native_push" as const,
-    label: t("exchange.nativePush"),
-    tag: t("exchange.tagHttps"),
-    desc: t("exchange.modeNativeDesc"),
-    disabled: !props.https,
-  },
-  {
-    value: "legacy" as const,
-    label: t("exchange.legacyOnly"),
-    tag: t("exchange.tagLegacy"),
-    desc: t("exchange.modeLegacyDesc"),
-    disabled: false,
-  },
-]);
+const autoTransport = computed(() => current.value?.autoTransport ?? "legacy");
 
 const transport = computed(() => {
   const tr = current.value?.transport;
@@ -69,14 +41,42 @@ const transport = computed(() => {
   return t("exchange.badgeUnchecked");
 });
 
-const dirty = computed(() => !!current.value && (
-  mode.value !== current.value.mode || callbackBase.value.trim() !== current.value.callbackBase ||
-  !!outbound.value.trim() || clear.value
-));
-const invalidBase = computed(() => !validCallbackBase(callbackBase.value));
-const invalidOutbound = computed(() => !clear.value && !/^[!-~]{0,512}$/.test(outbound.value.trim()));
-const canSave = computed(() => dirty.value && !invalidBase.value && !invalidOutbound.value &&
-  (props.https || (mode.value !== "native_push" && (clear.value || !outbound.value.trim()))));
+const autoTransportLabel = computed(() => {
+  if (autoTransport.value === "private_pull") return t("exchange.privatePull");
+  if (autoTransport.value === "native_push") return t("exchange.nativePush");
+  return t("exchange.legacy");
+});
+
+const canEditSettings = computed(() => autoTransport.value !== "legacy");
+
+const dirty = computed(() => {
+  const cur = current.value;
+  if (!cur) return false;
+  if (cur.autoTransport === "private_pull") {
+    return callbackBase.value.trim() !== cur.callbackBase;
+  }
+  if (cur.autoTransport === "native_push") {
+    return (
+      allowLegacy.value !== cur.allowLegacy ||
+      (!allowLegacy.value && !!outbound.value.trim()) ||
+      clear.value
+    );
+  }
+  return false;
+});
+const invalidBase = computed(
+  () => autoTransport.value === "private_pull" && !validCallbackBase(callbackBase.value),
+);
+const invalidOutbound = computed(
+  () =>
+    autoTransport.value === "native_push" &&
+    !allowLegacy.value &&
+    !clear.value &&
+    !/^[!-~]{0,512}$/.test(outbound.value.trim()),
+);
+const canSave = computed(
+  () => dirty.value && canEditSettings.value && !invalidBase.value && !invalidOutbound.value,
+);
 
 const hasDetails = computed(() => {
   const cur = current.value;
@@ -84,9 +84,15 @@ const hasDetails = computed(() => {
   return Boolean(cur.targets?.length || cur.protocols?.length || cur.features?.length);
 });
 
-const isPrivateRelevant = computed(() =>
-  mode.value === "private_pull" || (mode.value === "auto" && current.value?.transport === "private_pull"),
-);
+const showLegacyToggle = computed(() => {
+  const cur = current.value;
+  return Boolean(cur && cur.autoTransport === "native_push" && (cur.canAllowLegacy || cur.allowLegacy));
+});
+
+const isVerifiedNative = computed(() => {
+  const cur = current.value;
+  return Boolean(cur && cur.autoTransport === "native_push" && !cur.canAllowLegacy && !cur.allowLegacy);
+});
 
 function capabilityLabel(supported: boolean) {
   if (current.value?.checkedAt == null) return t("common.unknown");
@@ -116,9 +122,11 @@ function featureLabel(raw: string): string {
 
 const reason = computed(() => exchangeReasonLabel(current.value?.reason));
 
-function selectMode(value: BackendExchange["mode"], disabled: boolean) {
-  if (busy.value || disabled) return;
-  mode.value = value;
+function onToggleAllowLegacy(val: boolean) {
+  allowLegacy.value = val;
+  if (val) {
+    outbound.value = "";
+  }
 }
 
 async function run(action: "load" | "save" | "probe") {
@@ -127,8 +135,17 @@ async function run(action: "load" | "save" | "probe") {
   busy.value = action;
   try {
     if (action === "save") {
-      if (!canSave.value) return;
-      await api.saveBackendExchange(id, backendExchangeInput(mode.value, callbackBase.value, outbound.value, clear.value));
+      if (!canSave.value || !current.value) return;
+      await api.saveBackendExchange(
+        id,
+        backendExchangeInput({
+          autoTransport: current.value.autoTransport,
+          allowLegacy: allowLegacy.value,
+          callbackBase: callbackBase.value,
+          outbound: outbound.value,
+          clear: clear.value,
+        }),
+      );
       outbound.value = "";
       clear.value = false;
       emit("updated");
@@ -143,7 +160,7 @@ async function run(action: "load" | "save" | "probe") {
     const { items } = await api.exchangeBackends();
     current.value = items.find((item) => item.id === id) ?? null;
     if (current.value) {
-      mode.value = current.value.mode;
+      allowLegacy.value = current.value.allowLegacy;
       callbackBase.value = current.value.callbackBase;
     }
   } catch {
@@ -214,6 +231,22 @@ onMounted(() => run("load"));
             <RefreshCw class="h-3.5 w-3.5" />
             {{ t("exchange.probe") }}
           </UiButton>
+        </div>
+
+        <div class="st-exd-auto-bar">
+          <div class="st-exd-label-row">
+            <ShieldCheck class="h-3.5 w-3.5 shrink-0 text-teal" aria-hidden="true" />
+            <span class="st-exd-auto-text">{{ t("exchange.autoPolicyLabel") }}</span>
+            <UiHelpTip
+              :title="t('exchange.autoPolicyLabel')"
+              :text="t('exchange.helpAutoPolicy')"
+              :width="328"
+              placement="top"
+            />
+          </div>
+          <span class="st-exd-scope-tag" :class="{ 'is-muted': autoTransport === 'legacy' }">
+            {{ autoTransportLabel }}
+          </span>
         </div>
 
         <div class="st-exd-kpis">
@@ -317,108 +350,99 @@ onMounted(() => run("load"));
         </div>
       </section>
 
-      <!-- Section 2: Transfer mode radio cards -->
+      <!-- Section 2: Context-aware transport settings (no manual mode selector) -->
       <section class="st-exd-section">
-        <div class="st-exd-label-row">
-          <ShieldCheck class="h-3.5 w-3.5 text-ink-3" aria-hidden="true" />
-          <span class="st-exd-section-title">{{ t("exchange.mode") }}</span>
-          <UiHelpTip
-            :title="t('exchange.mode')"
-            :text="t('exchange.helpMode')"
-            :width="328"
-            placement="top"
-          />
-        </div>
-
-        <div class="st-exd-mode-grid" role="radiogroup" :aria-label="t('exchange.mode')">
-          <button
-            v-for="option in modeCards"
-            :key="option.value"
-            type="button"
-            role="radio"
-            :aria-checked="mode === option.value"
-            :disabled="!!busy || option.disabled"
-            class="st-exd-mode-card"
-            :class="[
-              `is-${option.value}`,
-              { 'is-selected': mode === option.value, 'is-disabled': option.disabled },
-            ]"
-            @click="selectMode(option.value, option.disabled)"
-          >
-            <div class="st-exd-mode-top">
-              <span class="st-exd-radio" aria-hidden="true">
-                <span class="st-exd-radio-dot"></span>
-              </span>
-              <span class="st-exd-mode-name">{{ option.label }}</span>
-              <span class="st-exd-mode-tag">{{ option.tag }}</span>
-            </div>
-            <p class="st-exd-mode-desc">{{ option.desc }}</p>
-          </button>
-        </div>
-
-        <p v-if="!https" class="st-hint !mt-0">{{ t("exchange.httpsRequired") }}</p>
-      </section>
-
-      <!-- Section 3: Advanced connection & auth -->
-      <section class="st-exd-section">
-        <div class="st-exd-field">
-          <div class="st-exd-field-head">
-            <div class="st-exd-label-row">
-              <Link2 class="h-3.5 w-3.5 text-ink-3" aria-hidden="true" />
-              <label class="st-label !mb-0" for="exchange-callback">{{ t("exchange.callbackBase") }}</label>
-              <UiHelpTip
-                :title="t('exchange.callbackBase')"
-                :text="t('exchange.helpCallbackBase')"
-                :width="320"
-                placement="top"
-              />
-            </div>
-            <span v-if="isPrivateRelevant" class="st-exd-scope-tag">{{ t("exchange.scopePrivatePull") }}</span>
+        <template v-if="autoTransport === 'private_pull'">
+          <div class="st-exd-lock-notice">
+            <Lock class="mt-0.5 h-3.5 w-3.5 shrink-0 text-teal" aria-hidden="true" />
+            <span>{{ t("exchange.privateLockedHint") }}</span>
           </div>
-          <el-input
-            id="exchange-callback"
-            v-model="callbackBase"
-            class="mono"
-            placeholder="http://subgate:27104"
-            :disabled="!!busy"
-            :aria-invalid="invalidBase"
-            :class="{ 'st-field-invalid': invalidBase }"
-            autocomplete="off"
-          />
-          <p v-if="invalidBase" class="st-field-error" role="alert">{{ t("exchange.invalidCallback") }}</p>
-          <p v-else class="st-hint">{{ t("exchange.callbackHint") }}</p>
-        </div>
-
-        <div class="st-exd-field">
-          <div class="st-exd-field-head">
-            <div class="st-exd-label-row">
-              <KeyRound class="h-3.5 w-3.5 text-ink-3" aria-hidden="true" />
-              <label class="st-label !mb-0" for="exchange-outbound">{{ t("exchange.outbound") }}</label>
-              <UiHelpTip
-                :title="t('exchange.outbound')"
-                :text="t('exchange.helpOutbound')"
-                :width="320"
-                placement="top"
-              />
+          <div class="st-exd-field">
+            <div class="st-exd-field-head">
+              <div class="st-exd-label-row">
+                <Link2 class="h-3.5 w-3.5 text-ink-3" aria-hidden="true" />
+                <label class="st-label !mb-0" for="exchange-callback">{{ t("exchange.callbackBase") }}</label>
+                <UiHelpTip
+                  :title="t('exchange.callbackBase')"
+                  :text="t('exchange.helpCallbackBase')"
+                  :width="320"
+                  placement="top"
+                />
+              </div>
             </div>
-            <span v-if="current.hasCredential" class="st-exd-scope-tag is-ok">{{ t("exchange.credConfigured") }}</span>
+            <el-input
+              id="exchange-callback"
+              v-model="callbackBase"
+              class="mono"
+              placeholder="http://subgate:27104"
+              :disabled="!!busy"
+              :aria-invalid="invalidBase"
+              :class="{ 'st-field-invalid': invalidBase }"
+              autocomplete="off"
+            />
+            <p v-if="invalidBase" class="st-field-error" role="alert">{{ t("exchange.invalidCallback") }}</p>
+            <p v-else class="st-hint">{{ t("exchange.callbackHint") }}</p>
           </div>
-          <el-input
-            id="exchange-outbound"
-            v-model="outbound"
-            type="password"
-            autocomplete="new-password"
-            class="mono"
-            :disabled="!!busy || clear || !https"
-            :aria-invalid="invalidOutbound"
-            :placeholder="current.hasCredential ? t('exchange.keepCredential') : t('admin.notConfigured')"
-          />
-          <p v-if="invalidOutbound" role="alert" class="st-field-error">{{ t("exchange.invalidOutbound") }}</p>
-          <p v-else class="st-hint">{{ t("exchange.outboundHint") }}</p>
-          <label v-if="current.hasCredential" class="st-exd-clear-row">
-            <UiSwitch v-model="clear" :label="t('exchange.clearCredential')" :disabled="!!busy" />
-            <span>{{ t("exchange.clearCredential") }}</span>
-          </label>
+        </template>
+
+        <template v-else-if="autoTransport === 'native_push'">
+          <div v-if="isVerifiedNative" class="st-exd-lock-notice">
+            <Lock class="mt-0.5 h-3.5 w-3.5 shrink-0 text-teal" aria-hidden="true" />
+            <span>{{ t("exchange.nativeLockedHint") }}</span>
+          </div>
+
+          <div class="st-exd-field">
+            <div class="st-exd-field-head">
+              <div class="st-exd-label-row">
+                <KeyRound class="h-3.5 w-3.5 text-ink-3" aria-hidden="true" />
+                <label class="st-label !mb-0" for="exchange-outbound">{{ t("exchange.outbound") }}</label>
+                <UiHelpTip
+                  :title="t('exchange.outbound')"
+                  :text="t('exchange.helpOutbound')"
+                  :width="320"
+                  placement="top"
+                />
+              </div>
+              <span v-if="current.hasCredential" class="st-exd-scope-tag is-ok">{{ t("exchange.credConfigured") }}</span>
+            </div>
+            <el-input
+              id="exchange-outbound"
+              v-model="outbound"
+              type="password"
+              autocomplete="new-password"
+              class="mono"
+              :disabled="!!busy || clear || allowLegacy || !https"
+              :aria-invalid="invalidOutbound"
+              :placeholder="current.hasCredential ? t('exchange.keepCredential') : t('admin.notConfigured')"
+            />
+            <p v-if="invalidOutbound" role="alert" class="st-field-error">{{ t("exchange.invalidOutbound") }}</p>
+            <p v-else class="st-hint">{{ t("exchange.outboundHint") }}</p>
+            <label v-if="current.hasCredential" class="st-exd-clear-row">
+              <UiSwitch v-model="clear" :label="t('exchange.clearCredential')" :disabled="!!busy" />
+              <span>{{ t("exchange.clearCredential") }}</span>
+            </label>
+          </div>
+
+          <div v-if="showLegacyToggle" class="st-exd-legacy-card" :class="{ 'is-active': allowLegacy }">
+            <div class="min-w-0 flex-1 space-y-1">
+              <div class="st-exd-label-row">
+                <span class="st-exd-legacy-title">{{ t("exchange.allowLegacyTitle") }}</span>
+                <span class="st-exd-scope-tag is-warn">{{ t("exchange.legacyCompatTag") }}</span>
+              </div>
+              <p class="st-exd-legacy-desc">{{ t("exchange.allowLegacyDesc") }}</p>
+            </div>
+            <UiSwitch
+              :model-value="allowLegacy"
+              :label="t('exchange.allowLegacyTitle')"
+              :disabled="!!busy"
+              @update:model-value="(val) => onToggleAllowLegacy(Boolean(val))"
+            />
+          </div>
+        </template>
+
+        <div v-else class="st-exd-lock-notice is-muted">
+          <Info class="mt-0.5 h-3.5 w-3.5 shrink-0 text-ink-3" aria-hidden="true" />
+          <span>{{ t("exchange.httpLegacyOnlyHint") }}</span>
         </div>
       </section>
     </div>
@@ -430,7 +454,13 @@ onMounted(() => run("load"));
 
     <template #footer>
       <UiButton variant="quiet" @click="close">{{ t("common.close") }}</UiButton>
-      <UiButton variant="primary" :disabled="!!busy || !canSave" :loading="busy === 'save'" @click="run('save')">
+      <UiButton
+        v-if="canEditSettings"
+        variant="primary"
+        :disabled="!!busy || !canSave"
+        :loading="busy === 'save'"
+        @click="run('save')"
+      >
         {{ t("common.save") }}
       </UiButton>
     </template>
@@ -630,112 +660,63 @@ onMounted(() => run("load"));
   gap: 6px;
   min-width: 0;
 }
-.st-exd-section-title {
-  color: var(--st-ink);
-  font-family: var(--st-font-display);
-  font-size: 13px;
-  font-weight: 650;
+.st-exd-auto-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  padding: 7px 10px;
+  border: 1px solid var(--st-line);
+  border-radius: 9px;
+  background: var(--st-bg);
+}
+.st-exd-auto-text {
+  color: var(--st-ink-2);
+  font-size: 12px;
+  font-weight: 550;
   line-height: 1.35;
 }
-.st-exd-mode-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-}
-.st-exd-mode-card {
-  --m-accent: var(--st-brand);
+.st-exd-lock-notice {
   display: flex;
-  flex-direction: column;
-  gap: 6px;
-  min-width: 0;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--st-teal) 26%, var(--st-line));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--st-teal) 6%, var(--st-bg));
+  color: var(--st-ink-2);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.st-exd-lock-notice.is-muted {
+  border-color: var(--st-line);
+  background: var(--st-bg-soft);
+}
+.st-exd-legacy-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
   padding: 11px 12px;
   border: 1px solid var(--st-line);
   border-radius: 10px;
-  background: var(--st-bg);
-  text-align: left;
-  cursor: pointer;
+  background: var(--st-bg-soft);
   transition:
     border-color var(--st-t-fast) var(--st-ease),
-    background var(--st-t-fast) var(--st-ease),
-    box-shadow var(--st-t-fast) var(--st-ease);
+    background var(--st-t-fast) var(--st-ease);
 }
-.st-exd-mode-card.is-private_pull,
-.st-exd-mode-card.is-native_push {
-  --m-accent: var(--st-teal);
+.st-exd-legacy-card.is-active {
+  border-color: color-mix(in srgb, var(--st-warn) 42%, var(--st-line));
+  background: color-mix(in srgb, var(--st-warn) 7%, var(--st-bg));
 }
-.st-exd-mode-card.is-legacy {
-  --m-accent: var(--st-ink-3);
-}
-@media (hover: hover) and (pointer: fine) {
-  .st-exd-mode-card:hover:not(:disabled) {
-    border-color: color-mix(in srgb, var(--m-accent) 45%, var(--st-line));
-    background: color-mix(in srgb, var(--m-accent) 4%, var(--st-bg));
-  }
-}
-.st-exd-mode-card:focus-visible {
-  outline: 2px solid var(--st-brand);
-  outline-offset: 2px;
-}
-.st-exd-mode-card.is-selected {
-  border-color: color-mix(in srgb, var(--m-accent) 62%, var(--st-line));
-  background: color-mix(in srgb, var(--m-accent) 7%, var(--st-bg));
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--m-accent) 24%, transparent);
-}
-.st-exd-mode-card.is-disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
-}
-.st-exd-mode-top {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  min-width: 0;
-}
-.st-exd-radio {
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: 15px;
-  height: 15px;
-  border: 1.5px solid var(--st-line-2);
-  border-radius: 999px;
-  background: var(--st-bg);
-}
-.st-exd-mode-card.is-selected .st-exd-radio {
-  border-color: var(--m-accent);
-}
-.st-exd-radio-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 999px;
-  background: var(--m-accent);
-  transform: scale(0);
-  transition: transform var(--st-t-fast) var(--st-ease);
-}
-.st-exd-mode-card.is-selected .st-exd-radio-dot {
-  transform: scale(1);
-}
-.st-exd-mode-name {
-  flex: 1 1 auto;
-  min-width: 0;
+.st-exd-legacy-title {
   color: var(--st-ink);
-  font-size: 13px;
-  font-weight: 650;
-  line-height: 1.3;
-}
-.st-exd-mode-tag {
-  flex: none;
-  padding: 1px 6px;
-  border: 1px solid color-mix(in srgb, var(--m-accent) 26%, transparent);
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--m-accent) 10%, var(--st-bg));
-  color: var(--m-accent);
-  font-size: 10px;
+  font-size: 12.5px;
   font-weight: 600;
-  line-height: 1.45;
-  white-space: nowrap;
+  line-height: 1.35;
 }
-.st-exd-mode-desc {
+.st-exd-legacy-desc {
   margin: 0;
   color: var(--st-ink-2);
   font-size: 11.5px;
@@ -776,6 +757,16 @@ onMounted(() => run("load"));
   background: color-mix(in srgb, var(--st-ok) 10%, var(--st-bg));
   color: var(--st-ok);
 }
+.st-exd-scope-tag.is-warn {
+  border-color: color-mix(in srgb, var(--st-warn) 36%, transparent);
+  background: color-mix(in srgb, var(--st-warn) 10%, var(--st-bg));
+  color: var(--st-warn);
+}
+.st-exd-scope-tag.is-muted {
+  border-color: var(--st-line);
+  background: var(--st-bg-soft);
+  color: var(--st-ink-2);
+}
 .st-exd-clear-row {
   display: inline-flex;
   align-items: center;
@@ -811,9 +802,6 @@ onMounted(() => run("load"));
   .st-exd-detail-row {
     grid-template-columns: minmax(0, 1fr);
     gap: 4px;
-  }
-  .st-exd-mode-grid {
-    grid-template-columns: minmax(0, 1fr);
   }
   .st-exd-card-head :deep(.st-btn) {
     min-height: 36px;

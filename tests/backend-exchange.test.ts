@@ -8,12 +8,66 @@ import {
 } from "../src/web/backendExchange";
 
 describe("backend exchange settings", () => {
-  test("only sends an outbound credential when replacing or explicitly clearing it", () => {
-    const unchanged = backendExchangeInput("auto", " http://subgate:27104 ", " ", false);
-    expect(unchanged).toEqual({ mode: "auto", callbackBase: "http://subgate:27104" });
+  test("builds context-scoped exchange payloads and only sends credential when replacing or clearing", () => {
+    expect(
+      backendExchangeInput({
+        autoTransport: "private_pull",
+        allowLegacy: true,
+        callbackBase: " http://subgate:27104 ",
+        outbound: "ignored",
+        clear: true,
+      }),
+    ).toEqual({ callbackBase: "http://subgate:27104" });
+
+    const unchanged = backendExchangeInput({
+      autoTransport: "native_push",
+      allowLegacy: false,
+      callbackBase: "http://subgate:27104",
+      outbound: " ",
+      clear: false,
+    });
+    expect(unchanged).toEqual({ allowLegacy: false });
     expect(Object.hasOwn(unchanged, "credential")).toBe(false);
-    expect(backendExchangeInput("native_push", "", " replacement ", false).credential).toBe("replacement");
-    expect(backendExchangeInput("legacy", "", "replacement", true).credential).toBe("");
+
+    expect(
+      backendExchangeInput({
+        autoTransport: "native_push",
+        allowLegacy: false,
+        callbackBase: "",
+        outbound: " replacement ",
+        clear: false,
+      }),
+    ).toEqual({ allowLegacy: false, credential: "replacement" });
+
+    expect(
+      backendExchangeInput({
+        autoTransport: "native_push",
+        allowLegacy: true,
+        callbackBase: "",
+        outbound: "ignored-in-legacy",
+        clear: false,
+      }),
+    ).toEqual({ allowLegacy: true });
+
+    expect(
+      backendExchangeInput({
+        autoTransport: "native_push",
+        allowLegacy: true,
+        callbackBase: "",
+        outbound: "",
+        clear: true,
+      }),
+    ).toEqual({ allowLegacy: true, credential: "" });
+
+    expect(
+      backendExchangeInput({
+        autoTransport: "legacy",
+        allowLegacy: false,
+        callbackBase: "http://subgate:27104",
+        outbound: "ignored",
+        clear: false,
+      }),
+    ).toEqual({});
   });
 
   test("permits optional internal bases but rejects public literals and non-base URLs", () => {
