@@ -606,7 +606,6 @@ function goConfigureBaseUrl() {
   color: var(--st-ink-2);
   font-size: 11.5px;
   line-height: 1.5;
-  user-select: all;
 }
 .st-exp-quick {
   display: flex;
