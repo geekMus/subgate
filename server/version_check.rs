@@ -513,7 +513,6 @@ pub(crate) async fn fetch_latest_official_tag(state: &AppState) -> Result<String
 pub async fn fetch_version_check(state: &AppState) -> Value {
     let current = env!("SUBGATE_VERSION").to_string();
     let http = state.http.current();
-    let github_token = state.star.active_github_token();
 
     let (local_probe, token_result) = tokio::join!(
         crate::self_update::inspect_local_container_image(state),
@@ -574,7 +573,7 @@ pub async fn fetch_version_check(state: &AppState) -> Value {
 
     let eval = evaluate_version_update(&current, latest.as_deref(), &probe);
     let release = if latest.is_some() {
-        fetch_release_summary(&http, latest.as_deref(), github_token.as_deref()).await
+        fetch_release_summary(&http, latest.as_deref(), None).await
     } else {
         None
     };

@@ -7,7 +7,6 @@ import {
   Clock,
   Copy,
   FileText,
-  Lock,
   Pencil,
   Plus,
   RefreshCw,
@@ -17,11 +16,10 @@ import {
   Trash2,
   Upload,
 } from "lucide-vue-next";
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from "vue";
+import { computed, onMounted, reactive, ref } from "vue";
 import { api } from "../api";
 import { copyToClipboard } from "../clipboard";
 import { useCopyFeedback } from "../composables/useCopyFeedback";
-import { isMaskedUrl, STAR_STATUS_EVENT, URL_MASK_EVENT, useStarStatus } from "../composables/useStarStatus";
 import { formatBytes, formatFullTime, formatTime } from "../format";
 import AggNodesDialog from "./AggNodesDialog.vue";
 import AggSourceLogsDialog from "./AggSourceLogsDialog.vue";
@@ -35,18 +33,11 @@ import UiSegmented from "./ui/UiSegmented.vue";
 import UiSelect from "./ui/UiSelect.vue";
 import UiSwitch from "./ui/UiSwitch.vue";
 
-const HIDDEN_URL = "https://hidden.invalid/star-required";
 const REFRESH_MIN_MINUTES = 1;
 const REFRESH_MAX_MINUTES = 525_600;
 const REFRESH_CONCURRENCY = 6;
 
-const editingUrlMasked = ref(false);
-const { unlockSubscriptionUrls } = useStarStatus();
 const { isCopied, markCopied } = useCopyFeedback();
-
-function unlockMaskedUrl() {
-  void unlockSubscriptionUrls((msg, tone) => emit("notify", msg, tone));
-}
 
 const emit = defineEmits<{
   notify: [msg: string, tone?: "ok" | "err"];
@@ -245,17 +236,6 @@ async function load() {
     items.value = sourceRes.items;
     profiles.value = profileRes.items;
     defaultRefreshMinutes.value = sourceRes.defaultRefreshIntervalMinutes || 360;
-    if (formOpen.value && editing.value && editingUrlMasked.value) {
-      const refreshed = sourceRes.items.find((row) => row.id === editing.value!.id);
-      if (refreshed) {
-        editing.value = refreshed;
-        const stillMasked = !refreshed.url || isMaskedUrl(refreshed.url) || refreshed.url === HIDDEN_URL;
-        if (!stillMasked && form.url.trim() === "") {
-          form.url = refreshed.url;
-          editingUrlMasked.value = false;
-        }
-      }
-    }
   } catch (err) {
     emit(
       "notify",
@@ -288,26 +268,17 @@ function openLogs(item: AggSourceView) {
 
 function openCreate() {
   editing.value = null;
-  editingUrlMasked.value = false;
   Object.assign(form, { name: "", url: "", internalUrl: "", userAgent: "", note: "", refreshInterval: "", enabled: true, pauseRefresh: false });
   formError.value = "";
   formOpen.value = true;
 }
 
-function isSourceUrlMasked(item: AggSourceView): boolean {
-  return !item.url || item.url === HIDDEN_URL || isMaskedUrl(item.url);
-}
-
 function sourceHostText(item: AggSourceView): string {
-  if (item.host) return item.host;
-  if (isSourceUrlMasked(item)) {
-    return t("已隐藏（需完成 Star 验证）");
-  }
-  return t("未知域名");
+  return item.host || t("未知域名");
 }
 
 async function copySourceUrl(item: AggSourceView) {
-  if (isSourceUrlMasked(item)) return;
+  if (!item.url) return;
   try {
     await copyToClipboard(item.url);
     markCopied(`agg-source:${item.id}`);
@@ -319,12 +290,10 @@ async function copySourceUrl(item: AggSourceView) {
 
 function openEdit(item: AggSourceView) {
   editing.value = item;
-  const masked = !item.url || isMaskedUrl(item.url) || item.url === HIDDEN_URL;
-  editingUrlMasked.value = masked;
   Object.assign(form, {
     name: item.name,
-    url: masked ? "" : item.url,
-    internalUrl: !item.internalUrl || isMaskedUrl(item.internalUrl) || item.internalUrl === HIDDEN_URL ? "" : item.internalUrl,
+    url: item.url,
+    internalUrl: item.internalUrl || "",
     userAgent: item.userAgent,
     note: item.note,
     pauseRefresh: item.pauseRefresh,
@@ -388,14 +357,7 @@ async function submitForm() {
   if (saving.value) return;
   const url = form.url.trim();
   const internalUrl = form.internalUrl.trim();
-  const keepMaskedUrl = Boolean(editing.value && editingUrlMasked.value && !url);
-  const keepMaskedInternal = Boolean(
-    editing.value &&
-      editing.value.internalUrl &&
-      (isMaskedUrl(editing.value.internalUrl) || editing.value.internalUrl === HIDDEN_URL) &&
-      !internalUrl,
-  );
-  if (!url && !internalUrl && !keepMaskedUrl && !keepMaskedInternal) {
+  if (!url && !internalUrl) {
     formError.value = t("请至少填写订阅链接或内网地址");
     return;
   }
@@ -407,13 +369,13 @@ async function submitForm() {
   const prev = editing.value;
   const shouldTriggerFetch =
     !prev ||
-    (!keepMaskedUrl && url !== prev.url) ||
-    (!keepMaskedInternal && internalUrl !== (prev.internalUrl ?? "")) ||
+    url !== prev.url ||
+    internalUrl !== (prev.internalUrl ?? "") ||
     form.userAgent.trim() !== prev.userAgent;
   const payload: AggSourceInput = {
     name: form.name.trim() || undefined,
-    url: keepMaskedUrl ? undefined : url,
-    internalUrl: keepMaskedInternal ? undefined : internalUrl,
+    url,
+    internalUrl,
     userAgent: form.userAgent.trim(),
     note: form.note.trim(),
     enabled: form.enabled,
@@ -724,19 +686,8 @@ async function confirmDelete() {
   }
 }
 
-function handleVisibilityRefresh() {
-  void load();
-}
-
 onMounted(() => {
-  window.addEventListener(URL_MASK_EVENT, handleVisibilityRefresh);
-  window.addEventListener(STAR_STATUS_EVENT, handleVisibilityRefresh);
   void load();
-});
-
-onBeforeUnmount(() => {
-  window.removeEventListener(URL_MASK_EVENT, handleVisibilityRefresh);
-  window.removeEventListener(STAR_STATUS_EVENT, handleVisibilityRefresh);
 });
 </script>
 
@@ -985,12 +936,13 @@ onBeforeUnmount(() => {
 
             <!-- Bottom-pinned source subscription URL bar -->
             <div class="mt-auto pt-3">
-              <div v-if="!isSourceUrlMasked(item)" class="st-agg-link-bar">
+              <div class="st-agg-link-bar">
                 <span class="st-agg-auto-badge">{{ t("订阅地址") }}</span>
-                <code class="mono min-w-0 flex-1 truncate text-[11.5px] text-ink-2" :title="item.url">
-                  {{ item.url }}
+                <code class="mono min-w-0 flex-1 truncate text-[11.5px] text-ink-2" :title="item.url || undefined">
+                  {{ item.url || "—" }}
                 </code>
                 <button
+                  v-if="item.url"
                   type="button"
                   class="st-agg-copy-btn"
                   :class="{ 'is-copied': isCopied(`agg-source:${item.id}`) }"
@@ -1000,21 +952,6 @@ onBeforeUnmount(() => {
                 >
                   <Check v-if="isCopied(`agg-source:${item.id}`)" class="h-3.5 w-3.5" />
                   <Copy v-else class="h-3.5 w-3.5" />
-                </button>
-              </div>
-              <div v-else class="st-agg-link-bar">
-                <span class="st-agg-auto-badge">{{ t("订阅地址") }}</span>
-                <span class="min-w-0 flex-1 truncate text-[11.5px] text-ink-3">
-                  {{ t("已隐藏（需完成 Star 验证）") }}
-                </span>
-                <button
-                  type="button"
-                  class="st-agg-copy-btn"
-                  :title="t('解锁订阅地址')"
-                  :aria-label="t('解锁订阅地址')"
-                  @click="unlockMaskedUrl"
-                >
-                  <Lock class="h-3.5 w-3.5" />
                 </button>
               </div>
             </div>
@@ -1097,34 +1034,16 @@ onBeforeUnmount(() => {
           <el-input v-model="form.name" maxlength="60" :placeholder="t('留空自动使用域名')" />
         </div>
         <div>
-          <div class="mb-1 flex items-center justify-between gap-2">
-            <label class="st-label !mb-0" :class="{ 'st-label--required': !editingUrlMasked }">{{ t("订阅链接") }}</label>
-            <UiButton
-              v-if="editingUrlMasked"
-              variant="ghost"
-              size="sm"
-              class="h-6 px-2 text-[0.72rem]"
-              :title="t('解锁')"
-              :aria-label="t('解锁')"
-              @click="unlockMaskedUrl"
-            >
-              <Lock class="h-3 w-3" />
-              {{ t("解锁") }}
-            </UiButton>
-          </div>
+          <label class="st-label st-label--required">{{ t("订阅链接") }}</label>
           <el-input
             v-model="form.url"
             class="mono"
-            :placeholder="editingUrlMasked ? t('当前已脱敏，留空则保留原链接') : 'https://sub.example.com/api/v1/client/subscribe?token=...'"
+            placeholder="https://sub.example.com/api/v1/client/subscribe?token=..."
             spellcheck="false"
             autocomplete="off"
           />
           <p class="st-hint">
-            {{
-              editingUrlMasked
-                ? t("留空保留原订阅地址；输入新链接保存后会自动抓取。")
-                : t("支持 http/https；保存后不阻塞弹窗，在列表后台抓取。")
-            }}
+            {{ t("支持 http/https；保存后不阻塞弹窗，在列表后台抓取。") }}
           </p>
         </div>
         <div>

@@ -665,7 +665,7 @@ export const part28: Record<string, string> = {
   "策略拦截": "Policy blocked",
   "加载抓取日志失败": "Failed to load fetch logs",
   "已复制错误详情": "Error details copied",
-  "展示最近 7 天内最多 200 条订阅抓取与重试记录（请求地址跟随全局脱敏开关显示）。": "Shows up to 200 fetch and retry records from the last 7 days (request URLs follow the global masking setting).",
+  "展示最近 7 天内最多 200 条订阅抓取与重试记录。": "Shows up to 200 fetch and retry records from the last 7 days.",
   "共 {count} 条": "{count} total",
   "失败 {count} 条": "{count} failed",
   "只看失败": "Failures only",

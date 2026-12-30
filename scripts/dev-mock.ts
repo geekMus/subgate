@@ -308,8 +308,6 @@ const server = Bun.serve({
         expiresAt: null,
         version: "v2026.12.27.1",
         brandName: "Subgate",
-        maskSubscriptionUrls: true,
-        subscriptionUrlsMasked: true,
       });
     }
     if (pathname === "/api/admin/login" && method === "POST") {
@@ -389,19 +387,6 @@ const server = Bun.serve({
         topDomains: [],
         topSubIds: [],
         topIps: [],
-      });
-    }
-    if (pathname === "/api/admin/star/status") {
-      return json({
-        maskSubscriptionUrls: true,
-        subscriptionUrlsMasked: true,
-        rechecking: false,
-        clientId: "Ov23liJxewZFslme74YR",
-        clientIdSource: "builtin",
-        repo: "geekMus/subgate",
-        repoSource: "builtin",
-        owner: "geekMus",
-        session: null,
       });
     }
     if (pathname === "/api/admin/version/self-update/status") {

@@ -35,7 +35,6 @@ mod secure_store;
 mod self_check;
 mod self_update;
 mod short_links;
-mod star_gate;
 mod upstream;
 mod version_check;
 

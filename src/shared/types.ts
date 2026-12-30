@@ -557,11 +557,8 @@ export interface RuntimeSettings {
   proxyMode: "system" | "direct" | "proxy";
   proxyUrl: string;
   proxyBypass: string;
-  maskSubscriptionUrls: boolean;
-  starGate: StarGateSettings;
 }
 
-/** GitHub Star 验证配置（Device Flow；仅保留可选的 Client ID / 仓库覆盖）。 */
 export interface RemoteConfigPresetItem {
   id: string;
   label: string;
@@ -569,49 +566,6 @@ export interface RemoteConfigPresetItem {
   url: string;
   format: string;
   kind: string;
-}
-
-export interface StarGateSettings {
-  clientId: string;
-  repo: string;
-}
-
-/** 当前后台验证结果（不含任何 GitHub 令牌）。 */
-export interface StarSessionView {
-  login: string;
-  avatarUrl: string;
-  starred: boolean;
-  ownerExempt: boolean;
-  verifiedAt: number;
-  expiresAt: number | null;
-}
-
-export interface StarGateStatus {
-  maskSubscriptionUrls: boolean;
-  subscriptionUrlsMasked: boolean;
-  rechecking?: boolean;
-  clientId: string;
-  clientIdSource: "builtin";
-  repo: string;
-  repoSource: "builtin";
-  owner: string | null;
-  session: StarSessionView | null;
-}
-
-export interface StarDeviceStart {
-  flowId: string;
-  userCode: string;
-  verificationUri: string;
-  verificationUriComplete: string | null;
-  expiresIn: number;
-  interval: number;
-}
-
-export interface StarPollResult {
-  state: "pending" | "complete" | "expired" | "denied" | "error";
-  message: string;
-  interval: number | null;
-  session: StarSessionView | null;
 }
 
 export interface ProxyCheckSystemEnv {
@@ -806,8 +760,6 @@ export interface AuthState {
   version?: string;
   brandName?: string;
   brandIcon?: string;
-  maskSubscriptionUrls?: boolean;
-  subscriptionUrlsMasked?: boolean;
 }
 
 export interface BackendUpsert {
@@ -1537,7 +1489,7 @@ export interface AggSourceRefreshLogItem {
   ts: number;
   attempt: number;
   endpointKind: "internal" | "public" | string;
-  maskedUrl: string;
+  url: string;
   httpStatus: number | null;
   durationMs: number;
   responseBytes: number;

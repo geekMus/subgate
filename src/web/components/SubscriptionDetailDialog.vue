@@ -11,19 +11,12 @@ import {
   Gauge,
   Layers,
   Link2,
-  Lock,
   ShieldBan,
 } from "lucide-vue-next";
-import { computed, onBeforeUnmount, onMounted, ref, useId, watch } from "vue";
+import { computed, ref, useId, watch } from "vue";
 import { api } from "../api";
 import { copyToClipboard } from "../clipboard";
 import { useCopyFeedback } from "../composables/useCopyFeedback";
-import {
-  isMaskedUrl,
-  STAR_STATUS_EVENT,
-  URL_MASK_EVENT,
-  useStarStatus,
-} from "../composables/useStarStatus";
 import { ACTION_META, formatBytes, formatClock, formatFullTime, formatLatencyMs, formatTime } from "../format";
 import { ensureIpGeo } from "../ipGeo";
 import { useTableColumns } from "../tableColumns";
@@ -49,11 +42,6 @@ const emit = defineEmits<{
 }>();
 
 const { isCopied, markCopied } = useCopyFeedback();
-const { unlockSubscriptionUrls } = useStarStatus();
-
-function unlockMaskedUrls() {
-  void unlockSubscriptionUrls((msg, tone) => emit("notify", msg, tone));
-}
 
 const detailItem = ref<SubscriptionInsight | null>(null);
 const detailLog = ref<RequestLogRecord | null>(null);
@@ -69,9 +57,6 @@ let detailSeq = 0;
 let resolveSeq = 0;
 
 function displayTitle(item: SubscriptionInsight): string {
-  if (item.subId && isMaskedUrl(item.subId) && item.domains[0]) {
-    return `${item.domains[0]} · ${item.subId}`;
-  }
   return item.subId || item.subUrls[0] || item.domains[0] || t("未知订阅");
 }
 
@@ -101,8 +86,8 @@ function expiryMeta(expire: number | null): { label: string; className: string }
 }
 
 function banPayloadFor(item: SubscriptionInsight): { type: BlacklistType; pattern: string } | null {
-  if (item.subId && !isMaskedUrl(item.subId)) return { type: "sub_id", pattern: item.subId };
-  if (item.subUrls[0] && !isMaskedUrl(item.subUrls[0])) return { type: "url", pattern: item.subUrls[0] };
+  if (item.subId) return { type: "sub_id", pattern: item.subId };
+  if (item.subUrls[0]) return { type: "url", pattern: item.subUrls[0] };
   if (item.domains[0]) return { type: "domain", pattern: item.domains[0] };
   return null;
 }
@@ -314,9 +299,9 @@ function loadDetail(item: SubscriptionInsight) {
     .finally(() => {
       if (seq === detailSeq) detailLoading.value = false;
     });
-  const logParams = item.subId && !isMaskedUrl(item.subId)
+  const logParams = item.subId
     ? { subId: item.subId, pageSize: 50 }
-    : item.subUrls[0] && !isMaskedUrl(item.subUrls[0])
+    : item.subUrls[0]
       ? { url: item.subUrls[0], pageSize: 50 }
       : item.domains[0]
         ? { domain: item.domains[0], pageSize: 50 }
@@ -359,48 +344,6 @@ function clearDetailData() {
   detailLoading.value = false;
   detailLogsLoading.value = false;
 }
-
-async function handleDetailMaskRefresh() {
-  if (!props.open || !detailItem.value) return;
-  const prev = detailItem.value;
-  const activeLogId = detailActiveId.value || prev.latestLogId;
-  const seq = ++resolveSeq;
-  try {
-    const list = await api.subscriptions(24 * 30, 500);
-    if (seq !== resolveSeq || !props.open) return;
-    const refreshed =
-      list.find((entry) => prev.latestLogId > 0 && entry.latestLogId === prev.latestLogId) ??
-      list.find((entry) => matchesSubscription(entry, prev.key)) ??
-      (props.subscriptionKey ? list.find((entry) => matchesSubscription(entry, props.subscriptionKey!)) : undefined) ??
-      list.find(
-        (entry) =>
-          entry.domains[0] &&
-          entry.domains[0] === prev.domains[0] &&
-          entry.requests === prev.requests &&
-          entry.subUrls.length === prev.subUrls.length,
-      );
-    if (refreshed) {
-      loadDetail(refreshed);
-      return;
-    }
-  } catch {
-    // Fall through to refresh the active log detail below.
-  }
-  if (seq !== resolveSeq || !props.open) return;
-  if (activeLogId) {
-    loadDetail(prev);
-  }
-}
-
-onMounted(() => {
-  window.addEventListener(STAR_STATUS_EVENT, handleDetailMaskRefresh);
-  window.addEventListener(URL_MASK_EVENT, handleDetailMaskRefresh);
-});
-
-onBeforeUnmount(() => {
-  window.removeEventListener(STAR_STATUS_EVENT, handleDetailMaskRefresh);
-  window.removeEventListener(URL_MASK_EVENT, handleDetailMaskRefresh);
-});
 
 async function resolveAndLoad() {
   const seq = ++resolveSeq;
@@ -697,7 +640,6 @@ function onClosed() {
             <div class="mono break-all text-[11px] leading-relaxed text-ink">{{ u }}</div>
             <div class="mt-1.5 flex flex-wrap items-center gap-1">
               <UiButton
-                v-if="!isMaskedUrl(u)"
                 @click="copyText(u, `detail-url:${u}`)"
                 variant="ghost"
                 size="sm"
@@ -708,22 +650,12 @@ function onClosed() {
                 {{ isCopied(`detail-url:${u}`) ? t("已复制") : t("复制地址") }}
               </UiButton>
               <UiButton
-                v-if="!isMaskedUrl(u)"
                 @click="banDetailUrl(u)"
                 variant="ghost"
                 size="sm"
                 class="h-7 px-2 text-[0.72rem] hover:text-danger"
               >
                 <ShieldBan class="h-3 w-3" /> {{ t("加入黑名单") }}
-              </UiButton>
-              <UiButton
-                v-else
-                @click="unlockMaskedUrls"
-                variant="ghost"
-                size="sm"
-                class="h-7 px-2 text-[0.72rem]"
-              >
-                <Lock class="h-3 w-3" /> {{ t("解锁") }}
               </UiButton>
             </div>
           </div>

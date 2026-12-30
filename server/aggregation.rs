@@ -1307,9 +1307,6 @@ fn truncate_error(raw: &str) -> String {
 }
 
 fn source_host_label(url: &str) -> String {
-    if url.trim() == crate::secure_store::HIDDEN_URL {
-        return String::new();
-    }
     Url::parse(url)
         .ok()
         .and_then(|parsed| parsed.host_str().map(|host| host.to_ascii_lowercase()))
@@ -4228,17 +4225,6 @@ fn built_profile_nodes_json(built: &BuiltProfile, limit: Option<usize>) -> (Vec<
     (nodes, total > take)
 }
 
-fn mask_source_if_needed(row: &mut AggSourceRow, masked: bool) {
-    if masked {
-        if !row.url.is_empty() {
-            row.url = crate::secure_store::mask_url(&row.url);
-        }
-        if !row.internal_url.is_empty() {
-            row.internal_url = crate::secure_store::mask_url(&row.internal_url);
-        }
-    }
-}
-
 pub async fn list_sources_handler(State(state): State<AppState>, headers: HeaderMap) -> Response {
     if let Some(res) = crate::admin::require_auth(&headers, &state) {
         return res;
@@ -4247,19 +4233,13 @@ pub async fn list_sources_handler(State(state): State<AppState>, headers: Header
         .get_settings()
         .agg_default_refresh_minutes
         .clamp(MIN_AGG_REFRESH_MINUTES, MAX_AGG_REFRESH_MINUTES);
-    // 聚合源地址已在数据库层通过 db.key 加密存储；此处按脱敏开关与 Star 状态控制接口返回值。
-    let masked = crate::star_gate::subscription_urls_masked(&state, &headers);
+    // 聚合源地址已在数据库层通过 db.key 加密存储；接口对已登录管理员直接返回明文。
     match list_sources_meta(&state.db) {
-        Ok(mut items) => {
-            for item in &mut items {
-                mask_source_if_needed(item, masked);
-            }
-            Json(json!({
-                "items": items.iter().map(source_view).collect::<Vec<_>>(),
-                "defaultRefreshIntervalMinutes": default_refresh,
-            }))
-            .into_response()
-        }
+        Ok(items) => Json(json!({
+            "items": items.iter().map(source_view).collect::<Vec<_>>(),
+            "defaultRefreshIntervalMinutes": default_refresh,
+        }))
+        .into_response(),
         Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
     }
 }
@@ -4360,10 +4340,7 @@ pub async fn create_source_handler(
         &format!("#{} {}", row.id, row.name),
         &format!("nodes={} enabled={}", row.node_count, row.enabled),
     );
-    let mut view_row = row;
-    let masked = crate::star_gate::subscription_urls_masked(&state, &headers);
-    mask_source_if_needed(&mut view_row, masked);
-    (StatusCode::CREATED, Json(source_view(&view_row))).into_response()
+    (StatusCode::CREATED, Json(source_view(&row))).into_response()
 }
 
 pub async fn update_source_handler(
@@ -4390,11 +4367,12 @@ pub async fn update_source_handler(
     let mut url_changed = false;
     if let Some(raw_url) = input.url.as_deref() {
         let trimmed = raw_url.trim();
-        // 脱敏或隐藏状态下提交空串、打码占位值或旧占位地址时保留原订阅源地址，避免覆盖真实链接或误清缓存。
-        if !trimmed.is_empty()
-            && !crate::secure_store::is_masked_url(trimmed)
-            && trimmed != crate::secure_store::HIDDEN_URL
-        {
+        if trimmed.is_empty() {
+            if !current.url.is_empty() {
+                url_changed = true;
+                next.url.clear();
+            }
+        } else {
             match validate_source_url(trimmed, state.outbound.policy()) {
                 Ok(value) => {
                     url_changed = value != current.url;
@@ -4411,9 +4389,7 @@ pub async fn update_source_handler(
                 url_changed = true;
                 next.internal_url.clear();
             }
-        } else if !crate::secure_store::is_masked_url(trimmed)
-            && trimmed != crate::secure_store::HIDDEN_URL
-        {
+        } else {
             match crate::net_guard::validate_internal_url(trimmed) {
                 Ok(value) => {
                     if value != current.internal_url {
@@ -4488,10 +4464,7 @@ pub async fn update_source_handler(
         &format!("#{} {}", row.id, row.name),
         &format!("nodes={} enabled={}", row.node_count, row.enabled),
     );
-    let mut view_row = row;
-    let masked = crate::star_gate::subscription_urls_masked(&state, &headers);
-    mask_source_if_needed(&mut view_row, masked);
-    Json(source_view(&view_row)).into_response()
+    Json(source_view(&row)).into_response()
 }
 
 pub async fn delete_source_handler(
@@ -4545,13 +4518,10 @@ pub async fn refresh_source_handler(
                 &format!("#{} {}", row.id, row.name),
                 &format!("status={} nodes={}", row.last_status, row.node_count),
             );
-            let mut view_row = row;
-            let masked = crate::star_gate::subscription_urls_masked(&state, &headers);
-            mask_source_if_needed(&mut view_row, masked);
             Json(json!({
-                "ok": view_row.last_status == "ok",
-                "error": view_row.last_error,
-                "source": source_view(&view_row),
+                "ok": row.last_status == "ok",
+                "error": row.last_error,
+                "source": source_view(&row),
             }))
             .into_response()
         }
@@ -4569,7 +4539,7 @@ struct AggRefreshLogRow {
     ts: i64,
     attempt: i64,
     endpoint_kind: String,
-    masked_url: String,
+    url: String,
     http_status: Option<i64>,
     duration_ms: i64,
     response_bytes: i64,
@@ -4587,42 +4557,6 @@ pub struct SourceLogsQuery {
     pub failed_only: Option<bool>,
 }
 
-fn mask_refresh_log_url(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
-    truncate_chars(&crate::secure_store::mask_url(trimmed), 512)
-}
-
-/// 读取抓取日志时按 `effective_masked` 决定返回脱敏地址还是订阅源真地址：
-/// - `effective_masked == true`（开启脱敏或未通过 Star 验证）：始终返回库内已脱敏地址；
-/// - `effective_masked == false`（已通过 Star 验证且关闭脱敏）：按 `endpoint_kind` 关联当前
-///   内存已解密的订阅源地址，兼容历史与新建日志，且绝不将明文写回日志表。
-fn resolve_refresh_log_url(
-    row_masked_url: &str,
-    endpoint_kind: &str,
-    source: &AggSourceRow,
-    effective_masked: bool,
-) -> String {
-    if effective_masked {
-        return row_masked_url.to_string();
-    }
-    let candidate = if endpoint_kind == "internal" {
-        source.internal_url.trim()
-    } else {
-        source.url.trim()
-    };
-    if candidate.is_empty() {
-        return row_masked_url.to_string();
-    }
-    if row_masked_url.is_empty() || mask_refresh_log_url(candidate) == row_masked_url {
-        candidate.to_string()
-    } else {
-        row_masked_url.to_string()
-    }
-}
-
 fn insert_agg_refresh_logs_conn(
     conn: &Connection,
     source_id: i64,
@@ -4633,6 +4567,8 @@ fn insert_agg_refresh_logs_conn(
         return Ok(());
     }
     for rec in attempts {
+        let encrypted_url =
+            crate::secure_store::encrypt_current(&truncate_chars(rec.raw_url.trim(), 512));
         conn.execute(
             "INSERT INTO agg_refresh_logs (
                 source_id, ts, attempt, endpoint_kind, masked_url, http_status,
@@ -4643,7 +4579,7 @@ fn insert_agg_refresh_logs_conn(
                 rec.ts,
                 i64::from(rec.attempt),
                 truncate_chars(rec.endpoint_kind, 16),
-                mask_refresh_log_url(&rec.raw_url),
+                encrypted_url,
                 rec.http_status.map(i64::from),
                 rec.duration_ms.min(i64::MAX as u64) as i64,
                 rec.response_bytes.min(i64::MAX as usize) as i64,
@@ -4718,7 +4654,7 @@ fn list_agg_refresh_logs_conn(
                 ts: row.get(2)?,
                 attempt: row.get(3)?,
                 endpoint_kind: row.get(4)?,
-                masked_url: row.get(5)?,
+                url: crate::secure_store::decrypt_current(&row.get::<_, String>(5)?),
                 http_status: row.get(6)?,
                 duration_ms: row.get(7)?,
                 response_bytes: row.get(8)?,
@@ -4756,23 +4692,16 @@ pub async fn source_logs_handler(
         Ok(v) => v,
         Err(err) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
     };
-    let effective_masked = crate::star_gate::subscription_urls_masked(&state, &headers);
     let items: Vec<Value> = rows
         .into_iter()
         .map(|row| {
-            let display_url = resolve_refresh_log_url(
-                &row.masked_url,
-                &row.endpoint_kind,
-                &source,
-                effective_masked,
-            );
             json!({
                 "id": row.id,
                 "sourceId": row.source_id,
                 "ts": row.ts,
                 "attempt": row.attempt,
                 "endpointKind": row.endpoint_kind,
-                "maskedUrl": display_url,
+                "url": row.url,
                 "httpStatus": row.http_status,
                 "durationMs": row.duration_ms,
                 "responseBytes": row.response_bytes,
@@ -4934,11 +4863,7 @@ pub async fn refresh_all_sources_handler(
         if filter_ids.is_some() { "subset" } else { "all" },
         &format!("refreshed={refreshed} failed={failed}"),
     );
-    let mut items = list_sources_meta(&state.db).unwrap_or_default();
-    let masked = crate::star_gate::subscription_urls_masked(&state, &headers);
-    for item in &mut items {
-        mask_source_if_needed(item, masked);
-    }
+    let items = list_sources_meta(&state.db).unwrap_or_default();
     Json(json!({
         "ok": true,
         "refreshed": refreshed,
@@ -5760,9 +5685,8 @@ pub async fn profile_stats_handler(
     let day_ms = 86_400_000_i64;
     let since_24h = now - day_ms;
     let since_7d = now - 7 * day_ms;
-    let masked = crate::star_gate::subscription_urls_masked(&state, &headers);
 
-    let mut short_links = state
+    let short_links = state
         .db
         .list_short_links_by_agg_profile(id)
         .unwrap_or_default();
@@ -5771,11 +5695,6 @@ pub async fn profile_stats_handler(
         .iter()
         .filter(|link| link.enabled && link.expires_at > now)
         .count() as i64;
-    if masked {
-        for link in &mut short_links {
-            link.target_path = crate::secure_store::mask_url(&link.target_path);
-        }
-    }
     let issued_link_count = i64::from(profile.enabled) + active_short_links;
 
     let stats_result = state.db.with_conn(|conn| {
@@ -7110,7 +7029,7 @@ Connection: close
         db.with_conn(|conn| insert_agg_refresh_logs_conn(conn, source.id, &attempts, now))
             .unwrap();
 
-        // Check all fields, URL masking, truncation, and failed_only filtering
+        // Check all fields, URL decryption (encrypted at rest), truncation, and failed_only filtering
         let (all_rows, total, failed_total) = db
             .with_conn(|conn| list_agg_refresh_logs_conn(conn, source.id, false, 10, 0))
             .unwrap();
@@ -7122,7 +7041,18 @@ Connection: close
         assert_eq!(all_rows[0].endpoint_kind, "public");
         assert_eq!(all_rows[0].node_count, 18);
         assert_eq!(all_rows[0].response_bytes, 4096);
-        assert!(!all_rows[0].masked_url.contains("supersecret123456"));
+        assert!(all_rows[0].url.contains("supersecret123456"));
+        let stored_raw: String = db
+            .with_conn(|conn| {
+                conn.query_row(
+                    "SELECT masked_url FROM agg_refresh_logs WHERE id = ?1",
+                    [all_rows[0].id],
+                    |row| row.get(0),
+                )
+            })
+            .unwrap();
+        assert!(crate::secure_store::is_encrypted(&stored_raw));
+        assert!(!stored_raw.contains("supersecret123456"));
 
         let (failed_rows, f_total, _) = db
             .with_conn(|conn| list_agg_refresh_logs_conn(conn, source.id, true, 10, 0))
@@ -7190,141 +7120,5 @@ Connection: close
             .with_conn(|conn| list_agg_refresh_logs_conn(conn, source.id, false, 10, 0))
             .unwrap();
         assert_eq!(total_del, 0);
-    }
-
-    #[test]
-    fn source_logs_url_respects_mask_toggle_and_star_verification() {
-        let db = GuardDatabase::open(":memory:").unwrap();
-        let public_url = "https://sub.example.com/api/v1/client/subscribe?token=secret-public-token";
-        let internal_url = "http://10.0.0.8:8080/internal/sub?token=secret-internal-token";
-        let source = db
-            .with_conn(|conn| {
-                insert_source_conn(
-                    conn,
-                    "MaskLogSrc",
-                    public_url,
-                    internal_url,
-                    "",
-                    "",
-                    true,
-                    false,
-                    0,
-                    1,
-                )
-            })
-            .unwrap();
-
-        let now = 1_735_400_000_000_i64;
-        let attempts = vec![
-            FetchAttemptRecord {
-                ts: now,
-                attempt: 1,
-                endpoint_kind: "public",
-                raw_url: public_url.to_string(),
-                http_status: Some(200),
-                duration_ms: 88,
-                response_bytes: 512,
-                node_count: 5,
-                ok: true,
-                error_kind: "",
-                error_detail: String::new(),
-            },
-            FetchAttemptRecord {
-                ts: now + 1,
-                attempt: 1,
-                endpoint_kind: "internal",
-                raw_url: internal_url.to_string(),
-                http_status: Some(502),
-                duration_ms: 120,
-                response_bytes: 0,
-                node_count: 0,
-                ok: false,
-                error_kind: "http_5xx",
-                error_detail: "HTTP 502".to_string(),
-            },
-        ];
-        db.with_conn(|conn| insert_agg_refresh_logs_conn(conn, source.id, &attempts, now + 10))
-            .unwrap();
-
-        // DB 中只落库脱敏地址，不含明文 token
-        let (rows, _, _) = db
-            .with_conn(|conn| list_agg_refresh_logs_conn(conn, source.id, false, 10, 0))
-            .unwrap();
-        assert_eq!(rows.len(), 2);
-        for row in &rows {
-            assert!(!row.masked_url.contains("secret-public-token"));
-            assert!(!row.masked_url.contains("secret-internal-token"));
-        }
-
-        let public_row = rows.iter().find(|r| r.endpoint_kind == "public").unwrap();
-        let internal_row = rows.iter().find(|r| r.endpoint_kind == "internal").unwrap();
-
-        // 1) 脱敏开启（即使已 Star 验证）→ 返回打码地址
-        let masked_when_on = crate::star_gate::compute_subscription_urls_masked(true, true);
-        assert!(masked_when_on);
-        assert_eq!(
-            resolve_refresh_log_url(
-                &public_row.masked_url,
-                &public_row.endpoint_kind,
-                &source,
-                masked_when_on
-            ),
-            public_row.masked_url
-        );
-        assert_eq!(
-            resolve_refresh_log_url(
-                &internal_row.masked_url,
-                &internal_row.endpoint_kind,
-                &source,
-                masked_when_on
-            ),
-            internal_row.masked_url
-        );
-
-        // 2) 脱敏关闭且已 Star 验证 → 关联订阅源解密真地址返回明文（历史日志同样生效）
-        let masked_when_verified_off =
-            crate::star_gate::compute_subscription_urls_masked(false, true);
-        assert!(!masked_when_verified_off);
-        assert_eq!(
-            resolve_refresh_log_url(
-                &public_row.masked_url,
-                &public_row.endpoint_kind,
-                &source,
-                masked_when_verified_off
-            ),
-            public_url
-        );
-        assert_eq!(
-            resolve_refresh_log_url(
-                &internal_row.masked_url,
-                &internal_row.endpoint_kind,
-                &source,
-                masked_when_verified_off
-            ),
-            internal_url
-        );
-
-        // 3) 未通过 Star 验证（即使脱敏开关为关）→ 仍强制返回打码地址，绝不泄露明文
-        let masked_when_unverified =
-            crate::star_gate::compute_subscription_urls_masked(false, false);
-        assert!(masked_when_unverified);
-        assert_eq!(
-            resolve_refresh_log_url(
-                &public_row.masked_url,
-                &public_row.endpoint_kind,
-                &source,
-                masked_when_unverified
-            ),
-            public_row.masked_url
-        );
-        assert_eq!(
-            resolve_refresh_log_url(
-                &internal_row.masked_url,
-                &internal_row.endpoint_kind,
-                &source,
-                masked_when_unverified
-            ),
-            internal_row.masked_url
-        );
     }
 }

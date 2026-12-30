@@ -259,14 +259,6 @@ fn settings_pairs(settings: &RuntimeSettings) -> Vec<(&'static str, String)> {
             "proxyBypass",
             serde_json::to_string(&settings.proxy_bypass).unwrap(),
         ),
-        (
-            "maskSubscriptionUrls",
-            serde_json::to_string(&settings.mask_subscription_urls).unwrap(),
-        ),
-        (
-            "starGate",
-            serde_json::to_string(&settings.star_gate).unwrap(),
-        ),
     ]
 }
 
@@ -712,17 +704,6 @@ fn migrate_subscription_encryption(
 
 static NEXT_DB_INSTANCE_ID: AtomicU64 = AtomicU64::new(1);
 
-/// Star 验证会话记录（`github_token` 已在读取时解密）。
-pub struct StarSessionRecord {
-    pub login: String,
-    pub avatar_url: String,
-    pub starred: bool,
-    pub owner_exempt: bool,
-    pub verified_at: i64,
-    pub expires_at: i64,
-    pub github_token: String,
-}
-
 pub struct GuardDatabase {
     conn: Mutex<Connection>,
     path: Option<String>,
@@ -779,142 +760,6 @@ impl GuardDatabase {
         if let Err(err) = tighten_sqlite_file_permissions(dest) {
             return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(err)));
         }
-        Ok(())
-    }
-
-    /// 写入或更新 Star 验证会话（令牌加密存储）。
-    #[allow(clippy::too_many_arguments)]
-    pub fn upsert_star_session(
-        &self,
-        token: &str,
-        login: &str,
-        avatar_url: &str,
-        starred: bool,
-        owner_exempt: bool,
-        verified_at: i64,
-        expires_at: i64,
-        github_token_enc: &str,
-    ) -> rusqlite::Result<()> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
-        conn.execute(
-            "INSERT INTO star_sessions (token, login, avatar_url, starred, owner_exempt, verified_at, expires_at, github_token_enc)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-             ON CONFLICT(token) DO UPDATE SET
-               login = excluded.login,
-               avatar_url = excluded.avatar_url,
-               starred = excluded.starred,
-               owner_exempt = excluded.owner_exempt,
-               verified_at = excluded.verified_at,
-               expires_at = excluded.expires_at,
-               github_token_enc = excluded.github_token_enc",
-            rusqlite::params![
-                token,
-                login,
-                avatar_url,
-                starred as i64,
-                owner_exempt as i64,
-                verified_at,
-                expires_at,
-                github_token_enc
-            ],
-        )?;
-        Ok(())
-    }
-
-    /// 仅更新 Star 验证状态字段与时间戳，不读取或重加密 GitHub 访问令牌。
-    #[allow(clippy::too_many_arguments)]
-    pub fn update_star_session_status(
-        &self,
-        token: &str,
-        login: &str,
-        avatar_url: &str,
-        starred: bool,
-        owner_exempt: bool,
-        verified_at: i64,
-        expires_at: i64,
-    ) -> rusqlite::Result<bool> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
-        let changed = conn.execute(
-            "UPDATE star_sessions
-             SET login = ?2, avatar_url = ?3, starred = ?4, owner_exempt = ?5,
-                 verified_at = ?6, expires_at = ?7
-             WHERE token = ?1",
-            rusqlite::params![
-                token,
-                login,
-                avatar_url,
-                starred as i64,
-                owner_exempt as i64,
-                verified_at,
-                expires_at
-            ],
-        )?;
-        Ok(changed > 0)
-    }
-
-    /// 读取 Star 验证会话；返回解密后的 GitHub 令牌。
-    pub fn star_session(&self, token: &str) -> rusqlite::Result<Option<StarSessionRecord>> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
-        let row = conn
-            .query_row(
-                "SELECT login, avatar_url, starred, owner_exempt, verified_at, expires_at, github_token_enc
-                 FROM star_sessions WHERE token = ?1",
-                [token],
-                |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, i64>(2)?,
-                        row.get::<_, i64>(3)?,
-                        row.get::<_, i64>(4)?,
-                        row.get::<_, i64>(5)?,
-                        row.get::<_, String>(6)?,
-                    ))
-                },
-            )
-            .optional()?;
-        Ok(row.map(|(login, avatar_url, starred, owner_exempt, verified_at, expires_at, enc)| {
-            StarSessionRecord {
-                login,
-                avatar_url,
-                starred: starred != 0,
-                owner_exempt: owner_exempt != 0,
-                verified_at,
-                expires_at,
-                github_token: self.store.decrypt(&enc),
-            }
-        }))
-    }
-
-    /// 删除 Star 验证会话。
-    pub fn delete_star_session(&self, token: &str) -> rusqlite::Result<()> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
-        conn.execute("DELETE FROM star_sessions WHERE token = ?1", [token])?;
-        Ok(())
-    }
-
-    /// 只保留指定的 Star 验证会话，清掉其余旧记录（一次验证只对应一个当前状态）。
-    pub fn delete_other_star_sessions(&self, keep: &str) -> rusqlite::Result<()> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
-        conn.execute("DELETE FROM star_sessions WHERE token <> ?1", [keep])?;
-        Ok(())
-    }
-
-    /// 最近一次未过期的 Star 验证会话标识（旧数据与 Cookie 丢失后的恢复来源）。
-    pub fn latest_star_session_id(&self) -> rusqlite::Result<Option<String>> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
-        conn.query_row(
-            "SELECT token FROM star_sessions WHERE expires_at = ?1 OR expires_at > ?2 ORDER BY verified_at DESC LIMIT 1",
-            params![crate::star_gate::SESSION_NEVER_EXPIRES, now_ms()],
-            |row| row.get::<_, String>(0),
-        )
-        .optional()
-    }
-
-    /// 清空所有 Star 验证会话（解除验证时使用）。
-    pub fn delete_all_star_sessions(&self) -> rusqlite::Result<()> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
-        conn.execute("DELETE FROM star_sessions", [])?;
         Ok(())
     }
 
@@ -1189,18 +1034,6 @@ fn migrate_default_subscription_name(conn: &Connection) -> rusqlite::Result<()> 
     conn.execute(
         "INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES (?1, 'true', ?2)",
         params![MIGRATE_DEFAULT_SUBSCRIPTION_NAME_FLAG, now],
-    )?;
-    Ok(())
-}
-
-/// 启动迁移：将升级前仍有效的历史 Star 验证会话升级为永久有效（`SESSION_NEVER_EXPIRES`）。
-/// 仅更新 `expires_at <> SESSION_NEVER_EXPIRES` 且 `expires_at > now` 的记录；
-/// 已过期记录保持原样不复活，不改动其它字段也不删除任何记录；语句幂等，每次启动均可安全执行。
-fn migrate_star_sessions_permanent(conn: &Connection) -> rusqlite::Result<()> {
-    let now = now_ms();
-    conn.execute(
-        "UPDATE star_sessions SET expires_at = ?1 WHERE expires_at <> ?1 AND expires_at > ?2",
-        params![crate::star_gate::SESSION_NEVER_EXPIRES, now],
     )?;
     Ok(())
 }
@@ -1954,18 +1787,6 @@ impl GuardDatabase {
                  ON request_logs (ts DESC, id DESC)
                  WHERE response_kind = 'subscription';",
         )?;
-        conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS star_sessions (
-              token TEXT PRIMARY KEY,
-              login TEXT NOT NULL,
-              avatar_url TEXT NOT NULL DEFAULT '',
-              starred INTEGER NOT NULL DEFAULT 0,
-              owner_exempt INTEGER NOT NULL DEFAULT 0,
-              verified_at INTEGER NOT NULL,
-              expires_at INTEGER NOT NULL,
-              github_token_enc TEXT NOT NULL DEFAULT ''
-            );",
-        )?;
         migrate_builtin_remote_configs(&conn)?;
         migrate_default_dynamic_rule(&conn)?;
         migrate_default_rule_display_name(&conn)?;
@@ -1975,7 +1796,6 @@ impl GuardDatabase {
         migrate_rule_source_group(&conn)?;
         migrate_builtin_group_label(&conn)?;
         migrate_default_subscription_name(&conn)?;
-        migrate_star_sessions_permanent(&conn)?;
         // 大表迁移放在后台执行，避免首次升级时阻塞启动。
         spawn_encryption_migration(stored_path.clone(), store.clone());
 
@@ -3483,52 +3303,10 @@ impl GuardDatabase {
             proxy_mode: parse_proxy_mode_field(&map, defaults.proxy_mode.clone()),
             proxy_url: parse_field(&map, "proxyUrl", defaults.proxy_url.clone()),
             proxy_bypass: parse_field(&map, "proxyBypass", defaults.proxy_bypass.clone()),
-            mask_subscription_urls: parse_field(
-                &map,
-                "maskSubscriptionUrls",
-                defaults.mask_subscription_urls,
-            ),
-            star_gate: parse_field(&map, "starGate", defaults.star_gate.clone()),
         }
     }
 
-    pub fn load_star_gate_settings(
-        &self,
-        fallback: &crate::star_gate::StarGateSettings,
-    ) -> crate::star_gate::StarGateSettings {
-        let conn = self.conn.lock().expect("db mutex poisoned");
-        let raw = conn
-            .query_row(
-                "SELECT value FROM settings WHERE key = 'starGate'",
-                [],
-                |r| r.get::<_, String>(0),
-            )
-            .optional()
-            .ok()
-            .flatten();
-        raw.and_then(|s| serde_json::from_str::<crate::star_gate::StarGateSettings>(&s).ok())
-            .unwrap_or_else(|| fallback.clone())
-    }
-
     pub fn save_settings(&self, settings: &RuntimeSettings) -> rusqlite::Result<()> {
-        self.save_settings_inner(settings, true)
-    }
-
-    /// Persists `RuntimeSettings` without overwriting `starGate` (or `starGate.sessionId`),
-    /// so non-settings partial mutation paths (rule center, subscription mask toggle) can never
-    /// clobber persisted Star Gate configuration from a stale or default memory snapshot.
-    pub fn save_settings_preserving_star_gate(
-        &self,
-        settings: &RuntimeSettings,
-    ) -> rusqlite::Result<()> {
-        self.save_settings_inner(settings, false)
-    }
-
-    fn save_settings_inner(
-        &self,
-        settings: &RuntimeSettings,
-        include_star_gate: bool,
-    ) -> rusqlite::Result<()> {
         let mut conn = self.conn.lock().expect("db mutex poisoned");
         let now = now_ms();
         let tx = conn.transaction()?;
@@ -3539,11 +3317,6 @@ impl GuardDatabase {
             [],
         )?;
         for (k, v) in pairs {
-            if !include_star_gate
-                && (k == "starGate" || k == crate::star_gate::CURRENT_SESSION_KEY)
-            {
-                continue;
-            }
             tx.execute(
                 "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)
                  ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
@@ -4585,11 +4358,6 @@ mod tests {
             proxy_mode: "proxy".into(),
             proxy_url: "http://127.0.0.1:7890/".into(),
             proxy_bypass: "example.com".into(),
-            mask_subscription_urls: false,
-            star_gate: crate::star_gate::StarGateSettings {
-                client_id: "Iv1.abc123".into(),
-                repo: "geekMus/subgate".into(),
-            },
             ..Default::default()
         };
         db.save_settings(&settings).unwrap();
@@ -4606,37 +4374,6 @@ mod tests {
         assert_eq!(loaded.proxy_mode, "proxy");
         assert_eq!(loaded.proxy_url, "http://127.0.0.1:7890/");
         assert_eq!(loaded.proxy_bypass, "example.com");
-        assert!(!loaded.mask_subscription_urls);
-        assert_eq!(loaded.star_gate.client_id, "Iv1.abc123");
-        assert_eq!(loaded.star_gate.repo, "geekMus/subgate");
-    }
-
-    #[test]
-    fn update_star_session_status_keeps_token_ciphertext_intact() {
-        let db = GuardDatabase::open(":memory:").unwrap();
-        let original_enc = db.secure_store().encrypt("gh-token-secret");
-        db.upsert_star_session("sess-1", "alice", "", false, false, 100, 200, &original_enc)
-            .unwrap();
-        let updated = db
-            .update_star_session_status("sess-1", "alice", "https://avatar", true, false, 300, 400)
-            .unwrap();
-        assert!(updated);
-        let raw_enc: String = db
-            .with_conn(|conn| {
-                conn.query_row(
-                    "SELECT github_token_enc FROM star_sessions WHERE token = 'sess-1'",
-                    [],
-                    |row| row.get(0),
-                )
-            })
-            .unwrap();
-        assert_eq!(raw_enc, original_enc, "状态更新不应重新加密令牌");
-        let rec = db.star_session("sess-1").unwrap().unwrap();
-        assert!(rec.starred);
-        assert_eq!(rec.avatar_url, "https://avatar");
-        assert_eq!(rec.verified_at, 300);
-        assert_eq!(rec.expires_at, 400);
-        assert_eq!(rec.github_token, "gh-token-secret");
     }
 
     #[test]

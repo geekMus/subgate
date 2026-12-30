@@ -14,14 +14,11 @@ import {
   Server,
   Star,
 } from "lucide-vue-next";
-import { computed, ref, watch } from "vue";
+import { computed, ref } from "vue";
 import { branding } from "../branding";
-import { useStarStatus } from "../composables/useStarStatus";
 import { formatTime } from "../format";
 import { formatVersionLabel } from "../project";
-import { onStarAvatarError, starAvatarSrc } from "../starAvatar";
 import SelfUpdatePanel from "./SelfUpdatePanel.vue";
-import StarVerifyDialog from "./StarVerifyDialog.vue";
 import BrandMark from "./ui/BrandMark.vue";
 import CodeViewer from "./ui/CodeViewer.vue";
 import UiButton from "./ui/UiButton.vue";
@@ -44,13 +41,10 @@ const props = withDefaults(
 const emit = defineEmits<{
   "update:open": [open: boolean];
   refresh: [];
-  openStarSettings: [];
   openNetwork: [];
   notify: [msg: string, tone?: "ok" | "err"];
 }>();
 
-const { starStatus, loadStarStatus } = useStarStatus();
-const verifyOpen = ref(false);
 const notesExpanded = ref(false);
 
 const currentLabel = computed(() => formatVersionLabel(props.info?.current ?? ""));
@@ -114,27 +108,8 @@ const digestMatchState = computed<"match" | "diff" | null>(() => {
   return local === remote ? "match" : "diff";
 });
 
-const starSession = computed(() => starStatus.value?.session ?? null);
-const starVerified = computed(() => {
-  const session = starSession.value;
-  return Boolean(session && (session.starred || session.ownerExempt));
-});
-const starStateLabel = computed(() => {
-  const session = starSession.value;
-  if (!session) return t("未验证");
-  if (session.ownerExempt || session.starred) return t("已 Star");
-  return t("尚未 Star");
-});
-const starStateClass = computed(() => {
-  const session = starSession.value;
-  if (!session) return "";
-  if (session.ownerExempt || session.starred) return "st-pill--ok";
-  return "st-pill--warn";
-});
-
 const repoUrl = computed(() => props.info?.repoUrl || REPO_URL);
-const repoSlug = computed(() => starStatus.value?.repo || "geekMus/subgate");
-const repoStarUrl = computed(() => `https://github.com/${repoSlug.value}`);
+const repoStarUrl = computed(() => repoUrl.value);
 const imageUrl = computed(() => props.info?.imageUrl || IMAGE_URL);
 const imageName = computed(() => props.info?.image || IMAGE_NAME);
 // 完整镜像引用（含标签），避免只展示 ":latest" 这类片段
@@ -151,7 +126,6 @@ const reportIssueUrl = computed(() => {
     `- Platform: ${props.info?.os || "unknown"}/${props.info?.arch || "unknown"}`,
     `- Backends configured: ${props.backendCount}`,
     `- Locale: ${locale.value}`,
-    `- GitHub Star verified: ${starVerified.value ? "yes" : "no"}`,
     "",
     "### Description",
     "<!-- Please describe the issue and steps to reproduce -->",
@@ -162,23 +136,6 @@ const reportIssueUrl = computed(() => {
   });
   return `${repoUrl.value.replace(/\/$/, "")}/issues/new?${params.toString()}`;
 });
-
-function handleVerified() {
-  void loadStarStatus();
-}
-
-function handleOpenNetwork() {
-  verifyOpen.value = false;
-  emit("openNetwork");
-}
-
-watch(
-  () => props.open,
-  (open) => {
-    if (open) void loadStarStatus();
-  },
-  { immediate: true },
-);
 </script>
 
 <template>
@@ -375,69 +332,6 @@ watch(
           </div>
         </div>
       </section>
-
-      <section class="st-ver-card">
-        <div class="st-ver-card-head">
-          <div class="st-ver-card-title">
-            <span class="st-ver-card-icon is-star" aria-hidden="true">
-              <Star class="h-3.5 w-3.5" />
-            </span>
-            <span>{{ t("GitHub Star 认证") }}</span>
-          </div>
-          <span class="st-pill" :class="starStateClass">
-            {{ starStateLabel }}
-          </span>
-        </div>
-
-        <div class="st-ver-card-body st-ver-star-body">
-          <div v-if="starSession" class="st-ver-star-profile">
-            <img
-              v-if="starSession.avatarUrl"
-              :src="starAvatarSrc(starSession.login, starSession.avatarUrl)"
-              :alt="starSession.login"
-              class="st-ver-star-avatar"
-              referrerpolicy="no-referrer"
-              @error="onStarAvatarError($event, starSession.login)"
-            />
-            <div v-else class="st-ver-star-avatar is-placeholder" aria-hidden="true">
-              <Star class="h-4 w-4" />
-            </div>
-            <div class="st-ver-star-info">
-              <span v-if="starSession.login" class="st-ver-star-login mono">@{{ starSession.login }}</span>
-              <span v-if="starSession.verifiedAt" class="st-ver-star-time">
-                {{ t("上次核验：{time}", { time: formatTime(starSession.verifiedAt) }) }}
-              </span>
-            </div>
-          </div>
-          <p v-else class="st-ver-star-empty">
-            {{ t("零权限授权，仅核验公开账号与 Star 状态。") }}
-          </p>
-
-          <div class="st-ver-star-actions">
-            <a
-              v-if="starSession && !starVerified"
-              :href="repoStarUrl"
-              target="_blank"
-              rel="noopener noreferrer"
-              class="st-ver-pill-btn is-accent"
-            >
-              <Star class="h-3 w-3" aria-hidden="true" />
-              {{ t("去仓库点亮 Star") }}
-            </a>
-            <button
-              type="button"
-              class="st-ver-pill-btn"
-              :class="{ 'is-accent': !starVerified && !starSession }"
-              @click="verifyOpen = true"
-            >
-              {{ starVerified ? t("重新验证") : t("前往验证") }}
-            </button>
-            <button type="button" class="st-ver-pill-btn is-ghost" @click="emit('openStarSettings')">
-              {{ t("设置") }}
-            </button>
-          </div>
-        </div>
-      </section>
     </div>
 
     <div class="st-ver-links">
@@ -466,23 +360,6 @@ watch(
         {{ t("检查更新") }}
       </UiButton>
     </template>
-  </UiDialog>
-
-  <UiDialog
-    :open="verifyOpen"
-    :title="t('GitHub Star 验证')"
-    :description="t('通过 GitHub 设备验证码进行零权限验证')"
-    size="sm"
-    @update:open="verifyOpen = $event"
-  >
-    <StarVerifyDialog
-      v-if="verifyOpen"
-      :repo="repoSlug"
-      @verified="handleVerified"
-      @close="verifyOpen = false"
-      @open-network="handleOpenNetwork"
-      @notify="(msg, tone) => emit('notify', msg, tone)"
-    />
   </UiDialog>
 </template>
 
@@ -782,7 +659,7 @@ watch(
 
 .st-ver-bento {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
   margin-top: 12px;
 }
@@ -828,11 +705,6 @@ watch(
 .st-ver-card-icon.is-brand {
   background: var(--st-brand-soft);
   color: var(--st-brand-text);
-}
-
-.st-ver-card-icon.is-star {
-  background: var(--st-warn-soft);
-  color: var(--st-warn);
 }
 
 .st-ver-mini-badge {
@@ -970,78 +842,6 @@ watch(
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.st-ver-star-body {
-  justify-content: space-between;
-}
-
-.st-ver-star-profile {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-  padding: 8px 10px;
-  border: 1px solid var(--st-line);
-  border-radius: 10px;
-  background: var(--st-bg-soft);
-}
-
-.st-ver-star-avatar {
-  width: 34px;
-  height: 34px;
-  flex: none;
-  border-radius: 999px;
-  border: 2px solid var(--st-bg);
-  box-shadow: 0 0 0 1px var(--st-line-2);
-  object-fit: cover;
-}
-
-.st-ver-star-avatar.is-placeholder {
-  display: inline-grid;
-  place-items: center;
-  background: var(--st-warn-soft);
-  color: var(--st-warn);
-}
-
-.st-ver-star-info {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.st-ver-star-login {
-  color: var(--st-ink);
-  font-size: 12.5px;
-  font-weight: 600;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.st-ver-star-time {
-  color: var(--st-ink-3);
-  font-size: 11px;
-  line-height: 1.3;
-}
-
-.st-ver-star-empty {
-  margin: 0;
-  padding: 8px 10px;
-  border: 1px dashed var(--st-line-2);
-  border-radius: 10px;
-  background: var(--st-bg-soft);
-  color: var(--st-ink-3);
-  font-size: 12px;
-  line-height: 1.5;
-}
-
-.st-ver-star-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
 }
 
 .st-ver-pill-btn {

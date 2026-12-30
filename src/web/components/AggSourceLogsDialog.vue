@@ -158,7 +158,7 @@ async function fetchLogs(append = false) {
 }
 
 async function copyUrl(item: AggSourceRefreshLogItem) {
-  const url = item.maskedUrl?.trim();
+  const url = item.url?.trim();
   if (!url) return;
   try {
     await copyToClipboard(url);
@@ -170,7 +170,7 @@ async function copyUrl(item: AggSourceRefreshLogItem) {
 }
 
 async function copyError(item: AggSourceRefreshLogItem) {
-  const detail = item.errorDetail || item.maskedUrl;
+  const detail = item.errorDetail || item.url;
   if (!detail) return;
   try {
     await copyToClipboard(detail);
@@ -206,7 +206,7 @@ watch(failedOnly, () => {
   <UiDialog
     :open="open"
     :title="dialogTitle"
-    :description="t('展示最近 7 天内最多 200 条订阅抓取与重试记录（请求地址跟随全局脱敏开关显示）。')"
+    :description="t('展示最近 7 天内最多 200 条订阅抓取与重试记录。')"
     size="xl"
     @update:open="(v) => emit('update:open', v)"
   >
@@ -381,7 +381,7 @@ watch(failedOnly, () => {
                   <span class="st-trace-duration mono">{{ row.durationMs }} ms</span>
                   <span class="st-trace-time" :title="formatFullTime(row.ts)">{{ formatTime(row.ts) }}</span>
                   <button
-                    v-if="row.maskedUrl"
+                    v-if="row.url"
                     type="button"
                     class="st-trace-icon-btn"
                     :class="{ 'is-copied': isCopied(`agg-log-url:${row.id}`) }"
@@ -397,7 +397,7 @@ watch(failedOnly, () => {
 
               <!-- Direct content row (no collapse drawer needed) -->
               <div v-if="row.outcome === 'ok'" class="st-trace-summary">
-                <span class="st-trace-url mono" :title="row.maskedUrl || undefined">{{ row.maskedUrl || "—" }}</span>
+                <span class="st-trace-url mono" :title="row.url || undefined">{{ row.url || "—" }}</span>
                 <span class="st-trace-facts">
                   <span class="st-trace-fact">{{ t("{count} 节点", { count: row.nodeCount }) }}</span>
                   <span v-if="row.responseBytes > 0" class="st-trace-fact mono">{{ formatBytes(row.responseBytes) }}</span>
@@ -405,7 +405,7 @@ watch(failedOnly, () => {
               </div>
 
               <div v-else class="st-trace-fail-body">
-                <span v-if="row.maskedUrl" class="st-trace-url mono" :title="row.maskedUrl">{{ row.maskedUrl }}</span>
+                <span v-if="row.url" class="st-trace-url mono" :title="row.url">{{ row.url }}</span>
                 <div class="st-trace-box is-error">
                   <div class="st-trace-box-head">
                     <span>{{ t("错误详情") }} · {{ errorKindLabel(row.errorKind) }}</span>

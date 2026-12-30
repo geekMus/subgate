@@ -32,7 +32,7 @@
 | | `ADMIN_HOST` / `ADMIN_PORT` | `127.0.0.1` / `27101` | 管理监听地址与端口（镜像内 `0.0.0.0`，建议回环映射） |
 | | `DATA_DIR` / `DB_PATH` | `data` / `<DATA_DIR>/subgate.db` | 数据目录与 SQLite 路径（支持 `:memory:`） |
 | | `ADMIN_PASSWORD` | 无 | 初始密码（未设时 release 为 `password`，debug 为 `pw`）；数据库密码优先 |
-| | `SESSION_TTL_HOURS` | `168` | 后台管理登录会话有效期（小时，仅控制 `sg_session`，与永久有效的 Star 验证会话无关） |
+| | `SESSION_TTL_HOURS` | `168` | 后台管理登录会话有效期（小时，控制 `sg_session`） |
 | | `UPSTREAM_TIMEOUT_MS` | `35000` | 上游总等待超时（毫秒，1000–120000） |
 | | `CLEANUP_INTERVAL_SEC` | `3600` | 日志清理巡检间隔（秒） |
 | | `REDIRECT_ROOT_TO_ADMIN` | `true` | 管理口 `/` 是否跳转 `/admin/` |
@@ -64,7 +64,7 @@
 | 订阅 | 订阅统计 / 订阅源 / 聚合分组 | 按订阅汇总流量/到期；管理订阅源（内网地址优先、失败重试、代码视图抓取日志、节点查看）与聚合分组（地区重命名、隐藏流量/到期、禁止浏览器访问、规则覆盖、访问上限、统计与代码视图订阅日志及 JSON 导出） |
 | 转换 | 后端池 / 托管转换器 / 规则管理 | 权重轮询/最快优先/固定路由/灰度/熔断/权重建议；Docker 转换器全生命周期与代码视图日志；规则编排、统一导入导出、检验、版本历史与回滚 |
 | 安全 | 防护与日志 / 黑名单 / 节点脱敏 | 限流、自动封禁、可信代理、日志保留；六类黑名单；脱敏任务明细与还原校验 |
-| 系统 | 网络设置 / 公开服务配置 / 短链管理 / 安全与维护 | 出站代理（直连/系统/代理）与出口检测；品牌、默认命名与规则配置导入导出（支持仓库 RAW 预设下拉）；短链（含访问上限）；密码/TOTP/Star 验证/配置导入导出/存储清理/系统自检/版本 |
+| 系统 | 网络设置 / 公开服务配置 / 短链管理 / 安全与维护 | 出站代理（直连/系统/代理）与出口检测；品牌、默认命名与规则配置导入导出（支持仓库 RAW 预设下拉）；短链（含访问上限）；密码/TOTP/配置导入导出/存储清理/系统自检/版本 |
 
 **常用细节**：
 - **默认订阅命名**：模板默认 `{date}-{time}`（`Asia/Shanghai` 实时计算，可选 `{brand}` 占位符），可在「公开服务配置 → 站点品牌」修改；订阅响应不附加扩展名，统一写入 `content-disposition` 与 `profile-title`，聚合分组直接使用分组名。
@@ -73,7 +73,7 @@
 - **规则版本历史**：每次发布或恢复前自动保存快照，每个规则最多保留 20 版；可查看行级差异并恢复为草稿，恢复后需重新发布。
 - **访问上限**：短链与聚合分组可设置最大访问次数（留空不限）；达到上限返回 410，停用或过期优先返回 404。
 - **系统自检**：安全与维护页可一键检查数据库/密钥、存储、后端池、托管转换器、出站、聚合、短链、规则与公网端点；不可用项自动跳过，不输出 URL、token 或密钥。
-- **隐私脱敏与 Star 验证**：订阅地址默认保留域名打码，关闭脱敏需完成内置零配置 GitHub Star 验证。详见 [STAR_GATE.md](STAR_GATE.md)。
+- **数据加密**：订阅地址（含订阅源抓取日志）与上游后端 Token 通过 `db.key`（AES-256-GCM）加密落库；已登录管理端直接显示完整明文。
 - **内存缓存**：仅缓存成功结果，支持并发请求合并与全池失败旧缓存回退；响应头带 `x-subgate-cache` 与 `x-subgate-attempts`。
 - **托管转换器（仅 Docker）**：内置社区增强版 `asdlokj1qpi23/subconverter`，支持蓝绿更新、一键回滚与容器级网络/挂载/DNS/Hosts 配置。
 - **版本检测与容器自更新（版本信息弹窗）**：点击侧边栏版本号即可检查更新并一键升级官方镜像（`ghcr.io/geekmus/subgate`）。「有更新」优先按官方标签通道比对本地镜像摘要（`RepoDigests`，空时用上次自更新历史摘要补偿）与远端 GHCR manifest `Docker-Content-Digest`（与 DPanel 同语义），拿不到 Docker、非官方通道或远端摘要缺失时自动回退版本号比对并在响应/弹窗标明判据与原因；自更新支持在线备份、失败自动回滚与手动命令兜底，详见 [DEPLOY.md](DEPLOY.md#5-升级与回滚)。
@@ -87,7 +87,6 @@
 | 认证安全 | `login`、`logout`、`me`、`password`、`security/totp`（`/setup`/`/enable`/`/disable`） |
 | 监控日志 | `stats`、`events`（SSE）、`logs`、`logs/{id}`、`logs/storage`、`subscriptions`、`audit`、`storage`（`/cleanup`） |
 | 防护与设置 | `blacklist`、`short-links`、`settings`（`/remote-config-import`）、`network/proxy-check`、`node-mask/status`（`/tasks/{id}`） |
-| Star 验证 | `star/status`、`star/device/start`、`star/device/poll`、`star/refresh`、`star/reset`、`star/avatar`、`subscription-url-mask` |
 | 后端与转换器 | `backends`（`/{id}/probe`、`/weight-suggestions`）、`backend/status`、`routing`、`cache`、`converters/*` |
 | 规则中心 | `rules`（`/{id}/publish`、`/{id}/public-config`、`/{id}/export`、`/{id}/revisions`、`/{id}/revisions/{rev_id}`、`/{id}/revisions/{rev_id}/restore`、`/import`、`/restore-preset`、`/sources`、`/parse`、`/validate`、`/preview`、`/inspect`、`/inspect/sources`）、`rule-postprocess/defaults`、`project-rules`（`/refresh`、`/apply`、`/remove`）、`remote-config-presets`（`/{id}`） |
 | 聚合订阅 | `aggregation/sources/*`、`aggregation/profiles/*`（含 `nodes`/`stats`/`logs`/`short-links`/`reset-token`） |
@@ -100,9 +99,9 @@
 
 ## 6. 数据与备份
 
-所有数据保存在 `DB_PATH`（SQLite，含 `settings`、`request_logs`、`backends`、`blacklist`、`short_links`、`agg_sources`、`agg_refresh_logs`、`agg_profiles`、`agg_access_logs`、`converter_instances`、`rule_revisions`、`star_sessions`、`admin_audit`、`admin_remember_tokens`、`ip_geo`）。
+所有数据保存在 `DB_PATH`（SQLite，含 `settings`、`request_logs`、`backends`、`blacklist`、`short_links`、`agg_sources`、`agg_refresh_logs`、`agg_profiles`、`agg_access_logs`、`converter_instances`、`rule_revisions`、`admin_audit`、`admin_remember_tokens`、`ip_geo`）。
 
-> 备份与迁移时**必须同时保留 `subgate.db` 与同目录的 `db.key`**（及已配置的 `SUBGATE_SECRET_KEY`），否则已加密的订阅地址、Token 与 Star 会话无法解密。
+> 备份与迁移时**必须同时保留 `subgate.db` 与同目录的 `db.key`**（及已配置的 `SUBGATE_SECRET_KEY`），否则已加密的订阅地址与 Token 无法解密。
 
 ## 7. 已知限制
 
