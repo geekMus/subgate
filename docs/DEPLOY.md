@@ -26,7 +26,9 @@ docker compose -f docker-compose.yml -f docker-compose.managed.yml up -d
 
 ## 2. 直接使用 `docker run`
 
-镜像内置 `HOST=0.0.0.0`、`PORT=27100`、`ADMIN_HOST=0.0.0.0`、`ADMIN_PORT=27101`、`DATA_DIR=/data`、`TZ=Asia/Shanghai`，声明 `EXPOSE 27100 27101` 且不声明 `VOLUME`。请使用宿主机 bind mount 持久化 `/data`：
+镜像默认配置为 `HOST=0.0.0.0`、`PORT=27100`、`ADMIN_HOST=0.0.0.0`、`ADMIN_PORT=27101`、`EXCHANGE_HOST=0.0.0.0`、`EXCHANGE_PORT=27104`、`DATA_DIR=/data`、`TZ=Asia/Shanghai`。原生与交叉构建镜像均声明 `EXPOSE 27100 27101 27104`（TCP），不声明 `VOLUME`。
+
+**声明不等于发布。** `EXPOSE` 记录镜像默认端口，不会自行创建宿主机映射，也不会限制同网络容器访问。不要使用 `docker run -P` 或面板的「发布所有端口」。覆盖端口环境变量时，实际监听会变化，镜像元数据不随之更新。请按实际监听配置映射，并使用宿主机 bind mount 持久化 `/data`：
 
 ```bash
 mkdir -p /opt/subgate/data
@@ -38,7 +40,7 @@ docker run -d --name subgate --restart unless-stopped \
   ghcr.io/geekmus/subgate:latest
 ```
 
-在 DPanel / Portainer 中部署时，请手动指定固定宿主机端口（不要留空随机分配），管理口绑定 `127.0.0.1`，并按需以读写（rw）挂载 `/var/run/docker.sock`。
+在 DPanel / Portainer 中，删除自动预填的 `27104` 端口映射行，不要只清空宿主机端口。为 `27100` 指定固定宿主机端口，管理口 `27101` 绑定 `127.0.0.1`，并按需以读写（rw）挂载 `/var/run/docker.sock`。
 
 ## 3. OpenClash / Fake-IP 环境
 
