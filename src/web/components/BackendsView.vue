@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { t } from "@shared/i18n";
 import type {
+  BackendExchange,
   BackendHourBucket,
   BackendListResponse,
   BackendUpsert,
@@ -22,10 +23,12 @@ import {
   SlidersHorizontal,
   Trash2,
 } from "lucide-vue-next";
-import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { api } from "../api";
+import { parseSurgeVersions, summarizeTargets } from "../backendExchange";
+import { exchangeReasonLabel } from "../exchangeReason";
 import { useDraft } from "../composables/useDraft";
-import { formatLatencyMs, formatTime, routingStrategyLabel } from "../format";
+import { formatBytes, formatLatencyMs, formatTime, routingStrategyLabel } from "../format";
 import BackendExchangeDialog from "./BackendExchangeDialog.vue";
 import ConfirmDialog from "./ui/ConfirmDialog.vue";
 import DraftSaveBar from "./ui/DraftSaveBar.vue";
@@ -123,6 +126,135 @@ const summary = computed(() => props.pool?.summary ?? null);
 const backends = computed(() => props.pool?.items ?? []);
 const exchangeId = ref<number | null>(null);
 const exchangeBackend = computed(() => backends.value.find((b) => b.id === exchangeId.value));
+const exchangeMap = ref<Record<number, BackendExchange>>({});
+
+async function loadExchangeBackends() {
+  try {
+    const res = await api.exchangeBackends();
+    const next: Record<number, BackendExchange> = {};
+    for (const item of res?.items ?? []) {
+      next[item.id] = item;
+    }
+    exchangeMap.value = next;
+  } catch {
+    // Keep last known snapshot silently; backend pool still remains usable.
+  }
+}
+
+watch(
+  () => props.pool?.items,
+  (items) => {
+    if (items && items.length > 0) void loadExchangeBackends();
+  },
+);
+
+onMounted(() => {
+  void loadExchangeBackends();
+});
+
+function exchangeFor(id: number): BackendExchange | null {
+  return exchangeMap.value[id] ?? null;
+}
+
+function exchangeBadge(id: number): { label: string; cls: string } {
+  const ex = exchangeFor(id);
+  if (!ex || ex.transport === "unknown") {
+    return { label: t("exchange.badgeUnchecked"), cls: "st-ex-badge--muted" };
+  }
+  if (ex.transport === "native_push") {
+    if (ex.version === 2) return { label: t("exchange.badgeNativeVer", { version: 2 }), cls: "st-ex-badge--v2" };
+    if (ex.version === 1) return { label: t("exchange.badgeNativeVer", { version: 1 }), cls: "st-ex-badge--v1" };
+    return { label: t("exchange.nativePush"), cls: "st-ex-badge--v2" };
+  }
+  if (ex.transport === "private_pull") {
+    return { label: t("exchange.privatePull"), cls: "st-ex-badge--private" };
+  }
+  return { label: t("exchange.legacyOnly"), cls: "st-ex-badge--legacy" };
+}
+
+function exchangeModeLabel(mode: BackendExchange["mode"]): string {
+  switch (mode) {
+    case "private_pull": return t("exchange.privatePull");
+    case "native_push": return t("exchange.nativePush");
+    case "legacy": return t("exchange.legacyOnly");
+    default: return t("admin.autoDetect");
+  }
+}
+
+function exchangeTransportTitle(ex: BackendExchange): string {
+  if (ex.transport === "native_push") {
+    return ex.version != null
+      ? `${t("exchange.nativePush")} · v${ex.version}`
+      : t("exchange.nativePush");
+  }
+  if (ex.transport === "private_pull") return t("exchange.privatePull");
+  if (ex.transport === "legacy") return t("exchange.legacy");
+  return t("exchange.uncheckedTitle", { mode: exchangeModeLabel(ex.mode) });
+}
+
+function exchangeCapabilities(ex: BackendExchange): Array<{ key: string; label: string; cls: string; title?: string }> {
+  const list: Array<{ key: string; label: string; cls: string; title?: string }> = [];
+  if (ex.transport === "native_push") {
+    if (ex.mask) list.push({ key: "mask", label: t("nodeMask.mask"), cls: "st-ex-chip--ok" });
+    if (ex.ruleSnapshot) {
+      const hasLocalRules = ex.features?.includes("local-rules");
+      list.push({
+        key: "rule",
+        label: hasLocalRules ? t("exchange.capLocalRulesShort") : t("exchange.ruleSnapshot"),
+        cls: "st-ex-chip--ok",
+      });
+    }
+    if (ex.features?.includes("cascade-v2")) {
+      list.push({ key: "cascade", label: t("exchange.capCascadeShort"), cls: "st-ex-chip--accent" });
+    }
+    const surgeRange = parseSurgeVersions(ex.features);
+    if (surgeRange) {
+      list.push({ key: "surge", label: surgeRange, cls: "" });
+    }
+    if (ex.targets?.length) {
+      const summary = summarizeTargets(ex.targets, 3);
+      const preview = summary.more > 0 ? `${summary.items.join(" · ")} +${summary.more}` : summary.items.join(" · ");
+      list.push({
+        key: "targets",
+        label: t("exchange.capFormatsPreview", { count: ex.targets.length, preview }),
+        cls: "",
+        title: summary.full,
+      });
+    }
+    if (ex.protocols?.length) {
+      list.push({
+        key: "protocols",
+        label: t("exchange.capProtocolsCount", { count: ex.protocols.length }),
+        cls: "",
+        title: ex.protocols.join(", "),
+      });
+    }
+  } else if (ex.transport === "private_pull") {
+    list.push({
+      key: "mask",
+      label: `${t("nodeMask.mask")} · ${ex.mask ? t("exchange.supported") : t("exchange.unsupported")}`,
+      cls: ex.mask ? "st-ex-chip--ok" : "st-ex-chip--warn",
+    });
+    list.push({
+      key: "rule",
+      label: `${t("exchange.ruleSnapshot")} · ${ex.ruleSnapshot ? t("exchange.supported") : t("exchange.unsupported")}`,
+      cls: ex.ruleSnapshot ? "st-ex-chip--ok" : "st-ex-chip--warn",
+    });
+    if (ex.callbackBase) {
+      list.push({
+        key: "cb",
+        label: t("exchange.customCallbackSet"),
+        cls: "",
+        title: ex.callbackBase,
+      });
+    }
+  }
+  return list;
+}
+
+function exchangeReasonText(ex: BackendExchange): string {
+  return exchangeReasonLabel(ex.reason);
+}
 
 const strategyLabel = computed(
   () => STRATEGY_OPTIONS.value.find((o) => o.value === routingForm.strategy)?.label ?? routingForm.strategy,
@@ -400,6 +532,7 @@ async function toggleField(backend: BackendView, field: "enabled" | "drain") {
     await api.updateBackend(backend.id, { [field]: !backend[field] });
     emit("notify", t("backends.backendNameUpdated", { name: backend.name }), "ok");
     emit("refresh");
+    void loadExchangeBackends();
   } catch (err) {
     emit(
       "notify",
@@ -438,6 +571,7 @@ async function probe(backend: BackendView) {
       );
     }
     emit("refresh");
+    void loadExchangeBackends();
   } catch (err) {
     emit(
       "notify",
@@ -485,6 +619,7 @@ async function probeAll() {
       );
     }
     emit("refresh");
+    void loadExchangeBackends();
   } finally {
     probingAll.value = false;
   }
@@ -758,6 +893,7 @@ async function submitModal() {
     }
     modal.open = false;
     emit("refresh");
+    void loadExchangeBackends();
   } catch (err) {
     const message = err instanceof Error ? err.message : t("backends.saveFailed");
     const field = /地址|url|address/i.test(message)
@@ -823,6 +959,7 @@ async function submitConverterBind() {
     emit("notify", res.message || t("backends.converterLinkedName", { name: inst.name }), "ok");
     await loadConverters();
     emit("refresh");
+    void loadExchangeBackends();
   } catch (err) {
     const message = err instanceof Error ? err.message : t("backends.failedLinkConverter");
     if (/转换器|实例|后端地址|关联|converter|instance|bind/i.test(message)) {
@@ -858,6 +995,7 @@ async function confirmDelete() {
     pendingDelete.value = null;
     emit("notify", t("backends.backendDeletedName", { name: target.name }), "ok");
     emit("refresh");
+    void loadExchangeBackends();
   } catch (err) {
     emit(
       "notify",
@@ -1238,6 +1376,7 @@ async function confirmDelete() {
           <div class="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
             <el-tag class="st-pill">subconverter</el-tag>
             <el-tag v-if="b.source === 'managed'" class="st-pill st-pill--accent">{{ t("backends.managedBackend") }}</el-tag>
+            <span class="st-ex-badge" :class="exchangeBadge(b.id).cls">{{ exchangeBadge(b.id).label }}</span>
             <el-tag v-if="displayTags(b)" class="st-pill">{{ displayTags(b) }}</el-tag>
           </div>
           <span class="flex shrink-0 items-center gap-1.5">
@@ -1344,6 +1483,43 @@ async function confirmDelete() {
           </div>
         </div>
 
+        <div v-if="exchangeFor(b.id)" class="st-ex-summary">
+          <div class="st-ex-summary-head">
+            <span class="st-ex-summary-title">
+              <ArrowLeftRight class="h-3 w-3" aria-hidden="true" />
+              {{ exchangeTransportTitle(exchangeFor(b.id)!) }}
+            </span>
+            <span class="st-ex-summary-meta">
+              <span v-if="exchangeFor(b.id)!.maxBytes != null" class="mono">
+                {{ t("exchange.maxSizeInline", { size: formatBytes(exchangeFor(b.id)!.maxBytes!) }) }}
+              </span>
+              <span v-if="exchangeFor(b.id)!.hasCredential" class="st-ex-cred-tag">
+                {{ t("exchange.credConfigured") }}
+              </span>
+            </span>
+          </div>
+          <div v-if="exchangeCapabilities(exchangeFor(b.id)!).length" class="st-ex-chips">
+            <span
+              v-for="chip in exchangeCapabilities(exchangeFor(b.id)!)"
+              :key="chip.key"
+              class="st-ex-chip"
+              :class="chip.cls"
+              :title="chip.title"
+            >
+              {{ chip.label }}
+            </span>
+          </div>
+          <p v-else-if="exchangeFor(b.id)!.transport === 'legacy'" class="st-ex-hint">
+            {{ t("exchange.legacyHint") }}
+          </p>
+          <p v-else class="st-ex-hint">
+            {{ t("exchange.uncheckedHint") }}
+          </p>
+          <p v-if="exchangeReasonText(exchangeFor(b.id)!)" class="st-ex-warn" role="status">
+            {{ exchangeReasonText(exchangeFor(b.id)!) }}
+          </p>
+        </div>
+
         <p
           v-if="b.lastError"
           class="mt-3 max-h-24 overflow-y-auto rounded-field bg-danger-soft px-3 py-2 text-[11px] leading-relaxed whitespace-pre-wrap break-all text-danger"
@@ -1372,6 +1548,7 @@ async function confirmDelete() {
       :name="exchangeBackend.name"
       :https="exchangeBackend.url.startsWith('https://')"
       @close="exchangeId = null"
+      @updated="loadExchangeBackends"
       @notify="(msg, tone) => emit('notify', msg, tone)"
     />
 
@@ -1723,3 +1900,129 @@ async function confirmDelete() {
     />
   </div>
 </template>
+
+<style scoped>
+.st-ex-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--st-line);
+  border-radius: 999px;
+  background: var(--st-bg-soft);
+  color: var(--st-ink-2);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+}
+.st-ex-badge--v2,
+.st-ex-badge--private {
+  border-color: color-mix(in srgb, var(--st-teal) 36%, transparent);
+  background: color-mix(in srgb, var(--st-teal) 12%, var(--st-bg));
+  color: var(--st-teal);
+}
+.st-ex-badge--v1 {
+  border-color: color-mix(in srgb, var(--st-warn) 38%, transparent);
+  background: color-mix(in srgb, var(--st-warn) 12%, var(--st-bg));
+  color: var(--st-warn);
+}
+.st-ex-badge--legacy,
+.st-ex-badge--muted {
+  color: var(--st-ink-3);
+}
+.st-ex-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 10px;
+  padding: 9px 10px;
+  border: 1px solid var(--st-line);
+  border-radius: 9px;
+  background: var(--st-bg-soft);
+}
+.st-ex-summary-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 8px;
+}
+.st-ex-summary-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--st-ink);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.st-ex-summary-title svg {
+  color: var(--st-teal);
+}
+.st-ex-summary-meta {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  color: var(--st-ink-3);
+  font-size: 10.5px;
+  line-height: 1.35;
+}
+.st-ex-cred-tag {
+  padding: 1px 6px;
+  border: 1px solid color-mix(in srgb, var(--st-brand) 30%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--st-brand) 10%, var(--st-bg));
+  color: var(--st-brand-text);
+  font-weight: 550;
+}
+.st-ex-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.st-ex-chip {
+  padding: 1.5px 6px;
+  border: 1px solid var(--st-line);
+  border-radius: 5px;
+  background: var(--st-bg);
+  color: var(--st-ink-2);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1.45;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.st-ex-chip--ok {
+  border-color: color-mix(in srgb, var(--st-ok) 32%, transparent);
+  background: color-mix(in srgb, var(--st-ok) 9%, var(--st-bg));
+  color: var(--st-ok);
+}
+.st-ex-chip--accent {
+  border-color: color-mix(in srgb, var(--st-teal) 32%, transparent);
+  background: color-mix(in srgb, var(--st-teal) 9%, var(--st-bg));
+  color: var(--st-teal);
+}
+.st-ex-chip--warn {
+  border-color: color-mix(in srgb, var(--st-warn) 36%, transparent);
+  background: color-mix(in srgb, var(--st-warn) 10%, var(--st-bg));
+  color: var(--st-warn);
+}
+.st-ex-hint {
+  margin: 0;
+  color: var(--st-ink-3);
+  font-size: 11px;
+  line-height: 1.45;
+}
+.st-ex-warn {
+  margin: 0;
+  padding: 4px 7px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--st-warn) 34%, transparent);
+  background: color-mix(in srgb, var(--st-warn) 10%, var(--st-bg));
+  color: var(--st-warn);
+  font-size: 11px;
+  line-height: 1.4;
+}
+</style>

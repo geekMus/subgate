@@ -360,29 +360,15 @@
   justify-content: space-between;
 }
 
-/* Protocol comparison inside right overview panel */
-.st-proto-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
+/* Current deployed protocol capabilities inside right overview panel */
 .st-proto-item {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 9px 11px;
-  border: 1px solid var(--st-line);
+  gap: 8px;
+  padding: 11px 12px;
+  border: 1px solid color-mix(in srgb, var(--st-teal) 32%, var(--st-line));
   border-radius: 9px;
   background: var(--st-bg);
-}
-.st-proto-item--v2 {
-  border-color: color-mix(in srgb, var(--st-teal) 32%, var(--st-line));
-}
-.st-proto-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
 }
 .st-proto-ver {
   display: inline-flex;
@@ -393,31 +379,32 @@
   font-size: 11px;
   font-weight: 700;
   line-height: 1.5;
+  white-space: nowrap;
 }
 .st-proto-ver--v2 {
   background: color-mix(in srgb, var(--st-teal) 14%, var(--st-bg));
   color: var(--st-teal);
 }
-.st-proto-ver--v1 {
-  background: var(--st-bg-soft);
-  color: var(--st-ink-2);
-  border: 1px solid var(--st-line);
-}
-.st-proto-label {
-  color: var(--st-ink);
-  font-size: 12px;
-  font-weight: 600;
-}
 .st-proto-desc {
   margin: 0;
   color: var(--st-ink-2);
-  font-size: 11.5px;
-  line-height: 1.5;
+  font-size: 12px;
+  line-height: 1.55;
 }
 .st-proto-chips {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: 5px;
+}
+.st-proto-cap {
+  padding: 2px 7.5px;
+  border: 1px solid color-mix(in srgb, var(--st-teal) 26%, var(--st-line));
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--st-teal) 7%, var(--st-bg));
+  color: var(--st-ink);
+  font-size: 11px;
+  font-weight: 550;
+  line-height: 1.45;
 }
 .st-proto-chip {
   padding: 1px 6px;

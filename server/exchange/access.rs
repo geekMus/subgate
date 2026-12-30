@@ -257,6 +257,7 @@ async fn list(State(state): State<AppState>) -> Response {
             let summary = super::backends::runtime_summary(&state);
             let private_listen = state.exchange.listen.get().map(|addr| addr.to_string());
             let runtime = json!({
+                "protocolVersion": 2,
                 "privateExecutors": summary.private_executors,
                 "v2RelaysReady": summary.v2_relays_ready,
                 "v2RelayCandidates": summary.v2_relay_candidates,
@@ -522,6 +523,7 @@ mod tests {
         };
         let before = body(list(State(state.clone())).await).await;
         let runtime = &before["runtime"];
+        assert_eq!(runtime["protocolVersion"], 2);
         assert_eq!(runtime["maxHops"], super::super::cascade::MAX_HOPS);
         assert_eq!(runtime["maxBytes"], super::super::native::LIMIT);
         assert_eq!(runtime["anonymousRpm"], ANONYMOUS_RPM);

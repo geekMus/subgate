@@ -749,6 +749,7 @@ export interface ExchangeCredential extends ExchangeCredentialInput {
 }
 
 export interface ExchangeRuntimeInfo {
+  protocolVersion?: number;
   privateExecutors: number;
   v2RelaysReady: number;
   v2RelayCandidates: number;
@@ -791,6 +792,7 @@ export interface BackendExchange extends Omit<BackendExchangeInput, "credential"
   version: number | null;
   targets: string[];
   features: string[];
+  protocols?: string[];
   maxBytes: number | null;
   reason: string;
   checkedAt: number | null;

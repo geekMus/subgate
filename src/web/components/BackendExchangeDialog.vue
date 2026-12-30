@@ -4,7 +4,8 @@ import type { BackendExchange } from "@shared/types";
 import { RefreshCw } from "lucide-vue-next";
 import { computed, onMounted, shallowRef } from "vue";
 import { api } from "../api";
-import { backendExchangeInput, validCallbackBase } from "../backendExchange";
+import { backendExchangeInput, formatTargetName, validCallbackBase } from "../backendExchange";
+import { exchangeReasonLabel } from "../exchangeReason";
 import { formatBytes, formatTime } from "../format";
 import UiButton from "./ui/UiButton.vue";
 import UiDialog from "./ui/UiDialog.vue";
@@ -12,7 +13,7 @@ import UiSelect from "./ui/UiSelect.vue";
 import UiSwitch from "./ui/UiSwitch.vue";
 
 const props = defineProps<{ backendId: number; name: string; https: boolean }>();
-const emit = defineEmits<{ close: []; notify: [msg: string, tone: "ok" | "err"] }>();
+const emit = defineEmits<{ close: []; updated: []; notify: [msg: string, tone: "ok" | "err"] }>();
 const open = shallowRef(true);
 const busy = shallowRef<"load" | "save" | "probe" | null>(null);
 const current = shallowRef<BackendExchange | null>(null);
@@ -45,23 +46,7 @@ function capabilityLabel(supported: boolean) {
 }
 
 // Show only known, actionable diagnostics. Never render a raw response or backend error.
-const reason = computed(() => {
-  switch (current.value?.reason) {
-    case "credential_required":
-    case "backend_auth_required":
-    case "access_denied": return t("exchange.checkCredential");
-    case "callback_unreachable": return t("exchange.checkCallback");
-    case "backend_timeout": return t("backends.connectionTimedOut");
-    case "backend_unavailable": return t("backends.connectionFailedNoResponseBackend");
-    case "backend_capability_missing":
-    case "rule_snapshot_unsupported": return t("exchange.checkCapability");
-    case "service_disabled": return t("exchange.remoteDisabled");
-    case "ok":
-    case "":
-    case undefined: return "";
-    default: return t("exchange.checkSettings");
-  }
-});
+const reason = computed(() => exchangeReasonLabel(current.value?.reason));
 
 async function run(action: "load" | "save" | "probe") {
   if (busy.value || !open.value) return;
@@ -73,10 +58,12 @@ async function run(action: "load" | "save" | "probe") {
       await api.saveBackendExchange(id, backendExchangeInput(mode.value, callbackBase.value, outbound.value, clear.value));
       outbound.value = "";
       clear.value = false;
+      emit("updated");
       if (open.value) emit("notify", t("exchange.saved"), "ok");
     } else if (action === "probe") {
       if (dirty.value) return;
       await api.probeBackendExchange(id);
+      emit("updated");
     }
     if (!open.value) return;
     busy.value = "load";
@@ -134,15 +121,40 @@ onMounted(() => run("load"));
           </span>
           <span>{{ current.checkedAt === null ? t("admin.notCheckedYet") : t("backends.lastCheckedTime", { time: formatTime(current.checkedAt) }) }}</span>
         </div>
-        <dl class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1.5 [overflow-wrap:anywhere]">
-          <dt>{{ t("exchange.version") }}</dt>
-          <dd>{{ current.version == null ? t("common.unknown") : `v${current.version}` }}</dd>
-          <dt>{{ t("exchange.targets") }}</dt>
-          <dd>{{ current.targets?.join(", ") || "—" }}</dd>
-          <dt>{{ t("exchange.features") }}</dt>
-          <dd>{{ current.features?.join(", ") || "—" }}</dd>
-          <dt>{{ t("exchange.maxBytes") }}</dt>
-          <dd>{{ current.maxBytes == null ? "—" : formatBytes(current.maxBytes) }}</dd>
+        <dl class="grid grid-cols-[auto_minmax(0,1fr)] items-start gap-x-3 gap-y-2 [overflow-wrap:anywhere]">
+          <dt class="pt-0.5 text-ink-3">{{ t("exchange.version") }}</dt>
+          <dd class="font-mono font-semibold text-ink">
+            {{ current.version == null ? t("common.unknown") : `v${current.version}` }}
+          </dd>
+          <dt class="pt-0.5 text-ink-3">{{ t("exchange.targets") }}</dt>
+          <dd>
+            <div v-if="current.targets?.length" class="flex flex-wrap gap-1">
+              <span v-for="tgt in current.targets" :key="tgt" class="rounded border border-line bg-surface px-1.5 py-0.5 font-mono text-[10.5px] text-ink-2">
+                {{ formatTargetName(tgt) }}
+              </span>
+            </div>
+            <span v-else>—</span>
+          </dd>
+          <dt class="pt-0.5 text-ink-3">{{ t("exchange.protocols") }}</dt>
+          <dd>
+            <div v-if="current.protocols?.length" class="flex flex-wrap gap-1">
+              <span v-for="proto in current.protocols" :key="proto" class="rounded border border-line bg-surface px-1.5 py-0.5 font-mono text-[10.5px] text-ink-2">
+                {{ proto }}
+              </span>
+            </div>
+            <span v-else>—</span>
+          </dd>
+          <dt class="pt-0.5 text-ink-3">{{ t("exchange.features") }}</dt>
+          <dd>
+            <div v-if="current.features?.length" class="flex flex-wrap gap-1">
+              <span v-for="feat in current.features" :key="feat" class="rounded border border-line bg-surface px-1.5 py-0.5 font-mono text-[10.5px] text-ink-2">
+                {{ feat }}
+              </span>
+            </div>
+            <span v-else>—</span>
+          </dd>
+          <dt class="text-ink-3">{{ t("exchange.maxBytes") }}</dt>
+          <dd class="font-mono">{{ current.maxBytes == null ? "—" : formatBytes(current.maxBytes) }}</dd>
         </dl>
         <p v-if="reason">{{ reason }}</p>
         <p v-if="dirty">{{ t("exchange.saveBeforeProbe") }}</p>

@@ -76,6 +76,37 @@ const confirmation = computed(() => {
 
 const runtime = computed(() => settings.value?.runtime ?? null);
 
+const protocolVersion = computed(() => runtime.value?.protocolVersion ?? 2);
+
+const deployedCapabilities = computed(() => {
+  const rt = runtime.value;
+  const targets = rt?.v2Targets ?? [];
+  const protocols = rt?.protocols ?? [];
+  const maxHops = rt?.maxHops ?? 4;
+  return [
+    {
+      key: "targets",
+      label: t("exchange.capTargetsCount", { count: targets.length || 18 }),
+      title: targets.join(", ") || undefined,
+    },
+    {
+      key: "protocols",
+      label: t("exchange.capProtocolsCount", { count: protocols.length || 11 }),
+      title: protocols.join(", ") || undefined,
+    },
+    {
+      key: "localRules",
+      label: t("exchange.capLocalRules"),
+      title: undefined,
+    },
+    {
+      key: "cascade",
+      label: t("exchange.capCascadeHops", { hops: maxHops }),
+      title: undefined,
+    },
+  ];
+});
+
 const effectiveStatus = computed(() => {
   const current = settings.value;
   if (!current) return { label: t("common.unknown"), cls: "" };
@@ -240,6 +271,7 @@ onBeforeUnmount(() => {
         <div class="st-exchange-heading">
           <div class="st-exchange-title-row">
             <h3>{{ t("exchange.nativeService") }}</h3>
+            <span class="st-proto-ver st-proto-ver--v2">v{{ protocolVersion }}</span>
             <el-tag v-if="settings" class="st-pill st-pill--compact" :class="effectiveStatus.cls">
               {{ effectiveStatus.label }}
             </el-tag>
@@ -391,40 +423,34 @@ onBeforeUnmount(() => {
             <div class="st-exchange-panel-head">
               <h4 class="st-exchange-panel-title">
                 <Layers class="h-4 w-4" aria-hidden="true" />
-                {{ t("exchange.protocolTitle") }}
+                {{ t("exchange.deployedCapTitle") }}
               </h4>
+              <span class="st-proto-ver st-proto-ver--v2">{{ t("exchange.protocolBadge", { version: protocolVersion }) }}</span>
             </div>
 
-            <div class="st-proto-list">
-              <div class="st-proto-item st-proto-item--v2">
-                <div class="st-proto-head">
-                  <span class="st-proto-ver st-proto-ver--v2">v2</span>
-                  <span class="st-proto-label">{{ t("exchange.v2Title") }}</span>
-                </div>
-                <p class="st-proto-desc">
-                  {{
-                    t("exchange.v2Desc", {
-                      targets: runtime?.v2Targets.length ?? 18,
-                      protocols: runtime?.protocols.length ?? 11,
-                      hops: runtime?.maxHops ?? 4,
-                    })
-                  }}
-                </p>
-                <div class="st-proto-chips" aria-hidden="true">
-                  <code class="st-proto-chip">/api/exchange/v2/capabilities</code>
-                  <code class="st-proto-chip">/api/exchange/v2/convert</code>
-                </div>
+            <div class="st-proto-item st-proto-item--v2">
+              <p class="st-proto-desc">
+                {{
+                  t("exchange.deployedCapDesc", {
+                    targets: runtime?.v2Targets.length ?? 18,
+                    protocols: runtime?.protocols.length ?? 11,
+                    hops: runtime?.maxHops ?? 4,
+                  })
+                }}
+              </p>
+              <div class="st-proto-chips">
+                <span
+                  v-for="cap in deployedCapabilities"
+                  :key="cap.key"
+                  class="st-proto-cap"
+                  :title="cap.title"
+                >
+                  {{ cap.label }}
+                </span>
               </div>
-              <div class="st-proto-item">
-                <div class="st-proto-head">
-                  <span class="st-proto-ver st-proto-ver--v1">v1</span>
-                  <span class="st-proto-label">{{ t("exchange.v1Title") }}</span>
-                </div>
-                <p class="st-proto-desc">{{ t("exchange.v1Desc") }}</p>
-                <div class="st-proto-chips" aria-hidden="true">
-                  <code v-for="tgt in runtime?.v1Targets ?? ['clash', 'mihomo', 'clashr']" :key="tgt" class="st-proto-chip">{{ tgt }}</code>
-                  <code class="st-proto-chip">/api/exchange/v1/*</code>
-                </div>
+              <div class="st-proto-chips" aria-hidden="true">
+                <code class="st-proto-chip">/api/exchange/v{{ protocolVersion }}/capabilities</code>
+                <code class="st-proto-chip">/api/exchange/v{{ protocolVersion }}/convert</code>
               </div>
             </div>
 

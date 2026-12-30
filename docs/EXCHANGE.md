@@ -118,11 +118,11 @@ A 按请求选择本地已发布规则，或下载受保护的公网 HTTPS `conf
 
 | 方法与路径 | 请求或响应 |
 | --- | --- |
-| `GET /api/admin/exchange` | `{mode, credentials, runtime}`；凭证列表仅含 `id`、`name`、`enabled`、`expiresAt`、`rpm`、`lastUsedAt`、`createdAt`。`runtime` 为只读运行态摘要（私有执行端数量、v2 级联就绪/候选数、v1/v2 就绪状态、内网私有回读监听地址、默认插入文件加载状态、跳数/体积/节点/速率/并发上限与支持的目标/协议/特性列表），不含后端地址或凭证。 |
+| `GET /api/admin/exchange` | `{mode, credentials, runtime}`；凭证列表仅含 `id`、`name`、`enabled`、`expiresAt`、`rpm`、`lastUsedAt`、`createdAt`。`runtime` 为只读运行态摘要（`protocolVersion` 当前部署协议版本、私有执行端数量、v2 级联就绪/候选数、v1/v2 就绪状态、内网私有回读监听地址、默认插入文件加载状态、跳数/体积/节点/速率/并发上限与支持的目标/协议/特性列表），不含后端地址或凭证。 |
 | `PUT /api/admin/exchange` | 例如 `{"mode":"credential"}`，只更新原生模式。 |
 | `POST /api/admin/exchange/credentials` | `{name, rpm, expiresAt}`；名称去空白后 1–64 字符，无控制字符；过期时间须在未来，省略或 `null` 表示永不过期。只在创建时返回 `{token}`。 |
 | `PUT /api/admin/exchange/credentials/{id}` / `DELETE /api/admin/exchange/credentials/{id}` | PUT 传 `{"enabled":false}` 或 `{"enabled":true}` 切换状态；DELETE 永久撤销。 |
-| `GET /api/admin/exchange/backends` | `items` 含 `id`、`mode`、`callbackBase`、`hasCredential`、`transport`、`mask`、`ruleSnapshot`、`reason`、`checkedAt`，以及协商的 `version`、`targets`、`features`、`maxBytes`。无版本或大小时为 `null`，未声明列表为空。结果通常缓存 5 分钟，可重试失败约 30 秒；`unknown` 表示尚无有效结果。 |
+| `GET /api/admin/exchange/backends` | `items` 含 `id`、`mode`、`callbackBase`、`hasCredential`、`transport`、`mask`、`ruleSnapshot`、`reason`、`checkedAt`，以及协商的 `version`、`targets`、`features`、`protocols`、`maxBytes`。无版本或大小时为 `null`，未声明列表为空。结果通常缓存 5 分钟，可重试失败约 30 秒；`unknown` 表示尚无有效结果。 |
 | `PUT /api/admin/exchange/backends/{id}` | `{mode, callbackBase, credential}`；省略或留空 `callbackBase` 取消后端覆盖；省略 `credential` 保留，空字符串清除，非空须为最多 512 个不含空格的可见 ASCII 字符且后端主地址为 HTTPS。 |
 | `POST /api/admin/exchange/backends/{id}/probe` | 强制检测。`{"ok":true}` 仅表示检测完成，重新读取后端列表查看能力与原因。 |
 

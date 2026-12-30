@@ -448,7 +448,7 @@ async fn list(State(s): State<AppState>) -> Json<Value> {
             "id": b.id, "mode": c.mode, "callbackBase": c.callback,
             "hasCredential": !c.encrypted.is_empty() && b.url == c.destination,
             "version":caps.map(|c|c.version),"targets":caps.map(|c|c.targets.as_slice()).unwrap_or_default(),
-            "features":caps.map(|c|c.features.as_slice()).unwrap_or_default(),"maxBytes":caps.map(|c|c.max_bytes),
+            "features":caps.map(|c|c.features.as_slice()).unwrap_or_default(),"protocols":caps.map(|c|c.protocols.as_slice()).unwrap_or_default(),"maxBytes":caps.map(|c|c.max_bytes),
             "transport": transport, "mask": ok,
             "ruleSnapshot": ok && checked.as_ref().is_some_and(|v| v.rule),
             "reason": checked.as_ref().and_then(|v| v.failure).map(|e| e.reason).unwrap_or_default(),
