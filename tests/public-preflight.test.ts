@@ -2,6 +2,7 @@ import { beforeAll, describe, expect, test } from "bun:test";
 import { initLocale, setLocale, t } from "../src/shared/i18n";
 import * as zh from "../src/public/i18n/zh";
 import { buildSubPath, createDefaultForm, parseSubPath, validateConverterForm } from "../src/public/converter";
+import { applyPresetOptionsToForm, extractPresetOptions } from "../src/public/presets";
 import { preflightMode, useConversionRequest } from "../src/public/preflight";
 import { buildAggExportPath, ruleExportOptions } from "../src/web/utils/aggUrl";
 
@@ -16,33 +17,56 @@ const path = buildSubPath({ ...createDefaultForm(), targetKey: "surge5", sourceS
 const valid = { ok: true, target: "surge", transport: "native_push", version: 2 };
 
 describe("conversion output selection", () => {
-  test("explicit no-rule output survives parsing even when the site has a default", () => {
-    const form = { ...createDefaultForm(), sourceSubUrl: source, targetKey: "surge5", skipDefaultRule: true };
-    const path = buildSubPath(form, "", rule);
-    expect(path).not.toContain("&config=");
-    expect(buildSubPath(parseSubPath(path), "", rule)).toBe(path);
+  test("old presets and links can no longer opt out of the default rule", () => {
+    const form = { ...createDefaultForm(), sourceSubUrl: source, targetKey: "surge5" };
+    const old = { ...extractPresetOptions(form), skipDefaultRule: true };
+    applyPresetOptionsToForm(form, old);
+    expect(extractPresetOptions(form)).not.toHaveProperty("skipDefaultRule");
+    expect(buildSubPath(form, "", rule)).toBe(path);
+    const parsed = parseSubPath(`/sub?target=surge&ver=5&url=${encodeURIComponent(source)}`);
+    expect(buildSubPath(parsed, "", rule)).toBe(path);
+    expect(buildSubPath(parsed)).toBe("");
+    expect(validateConverterForm(parsed, rule)).toEqual({});
+  });
+
+  test("rejects missing and invalid rules before creating a conversion path", () => {
+    const form = { ...createDefaultForm(), sourceSubUrl: source };
+    expect(validateConverterForm(form, "  ").remoteConfig).toBe(t("publicTools.chooseRuleConfigEnterRuleUrl"));
+    expect(buildSubPath(form)).toBe("");
+    for (const remoteConfig of ["not-a-rule", "__subgate_without_rule__", "file:///tmp/example"]) {
+      const invalid = { ...form, remoteConfig };
+      expect(validateConverterForm(invalid, rule).remoteConfig).toBe(t("publicErrors.invalidConfigUrl"));
+      expect(buildSubPath(invalid, "", rule)).toBe("");
+    }
+    for (const remoteConfig of ["/__sg/rules/dyn-local.ini", "https://example.org/rules.ini?a=1&b=2"]) {
+      const custom = { ...form, remoteConfig };
+      expect(validateConverterForm(custom)).toEqual({});
+      const query = new URL(buildSubPath(custom, "", rule), "https://site.invalid").searchParams;
+      expect(query.getAll("config")).toEqual([remoteConfig]);
+      expect(parseSubPath(buildSubPath(custom)).remoteConfig).toBe(remoteConfig);
+    }
   });
 
   test("unchecked transport switches do not erase source settings", () => {
-    const form = { ...createDefaultForm(), sourceSubUrl: source };
+    const form = { ...createDefaultForm(), sourceSubUrl: source, remoteConfig: rule };
     expect(buildSubPath(form)).not.toMatch(/&(udp|xudp|tfo|scv)=false/);
     const selected = buildSubPath({ ...form, udp: true, xudp: true, tfo: true, scv: true });
     for (const key of ["udp", "xudp", "tfo", "scv"]) expect(selected).toContain(`&${key}=true`);
   });
 
-  test("preserves the encoded query and does not turn a default into a forced node rule", () => {
+  test("node-only presets and list links cannot bypass the public rule requirement", () => {
     expect(path).toStartWith(`/sub?target=surge&ver=5&url=${encodeURIComponent(source)}&config=${encodeURIComponent(rule)}&`);
     for (const targetKey of ["mixed", "v2ray", "ss", "sssub", "ssr", "ssd", "trojan"]) {
       const form = { ...createDefaultForm(), sourceSubUrl: source, targetKey };
-      expect(buildSubPath(form, "", rule)).not.toContain("&config=");
-      expect(validateConverterForm(form)).toEqual({});
-      const explicit = parseSubPath(buildSubPath({ ...form, remoteConfig: rule }));
-      expect(explicit.remoteConfig).toBe(rule);
-      expect(validateConverterForm(explicit).remoteConfig).toBe(t("publicErrors.ruleNotRepresentable"));
+      expect(buildSubPath(form, "", rule)).toBe("");
+      expect(validateConverterForm(form, rule).targetKey).toBe(t("converter.ruleIncompatibleTarget"));
+      const parsed = parseSubPath(`/sub?target=${targetKey}&url=${encodeURIComponent(source)}&config=${encodeURIComponent(rule)}`);
+      expect(parsed.remoteConfig).toBe(rule);
+      expect(buildSubPath(parsed)).toBe("");
     }
-    const list = { ...createDefaultForm(), sourceSubUrl: source, targetKey: "clash", nodeList: true };
-    expect(buildSubPath(list, "", rule)).not.toContain("&config=");
-    expect(validateConverterForm({ ...list, remoteConfig: rule }).remoteConfig).toBe(t("publicErrors.ruleNotRepresentable"));
+    const list = parseSubPath(`/sub?target=clash&list=1&url=${encodeURIComponent(source)}`);
+    expect(buildSubPath(list, "", rule)).toBe("");
+    expect(validateConverterForm(list, rule).targetKey).toBe(t("converter.ruleIncompatibleTarget"));
     for (const targetKey of ["auto", "clash", "singbox", "loon", "quanx"]) {
       expect(buildSubPath({ ...createDefaultForm(), targetKey }, "", rule)).toContain(`&config=${encodeURIComponent(rule)}`);
     }

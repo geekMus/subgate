@@ -1,8 +1,7 @@
 {
-  "skipRoutingRule": "No routing rule",
-  "clearRule": "Clear rule and export nodes only",
   "configUnavailable": "Could not load conversion settings. Refresh the page and try again.",
-  "nodesOnlyHint": "This format exports nodes only. The default routing rule is not applied.",
+  "ruleIncompatibleTarget": "Routing rules are required. Choose a compatible format and turn off “Output Node List Only”.",
+  "nodesOnlyHint": "No rule support",
   "preflightFailed": "Could not verify support for this conversion. Try again later.",
   "preflightHint": "Generating a link checks conversion capabilities without fetching the source. Use Quick Check to verify the output.",
   "advancedSettings": "Advanced Settings",

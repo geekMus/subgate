@@ -141,11 +141,11 @@ const emit = defineEmits<{ patch: [changes: Partial<ConverterForm>] }>();
             </div>
             <div class="pub-option-grid">
               <div class="pub-option">
-                <el-checkbox :model-value="form.nodeList" @update:model-value="emit('patch', { nodeList: Boolean($event) })" class="pub-check">{{ t("advanced.outputNodeListOnly") }}</el-checkbox>
+                <el-checkbox :disabled="!form.nodeList" :model-value="form.nodeList" @update:model-value="emit('patch', { nodeList: Boolean($event) })" class="pub-check">{{ t("advanced.outputNodeListOnly") }}</el-checkbox>
                 <PubHelp
                   :title="t('advanced.outputNodeListOnly')"
                   :desc="t('advanced.generateOnlyNodeListWithoutProxy')"
-                  :example="t('advanced.generateClashNodeListNodeJson')"
+                  :example="t('advanced.ruleOutputExample')"
                 />
               </div>
               <div class="pub-option">
