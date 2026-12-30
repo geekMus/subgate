@@ -2210,6 +2210,7 @@ impl GuardDatabase {
         results
     }
 
+    #[cfg(test)]
     pub fn insert_log(&self, entry: NewRequestLog) -> rusqlite::Result<RequestLogRecord> {
         let prepared = self.prepare_log(entry);
         self.insert_prepared_logs(vec![prepared])
@@ -3993,6 +3994,7 @@ impl GuardDatabase {
         )
     }
 
+    #[cfg(test)]
     pub fn get_ip_geo(&self, ip: &str, min_updated_at: i64) -> Option<IpGeoInfo> {
         let conn = self.read_guard();
         conn.query_row(
