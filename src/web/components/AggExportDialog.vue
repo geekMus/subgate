@@ -5,8 +5,6 @@ import { buildAbsolutePublicUrl, normalizeBaseUrl } from "@shared/urlScheme";
 import { isInternalRuleUrl, sameRuleConfigUrl } from "@shared/remoteConfig";
 import type { AggOutputFormat, AggProfileView, RemoteConfigItem } from "@shared/types";
 import {
-  Check,
-  Copy,
   ExternalLink,
   Globe,
   Link2,
@@ -20,6 +18,7 @@ import { copyToClipboard } from "../clipboard";
 import { useCopyFeedback } from "../composables/useCopyFeedback";
 import { buildAggExportPath, isRawAggFormat, ruleExportOptions } from "../utils/aggUrl";
 import { generateQrSvg } from "@shared/qrcode";
+import AggUrlPreviewBar from "./AggUrlPreviewBar.vue";
 import UiButton from "./ui/UiButton.vue";
 import UiDialog from "./ui/UiDialog.vue";
 import UiSelect from "./ui/UiSelect.vue";
@@ -360,20 +359,12 @@ function goConfigureBaseUrl() {
               {{ t("profiles.routingRuleRequired") }}
             </span>
           </div>
-          <div class="st-exp-output-row">
-            <code class="mono st-exp-output-value" :title="displayUrl || undefined">{{ displayUrl || "—" }}</code>
-            <UiButton
-              variant="primary"
-              size="sm"
-              class="st-exp-output-copy shrink-0"
-              :disabled="!displayUrl"
-              @click="copyText(displayUrl, 'exp:active', t('common.subscriptionUrlCopied'))"
-            >
-              <Check v-if="isCopied('exp:active')" class="h-3.5 w-3.5" />
-              <Copy v-else class="h-3.5 w-3.5" />
-              {{ isCopied("exp:active") ? t("common.copied") : t("common.copyLink") }}
-            </UiButton>
-          </div>
+          <AggUrlPreviewBar
+            :url="displayUrl"
+            :copied="isCopied('exp:active')"
+            surface="base"
+            @copy="copyText(displayUrl, 'exp:active', t('common.subscriptionUrlCopied'))"
+          />
         </div>
 
         <!-- One-click import & QR code (always mounted to prevent layout shift) -->
@@ -590,23 +581,6 @@ function goConfigureBaseUrl() {
   height: 24px;
   border-radius: 7px;
 }
-.st-exp-output-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 6px 6px 10px;
-  border: 1px solid var(--st-line);
-  border-radius: 9px;
-  background: var(--st-bg);
-}
-.st-exp-output-value {
-  min-width: 0;
-  flex: 1 1 auto;
-  overflow-wrap: anywhere;
-  color: var(--st-ink-2);
-  font-size: 11.5px;
-  line-height: 1.5;
-}
 .st-exp-quick {
   display: flex;
   flex-wrap: wrap;
@@ -707,19 +681,6 @@ function goConfigureBaseUrl() {
   .st-exp-output {
     padding: 11px 12px;
     gap: 9px;
-  }
-  .st-exp-output-row {
-    flex-direction: column;
-    align-items: stretch;
-    padding: 9px 10px 9px 12px;
-  }
-  .st-exp-output-value {
-    flex: none;
-    width: 100%;
-  }
-  .st-exp-output-copy {
-    width: 100%;
-    min-height: 36px;
   }
   .st-exp-qr-box {
     flex-direction: row;

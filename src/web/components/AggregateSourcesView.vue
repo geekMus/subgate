@@ -2,10 +2,8 @@
 import { t } from "@shared/i18n";
 import type { AggProfileView, AggSourceInput, AggSourceView } from "@shared/types";
 import {
-  Check,
   ChevronRight,
   Clock,
-  Copy,
   FileText,
   Pencil,
   Plus,
@@ -23,6 +21,7 @@ import { useCopyFeedback } from "../composables/useCopyFeedback";
 import { formatBytes, formatFullTime, formatTime } from "../format";
 import AggNodesDialog from "./AggNodesDialog.vue";
 import AggSourceLogsDialog from "./AggSourceLogsDialog.vue";
+import AggUrlPreviewBar from "./AggUrlPreviewBar.vue";
 import ConfirmDialog from "./ui/ConfirmDialog.vue";
 import EmptyState from "./ui/EmptyState.vue";
 import UiButton from "./ui/UiButton.vue";
@@ -936,24 +935,13 @@ onMounted(() => {
 
             <!-- Bottom-pinned source subscription URL bar -->
             <div class="mt-auto pt-3">
-              <div class="st-agg-link-bar">
-                <span class="st-agg-auto-badge">{{ t("sources.subUrl") }}</span>
-                <code class="mono min-w-0 flex-1 truncate text-[11.5px] text-ink-2" :title="item.url || undefined">
-                  {{ item.url || "—" }}
-                </code>
-                <button
-                  v-if="item.url"
-                  type="button"
-                  class="st-agg-copy-btn"
-                  :class="{ 'is-copied': isCopied(`agg-source:${item.id}`) }"
-                  :title="isCopied(`agg-source:${item.id}`) ? t('common.copied') : t('common.copy')"
-                  :aria-label="isCopied(`agg-source:${item.id}`) ? t('common.copied') : t('common.copy')"
-                  @click="copySourceUrl(item)"
-                >
-                  <Check v-if="isCopied(`agg-source:${item.id}`)" class="h-3.5 w-3.5" />
-                  <Copy v-else class="h-3.5 w-3.5" />
-                </button>
-              </div>
+              <AggUrlPreviewBar
+                :url="item.url || ''"
+                :copied="isCopied(`agg-source:${item.id}`)"
+                single-line
+                hide-copy-when-empty
+                @copy="copySourceUrl(item)"
+              />
             </div>
           </div>
 
@@ -1327,58 +1315,5 @@ onMounted(() => {
 }
 .st-agg-meter__fill.is-danger {
   background: var(--st-danger);
-}
-.st-agg-link-bar {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 6px 6px 6px 9px;
-  border: 1px solid var(--st-line);
-  border-radius: 9px;
-  background: var(--st-bg-soft);
-}
-.st-agg-auto-badge {
-  flex: none;
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: var(--st-brand-soft);
-  color: var(--st-brand-text);
-  font-size: 10.5px;
-  font-weight: 600;
-  line-height: 1.5;
-}
-.st-agg-copy-btn {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  border: 1px solid var(--st-line);
-  border-radius: 6px;
-  background: var(--st-bg);
-  color: var(--st-ink-2);
-  cursor: pointer;
-  transition:
-    border-color var(--st-t-fast) var(--st-ease),
-    color var(--st-t-fast) var(--st-ease),
-    background-color var(--st-t-fast) var(--st-ease);
-}
-@media (hover: hover) and (pointer: fine) {
-  .st-agg-copy-btn:hover {
-    border-color: var(--st-brand-line);
-    color: var(--st-brand-text);
-  }
-}
-.st-agg-copy-btn.is-copied {
-  border-color: color-mix(in srgb, var(--st-ok) 35%, var(--st-line));
-  background: var(--st-ok-soft);
-  color: var(--st-ok);
-}
-@media (max-width: 639px) {
-  .st-agg-copy-btn {
-    width: 34px;
-    height: 34px;
-  }
 }
 </style>

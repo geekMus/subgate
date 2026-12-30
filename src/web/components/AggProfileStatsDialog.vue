@@ -32,6 +32,7 @@ import { copyToClipboard } from "../clipboard";
 import { ensureIpGeo, ipGeoText } from "../ipGeo";
 import { useCopyFeedback } from "../composables/useCopyFeedback";
 import { formatFullTime, formatTime } from "../format";
+import AggUrlPreviewBar from "./AggUrlPreviewBar.vue";
 import ConfirmDialog from "./ui/ConfirmDialog.vue";
 import EmptyState from "./ui/EmptyState.vue";
 import { httpStatusTone } from "./ui/logCodeHighlight";
@@ -622,21 +623,14 @@ function exportLogs(): void {
               </UiButton>
             </div>
           </div>
-          <div class="st-agg-endpoint-box">
-            <div v-if="hasPublicBase" class="st-agg-endpoint-url">
-              <code class="mono st-agg-endpoint-code" :title="directFullUrl">{{ directFullUrl }}</code>
-              <UiButton
-                variant="soft"
-                size="sm"
-                class="st-agg-endpoint-copy shrink-0"
-                @click="copyText(directFullUrl, 'stats:direct', t('common.subscriptionUrlCopied'))"
-              >
-                <Check v-if="isCopied('stats:direct')" class="h-3.5 w-3.5 text-ok" />
-                <Copy v-else class="h-3.5 w-3.5" />
-                {{ isCopied("stats:direct") ? t("common.copied") : t("common.copyLink") }}
-              </UiButton>
-            </div>
-            <div v-else class="st-agg-endpoint-empty">
+          <AggUrlPreviewBar
+            v-if="hasPublicBase"
+            :url="directFullUrl"
+            :copied="isCopied('stats:direct')"
+            @copy="copyText(directFullUrl, 'stats:direct', t('common.subscriptionUrlCopied'))"
+          />
+          <div v-else class="st-agg-endpoint-box">
+            <div class="st-agg-endpoint-empty">
               <span class="text-xs text-ink-2">{{ t("statistics.configurePublicBaseUrlCopyFull") }}</span>
               <UiButton
                 variant="quiet"
@@ -1116,20 +1110,6 @@ function exportLogs(): void {
   border: 1px solid var(--st-line);
   border-radius: 9px;
   background: var(--st-bg);
-}
-.st-agg-endpoint-url {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 6px 6px 10px;
-}
-.st-agg-endpoint-code {
-  min-width: 0;
-  flex: 1 1 auto;
-  overflow-wrap: anywhere;
-  color: var(--st-ink-2);
-  font-size: 11.5px;
-  line-height: 1.5;
 }
 .st-agg-endpoint-empty {
   display: flex;
@@ -1733,20 +1713,6 @@ function exportLogs(): void {
   }
   .st-ledger-rule-pill {
     max-width: 100%;
-  }
-  .st-agg-endpoint-url {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 8px;
-    padding: 10px 11px 10px 13px;
-  }
-  .st-agg-endpoint-code {
-    flex: none;
-    width: 100%;
-  }
-  .st-agg-endpoint-copy {
-    width: 100%;
-    min-height: 36px;
   }
 }
 @media (max-width: 767px) {
