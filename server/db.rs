@@ -1,11 +1,11 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Mutex, MutexGuard};
 
 use chrono::{Local, TimeZone};
-use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Row, ToSql};
+use rusqlite::{params, params_from_iter, Connection, OpenFlags, OptionalExtension, Row, ToSql};
 use serde::Serialize;
 
 use crate::models::{
@@ -408,54 +408,116 @@ fn map_audit_row(row: &Row<'_>) -> rusqlite::Result<AuditLogRecord> {
     })
 }
 
-fn map_log_row(
-    row: &Row<'_>,
-    store: &crate::secure_store::SecureStore,
-) -> rusqlite::Result<RequestLogRecord> {
-    let action_str: String = row.get("action")?;
-    let matched_type_str: Option<String> = row.get("matched_rule_type")?;
-    let sub_urls_json: String = row.get("sub_urls_json")?;
-    let sub_domains_json: String = row.get("sub_domains_json")?;
-    let sub_ids_json: String = row.get("sub_ids_json")?;
-    let userinfo_json: Option<String> = row.get("userinfo_json").unwrap_or(None);
-    let status_code: i64 = row.get("status_code")?;
-    let upstream_status: Option<i64> = row.get("upstream_status")?;
-    let latency_ms: i64 = row.get("latency_ms")?;
-    let response_bytes: i64 = row.get("response_bytes")?;
-    let attempts_json: Option<String> = row.get("attempts_json").unwrap_or(None);
-    let node_count: Option<i64> = row.get("node_count").unwrap_or(None);
+struct RawRequestLogRow {
+    id: i64,
+    ts: i64,
+    client_ip: String,
+    user_agent: String,
+    method: String,
+    path: String,
+    query_raw: String,
+    request_url: String,
+    target: String,
+    config_url: String,
+    sub_urls_json: String,
+    sub_domains_json: String,
+    sub_ids_json: String,
+    status_code: i64,
+    upstream_status: Option<i64>,
+    latency_ms: i64,
+    response_bytes: i64,
+    action: String,
+    matched_rule_id: Option<i64>,
+    matched_rule_type: Option<String>,
+    matched_rule_value: Option<String>,
+    error_message: Option<String>,
+    userinfo_json: Option<String>,
+    response_kind: Option<String>,
+    node_count: Option<i64>,
+    backend_id: Option<i64>,
+    backend_name: Option<String>,
+    attempt_count: i64,
+    failover: bool,
+    attempts_json: Option<String>,
+    cache_status: Option<String>,
+    short_code: Option<String>,
+    resolved_url: Option<String>,
+}
 
-    Ok(RequestLogRecord {
+fn read_raw_log_row(row: &Row<'_>) -> rusqlite::Result<RawRequestLogRow> {
+    Ok(RawRequestLogRow {
         id: row.get("id")?,
         ts: row.get("ts")?,
         client_ip: row.get("client_ip")?,
         user_agent: row.get("user_agent")?,
         method: row.get("method")?,
         path: row.get("path")?,
-        query_raw: store.decrypt(&row.get::<_, String>("query_raw")?),
-        request_url: store.decrypt(&row.get::<_, String>("request_url").unwrap_or_default()),
+        query_raw: row.get("query_raw")?,
+        request_url: row.get("request_url").unwrap_or_default(),
         target: row.get("target")?,
-        config_url: store.decrypt(&row.get::<_, String>("config_url")?),
-        sub_urls: store.decrypt_list_json(&sub_urls_json),
-        sub_domains: parse_string_vec(sub_domains_json),
-        sub_ids: parse_string_vec(sub_ids_json),
-        status_code: status_code.clamp(0, u16::MAX as i64) as u16,
-        upstream_status: upstream_status.map(|v| v.clamp(0, u16::MAX as i64) as u16),
-        latency_ms: latency_ms.max(0) as u64,
-        response_bytes: response_bytes.max(0) as u64,
-        action: RequestAction::parse(&action_str),
+        config_url: row.get("config_url")?,
+        sub_urls_json: row.get("sub_urls_json")?,
+        sub_domains_json: row.get("sub_domains_json")?,
+        sub_ids_json: row.get("sub_ids_json")?,
+        status_code: row.get("status_code")?,
+        upstream_status: row.get("upstream_status")?,
+        latency_ms: row.get("latency_ms")?,
+        response_bytes: row.get("response_bytes")?,
+        action: row.get("action")?,
         matched_rule_id: row.get("matched_rule_id")?,
-        matched_rule_type: matched_type_str.as_deref().and_then(BlacklistType::parse),
+        matched_rule_type: row.get("matched_rule_type")?,
         matched_rule_value: row.get("matched_rule_value")?,
         error_message: row.get("error_message")?,
-        userinfo: parse_userinfo(userinfo_json),
+        userinfo_json: row.get("userinfo_json").unwrap_or(None),
         response_kind: row.get("response_kind").unwrap_or(None),
-        node_count: node_count.and_then(|v| u32::try_from(v).ok()),
+        node_count: row.get("node_count").unwrap_or(None),
         backend_id: row.get("backend_id").unwrap_or(None),
         backend_name: row.get("backend_name").unwrap_or(None),
         attempt_count: row.get::<_, Option<i64>>("attempt_count").unwrap_or(None).unwrap_or(1),
         failover: row.get::<_, Option<i64>>("failover").unwrap_or(None).unwrap_or(0) == 1,
-        attempts: attempts_json
+        attempts_json: row.get("attempts_json").unwrap_or(None),
+        cache_status: row.get("cache_status").unwrap_or(None),
+        short_code: row.get("short_code").unwrap_or(None),
+        resolved_url: row.get("resolved_url").unwrap_or(None),
+    })
+}
+
+fn decode_raw_log_row(
+    raw: RawRequestLogRow,
+    store: &crate::secure_store::SecureStore,
+) -> RequestLogRecord {
+    RequestLogRecord {
+        id: raw.id,
+        ts: raw.ts,
+        client_ip: raw.client_ip,
+        user_agent: raw.user_agent,
+        method: raw.method,
+        path: raw.path,
+        query_raw: store.decrypt(&raw.query_raw),
+        request_url: store.decrypt(&raw.request_url),
+        target: raw.target,
+        config_url: store.decrypt(&raw.config_url),
+        sub_urls: store.decrypt_list_json(&raw.sub_urls_json),
+        sub_domains: parse_string_vec(raw.sub_domains_json),
+        sub_ids: parse_string_vec(raw.sub_ids_json),
+        status_code: raw.status_code.clamp(0, u16::MAX as i64) as u16,
+        upstream_status: raw.upstream_status.map(|v| v.clamp(0, u16::MAX as i64) as u16),
+        latency_ms: raw.latency_ms.max(0) as u64,
+        response_bytes: raw.response_bytes.max(0) as u64,
+        action: RequestAction::parse(&raw.action),
+        matched_rule_id: raw.matched_rule_id,
+        matched_rule_type: raw.matched_rule_type.as_deref().and_then(BlacklistType::parse),
+        matched_rule_value: raw.matched_rule_value,
+        error_message: raw.error_message,
+        userinfo: parse_userinfo(raw.userinfo_json),
+        response_kind: raw.response_kind,
+        node_count: raw.node_count.and_then(|v| u32::try_from(v).ok()),
+        backend_id: raw.backend_id,
+        backend_name: raw.backend_name,
+        attempt_count: raw.attempt_count,
+        failover: raw.failover,
+        attempts: raw
+            .attempts_json
             .and_then(|s| {
                 if s.trim() == "[]" {
                     None
@@ -464,13 +526,10 @@ fn map_log_row(
                 }
             })
             .unwrap_or_default(),
-        cache_status: row.get("cache_status").unwrap_or(None),
-        short_code: row.get("short_code").unwrap_or(None),
-        resolved_url: row
-            .get::<_, Option<String>>("resolved_url")
-            .unwrap_or(None)
-            .map(|value| store.decrypt(&value)),
-    })
+        cache_status: raw.cache_status,
+        short_code: raw.short_code,
+        resolved_url: raw.resolved_url.map(|value| store.decrypt(&value)),
+    }
 }
 
 fn map_short_link_row(
@@ -556,7 +615,7 @@ fn spawn_encryption_migration(
             return;
         };
         // 与主连接并发写入时等待锁，而不是直接失败。
-        let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+        let _ = conn.busy_timeout(std::time::Duration::from_secs(10));
         if let Err(err) = migrate_subscription_encryption(&conn, &store) {
             eprintln!("[secure-store] 加密迁移失败：{err}");
         }
@@ -704,8 +763,115 @@ fn migrate_subscription_encryption(
 
 static NEXT_DB_INSTANCE_ID: AtomicU64 = AtomicU64::new(1);
 
+const SQLITE_BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+struct ReadPool {
+    conns: Vec<Mutex<Connection>>,
+    cursor: AtomicUsize,
+}
+
+impl ReadPool {
+    fn open(path: &str) -> rusqlite::Result<Self> {
+        let size = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4)
+            .clamp(4, 8);
+        let mut conns = Vec::with_capacity(size);
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        for _ in 0..size {
+            let conn = Connection::open_with_flags(path, flags)?;
+            let _ = conn.busy_timeout(SQLITE_BUSY_TIMEOUT);
+            conn.execute_batch(
+                "PRAGMA query_only = ON;
+                 PRAGMA temp_store = MEMORY;
+                 PRAGMA cache_size = -16000;
+                 PRAGMA mmap_size = 67108864;",
+            )?;
+            conns.push(Mutex::new(conn));
+        }
+        Ok(Self {
+            conns,
+            cursor: AtomicUsize::new(0),
+        })
+    }
+
+    fn acquire(&self) -> MutexGuard<'_, Connection> {
+        let len = self.conns.len();
+        let start = self.cursor.fetch_add(1, Ordering::Relaxed) % len;
+        for offset in 0..len {
+            let idx = (start + offset) % len;
+            if let Ok(guard) = self.conns[idx].try_lock() {
+                return guard;
+            }
+        }
+        self.conns[start].lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// 预先在数据库锁外完成截断、JSON 序列化、AES-256-GCM 加密与 SHA-256 哈希计算的日志记录。
+pub struct PreparedRequestLog {
+    entry: NewRequestLog,
+    ua_truncated: Option<String>,
+    query_truncated: Option<String>,
+    request_url_truncated: Option<String>,
+    config_url_truncated: Option<String>,
+    resolved_truncated: Option<String>,
+    query_param: String,
+    request_url_param: String,
+    config_url_param: String,
+    resolved_url_param: Option<String>,
+    sub_urls_json_param: String,
+    sub_domains_json_param: String,
+    sub_ids_json_param: String,
+    userinfo_json: Option<String>,
+    attempts_json_param: String,
+    request_url_hash: String,
+    sub_urls_hash_json: String,
+}
+
+impl PreparedRequestLog {
+    fn into_record(self, id: i64) -> RequestLogRecord {
+        RequestLogRecord {
+            id,
+            ts: self.entry.ts,
+            client_ip: self.entry.client_ip,
+            user_agent: self.ua_truncated.unwrap_or(self.entry.user_agent),
+            method: self.entry.method,
+            path: self.entry.path,
+            query_raw: self.query_truncated.unwrap_or(self.entry.query_raw),
+            request_url: self.request_url_truncated.unwrap_or(self.entry.request_url),
+            target: self.entry.target,
+            config_url: self.config_url_truncated.unwrap_or(self.entry.config_url),
+            sub_urls: self.entry.sub_urls,
+            sub_domains: self.entry.sub_domains,
+            sub_ids: self.entry.sub_ids,
+            status_code: self.entry.status_code,
+            upstream_status: self.entry.upstream_status,
+            latency_ms: self.entry.latency_ms,
+            response_bytes: self.entry.response_bytes,
+            action: self.entry.action,
+            matched_rule_id: self.entry.matched_rule_id,
+            matched_rule_type: self.entry.matched_rule_type,
+            matched_rule_value: self.entry.matched_rule_value,
+            error_message: self.entry.error_message,
+            userinfo: self.entry.userinfo,
+            response_kind: self.entry.response_kind,
+            node_count: self.entry.node_count,
+            backend_id: self.entry.backend_id,
+            backend_name: self.entry.backend_name,
+            attempt_count: self.entry.attempt_count,
+            failover: self.entry.failover,
+            attempts: self.entry.attempts,
+            cache_status: self.entry.cache_status,
+            short_code: self.entry.short_code,
+            resolved_url: self.resolved_truncated.or(self.entry.resolved_url),
+        }
+    }
+}
+
 pub struct GuardDatabase {
-    conn: Mutex<Connection>,
+    writer: Mutex<Connection>,
+    readers: Option<ReadPool>,
     path: Option<String>,
     instance_id: u64,
     /// 订阅地址类字段的落库加密器（密钥来自数据库同目录的 `db.key`）。
@@ -754,7 +920,7 @@ impl GuardDatabase {
             return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(err)));
         }
         let dest_str = dest.to_string_lossy().into_owned();
-        let conn = self.conn.lock().unwrap();
+        let conn = self.writer.lock().unwrap();
         conn.execute("VACUUM INTO ?1", params![dest_str])?;
         drop(conn);
         if let Err(err) = tighten_sqlite_file_permissions(dest) {
@@ -1339,7 +1505,7 @@ impl GuardDatabase {
             }
             Connection::open(db_path)?
         };
-        let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+        let _ = conn.busy_timeout(SQLITE_BUSY_TIMEOUT);
         // 订阅地址加密器：密钥与数据库同目录（db.key），内存库使用一次性密钥；密钥损坏或不可读写时直接失败。
         let store = crate::secure_store::SecureStore::load_for_db(db_path).map_err(|msg| {
             rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::other(msg)))
@@ -1350,6 +1516,10 @@ impl GuardDatabase {
             PRAGMA journal_mode = WAL;
             PRAGMA synchronous = NORMAL;
             PRAGMA foreign_keys = ON;
+            PRAGMA temp_store = MEMORY;
+            PRAGMA cache_size = -32000;
+            PRAGMA mmap_size = 67108864;
+            PRAGMA wal_autocheckpoint = 1000;
 
             CREATE TABLE IF NOT EXISTS request_logs (
               id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1785,7 +1955,11 @@ impl GuardDatabase {
              CREATE INDEX IF NOT EXISTS idx_logs_backend ON request_logs (backend_id);
              CREATE INDEX IF NOT EXISTS idx_logs_subscription_ts
                  ON request_logs (ts DESC, id DESC)
-                 WHERE response_kind = 'subscription';",
+                 WHERE response_kind = 'subscription';
+             CREATE INDEX IF NOT EXISTS idx_logs_ts_client_ip
+                 ON request_logs (ts DESC, client_ip);
+             CREATE INDEX IF NOT EXISTS idx_logs_ts_action_latency
+                 ON request_logs (ts DESC, action, latency_ms, failover, cache_status);",
         )?;
         migrate_builtin_remote_configs(&conn)?;
         migrate_default_dynamic_rule(&conn)?;
@@ -1799,25 +1973,51 @@ impl GuardDatabase {
         // 大表迁移放在后台执行，避免首次升级时阻塞启动。
         spawn_encryption_migration(stored_path.clone(), store.clone());
 
+        let readers = match stored_path.as_deref() {
+            Some(path) => Some(ReadPool::open(path)?),
+            None => None,
+        };
+
         Ok(Self {
-            conn: Mutex::new(conn),
+            writer: Mutex::new(conn),
+            readers,
             path: stored_path,
             instance_id: NEXT_DB_INSTANCE_ID.fetch_add(1, Ordering::Relaxed),
             store,
         })
     }
 
-    /// 允许同 crate 内业务模块复用同一把数据库锁执行自定义查询。
+    fn read_guard(&self) -> MutexGuard<'_, Connection> {
+        match &self.readers {
+            Some(pool) => pool.acquire(),
+            None => self.writer.lock().expect("db mutex poisoned"),
+        }
+    }
+
+    fn write_guard(&self) -> MutexGuard<'_, Connection> {
+        self.writer.lock().expect("db mutex poisoned")
+    }
+
+    /// 允许同 crate 内业务模块复用只读连接池执行并发查询（`:memory:` 库自动回退写连接）。
+    pub fn with_read_conn<T>(
+        &self,
+        f: impl FnOnce(&Connection) -> rusqlite::Result<T>,
+    ) -> rusqlite::Result<T> {
+        let conn = self.read_guard();
+        crate::secure_store::with_current(self.store.clone(), || f(&conn))
+    }
+
+    /// 允许同 crate 内业务模块复用唯一写连接执行写操作或事务。
     pub fn with_conn<T>(
         &self,
         f: impl FnOnce(&Connection) -> rusqlite::Result<T>,
     ) -> rusqlite::Result<T> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
+        let conn = self.write_guard();
         crate::secure_store::with_current(self.store.clone(), || f(&conn))
     }
 
-    pub fn insert_log(&self, entry: NewRequestLog) -> rusqlite::Result<RequestLogRecord> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
+    /// 在不持有数据库锁的情况下完成日志字段截断、序列化、加密与哈希计算。
+    pub fn prepare_log(&self, entry: NewRequestLog) -> PreparedRequestLog {
         let ua_truncated = truncate_opt(&entry.user_agent, 512);
         let query_truncated = truncate_opt(&entry.query_raw, 4096);
         let request_url_truncated = truncate_opt(&entry.request_url, 4096);
@@ -1826,27 +2026,26 @@ impl GuardDatabase {
             .resolved_url
             .as_deref()
             .and_then(|value| truncate_opt(value, 8192));
-        let sub_domains_json = if entry.sub_domains.is_empty() {
-            None
+        let sub_domains_json_param = if entry.sub_domains.is_empty() {
+            "[]".to_string()
         } else {
-            Some(serde_json::to_string(&entry.sub_domains).unwrap_or_else(|_| "[]".into()))
+            serde_json::to_string(&entry.sub_domains).unwrap_or_else(|_| "[]".into())
         };
-        let sub_ids_json = if entry.sub_ids.is_empty() {
-            None
+        let sub_ids_json_param = if entry.sub_ids.is_empty() {
+            "[]".to_string()
         } else {
-            Some(serde_json::to_string(&entry.sub_ids).unwrap_or_else(|_| "[]".into()))
+            serde_json::to_string(&entry.sub_ids).unwrap_or_else(|_| "[]".into())
         };
         let userinfo_json = entry
             .userinfo
             .as_ref()
             .and_then(|u| serde_json::to_string(u).ok());
-        let attempts_json = if entry.attempts.is_empty() {
-            None
+        let attempts_json_param = if entry.attempts.is_empty() {
+            "[]".to_string()
         } else {
-            Some(serde_json::to_string(&entry.attempts).unwrap_or_else(|_| "[]".into()))
+            serde_json::to_string(&entry.attempts).unwrap_or_else(|_| "[]".into())
         };
 
-        let ua_param = ua_truncated.as_deref().unwrap_or(entry.user_agent.as_str());
         // 订阅地址类字段一律加密落库；哈希列只用于精确匹配，无法反推原文。
         let query_plain = query_truncated
             .as_deref()
@@ -1876,117 +2075,162 @@ impl GuardDatabase {
                 .collect::<Vec<_>>(),
         )
         .unwrap_or_else(|_| "[]".into());
-        let sub_domains_json_param = sub_domains_json.as_deref().unwrap_or("[]");
-        let sub_ids_json_param = sub_ids_json.as_deref().unwrap_or("[]");
-        let attempts_json_param = attempts_json.as_deref().unwrap_or("[]");
 
-        {
-            let mut stmt = conn.prepare_cached(
-                "INSERT INTO request_logs (
-                    ts, client_ip, user_agent, method, path, query_raw, request_url, target, config_url,
-                    sub_urls_json, sub_domains_json, sub_ids_json,
-                    status_code, upstream_status, latency_ms, response_bytes, action,
-                    matched_rule_id, matched_rule_type, matched_rule_value, error_message, userinfo_json,
-                    backend_id, backend_name, attempt_count, failover, attempts_json, cache_status,
-                    response_kind, node_count, short_code, resolved_url,
-                    request_url_hash, sub_urls_hash_json
-                ) VALUES (
-                    ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9,
-                    ?10, ?11, ?12,
-                    ?13, ?14, ?15, ?16, ?17,
-                    ?18, ?19, ?20, ?21, ?22,
-                    ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34
-                )",
-            )?;
-            stmt.execute(params![
-                entry.ts,
-                entry.client_ip.as_str(),
-                ua_param,
-                entry.method.as_str(),
-                entry.path.as_str(),
-                query_param.as_str(),
-                request_url_param.as_str(),
-                entry.target.as_str(),
-                config_url_param.as_str(),
-                sub_urls_json_param.as_str(),
-                sub_domains_json_param,
-                sub_ids_json_param,
-                entry.status_code as i64,
-                entry.upstream_status.map(|s| s as i64),
-                entry.latency_ms as i64,
-                entry.response_bytes as i64,
-                entry.action.as_str(),
-                entry.matched_rule_id,
-                entry.matched_rule_type.map(|t| t.as_str()),
-                entry.matched_rule_value.as_deref(),
-                entry.error_message.as_deref(),
-                userinfo_json.as_deref(),
-                entry.backend_id,
-                entry.backend_name.as_deref(),
-                entry.attempt_count,
-                entry.failover as i64,
-                attempts_json_param,
-                entry.cache_status.as_deref(),
-                entry.response_kind.as_deref(),
-                entry.node_count.map(i64::from),
-                entry.short_code.as_deref(),
-                resolved_url_param.as_deref(),
-                request_url_hash.as_str(),
-                sub_urls_hash_json.as_str(),
-            ])?;
+        PreparedRequestLog {
+            entry,
+            ua_truncated,
+            query_truncated,
+            request_url_truncated,
+            config_url_truncated,
+            resolved_truncated,
+            query_param,
+            request_url_param,
+            config_url_param,
+            resolved_url_param,
+            sub_urls_json_param,
+            sub_domains_json_param,
+            sub_ids_json_param,
+            userinfo_json,
+            attempts_json_param,
+            request_url_hash,
+            sub_urls_hash_json,
         }
-        let id = conn.last_insert_rowid();
+    }
 
-        Ok(RequestLogRecord {
-            id,
-            ts: entry.ts,
-            client_ip: entry.client_ip,
-            user_agent: ua_truncated.unwrap_or(entry.user_agent),
-            method: entry.method,
-            path: entry.path,
-            query_raw: query_truncated.unwrap_or(entry.query_raw),
-            request_url: request_url_truncated.unwrap_or(entry.request_url),
-            target: entry.target,
-            config_url: config_url_truncated.unwrap_or(entry.config_url),
-            sub_urls: entry.sub_urls,
-            sub_domains: entry.sub_domains,
-            sub_ids: entry.sub_ids,
-            status_code: entry.status_code,
-            upstream_status: entry.upstream_status,
-            latency_ms: entry.latency_ms,
-            response_bytes: entry.response_bytes,
-            action: entry.action,
-            matched_rule_id: entry.matched_rule_id,
-            matched_rule_type: entry.matched_rule_type,
-            matched_rule_value: entry.matched_rule_value,
-            error_message: entry.error_message,
-            userinfo: entry.userinfo,
-            response_kind: entry.response_kind,
-            node_count: entry.node_count,
-            backend_id: entry.backend_id,
-            backend_name: entry.backend_name,
-            attempt_count: entry.attempt_count,
-            failover: entry.failover,
-            attempts: entry.attempts,
-            cache_status: entry.cache_status,
-            short_code: entry.short_code,
-            resolved_url: resolved_truncated.or(entry.resolved_url),
-        })
+    /// 批量在单次 SQLite 事务内写入已预处理的请求日志（Group Commit）。
+    pub fn insert_prepared_logs(
+        &self,
+        batch: Vec<PreparedRequestLog>,
+    ) -> Vec<rusqlite::Result<RequestLogRecord>> {
+        if batch.is_empty() {
+            return Vec::new();
+        }
+        const INSERT_LOG_SQL: &str = "INSERT INTO request_logs (
+            ts, client_ip, user_agent, method, path, query_raw, request_url, target, config_url,
+            sub_urls_json, sub_domains_json, sub_ids_json,
+            status_code, upstream_status, latency_ms, response_bytes, action,
+            matched_rule_id, matched_rule_type, matched_rule_value, error_message, userinfo_json,
+            backend_id, backend_name, attempt_count, failover, attempts_json, cache_status,
+            response_kind, node_count, short_code, resolved_url,
+            request_url_hash, sub_urls_hash_json
+        ) VALUES (
+            ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9,
+            ?10, ?11, ?12,
+            ?13, ?14, ?15, ?16, ?17,
+            ?18, ?19, ?20, ?21, ?22,
+            ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34
+        )";
+
+        let mut results = Vec::with_capacity(batch.len());
+        let conn = self.write_guard();
+        let tx = if batch.len() > 1 {
+            conn.unchecked_transaction().ok()
+        } else {
+            None
+        };
+        let target: &Connection = match &tx {
+            Some(t) => t,
+            None => &conn,
+        };
+        let mut stmt = match target.prepare_cached(INSERT_LOG_SQL) {
+            Ok(s) => s,
+            Err(err) => {
+                let msg = err.to_string();
+                for _ in batch {
+                    results.push(Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                        std::io::Error::other(msg.clone()),
+                    ))));
+                }
+                return results;
+            }
+        };
+
+        for item in batch {
+            let ua_param = item
+                .ua_truncated
+                .as_deref()
+                .unwrap_or(item.entry.user_agent.as_str());
+            let exec_res = stmt.execute(params![
+                item.entry.ts,
+                item.entry.client_ip.as_str(),
+                ua_param,
+                item.entry.method.as_str(),
+                item.entry.path.as_str(),
+                item.query_param.as_str(),
+                item.request_url_param.as_str(),
+                item.entry.target.as_str(),
+                item.config_url_param.as_str(),
+                item.sub_urls_json_param.as_str(),
+                item.sub_domains_json_param.as_str(),
+                item.sub_ids_json_param.as_str(),
+                item.entry.status_code as i64,
+                item.entry.upstream_status.map(|s| s as i64),
+                item.entry.latency_ms as i64,
+                item.entry.response_bytes as i64,
+                item.entry.action.as_str(),
+                item.entry.matched_rule_id,
+                item.entry.matched_rule_type.map(|t| t.as_str()),
+                item.entry.matched_rule_value.as_deref(),
+                item.entry.error_message.as_deref(),
+                item.userinfo_json.as_deref(),
+                item.entry.backend_id,
+                item.entry.backend_name.as_deref(),
+                item.entry.attempt_count,
+                item.entry.failover as i64,
+                item.attempts_json_param.as_str(),
+                item.entry.cache_status.as_deref(),
+                item.entry.response_kind.as_deref(),
+                item.entry.node_count.map(i64::from),
+                item.entry.short_code.as_deref(),
+                item.resolved_url_param.as_deref(),
+                item.request_url_hash.as_str(),
+                item.sub_urls_hash_json.as_str(),
+            ]);
+            match exec_res {
+                Ok(_) => {
+                    let id = target.last_insert_rowid();
+                    results.push(Ok(item.into_record(id)));
+                }
+                Err(err) => results.push(Err(err)),
+            }
+        }
+        drop(stmt);
+        if let Some(t) = tx
+            && let Err(err) = t.commit()
+        {
+            let msg = err.to_string();
+            for res in &mut results {
+                if res.is_ok() {
+                    *res = Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                        std::io::Error::other(msg.clone()),
+                    )));
+                }
+            }
+        }
+        results
+    }
+
+    pub fn insert_log(&self, entry: NewRequestLog) -> rusqlite::Result<RequestLogRecord> {
+        let prepared = self.prepare_log(entry);
+        self.insert_prepared_logs(vec![prepared])
+            .into_iter()
+            .next()
+            .unwrap()
     }
 
     pub fn get_log_by_id(&self, id: i64) -> rusqlite::Result<Option<RequestLogRecord>> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
-        conn.query_row("SELECT * FROM request_logs WHERE id = ?1", [id], |row| {
-            map_log_row(row, &self.store)
-        })
-            .optional()
+        let raw = {
+            let conn = self.read_guard();
+            conn.query_row("SELECT * FROM request_logs WHERE id = ?1", [id], read_raw_log_row)
+                .optional()?
+        };
+        Ok(raw.map(|r| decode_raw_log_row(r, &self.store)))
     }
 
     pub fn query_logs(
         &self,
         filter: &LogQueryFilter,
     ) -> rusqlite::Result<PaginatedResponse<RequestLogRecord>> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
         let mut clauses: Vec<String> = Vec::new();
         let mut values: Vec<Box<dyn ToSql>> = Vec::new();
 
@@ -2053,31 +2297,41 @@ impl GuardDatabase {
             format!("WHERE {}", clauses.join(" AND "))
         };
 
-        let count_sql = format!("SELECT COUNT(*) FROM request_logs {where_sql}");
-        let mut count_stmt = conn.prepare_cached(&count_sql)?;
-        let total: i64 = count_stmt.query_row(
-            params_from_iter(values.iter().map(|v| v.as_ref())),
-            |r| r.get(0),
-        )?;
-
         let page = filter.page.max(1);
         let page_size = filter.page_size.clamp(1, 200);
         let offset = (page - 1).saturating_mul(page_size);
 
-        let mut list_values: Vec<Box<dyn ToSql>> = values;
-        list_values.push(Box::new(page_size));
-        list_values.push(Box::new(offset));
+        let (total, raw_items) = {
+            let conn = self.read_guard();
+            let count_sql = format!("SELECT COUNT(*) FROM request_logs {where_sql}");
+            let mut count_stmt = conn.prepare_cached(&count_sql)?;
+            let total: i64 = count_stmt.query_row(
+                params_from_iter(values.iter().map(|v| v.as_ref())),
+                |r| r.get(0),
+            )?;
 
-        let list_sql = format!(
-            "SELECT * FROM request_logs {where_sql} ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?"
-        );
-        let mut stmt = conn.prepare_cached(&list_sql)?;
-        let items = stmt
-            .query_map(
-                params_from_iter(list_values.iter().map(|v| v.as_ref())),
-                |row| map_log_row(row, &self.store),
-            )?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+            let mut list_values: Vec<Box<dyn ToSql>> = values;
+            list_values.push(Box::new(page_size));
+            list_values.push(Box::new(offset));
+
+            let list_sql = format!(
+                "SELECT * FROM request_logs {where_sql} ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?"
+            );
+            let mut stmt = conn.prepare_cached(&list_sql)?;
+            let raw_items = stmt
+                .query_map(
+                    params_from_iter(list_values.iter().map(|v| v.as_ref())),
+                    read_raw_log_row,
+                )?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            (total, raw_items)
+        };
+
+        // 在读连接释放后再做 AES-256-GCM 解密与 JSON 反序列化。
+        let items = raw_items
+            .into_iter()
+            .map(|row| decode_raw_log_row(row, &self.store))
+            .collect();
 
         Ok(PaginatedResponse {
             items,
@@ -2088,22 +2342,30 @@ impl GuardDatabase {
     }
 
     pub fn prune_logs_older_than_days(&self, days: i64) -> rusqlite::Result<usize> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
+        let conn = self.write_guard();
         let cutoff = now_ms().saturating_sub(days.clamp(0, 36_500).saturating_mul(86_400_000));
         conn.execute("DELETE FROM request_logs WHERE ts < ?1", [cutoff])
     }
 
     /// Trim the oldest request logs so at most `max_rows` rows remain.
+    /// Uses `idx_logs_ts_id` boundary seek instead of materializing `id IN (SELECT ...)`.
     pub fn prune_logs_over_max_rows(&self, max_rows: i64) -> rusqlite::Result<usize> {
         if max_rows <= 0 {
             return Ok(0);
         }
-        let conn = self.conn.lock().expect("db mutex poisoned");
+        let conn = self.write_guard();
+        let boundary: Option<(i64, i64)> = conn
+            .prepare_cached(
+                "SELECT ts, id FROM request_logs ORDER BY ts DESC, id DESC LIMIT 1 OFFSET ?1",
+            )?
+            .query_row([max_rows.saturating_sub(1)], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        let Some((cut_ts, cut_id)) = boundary else {
+            return Ok(0);
+        };
         conn.execute(
-            "DELETE FROM request_logs WHERE id IN (
-                 SELECT id FROM request_logs ORDER BY ts DESC, id DESC LIMIT -1 OFFSET ?1
-             )",
-            [max_rows],
+            "DELETE FROM request_logs WHERE ts < ?1 OR (ts = ?1 AND id < ?2)",
+            params![cut_ts, cut_id],
         )
     }
 
@@ -2113,7 +2375,7 @@ impl GuardDatabase {
         max_rows: i64,
         cleanup_interval_sec: u64,
     ) -> rusqlite::Result<LogStorageStats> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
+        let conn = self.read_guard();
         let (total_logs, oldest_ts, newest_ts): (i64, Option<i64>, Option<i64>) = conn.query_row(
             "SELECT COUNT(*), MIN(ts), MAX(ts) FROM request_logs",
             [],
@@ -2145,7 +2407,7 @@ impl GuardDatabase {
     }
 
     pub fn clear_all_logs(&self) -> rusqlite::Result<usize> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
+        let conn = self.write_guard();
         conn.execute("DELETE FROM request_logs", [])
     }
 
@@ -2157,7 +2419,7 @@ impl GuardDatabase {
         page_size: i64,
         now: i64,
     ) -> rusqlite::Result<PaginatedResponse<ShortLinkRecord>> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
+        let conn = self.read_guard();
         let page = page.max(1);
         let page_size = page_size.clamp(1, 200);
         let mut clauses: Vec<String> = Vec::new();
@@ -2220,7 +2482,7 @@ impl GuardDatabase {
     }
 
     pub fn get_short_link_by_id(&self, id: i64) -> rusqlite::Result<Option<ShortLinkRecord>> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
+        let conn = self.read_guard();
         conn.query_row(
             "SELECT * FROM short_links WHERE id = ?1",
             [id],
@@ -2230,7 +2492,7 @@ impl GuardDatabase {
     }
 
     pub fn get_short_link_by_code(&self, code: &str) -> rusqlite::Result<Option<ShortLinkRecord>> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
+        let conn = self.read_guard();
         conn.query_row(
             "SELECT * FROM short_links WHERE code = ?1",
             [code],
@@ -2273,14 +2535,16 @@ impl GuardDatabase {
         agg_profile_id: Option<i64>,
         max_access_count: Option<i64>,
     ) -> rusqlite::Result<ShortLinkRecord> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
+        let target_enc = self.store.encrypt(target_path);
+        let target_hash = crate::secure_store::match_hash(target_path);
+        let conn = self.write_guard();
         conn.execute(
             "INSERT INTO short_links (code, target_path, target_hash, note, ttl_days, enabled, expires_at, created_at, updated_at, agg_profile_id, max_access_count)
              VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6, ?7, ?7, ?8, ?9)",
             params![
                 code,
-                self.store.encrypt(target_path),
-                crate::secure_store::match_hash(target_path),
+                target_enc,
+                target_hash,
                 note,
                 ttl_days,
                 expires_at,
@@ -2310,7 +2574,7 @@ impl GuardDatabase {
         &self,
         profile_id: i64,
     ) -> rusqlite::Result<Vec<ShortLinkRecord>> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
+        let conn = self.read_guard();
         let mut stmt = conn.prepare(
             "SELECT * FROM short_links WHERE agg_profile_id = ?1 ORDER BY created_at DESC, id DESC",
         )?;
@@ -2322,7 +2586,7 @@ impl GuardDatabase {
         &self,
         now: i64,
     ) -> rusqlite::Result<HashMap<i64, (i64, i64)>> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
+        let conn = self.read_guard();
         let mut stmt = conn.prepare(
             "SELECT agg_profile_id,
                     SUM(CASE WHEN enabled = 1 AND expires_at > ?1 AND (max_access_count IS NULL OR access_count < max_access_count) THEN 1 ELSE 0 END),
@@ -2347,7 +2611,7 @@ impl GuardDatabase {
     }
 
     pub fn find_agg_profile_id_by_token(&self, token: &str) -> rusqlite::Result<Option<i64>> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
+        let conn = self.read_guard();
         conn.query_row(
             "SELECT id FROM agg_profiles WHERE token = ?1",
             [token.trim().to_ascii_lowercase()],
@@ -2370,14 +2634,16 @@ impl GuardDatabase {
         expires_at: i64,
         now: i64,
     ) -> rusqlite::Result<Option<(ShortLinkRecord, bool)>> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
+        let target_hash = crate::secure_store::match_hash(target_path);
+        let target_enc = self.store.encrypt(target_path);
+        let conn = self.write_guard();
         let existing = conn
             .query_row(
                 "SELECT * FROM short_links
                  WHERE target_hash = ?1 AND enabled = 1 AND expires_at > ?2 AND max_access_count IS NULL
                  ORDER BY created_at ASC, id ASC
                  LIMIT 1",
-                params![crate::secure_store::match_hash(target_path), now],
+                params![target_hash, now],
                 |row| map_short_link_row(row, &self.store),
             )
             .optional()?;
@@ -2397,8 +2663,8 @@ impl GuardDatabase {
              VALUES (?1, ?2, ?3, '', ?4, 1, ?5, ?6, ?6)",
             params![
                 code,
-                self.store.encrypt(target_path),
-                crate::secure_store::match_hash(target_path),
+                target_enc,
+                target_hash,
                 ttl_days,
                 expires_at,
                 now
@@ -2434,7 +2700,7 @@ impl GuardDatabase {
         now: i64,
         renew: bool,
     ) -> rusqlite::Result<ShortLinkTouchOutcome> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
+        let conn = self.write_guard();
         let changed = conn
             .prepare_cached(
                 "UPDATE short_links
@@ -2497,7 +2763,7 @@ impl GuardDatabase {
         max_access_count: Option<i64>,
         now: i64,
     ) -> rusqlite::Result<Option<ShortLinkRecord>> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
+        let conn = self.write_guard();
         let changed = conn.execute(
             "UPDATE short_links
              SET note = ?1, enabled = ?2, ttl_days = ?3, expires_at = ?4, max_access_count = ?5, updated_at = ?6
@@ -2524,22 +2790,22 @@ impl GuardDatabase {
     }
 
     pub fn delete_short_link(&self, id: i64) -> rusqlite::Result<bool> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
+        let conn = self.write_guard();
         Ok(conn.execute("DELETE FROM short_links WHERE id = ?1", [id])? > 0)
     }
 
     pub fn clear_audit_logs(&self) -> rusqlite::Result<usize> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
+        let conn = self.write_guard();
         conn.execute("DELETE FROM admin_audit", [])
     }
 
     pub fn clear_ip_geo_cache(&self) -> rusqlite::Result<usize> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
+        let conn = self.write_guard();
         conn.execute("DELETE FROM ip_geo", [])
     }
 
     pub fn get_database_usage(&self) -> DatabaseUsage {
-        let conn = self.conn.lock().expect("db mutex poisoned");
+        let conn = self.read_guard();
         let page_count: i64 = conn
             .query_row("PRAGMA page_count", [], |r| r.get(0))
             .unwrap_or(0);
@@ -2576,7 +2842,7 @@ impl GuardDatabase {
     }
 
     pub fn get_table_stats(&self) -> Vec<StorageTableStat> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
+        let conn = self.read_guard();
         let mut bytes_by_table: HashMap<String, i64> = HashMap::new();
         if let Ok(mut stmt) = conn.prepare(
             "SELECT m.tbl_name, COALESCE(SUM(d.pgsize), 0)
@@ -2617,7 +2883,7 @@ impl GuardDatabase {
     }
 
     pub fn vacuum(&self) -> rusqlite::Result<()> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
+        let conn = self.write_guard();
         conn.execute_batch("VACUUM")?;
         if self.path.is_some() {
             let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)");
@@ -2626,7 +2892,6 @@ impl GuardDatabase {
     }
 
     pub fn get_stats(&self, window_hours: i64) -> rusqlite::Result<DashboardStats> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
         let safe_hours = window_hours.clamp(1, 168);
         let now = now_ms();
         let window_start = now - safe_hours * 3_600_000;
@@ -2642,56 +2907,6 @@ impl GuardDatabase {
             Option<i64>,
             Option<i64>,
         );
-        let (
-            total,
-            blocked,
-            ratelimited,
-            errors,
-            unique_ips,
-            avg_latency,
-            failover_requests,
-            cache_hits,
-        ): StatsRow = {
-            let mut stmt = conn.prepare_cached(
-                "SELECT
-                    COUNT(*),
-                    SUM(CASE WHEN action = 'block' THEN 1 ELSE 0 END),
-                    SUM(CASE WHEN action = 'ratelimit' THEN 1 ELSE 0 END),
-                    SUM(CASE WHEN action = 'error' THEN 1 ELSE 0 END),
-                    COUNT(DISTINCT client_ip),
-                    AVG(CASE WHEN action = 'allow' THEN latency_ms ELSE NULL END),
-                    SUM(CASE WHEN failover = 1 THEN 1 ELSE 0 END),
-                    SUM(CASE WHEN action = 'allow' AND cache_status IN ('hit', 'coalesced', 'stale') THEN 1 ELSE 0 END)
-                 FROM request_logs WHERE ts >= ?1",
-            )?;
-            stmt.query_row([window_start], |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                    r.get(6)?,
-                    r.get(7)?,
-                ))
-            })?
-        };
-
-        let today_requests: i64 = {
-            let mut stmt = conn.prepare_cached(
-                "SELECT COUNT(*) FROM request_logs WHERE ts >= ?1",
-            )?;
-            stmt.query_row([today_start], |r| r.get(0))?
-        };
-
-        let active_rules: i64 = {
-            let mut stmt = conn.prepare_cached(
-                "SELECT COUNT(*) FROM blacklist WHERE enabled = 1 AND (expires_at IS NULL OR expires_at > ?1)",
-            )?;
-            stmt.query_row([now], |r| r.get(0))?
-        };
-
         let hour_ms = 3_600_000_i64;
         let current_hour = (now / hour_ms) * hour_ms;
         let first_bucket = current_hour - (safe_hours - 1) * hour_ms;
@@ -2708,93 +2923,164 @@ impl GuardDatabase {
             });
         }
 
-        {
-            let mut bucket_stmt = conn.prepare_cached(
-                "SELECT
-                    CAST(ts / 3600000 AS INTEGER) * 3600000 AS bucket_ts,
-                    COUNT(*),
-                    SUM(CASE WHEN action IN ('block', 'ratelimit') THEN 1 ELSE 0 END),
-                    SUM(CASE WHEN action = 'error' THEN 1 ELSE 0 END)
-                 FROM request_logs
-                 WHERE ts >= ?1
-                 GROUP BY bucket_ts",
-            )?;
-            let bucket_rows = bucket_stmt.query_map([first_bucket], |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, Option<i64>>(2)?,
-                    r.get::<_, Option<i64>>(3)?,
-                ))
-            })?;
-            for row in bucket_rows {
-                let (bts, btotal, bblocked, berrors) = row?;
-                if bts >= first_bucket {
-                    let offset = bts - first_bucket;
-                    if offset % hour_ms == 0 {
-                        let idx = (offset / hour_ms) as usize;
-                        if idx < timeline.len() {
-                            timeline[idx].total = btotal;
-                            timeline[idx].blocked = bblocked.unwrap_or(0);
-                            timeline[idx].errors = berrors.unwrap_or(0);
+        let (
+            total,
+            blocked,
+            ratelimited,
+            errors,
+            unique_ips,
+            avg_latency,
+            failover_requests,
+            cache_hits,
+            today_requests,
+            active_rules,
+            top_ips,
+            recent_sub_rows,
+        ) = {
+            let conn = self.read_guard();
+            let row: StatsRow = {
+                let mut stmt = conn.prepare_cached(
+                    "SELECT
+                        COUNT(*),
+                        SUM(CASE WHEN action = 'block' THEN 1 ELSE 0 END),
+                        SUM(CASE WHEN action = 'ratelimit' THEN 1 ELSE 0 END),
+                        SUM(CASE WHEN action = 'error' THEN 1 ELSE 0 END),
+                        COUNT(DISTINCT client_ip),
+                        AVG(CASE WHEN action = 'allow' THEN latency_ms ELSE NULL END),
+                        SUM(CASE WHEN failover = 1 THEN 1 ELSE 0 END),
+                        SUM(CASE WHEN action = 'allow' AND cache_status IN ('hit', 'coalesced', 'stale') THEN 1 ELSE 0 END)
+                     FROM request_logs WHERE ts >= ?1",
+                )?;
+                stmt.query_row([window_start], |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                        r.get(7)?,
+                    ))
+                })?
+            };
+
+            let today_requests: i64 = {
+                let mut stmt = conn.prepare_cached(
+                    "SELECT COUNT(*) FROM request_logs WHERE ts >= ?1",
+                )?;
+                stmt.query_row([today_start], |r| r.get(0))?
+            };
+
+            let active_rules: i64 = {
+                let mut stmt = conn.prepare_cached(
+                    "SELECT COUNT(*) FROM blacklist WHERE enabled = 1 AND (expires_at IS NULL OR expires_at > ?1)",
+                )?;
+                stmt.query_row([now], |r| r.get(0))?
+            };
+
+            {
+                let mut bucket_stmt = conn.prepare_cached(
+                    "SELECT
+                        CAST(ts / 3600000 AS INTEGER) * 3600000 AS bucket_ts,
+                        COUNT(*),
+                        SUM(CASE WHEN action IN ('block', 'ratelimit') THEN 1 ELSE 0 END),
+                        SUM(CASE WHEN action = 'error' THEN 1 ELSE 0 END)
+                     FROM request_logs
+                     WHERE ts >= ?1
+                     GROUP BY bucket_ts",
+                )?;
+                let bucket_rows = bucket_stmt.query_map([first_bucket], |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, Option<i64>>(2)?,
+                        r.get::<_, Option<i64>>(3)?,
+                    ))
+                })?;
+                for bucket in bucket_rows {
+                    let (bts, btotal, bblocked, berrors) = bucket?;
+                    if bts >= first_bucket {
+                        let offset = bts - first_bucket;
+                        if offset % hour_ms == 0 {
+                            let idx = (offset / hour_ms) as usize;
+                            if idx < timeline.len() {
+                                timeline[idx].total = btotal;
+                                timeline[idx].blocked = bblocked.unwrap_or(0);
+                                timeline[idx].errors = berrors.unwrap_or(0);
+                            }
                         }
                     }
                 }
             }
-        }
 
-        let top_ips = {
-            let mut ip_stmt = conn.prepare_cached(
-                "SELECT client_ip, COUNT(*) as cnt FROM request_logs WHERE ts >= ?1 GROUP BY client_ip ORDER BY cnt DESC LIMIT 8",
-            )?;
-            ip_stmt
-                .query_map([window_start], |r| {
-                    Ok(TopItem {
-                        value: r.get(0)?,
-                        count: r.get(1)?,
-                    })
-                })?
-                .collect::<rusqlite::Result<Vec<_>>>()?
+            let top_ips = {
+                let mut ip_stmt = conn.prepare_cached(
+                    "SELECT client_ip, COUNT(*) as cnt FROM request_logs WHERE ts >= ?1 GROUP BY client_ip ORDER BY cnt DESC LIMIT 8",
+                )?;
+                ip_stmt
+                    .query_map([window_start], |r| {
+                        Ok(TopItem {
+                            value: r.get(0)?,
+                            count: r.get(1)?,
+                        })
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()?
+            };
+
+            // 单次扫描最近 5000 条订阅日志（命中 idx_logs_subscription_ts 部分索引），在锁外统计 Top 域名与订阅 ID。
+            let recent_sub_rows: Vec<(String, String)> = {
+                let mut sub_stmt = conn.prepare_cached(
+                    "SELECT sub_domains_json, sub_ids_json FROM request_logs
+                     WHERE ts >= ?1 AND response_kind = 'subscription'
+                     ORDER BY ts DESC, id DESC LIMIT 5000",
+                )?;
+                sub_stmt
+                    .query_map([window_start], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?
+            };
+
+            (
+                row.0,
+                row.1,
+                row.2,
+                row.3,
+                row.4,
+                row.5,
+                row.6,
+                row.7,
+                today_requests,
+                active_rules,
+                top_ips,
+                recent_sub_rows,
+            )
         };
 
-        let mut domain_stmt = conn.prepare_cached(
-            "SELECT j.value, COUNT(*) AS cnt
-             FROM (
-               SELECT sub_domains_json AS raw FROM request_logs
-               WHERE ts >= ?1 AND response_kind = 'subscription'
-               ORDER BY ts DESC LIMIT 5000
-             ) recent, json_each(recent.raw) j
-             GROUP BY j.value
-             ORDER BY cnt DESC, j.value ASC
-             LIMIT 8",
-        )?;
-        let top_domains = domain_stmt
-            .query_map([window_start], |r| {
-                Ok(TopItem {
-                    value: r.get(0)?,
-                    count: r.get(1)?,
-                })
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        let mut id_stmt = conn.prepare_cached(
-            "SELECT j.value, COUNT(*) AS cnt
-             FROM (
-               SELECT sub_ids_json AS raw FROM request_logs
-               WHERE ts >= ?1 AND response_kind = 'subscription'
-               ORDER BY ts DESC LIMIT 5000
-             ) recent, json_each(recent.raw) j
-             GROUP BY j.value
-             ORDER BY cnt DESC, j.value ASC
-             LIMIT 8",
-        )?;
-        let top_sub_ids = id_stmt
-            .query_map([window_start], |r| {
-                Ok(TopItem {
-                    value: r.get(0)?,
-                    count: r.get(1)?,
-                })
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut domain_counts: HashMap<String, i64> = HashMap::new();
+        let mut id_counts: HashMap<String, i64> = HashMap::new();
+        for (domains_raw, ids_raw) in recent_sub_rows {
+            if domains_raw != "[]" {
+                for domain in parse_string_vec(domains_raw) {
+                    *domain_counts.entry(domain).or_insert(0) += 1;
+                }
+            }
+            if ids_raw != "[]" {
+                for sub_id in parse_string_vec(ids_raw) {
+                    *id_counts.entry(sub_id).or_insert(0) += 1;
+                }
+            }
+        }
+        fn top_8(map: HashMap<String, i64>) -> Vec<TopItem> {
+            let mut items: Vec<TopItem> = map
+                .into_iter()
+                .map(|(value, count)| TopItem { value, count })
+                .collect();
+            items.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.value.cmp(&b.value)));
+            items.truncate(8);
+            items
+        }
+        let top_domains = top_8(domain_counts);
+        let top_sub_ids = top_8(id_counts);
 
         Ok(DashboardStats {
             window_hours: safe_hours,
@@ -2820,7 +3106,7 @@ impl GuardDatabase {
         rule_type: Option<&str>,
         include_disabled: bool,
     ) -> rusqlite::Result<Vec<BlacklistEntry>> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
+        let conn = self.read_guard();
         let mut clauses = Vec::new();
         let mut values: Vec<Box<dyn ToSql>> = Vec::new();
 
@@ -2850,7 +3136,7 @@ impl GuardDatabase {
     }
 
     pub fn get_blacklist_by_id(&self, id: i64) -> rusqlite::Result<Option<BlacklistEntry>> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
+        let conn = self.read_guard();
         conn.query_row("SELECT * FROM blacklist WHERE id = ?1", [id], map_blacklist_row)
             .optional()
     }
@@ -2860,7 +3146,7 @@ impl GuardDatabase {
         input: &BlacklistInput,
         created_by: &str,
     ) -> rusqlite::Result<BlacklistEntry> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
+        let conn = self.write_guard();
         upsert_blacklist_on(&conn, input, created_by, now_ms())
     }
 
@@ -2869,7 +3155,7 @@ impl GuardDatabase {
         id: i64,
         patch: &BlacklistPatch,
     ) -> rusqlite::Result<Option<BlacklistEntry>> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
+        let conn = self.write_guard();
         let current = conn
             .query_row("SELECT * FROM blacklist WHERE id = ?1", [id], map_blacklist_row)
             .optional()?;
@@ -2910,13 +3196,13 @@ impl GuardDatabase {
     }
 
     pub fn delete_blacklist(&self, id: i64) -> rusqlite::Result<bool> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
+        let conn = self.write_guard();
         let changes = conn.execute("DELETE FROM blacklist WHERE id = ?1", [id])?;
         Ok(changes > 0)
     }
 
     pub fn record_blacklist_hit(&self, id: i64) {
-        let conn = self.conn.lock().expect("db mutex poisoned");
+        let conn = self.write_guard();
         if let Ok(mut stmt) = conn.prepare_cached(
             "UPDATE blacklist SET hit_count = hit_count + 1, last_hit_at = ?1 WHERE id = ?2",
         ) {
@@ -2925,7 +3211,7 @@ impl GuardDatabase {
     }
 
     pub fn cleanup_expired_blacklist(&self) -> rusqlite::Result<usize> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
+        let conn = self.write_guard();
         conn.execute(
             "DELETE FROM blacklist WHERE expires_at IS NOT NULL AND expires_at <= ?1",
             [now_ms()],
@@ -2934,7 +3220,7 @@ impl GuardDatabase {
 
     /// Load the salted administrator password hash changed from the admin console.
     pub fn load_admin_password_hash(&self) -> Option<String> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
+        let conn = self.read_guard();
         let raw = conn
             .query_row(
                 "SELECT value FROM settings WHERE key = 'adminPasswordHash'",
@@ -2958,7 +3244,7 @@ impl GuardDatabase {
     }
 
     pub fn get_app_setting(&self, key: &str) -> Option<String> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
+        let conn = self.read_guard();
         conn.query_row(
             "SELECT value FROM settings WHERE key = ?1",
             [key],
@@ -2970,7 +3256,7 @@ impl GuardDatabase {
     }
 
     pub fn set_app_setting(&self, key: &str, value: &str) -> rusqlite::Result<()> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
+        let conn = self.write_guard();
         conn.execute(
             "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
@@ -2980,13 +3266,13 @@ impl GuardDatabase {
     }
 
     pub fn delete_app_setting(&self, key: &str) -> rusqlite::Result<()> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
+        let conn = self.write_guard();
         conn.execute("DELETE FROM settings WHERE key = ?1", [key])?;
         Ok(())
     }
 
     pub fn save_admin_password_hash(&self, hash: &str) -> rusqlite::Result<()> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
+        let conn = self.write_guard();
         let raw = serde_json::to_string(hash).unwrap_or_else(|_| "\"\"".into());
         conn.execute(
             "INSERT INTO settings (key, value, updated_at) VALUES ('adminPasswordHash', ?1, ?2)
@@ -2998,7 +3284,7 @@ impl GuardDatabase {
 
     /// Persist a hashed remember-me login token (raw token never stored in SQLite).
     pub fn save_remember_token(&self, token_hash: &str, expires_at: i64) -> rusqlite::Result<()> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
+        let conn = self.write_guard();
         let now = now_ms();
         conn.execute(
             "DELETE FROM admin_remember_tokens WHERE expires_at <= ?1",
@@ -3019,20 +3305,22 @@ impl GuardDatabase {
         if token_hash.is_empty() {
             return None;
         }
-        let conn = self.conn.lock().expect("db mutex poisoned");
         let now = now_ms();
-        let expires_at = conn
-            .query_row(
+        let expires_at = {
+            let conn = self.read_guard();
+            conn.query_row(
                 "SELECT expires_at FROM admin_remember_tokens WHERE token_hash = ?1",
                 [token_hash],
                 |row| row.get::<_, i64>(0),
             )
             .optional()
             .ok()
-            .flatten()?;
+            .flatten()?
+        };
         if expires_at > now {
             Some(expires_at)
         } else {
+            let conn = self.write_guard();
             let _ = conn.execute(
                 "DELETE FROM admin_remember_tokens WHERE token_hash = ?1",
                 [token_hash],
@@ -3047,7 +3335,7 @@ impl GuardDatabase {
         token_hash: &str,
         expires_at: i64,
     ) -> rusqlite::Result<bool> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
+        let conn = self.write_guard();
         let now = now_ms();
         let affected = conn.execute(
             "UPDATE admin_remember_tokens
@@ -3059,7 +3347,7 @@ impl GuardDatabase {
     }
 
     pub fn delete_remember_token(&self, token_hash: &str) -> rusqlite::Result<()> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
+        let conn = self.write_guard();
         conn.execute(
             "DELETE FROM admin_remember_tokens WHERE token_hash = ?1",
             [token_hash],
@@ -3068,13 +3356,13 @@ impl GuardDatabase {
     }
 
     pub fn delete_all_remember_tokens(&self) -> rusqlite::Result<()> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
+        let conn = self.write_guard();
         conn.execute("DELETE FROM admin_remember_tokens", [])?;
         Ok(())
     }
 
     pub fn cleanup_expired_remember_tokens(&self) -> rusqlite::Result<usize> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
+        let conn = self.write_guard();
         conn.execute(
             "DELETE FROM admin_remember_tokens WHERE expires_at <= ?1",
             params![now_ms()],
@@ -3082,7 +3370,7 @@ impl GuardDatabase {
     }
 
     pub fn load_settings(&self, defaults: &RuntimeSettings) -> RuntimeSettings {
-        let conn = self.conn.lock().expect("db mutex poisoned");
+        let conn = self.read_guard();
         let Ok(mut stmt) = conn.prepare("SELECT key, value FROM settings") else {
             return defaults.clone();
         };
@@ -3307,7 +3595,7 @@ impl GuardDatabase {
     }
 
     pub fn save_settings(&self, settings: &RuntimeSettings) -> rusqlite::Result<()> {
-        let mut conn = self.conn.lock().expect("db mutex poisoned");
+        let mut conn = self.write_guard();
         let now = now_ms();
         let tx = conn.transaction()?;
         let pairs = settings_pairs(settings);
@@ -3328,7 +3616,7 @@ impl GuardDatabase {
     }
 
     pub fn load_routing(&self, defaults: &RoutingSettings) -> RoutingSettings {
-        let conn = self.conn.lock().expect("db mutex poisoned");
+        let conn = self.read_guard();
         let raw = conn
             .query_row(
                 "SELECT value FROM settings WHERE key = 'routing'",
@@ -3344,7 +3632,7 @@ impl GuardDatabase {
     }
 
     pub fn save_routing(&self, routing: &RoutingSettings) -> rusqlite::Result<()> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
+        let conn = self.write_guard();
         let raw = serde_json::to_string(routing).unwrap_or_else(|_| "{}".into());
         conn.execute(
             "INSERT INTO settings (key, value, updated_at) VALUES ('routing', ?1, ?2)
@@ -3355,7 +3643,7 @@ impl GuardDatabase {
     }
 
     pub fn apply_config_import(&self, plan: &ConfigImportPlan) -> rusqlite::Result<()> {
-        let mut conn = self.conn.lock().expect("db mutex poisoned");
+        let mut conn = self.write_guard();
         let tx = conn.transaction()?;
         let now = now_ms();
         if let Some(backends) = &plan.backends {
@@ -3460,7 +3748,7 @@ impl GuardDatabase {
     }
 
     pub fn list_backends(&self) -> rusqlite::Result<Vec<BackendRecord>> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
+        let conn = self.read_guard();
         let mut stmt = conn.prepare("SELECT * FROM backends ORDER BY id ASC")?;
         let items = stmt
             .query_map([], map_backend_row)?
@@ -3469,13 +3757,13 @@ impl GuardDatabase {
     }
 
     pub fn get_backend(&self, id: i64) -> rusqlite::Result<Option<BackendRecord>> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
+        let conn = self.read_guard();
         conn.query_row("SELECT * FROM backends WHERE id = ?1", [id], map_backend_row)
             .optional()
     }
 
     pub fn backend_count(&self) -> rusqlite::Result<i64> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
+        let conn = self.read_guard();
         conn.query_row("SELECT COUNT(*) FROM backends", [], |r| r.get(0))
     }
 
@@ -3552,7 +3840,7 @@ impl GuardDatabase {
         source: &str,
         adapter: &str,
     ) -> rusqlite::Result<BackendRecord> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
+        let conn = self.write_guard();
         let now = now_ms();
         let source = if source.trim().is_empty() { "manual" } else { source.trim() };
         let adapter = if adapter.trim().is_empty() {
@@ -3599,7 +3887,7 @@ impl GuardDatabase {
     }
 
     pub fn update_backend(&self, record: &BackendRecord) -> rusqlite::Result<()> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
+        let conn = self.write_guard();
         let adapter = if record.adapter.trim().is_empty() {
             "subconverter"
         } else {
@@ -3629,7 +3917,7 @@ impl GuardDatabase {
     }
 
     pub fn delete_backend(&self, id: i64) -> rusqlite::Result<bool> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
+        let conn = self.write_guard();
         let affected = conn.execute("DELETE FROM backends WHERE id = ?1", [id])?;
         Ok(affected > 0)
     }
@@ -3642,7 +3930,7 @@ impl GuardDatabase {
         target: &str,
         detail: &str,
     ) -> rusqlite::Result<()> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
+        let conn = self.write_guard();
         conn.execute(
             "INSERT INTO admin_audit (ts, actor, ip, action, target, detail) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![
@@ -3662,7 +3950,7 @@ impl GuardDatabase {
         page: i64,
         page_size: i64,
     ) -> rusqlite::Result<PaginatedResponse<AuditLogRecord>> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
+        let conn = self.read_guard();
         let page = page.max(1);
         let page_size = page_size.clamp(1, 200);
         let total: i64 = conn.query_row("SELECT COUNT(*) FROM admin_audit", [], |r| r.get(0))?;
@@ -3682,7 +3970,7 @@ impl GuardDatabase {
     }
 
     pub fn prune_ip_geo(&self, max_age_days: i64, max_rows: usize) -> rusqlite::Result<usize> {
-        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let conn = self.write_guard();
         let cutoff = now_ms() - max_age_days.max(1) * 86_400_000;
         let mut deleted = conn.execute("DELETE FROM ip_geo WHERE updated_at < ?1", params![cutoff])?;
         if max_rows > 0 {
@@ -3696,7 +3984,7 @@ impl GuardDatabase {
     }
 
     pub fn prune_audit(&self, keep: i64) -> rusqlite::Result<usize> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
+        let conn = self.write_guard();
         conn.execute(
             "DELETE FROM admin_audit WHERE id NOT IN (
                 SELECT id FROM admin_audit ORDER BY ts DESC, id DESC LIMIT ?1
@@ -3706,7 +3994,7 @@ impl GuardDatabase {
     }
 
     pub fn get_ip_geo(&self, ip: &str, min_updated_at: i64) -> Option<IpGeoInfo> {
-        let conn = self.conn.lock().ok()?;
+        let conn = self.read_guard();
         conn.query_row(
             "SELECT country, country_code, region, city, isp, organization, asn, timezone, postal_code, special, source
              FROM ip_geo WHERE ip = ?1 AND updated_at >= ?2",
@@ -3733,8 +4021,59 @@ impl GuardDatabase {
         .flatten()
     }
 
+    pub fn get_ip_geo_batch(&self, ips: &[String], min_updated_at: i64) -> HashMap<String, IpGeoInfo> {
+        let mut out = HashMap::new();
+        if ips.is_empty() {
+            return out;
+        }
+        let _ = self.with_read_conn(|conn| {
+            for chunk in ips.chunks(500) {
+                let placeholders = std::iter::repeat_n("?", chunk.len())
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let sql = format!(
+                    "SELECT ip, country, country_code, region, city, isp, organization, asn, timezone, postal_code, special, source
+                     FROM ip_geo WHERE updated_at >= ? AND ip IN ({placeholders})"
+                );
+                let mut params_vec: Vec<&dyn ToSql> = Vec::with_capacity(chunk.len() + 1);
+                params_vec.push(&min_updated_at);
+                for ip in chunk {
+                    params_vec.push(ip);
+                }
+                if let Ok(mut stmt) = conn.prepare(&sql)
+                    && let Ok(rows) = stmt.query_map(params_from_iter(params_vec), |row| {
+                        let ip: String = row.get(0)?;
+                        Ok((
+                            ip.clone(),
+                            IpGeoInfo {
+                                ip,
+                                country: row.get(1)?,
+                                country_code: row.get(2)?,
+                                region: row.get(3)?,
+                                city: row.get(4)?,
+                                isp: row.get(5)?,
+                                organization: row.get(6)?,
+                                asn: row.get::<_, Option<i64>>(7)?.and_then(|v| u32::try_from(v).ok()),
+                                timezone: row.get(8)?,
+                                postal_code: row.get(9)?,
+                                special: row.get(10)?,
+                                source: row.get(11)?,
+                            },
+                        ))
+                    })
+                {
+                    for row in rows.flatten() {
+                        out.insert(row.0, row.1);
+                    }
+                }
+            }
+            Ok(())
+        });
+        out
+    }
+
     pub fn save_ip_geo(&self, ip: &str, info: &IpGeoInfo, now: i64) -> rusqlite::Result<()> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
+        let conn = self.write_guard();
         conn.prepare_cached(
             "INSERT INTO ip_geo (
                 ip, country, country_code, region, city, isp, organization,
@@ -3795,7 +4134,7 @@ impl GuardDatabase {
         }
         type RawSubRow = (i64, i64, String, String, Option<String>, String, Option<i64>);
         let raw_rows: Vec<RawSubRow> = {
-            let conn = self.conn.lock().expect("db mutex poisoned");
+            let conn = self.read_guard();
             let cutoff = now_ms() - hours.clamp(1, 24 * 365) * 3_600_000;
             let mut stmt = conn.prepare_cached(
                 "SELECT id, ts, sub_ids_json, sub_domains_json, userinfo_json, sub_urls_json, node_count FROM request_logs
@@ -3821,7 +4160,6 @@ impl GuardDatabase {
         let mut keys: Vec<String> = Vec::new();
         for (log_id, ts, ids_raw, domains_raw, userinfo_raw, urls_raw, node_count_raw) in raw_rows {
             let domains = parse_string_vec(domains_raw);
-            let urls = self.store.decrypt_list_json(&urls_raw);
             let ids = parse_string_vec(ids_raw);
             let userinfo = parse_userinfo(userinfo_raw);
             let node_count = node_count_raw.and_then(|v| u32::try_from(v).ok());
@@ -3832,6 +4170,17 @@ impl GuardDatabase {
                     targets.push((format!("id:{id}"), id));
                 }
             }
+            // 仅在需要用 URL 作为主键或目标分组仍未收集满 20 条 URL 时才解密 sub_urls_json。
+            let need_urls = urls_raw != "[]"
+                && (targets.is_empty()
+                    || targets.iter().any(|(key, _)| {
+                        map.get(key).map(|entry| entry.urls.len() < 20).unwrap_or(true)
+                    }));
+            let urls = if need_urls {
+                self.store.decrypt_list_json(&urls_raw)
+            } else {
+                Vec::new()
+            };
             if targets.is_empty() {
                 let label = urls
                     .iter()
@@ -3975,7 +4324,7 @@ impl GuardDatabase {
     const CONVERTER_COLS: &'static str = "id, name, engine, driver, status, container_id, container_name, image, image_id, current_digest, previous_image, previous_digest, previous_image_id, port, command, args_json, env_json, binary_url, binary_sha256, binary_path, previous_command, previous_binary_path, health_url, backend_id, auto_update, update_interval_sec, last_checked_at, last_update_at, last_error, message, token, created_at, updated_at, docker_config_json";
 
     pub fn list_converters(&self) -> rusqlite::Result<Vec<crate::converters::ConverterRecord>> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
+        let conn = self.read_guard();
         let sql = format!("SELECT {} FROM converter_instances ORDER BY id ASC", Self::CONVERTER_COLS);
         let mut stmt = conn.prepare(&sql)?;
         let items = stmt
@@ -3985,19 +4334,19 @@ impl GuardDatabase {
     }
 
     pub fn get_converter(&self, id: i64) -> rusqlite::Result<Option<crate::converters::ConverterRecord>> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
+        let conn = self.read_guard();
         let sql = format!("SELECT {} FROM converter_instances WHERE id = ?1", Self::CONVERTER_COLS);
         conn.query_row(&sql, [id], Self::map_converter_row).optional()
     }
 
     pub fn get_converter_by_name(&self, name: &str) -> rusqlite::Result<Option<crate::converters::ConverterRecord>> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
+        let conn = self.read_guard();
         let sql = format!("SELECT {} FROM converter_instances WHERE name = ?1", Self::CONVERTER_COLS);
         conn.query_row(&sql, [name], Self::map_converter_row).optional()
     }
 
     pub fn insert_converter(&self, record: &crate::converters::ConverterRecord) -> rusqlite::Result<crate::converters::ConverterRecord> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
+        let conn = self.write_guard();
         let now = now_ms();
         let created = if record.created_at > 0 { record.created_at } else { now };
         let updated = if record.updated_at > 0 { record.updated_at } else { now };
@@ -4056,7 +4405,7 @@ impl GuardDatabase {
     }
 
     pub fn update_converter(&self, record: &crate::converters::ConverterRecord) -> rusqlite::Result<()> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
+        let conn = self.write_guard();
         conn.execute(
             "UPDATE converter_instances SET name = ?1, engine = ?2, driver = ?3, status = ?4,
                 container_id = ?5, container_name = ?6, image = ?7, image_id = ?8,
@@ -4108,7 +4457,7 @@ impl GuardDatabase {
     }
 
     pub fn delete_converter(&self, id: i64) -> rusqlite::Result<bool> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
+        let conn = self.write_guard();
         let affected = conn.execute("DELETE FROM converter_instances WHERE id = ?1", [id])?;
         Ok(affected > 0)
     }
@@ -4120,7 +4469,7 @@ impl GuardDatabase {
         source: &str,
         now: i64,
     ) -> rusqlite::Result<i64> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
+        let conn = self.write_guard();
         conn.execute(
             "INSERT INTO rule_revisions (rule_id, snapshot_json, source, created_at)
              VALUES (?1, ?2, ?3, ?4)",
@@ -4137,7 +4486,7 @@ impl GuardDatabase {
         if limit == 0 {
             return Ok(Vec::new());
         }
-        let conn = self.conn.lock().expect("db mutex poisoned");
+        let conn = self.read_guard();
         let mut stmt = conn.prepare(
             "SELECT id, rule_id, source, created_at, LENGTH(CAST(snapshot_json AS BLOB))
              FROM rule_revisions
@@ -4159,7 +4508,7 @@ impl GuardDatabase {
     }
 
     pub fn get_rule_revision(&self, id: i64) -> rusqlite::Result<Option<RuleRevisionRecord>> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
+        let conn = self.read_guard();
         conn.query_row(
             "SELECT id, rule_id, source, created_at, snapshot_json
              FROM rule_revisions
@@ -4179,7 +4528,7 @@ impl GuardDatabase {
     }
 
     pub fn prune_rule_revisions(&self, rule_id: &str, keep: usize) -> rusqlite::Result<usize> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
+        let conn = self.write_guard();
         if keep == 0 {
             return conn.execute(
                 "DELETE FROM rule_revisions WHERE rule_id = ?1",
@@ -4380,7 +4729,7 @@ mod tests {
     fn legacy_proxy_enabled_switch_migrates_to_proxy_mode() {
         let db = GuardDatabase::open(":memory:").unwrap();
         let write = |key: &str, value: &str| {
-            let conn = db.conn.lock().expect("db mutex poisoned");
+            let conn = db.write_guard();
             conn.execute(
                 "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)\r\n                 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
                 params![key, value, 1_i64],
@@ -4388,7 +4737,7 @@ mod tests {
             .unwrap();
         };
         let clear = |key: &str| {
-            let conn = db.conn.lock().expect("db mutex poisoned");
+            let conn = db.write_guard();
             conn.execute("DELETE FROM settings WHERE key = ?1", params![key])
                 .unwrap();
         };
@@ -5017,7 +5366,7 @@ mod tests {
             }];
             db.save_settings(&settings).unwrap();
             {
-                let conn = db.conn.lock().unwrap();
+                let conn = db.write_guard();
                 conn.execute(
                     "DELETE FROM settings WHERE key = ?1",
                     [MIGRATE_DEFAULT_RULE_NAME_FLAG],
@@ -5052,7 +5401,7 @@ mod tests {
         loaded.dynamic_rules = vec![custom];
         db.save_settings(&loaded).unwrap();
         {
-            let conn = db.conn.lock().unwrap();
+            let conn = db.write_guard();
             conn.execute(
                 "DELETE FROM settings WHERE key = ?1",
                 [MIGRATE_DEFAULT_RULE_NAME_FLAG],
@@ -5092,7 +5441,7 @@ mod tests {
             dynamic_rule_id: Some(crate::rule_center::DEFAULT_RULE_ID.to_string()),
         };
         {
-            let conn = db.conn.lock().unwrap();
+            let conn = db.write_guard();
             conn.execute(
                 "DELETE FROM settings WHERE key = 'builtin:remote-config-group-default:v1'",
                 [],
@@ -5120,7 +5469,7 @@ mod tests {
     fn migration_renames_legacy_source_group() {
         let db = GuardDatabase::open(":memory:").unwrap();
         {
-            let conn = db.conn.lock().unwrap();
+            let conn = db.write_guard();
             conn.execute(
                 "DELETE FROM settings WHERE key = 'builtin:rule-source-group:v1'",
                 [],
@@ -5147,7 +5496,7 @@ mod tests {
     fn migration_enables_drop_direct_only_groups_for_existing_rules() {
         let db = GuardDatabase::open(":memory:").unwrap();
         {
-            let conn = db.conn.lock().unwrap();
+            let conn = db.write_guard();
             conn.execute(
                 "DELETE FROM settings WHERE key = 'migration.drop_direct_only_groups.v1'",
                 [],
@@ -5171,7 +5520,7 @@ mod tests {
     fn migration_keeps_user_disabled_drop_direct_only_groups() {
         let db = GuardDatabase::open(":memory:").unwrap();
         {
-            let conn = db.conn.lock().unwrap();
+            let conn = db.write_guard();
             conn.execute(
                 "DELETE FROM settings WHERE key = 'migration.drop_direct_only_groups.v1'",
                 [],
@@ -5204,7 +5553,7 @@ mod tests {
     fn migration_renames_builtin_group_label_to_builtin_rules() {
         let db = GuardDatabase::open(":memory:").unwrap();
         {
-            let conn = db.conn.lock().unwrap();
+            let conn = db.write_guard();
             conn.execute(
                 "DELETE FROM settings WHERE key = 'builtin:rule-config-group-name:v2'",
                 [],
@@ -5267,7 +5616,7 @@ mod tests {
                 .unwrap();
         let legacy = crate::builtin_rules::builtin_remote_config_item(builtin_rule);
         {
-            let conn = db.conn.lock().unwrap();
+            let conn = db.write_guard();
             conn.execute(
                 "DELETE FROM settings WHERE key = 'defaultDynamicRuleMigrationV1'",
                 [],
@@ -5579,7 +5928,7 @@ mod tests {
         let db = GuardDatabase::open(":memory:").unwrap();
         let now = now_ms();
         {
-            let conn = db.conn.lock().unwrap();
+            let conn = db.write_guard();
             conn.execute(
                 "INSERT INTO ip_geo (ip, country, updated_at) VALUES (?1, 'Old', ?2)",
                 params!["1.1.1.1", now - 40 * 86_400_000],
@@ -5595,7 +5944,7 @@ mod tests {
         }
         let removed = db.prune_ip_geo(30, 1).unwrap();
         assert_eq!(removed, 2);
-        let conn = db.conn.lock().unwrap();
+        let conn = db.read_guard();
         let remaining: Vec<String> = conn
             .prepare("SELECT ip FROM ip_geo")
             .unwrap()
@@ -5712,5 +6061,214 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&base_dir);
+    }
+
+    #[test]
+    fn wal_read_pool_concurrent_readers_and_writer() {
+        let base_dir = std::env::temp_dir().join(format!(
+            "subgate-wal-pool-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        fs::create_dir_all(&base_dir).unwrap();
+        let db_path = base_dir.join("concurrent.db");
+        let db = std::sync::Arc::new(GuardDatabase::open(db_path.to_str().unwrap()).unwrap());
+        let now = now_ms();
+
+        // Seed baseline rows so concurrent readers immediately exercise indexes & decryption.
+        let seed_batch: Vec<PreparedRequestLog> = (0..10)
+            .map(|i| {
+                db.prepare_log(NewRequestLog {
+                    ts: now - (10 - i) * 1000,
+                    client_ip: format!("198.51.100.{}", i + 1),
+                    user_agent: "seed-ua".into(),
+                    method: "GET".into(),
+                    path: "/sub".into(),
+                    query_raw: format!("target=clash&url=https://sub.example.com/{i}"),
+                    request_url: format!("https://gw.example.com/sub?i={i}"),
+                    target: "clash".into(),
+                    config_url: String::new(),
+                    sub_urls: vec![format!("https://sub.example.com/s/{i}")],
+                    sub_domains: vec!["sub.example.com".into()],
+                    sub_ids: vec![format!("sub-{i}")],
+                    status_code: 200,
+                    upstream_status: Some(200),
+                    latency_ms: 15,
+                    response_bytes: 512,
+                    action: RequestAction::Allow,
+                    matched_rule_id: None,
+                    matched_rule_type: None,
+                    matched_rule_value: None,
+                    error_message: None,
+                    userinfo: None,
+                    response_kind: Some("subscription".into()),
+                    node_count: Some(5),
+                    backend_id: None,
+                    backend_name: None,
+                    attempt_count: 1,
+                    failover: false,
+                    attempts: Vec::new(),
+                    cache_status: None,
+                    short_code: None,
+                    resolved_url: None,
+                })
+            })
+            .collect();
+        let seed_res = db.insert_prepared_logs(seed_batch);
+        assert_eq!(seed_res.len(), 10);
+        assert!(seed_res.iter().all(Result::is_ok));
+
+        let ip_info = IpGeoInfo {
+            ip: "203.0.113.5".into(),
+            country: Some("Japan".into()),
+            country_code: Some("JP".into()),
+            region: None,
+            city: Some("Tokyo".into()),
+            isp: None,
+            organization: None,
+            asn: None,
+            timezone: None,
+            postal_code: None,
+            special: None,
+            source: Some("test".into()),
+        };
+        db.save_ip_geo("203.0.113.5", &ip_info, now).unwrap();
+
+        let writer_db = std::sync::Arc::clone(&db);
+        let writer_handle = std::thread::spawn(move || {
+            for i in 0..30 {
+                let ts = now + i * 10;
+                let rec = writer_db
+                    .insert_log(NewRequestLog {
+                        ts,
+                        client_ip: format!("203.0.113.{}", (i % 10) + 1),
+                        user_agent: "writer".into(),
+                        method: "GET".into(),
+                        path: "/sub".into(),
+                        query_raw: String::new(),
+                        request_url: format!("https://gw.example.com/sub?w={i}"),
+                        target: "clash".into(),
+                        config_url: String::new(),
+                        sub_urls: vec![format!("https://sub.example.com/w/{i}")],
+                        sub_domains: vec!["sub.example.com".into()],
+                        sub_ids: vec![format!("w-{i}")],
+                        status_code: 200,
+                        upstream_status: Some(200),
+                        latency_ms: 8,
+                        response_bytes: 256,
+                        action: RequestAction::Allow,
+                        matched_rule_id: None,
+                        matched_rule_type: None,
+                        matched_rule_value: None,
+                        error_message: None,
+                        userinfo: None,
+                        response_kind: Some("subscription".into()),
+                        node_count: Some(2),
+                        backend_id: None,
+                        backend_name: None,
+                        attempt_count: 1,
+                        failover: false,
+                        attempts: Vec::new(),
+                        cache_status: None,
+                        short_code: None,
+                        resolved_url: None,
+                    })
+                    .expect("concurrent writer insert_log");
+                assert!(writer_db.get_log_by_id(rec.id).unwrap().is_some());
+            }
+        });
+
+        let mut reader_handles = Vec::new();
+        for _ in 0..4 {
+            let rdb = std::sync::Arc::clone(&db);
+            reader_handles.push(std::thread::spawn(move || {
+                for _ in 0..20 {
+                    let _ = rdb.get_stats(24).expect("concurrent get_stats");
+                    let _ = rdb
+                        .query_logs(&LogQueryFilter {
+                            page: 1,
+                            page_size: 20,
+                            ..Default::default()
+                        })
+                        .expect("concurrent query_logs");
+                    let _ = rdb.list_subscriptions(24, 50).expect("concurrent list_subscriptions");
+                    let geo = rdb.get_ip_geo_batch(&["203.0.113.5".into(), "198.51.100.99".into()], 0);
+                    assert_eq!(geo.get("203.0.113.5").and_then(|g| g.country_code.as_deref()), Some("JP"));
+                }
+            }));
+        }
+
+        writer_handle.join().unwrap();
+        for h in reader_handles {
+            h.join().unwrap();
+        }
+        let final_page = db
+            .query_logs(&LogQueryFilter {
+                page: 1,
+                page_size: 100,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(final_page.total, 40);
+        drop(db);
+        let _ = fs::remove_dir_all(&base_dir);
+    }
+
+    #[test]
+    fn prune_logs_over_max_rows_keeps_newest_boundary() {
+        let db = GuardDatabase::open(":memory:").unwrap();
+        let base_ts = 1_700_000_000_000_i64;
+        for i in 0..10 {
+            db.insert_log(NewRequestLog {
+                ts: base_ts + i * 1000,
+                client_ip: format!("192.0.2.{i}"),
+                user_agent: "ua".into(),
+                method: "GET".into(),
+                path: "/sub".into(),
+                query_raw: String::new(),
+                request_url: format!("https://gw.example.com/{i}"),
+                target: "clash".into(),
+                config_url: String::new(),
+                sub_urls: Vec::new(),
+                sub_domains: Vec::new(),
+                sub_ids: Vec::new(),
+                status_code: 200,
+                upstream_status: Some(200),
+                latency_ms: 1,
+                response_bytes: 10,
+                action: RequestAction::Allow,
+                matched_rule_id: None,
+                matched_rule_type: None,
+                matched_rule_value: None,
+                error_message: None,
+                userinfo: None,
+                response_kind: None,
+                node_count: None,
+                backend_id: None,
+                backend_name: None,
+                attempt_count: 1,
+                failover: false,
+                attempts: Vec::new(),
+                cache_status: None,
+                short_code: None,
+                resolved_url: None,
+            })
+            .unwrap();
+        }
+        let deleted = db.prune_logs_over_max_rows(3).unwrap();
+        assert_eq!(deleted, 7);
+        let remaining = db
+            .query_logs(&LogQueryFilter {
+                page: 1,
+                page_size: 20,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(remaining.total, 3);
+        let kept_ts: Vec<i64> = remaining.items.iter().map(|r| r.ts).collect();
+        assert_eq!(
+            kept_ts,
+            vec![base_ts + 9000, base_ts + 8000, base_ts + 7000]
+        );
     }
 }

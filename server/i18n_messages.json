@@ -4954,5 +4954,69 @@
   {
     "zh": "该订阅 ID 已被其他聚合分组占用，请更换",
     "en": "This subscription ID is already used by another aggregate group"
+  },
+  {
+    "zh": "日志详情查询失败",
+    "en": "Failed to load log detail"
+  },
+  {
+    "zh": "日志清理失败",
+    "en": "Failed to clear logs"
+  },
+  {
+    "zh": "存储清理失败",
+    "en": "Failed to clean up storage"
+  },
+  {
+    "zh": "黑名单查询失败",
+    "en": "Failed to load blacklist"
+  },
+  {
+    "zh": "短链查询失败",
+    "en": "Failed to load short links"
+  },
+  {
+    "zh": "审计日志查询失败",
+    "en": "Failed to load audit logs"
+  },
+  {
+    "zh": "配置导入失败",
+    "en": "Failed to import configuration"
+  },
+  {
+    "zh": "重载后端池失败",
+    "en": "Failed to reload backend pool"
+  },
+  {
+    "zh": "查询订阅源失败",
+    "en": "Failed to query subscription sources"
+  },
+  {
+    "zh": "查询抓取日志失败",
+    "en": "Failed to query fetch logs"
+  },
+  {
+    "zh": "读取节点列表失败",
+    "en": "Failed to read node list"
+  },
+  {
+    "zh": "读取聚合节点失败",
+    "en": "Failed to read aggregate nodes"
+  },
+  {
+    "zh": "预览聚合节点失败",
+    "en": "Failed to preview aggregate nodes"
+  },
+  {
+    "zh": "查询聚合分组失败",
+    "en": "Failed to query aggregate groups"
+  },
+  {
+    "zh": "查询聚合统计失败",
+    "en": "Failed to query aggregate statistics"
+  },
+  {
+    "zh": "查询聚合日志失败",
+    "en": "Failed to query aggregate logs"
   }
 ]

@@ -83,10 +83,79 @@ impl Metrics {
     }
 }
 
+const LOG_WRITER_MAX_BATCH: usize = 64;
+
+struct PendingLogWrite {
+    log: crate::db::PreparedRequestLog,
+    reply: tokio::sync::oneshot::Sender<rusqlite::Result<RequestLogRecord>>,
+}
+
+/// 异步请求日志批量提交器（Group Commit）。
+/// 使用独立命名 OS 线程而非 `tokio::spawn`，确保 `AppState::new` 可在非 Tokio 同步测试中调用，
+/// 并在所有 `AppState` clone 释放后自然退出。
+#[derive(Clone)]
+pub struct LogBatchWriter {
+    tx: std::sync::mpsc::Sender<PendingLogWrite>,
+}
+
+impl LogBatchWriter {
+    pub fn spawn(db: Arc<GuardDatabase>) -> Self {
+        let (tx, rx) = std::sync::mpsc::channel::<PendingLogWrite>();
+        std::thread::Builder::new()
+            .name("sg-log-writer".into())
+            .spawn(move || {
+                while let Ok(first) = rx.recv() {
+                    let mut batch = Vec::with_capacity(16);
+                    let mut replies = Vec::with_capacity(16);
+                    batch.push(first.log);
+                    replies.push(first.reply);
+                    while batch.len() < LOG_WRITER_MAX_BATCH {
+                        match rx.try_recv() {
+                            Ok(next) => {
+                                batch.push(next.log);
+                                replies.push(next.reply);
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                    let results = db.insert_prepared_logs(batch);
+                    for (reply, res) in replies.into_iter().zip(results) {
+                        let _ = reply.send(res);
+                    }
+                }
+            })
+            .expect("failed to spawn sg-log-writer thread");
+        Self { tx }
+    }
+
+    pub async fn write(
+        &self,
+        log: crate::db::PreparedRequestLog,
+    ) -> rusqlite::Result<RequestLogRecord> {
+        let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+        self.tx
+            .send(PendingLogWrite {
+                log,
+                reply: reply_tx,
+            })
+            .map_err(|_| {
+                rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::other(
+                    "log writer stopped",
+                )))
+            })?;
+        reply_rx.await.map_err(|_| {
+            rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::other(
+                "log writer dropped reply",
+            )))
+        })?
+    }
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub config: Arc<ServerConfig>,
     pub db: Arc<GuardDatabase>,
+    pub log_writer: LogBatchWriter,
     pub guard: Arc<GuardEngine>,
     pub http: crate::net_proxy::DynamicClient,
     pub outbound: crate::net_guard::OutboundClient,
@@ -162,9 +231,11 @@ impl AppState {
             Some(alerts.clone()),
         ));
 
+        let log_writer = LogBatchWriter::spawn(Arc::clone(&db));
         Ok(Self {
             config: Arc::new(config),
             db,
+            log_writer,
             guard,
             http,
             outbound,
@@ -2247,19 +2318,22 @@ async fn public_fallback_handler(
             return public_error_response(&method, &headers, StatusCode::NOT_FOUND, &state);
         };
         let now = now_ms();
-        let link = match state.db.touch_short_link_access(
-            &code,
-            now,
-            settings.short_link_sliding_renewal,
-        ) {
-            Ok(crate::db::ShortLinkTouchOutcome::Allowed(link)) => link,
-            Ok(crate::db::ShortLinkTouchOutcome::LimitReached) => {
+        let db = Arc::clone(&state.db);
+        let code_owned = code.clone();
+        let renew = settings.short_link_sliding_renewal;
+        let touch_res = tokio::task::spawn_blocking(move || {
+            db.touch_short_link_access(&code_owned, now, renew)
+        })
+        .await;
+        let link = match touch_res {
+            Ok(Ok(crate::db::ShortLinkTouchOutcome::Allowed(link))) => link,
+            Ok(Ok(crate::db::ShortLinkTouchOutcome::LimitReached)) => {
                 return public_error_response(&method, &headers, StatusCode::GONE, &state);
             }
-            Ok(crate::db::ShortLinkTouchOutcome::NotFound) => {
+            Ok(Ok(crate::db::ShortLinkTouchOutcome::NotFound)) => {
                 return public_error_response(&method, &headers, StatusCode::NOT_FOUND, &state);
             }
-            Err(_) => {
+            Ok(Err(_)) | Err(_) => {
                 return public_error_response(
                     &method,
                     &headers,
@@ -2589,26 +2663,31 @@ async fn handle_agg_public_request(
     let config_override = origin_cfg.or(target_cfg);
     let raw_mode = origin_raw || target_raw;
 
-    let (_profile_id, profile_rule_url, block_browser) = match crate::aggregation::lookup_enabled_profile_meta_by_token(
-        &state.db,
-        raw_token,
-    ) {
-        Ok(crate::aggregation::ProfileLookupOutcome::Found(id, rule_url, block_browser)) => {
-            (id, rule_url, block_browser)
-        }
-        Ok(crate::aggregation::ProfileLookupOutcome::LimitReached) => {
-            return public_error_response(&method, headers, StatusCode::GONE, state);
-        }
-        Ok(crate::aggregation::ProfileLookupOutcome::NotFound) => {
-            return public_error_response(&method, headers, StatusCode::NOT_FOUND, state);
-        }
-        Err(_) => {
-            return public_error_response(
-                &method,
-                headers,
-                StatusCode::INTERNAL_SERVER_ERROR,
-                state,
-            );
+    let (_profile_id, profile_rule_url, block_browser) = {
+        let db = Arc::clone(&state.db);
+        let token_owned = raw_token.to_string();
+        match tokio::task::spawn_blocking(move || {
+            crate::aggregation::lookup_enabled_profile_meta_by_token(&db, &token_owned)
+        })
+        .await
+        {
+            Ok(Ok(crate::aggregation::ProfileLookupOutcome::Found(id, rule_url, block_browser))) => {
+                (id, rule_url, block_browser)
+            }
+            Ok(Ok(crate::aggregation::ProfileLookupOutcome::LimitReached)) => {
+                return public_error_response(&method, headers, StatusCode::GONE, state);
+            }
+            Ok(Ok(crate::aggregation::ProfileLookupOutcome::NotFound)) => {
+                return public_error_response(&method, headers, StatusCode::NOT_FOUND, state);
+            }
+            Ok(Err(_)) | Err(_) => {
+                return public_error_response(
+                    &method,
+                    headers,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    state,
+                );
+            }
         }
     };
 
@@ -2672,24 +2751,34 @@ async fn handle_agg_public_request(
     }
 
     if !effective_rule.is_empty() && settings.public_convert_enabled {
-        let prepared = match crate::aggregation::prepare_profile_by_token(
-            &state.db,
-            raw_token,
-            crate::aggregation::OutputFormat::Base64,
-            settings.agg_default_refresh_minutes,
-            &default_name,
-        ) {
-            Ok(Some(prepared)) => prepared,
-            Ok(None) => {
-                return public_error_response(&method, headers, StatusCode::NOT_FOUND, state);
-            }
-            Err(_) => {
-                return public_error_response(
-                    &method,
-                    headers,
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    state,
-                );
+        let prepared = {
+            let db = Arc::clone(&state.db);
+            let token_owned = raw_token.to_string();
+            let default_refresh = settings.agg_default_refresh_minutes;
+            let default_name_owned = default_name.clone();
+            match tokio::task::spawn_blocking(move || {
+                crate::aggregation::prepare_profile_by_token(
+                    &db,
+                    &token_owned,
+                    crate::aggregation::OutputFormat::Base64,
+                    default_refresh,
+                    &default_name_owned,
+                )
+            })
+            .await
+            {
+                Ok(Ok(Some(prepared))) => prepared,
+                Ok(Ok(None)) => {
+                    return public_error_response(&method, headers, StatusCode::NOT_FOUND, state);
+                }
+                Ok(Err(_)) | Err(_) => {
+                    return public_error_response(
+                        &method,
+                        headers,
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        state,
+                    );
+                }
             }
         };
         let via = if short_code.is_some() {
@@ -2720,29 +2809,43 @@ async fn handle_agg_public_request(
         .unwrap_or("");
     let output_format =
         crate::aggregation::resolve_output_format(explicit_target.as_deref(), Some(ua));
-    match crate::aggregation::serve_profile_by_token_logged(
-        &state.db,
-        raw_token,
-        output_format,
-        settings.agg_default_refresh_minutes,
-        &default_name,
-        now_ms(),
-        &client_ip,
-        ua,
-        base_via,
-        short_code.unwrap_or(""),
-        "",
-    ) {
-        Ok(crate::aggregation::ServeProfileOutcome::Served(output)) => {
+    let serve_res = {
+        let db = Arc::clone(&state.db);
+        let token_owned = raw_token.to_string();
+        let default_refresh = settings.agg_default_refresh_minutes;
+        let client_ip_owned = client_ip.clone();
+        let ua_owned = ua.to_string();
+        let base_via_owned = base_via.to_string();
+        let short_code_owned = short_code.unwrap_or("").to_string();
+        let now = now_ms();
+        tokio::task::spawn_blocking(move || {
+            crate::aggregation::serve_profile_by_token_logged(
+                &db,
+                &token_owned,
+                output_format,
+                default_refresh,
+                &default_name,
+                now,
+                &client_ip_owned,
+                &ua_owned,
+                &base_via_owned,
+                &short_code_owned,
+                "",
+            )
+        })
+        .await
+    };
+    match serve_res {
+        Ok(Ok(crate::aggregation::ServeProfileOutcome::Served(output))) => {
             build_agg_public_response(output, method == Method::HEAD, browser_request)
         }
-        Ok(crate::aggregation::ServeProfileOutcome::LimitReached) => {
+        Ok(Ok(crate::aggregation::ServeProfileOutcome::LimitReached)) => {
             public_error_response(&method, headers, StatusCode::GONE, state)
         }
-        Ok(crate::aggregation::ServeProfileOutcome::NotFound) => {
+        Ok(Ok(crate::aggregation::ServeProfileOutcome::NotFound)) => {
             public_error_response(&method, headers, StatusCode::NOT_FOUND, state)
         }
-        Err(_) => public_error_response(
+        Ok(Err(_)) | Err(_) => public_error_response(
             &method,
             headers,
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -11261,6 +11364,69 @@ custom_proxy_group=Proxy`select`.*
         .unwrap();
         assert_eq!(restore_snap["snapshot"]["name"], "规则A-v2");
         assert_eq!(restore_snap["snapshot"]["status"], "published");
+    }
+
+    #[tokio::test]
+    async fn log_batch_writer_commits_concurrent_burst() {
+        let db = Arc::new(GuardDatabase::open(":memory:").unwrap());
+        let writer = LogBatchWriter::spawn(Arc::clone(&db));
+        let now = crate::db::now_ms();
+        let mut tasks = tokio::task::JoinSet::new();
+        for i in 0..50_i64 {
+            let w = writer.clone();
+            let d = Arc::clone(&db);
+            tasks.spawn(async move {
+                let prepared = d.prepare_log(crate::models::NewRequestLog {
+                    ts: now + i,
+                    client_ip: format!("198.51.100.{}", (i % 50) + 1),
+                    user_agent: "burst-test".into(),
+                    method: "GET".into(),
+                    path: "/sub".into(),
+                    query_raw: String::new(),
+                    request_url: format!("https://gw.example.com/burst/{i}"),
+                    target: "clash".into(),
+                    config_url: String::new(),
+                    sub_urls: Vec::new(),
+                    sub_domains: Vec::new(),
+                    sub_ids: Vec::new(),
+                    status_code: 200,
+                    upstream_status: Some(200),
+                    latency_ms: i as u64,
+                    response_bytes: 128,
+                    action: crate::models::RequestAction::Allow,
+                    matched_rule_id: None,
+                    matched_rule_type: None,
+                    matched_rule_value: None,
+                    error_message: None,
+                    userinfo: None,
+                    response_kind: None,
+                    node_count: None,
+                    backend_id: None,
+                    backend_name: None,
+                    attempt_count: 1,
+                    failover: false,
+                    attempts: Vec::new(),
+                    cache_status: None,
+                    short_code: None,
+                    resolved_url: None,
+                });
+                w.write(prepared).await.expect("batch write ok")
+            });
+        }
+        let mut ids = std::collections::HashSet::new();
+        while let Some(joined) = tasks.join_next().await {
+            let rec = joined.unwrap();
+            assert!(ids.insert(rec.id), "duplicate log id {}", rec.id);
+        }
+        assert_eq!(ids.len(), 50);
+        let page = db
+            .query_logs(&crate::db::LogQueryFilter {
+                page: 1,
+                page_size: 100,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(page.total, 50);
     }
 
 }

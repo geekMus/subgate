@@ -591,7 +591,7 @@ fn confirmed_subscription_fields(
     }
 }
 
-fn write_log(state: &AppState, meta: &RequestMeta<'_>, details: LogDetails) {
+async fn write_log(state: &AppState, meta: &RequestMeta<'_>, details: LogDetails) {
     let latency_ms = meta.start.elapsed().as_millis() as u64;
     state.metrics.observe_latency(latency_ms);
     let failover = details.attempts.len() > 1;
@@ -627,7 +627,7 @@ fn write_log(state: &AppState, meta: &RequestMeta<'_>, details: LogDetails) {
         c
     };
     let sanitized_config_url = sanitize_public_rule_url(&meta.parsed.config_url);
-    if let Ok(log) = state.db.insert_log(NewRequestLog {
+    let prepared = state.db.prepare_log(NewRequestLog {
         ts: meta.ts,
         client_ip: meta.client_ip.to_string(),
         user_agent: meta.user_agent.to_string(),
@@ -660,11 +660,13 @@ fn write_log(state: &AppState, meta: &RequestMeta<'_>, details: LogDetails) {
         cache_status: details.cache_status,
         short_code: meta.short_code.map(str::to_string),
         resolved_url: meta.resolved_url.map(public_log_url),
-    }) {
+    });
+    if let Ok(log) = state.log_writer.write(prepared).await {
         let _ = state.log_tx.send(log);
     }
     if details.status_code < 500 && !meta.parsed.sub_urls.is_empty() {
         let mut seen_tokens = std::collections::HashSet::new();
+        let mut access_tasks = Vec::new();
         for sub_url in &meta.parsed.sub_urls {
             if is_internal_callback_url(sub_url) {
                 continue;
@@ -677,22 +679,42 @@ fn write_log(state: &AppState, meta: &RequestMeta<'_>, details: LogDetails) {
                 } else {
                     "convert"
                 };
-                crate::aggregation::record_profile_access_by_token(
-                    &state.db,
-                    &token,
-                    crate::aggregation::AggAccessLogInput {
-                        client_ip: meta.client_ip,
-                        user_agent: meta.user_agent,
-                        format: &meta.parsed.target,
-                        via,
-                        short_code: meta.short_code.unwrap_or(""),
-                        rule_url: &sanitized_config_url,
-                        node_count: confirmed.node_count.unwrap_or(0) as usize,
-                        status: details.status_code,
-                        ts: meta.ts,
-                    },
-                );
+                access_tasks.push((
+                    token,
+                    meta.client_ip.to_string(),
+                    meta.user_agent.to_string(),
+                    meta.parsed.target.clone(),
+                    via,
+                    meta.short_code.unwrap_or("").to_string(),
+                    sanitized_config_url.clone(),
+                    confirmed.node_count.unwrap_or(0) as usize,
+                    details.status_code,
+                    meta.ts,
+                ));
             }
+        }
+        if !access_tasks.is_empty() {
+            let db = Arc::clone(&state.db);
+            let _ = tokio::task::spawn_blocking(move || {
+                for (token, client_ip, user_agent, format, via, short_code, rule_url, node_count, status, ts) in access_tasks {
+                    crate::aggregation::record_profile_access_by_token(
+                        &db,
+                        &token,
+                        crate::aggregation::AggAccessLogInput {
+                            client_ip: &client_ip,
+                            user_agent: &user_agent,
+                            format: &format,
+                            via,
+                            short_code: &short_code,
+                            rule_url: &rule_url,
+                            node_count,
+                            status,
+                            ts,
+                        },
+                    );
+                }
+            })
+            .await;
         }
     }
     let _ = meta.query_raw;
@@ -1162,7 +1184,7 @@ fn bump_response_metrics(state: &AppState, status: u16, failover: bool) {
     }
 }
 
-fn log_flight(
+async fn log_flight(
     state: &AppState,
     meta: &RequestMeta<'_>,
     flight: &FlightResult,
@@ -1204,7 +1226,8 @@ fn log_flight(
             attempts: flight.attempts.clone(),
             cache_status: cache_status.map(str::to_string),
         },
-    );
+    )
+    .await;
     bump_response_metrics(state, status, flight.failover());
     response_from_cached(
         response,
@@ -1214,7 +1237,7 @@ fn log_flight(
     )
 }
 
-fn finish_dispatch_response(
+async fn finish_dispatch_response(
     state: &AppState,
     meta: &RequestMeta<'_>,
     result: DispatchResult,
@@ -1240,10 +1263,10 @@ fn finish_dispatch_response(
         upstream_status,
         error_message: error_detail,
     };
-    log_flight(state, meta, &flight, None, None)
+    log_flight(state, meta, &flight, None, None).await
 }
 
-fn log_cache_hit(
+async fn log_cache_hit(
     state: &AppState,
     meta: &RequestMeta<'_>,
     cached: &CachedHit,
@@ -1281,10 +1304,11 @@ fn log_cache_hit(
             attempts: Vec::new(),
             cache_status: Some(cache_status.to_string()),
         },
-    );
+    )
+    .await;
 }
 
-fn mask_block_response(
+async fn mask_block_response(
     state: &AppState,
     meta: &RequestMeta<'_>,
     status: StatusCode,
@@ -1312,7 +1336,8 @@ fn mask_block_response(
             attempts: Vec::new(),
             cache_status: None,
         },
-    );
+    )
+    .await;
     Response::builder()
         .status(status)
         .header("content-type", "text/plain; charset=utf-8")
@@ -2789,7 +2814,8 @@ async fn handle_guarded_request(
                     attempts: Vec::new(),
                     cache_status: None,
                 },
-            );
+            )
+            .await;
             return Response::builder()
                 .status(StatusCode::from_u16(decision.status_code).unwrap_or(StatusCode::FORBIDDEN))
                 .header("content-type", "text/plain; charset=utf-8")
@@ -2798,7 +2824,7 @@ async fn handle_guarded_request(
                 .unwrap();
         }
         Err(GuardedReject::Block(status, message)) => {
-            return mask_block_response(state, &meta, status, &message);
+            return mask_block_response(state, &meta, status, &message).await;
         }
     };
 
@@ -2831,7 +2857,7 @@ async fn handle_guarded_request(
         let cache_key = cache_key_for(path, query_raw, headers, policy_fingerprint.as_deref());
         if let Some(hit) = state.cache.get_fresh(&cache_key) {
             state.metrics.cache_hits.fetch_add(1, Ordering::Relaxed);
-            log_cache_hit(state, &meta, &hit, "hit");
+            log_cache_hit(state, &meta, &hit, "hit").await;
             if hit.response.status < 400 {
                 state.metrics.allowed_total.fetch_add(1, Ordering::Relaxed);
             } else {
@@ -2953,7 +2979,8 @@ async fn handle_guarded_request(
                         flight.as_ref(),
                         Some(log_status),
                         Some(log_status),
-                    );
+                    )
+                    .await;
                     apply_default_subscription_filename(
                         state,
                         &mut response,
@@ -2977,7 +3004,7 @@ async fn handle_guarded_request(
                         // Leader was cancelled; re-check cache / become leader.
                         if let Some(hit) = state.cache.get_fresh(&cache_key) {
                             state.metrics.cache_hits.fetch_add(1, Ordering::Relaxed);
-                            log_cache_hit(state, &meta, &hit, "hit");
+                            log_cache_hit(state, &meta, &hit, "hit").await;
                             if hit.response.status < 400 {
                                 state.metrics.allowed_total.fetch_add(1, Ordering::Relaxed);
                             } else {
@@ -3014,7 +3041,8 @@ async fn handle_guarded_request(
                         flight.as_ref(),
                         Some(cache_tag),
                         Some(cache_tag),
-                    );
+                    )
+                    .await;
                     apply_default_subscription_filename(
                         state,
                         &mut response,
@@ -3049,7 +3077,7 @@ async fn handle_guarded_request(
         dynamic_config_rule,
     )
     .await;
-    let mut response = finish_dispatch_response(state, &meta, result);
+    let mut response = finish_dispatch_response(state, &meta, result).await;
     apply_default_subscription_filename(state, &mut response, path, query_raw, headers);
     response
 }
@@ -3257,7 +3285,7 @@ pub async fn handle_agg_rule_conversion(
 
     let response_status = result.response.status;
     let is_head = method == Method::HEAD;
-    let mut response = finish_dispatch_response(state, &meta, result);
+    let mut response = finish_dispatch_response(state, &meta, result).await;
     response
         .headers_mut()
         .insert(axum::http::header::VARY, HeaderValue::from_static("User-Agent"));
@@ -3307,21 +3335,33 @@ pub async fn handle_agg_rule_conversion(
     }
 
     if response_status < 500 {
-        let _ = crate::aggregation::record_profile_access_by_id(
-            &state.db,
-            prepared.profile_id,
-            crate::aggregation::AggAccessLogInput {
-                client_ip: &client_ip,
-                user_agent,
-                format: &parsed.target,
-                via,
-                short_code: short_code.unwrap_or(""),
-                rule_url: &sanitized_rule_url,
-                node_count: prepared.output.node_count,
-                status: response_status,
-                ts,
-            },
-        );
+        let db = Arc::clone(&state.db);
+        let profile_id = prepared.profile_id;
+        let client_ip_owned = client_ip.clone();
+        let ua_owned = user_agent.to_string();
+        let format_owned = parsed.target.clone();
+        let via_owned = via.to_string();
+        let short_code_owned = short_code.unwrap_or("").to_string();
+        let rule_url_owned = sanitized_rule_url.clone();
+        let node_count = prepared.output.node_count;
+        let _ = tokio::task::spawn_blocking(move || {
+            let _ = crate::aggregation::record_profile_access_by_id(
+                &db,
+                profile_id,
+                crate::aggregation::AggAccessLogInput {
+                    client_ip: &client_ip_owned,
+                    user_agent: &ua_owned,
+                    format: &format_owned,
+                    via: &via_owned,
+                    short_code: &short_code_owned,
+                    rule_url: &rule_url_owned,
+                    node_count,
+                    status: response_status,
+                    ts,
+                },
+            );
+        })
+        .await;
     }
 
     response

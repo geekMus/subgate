@@ -930,10 +930,12 @@ pub async fn get_log_detail(
     if let Some(r) = require_auth(&headers, &state) {
         return r;
     }
-    match state.db.get_log_by_id(id) {
-        Ok(Some(log)) => Json(log).into_response(),
-        Ok(None) => err_response(StatusCode::NOT_FOUND, "日志不存在"),
-        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    let db = state.db.clone();
+    match tokio::task::spawn_blocking(move || db.get_log_by_id(id)).await {
+        Ok(Ok(Some(log))) => Json(log).into_response(),
+        Ok(Ok(None)) => err_response(StatusCode::NOT_FOUND, "日志不存在"),
+        Ok(Err(e)) => err_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        Err(_) => err_response(StatusCode::INTERNAL_SERVER_ERROR, "日志详情查询失败"),
     }
 }
 
@@ -945,17 +947,26 @@ pub async fn delete_logs(
     if let Some(r) = require_auth(&headers, &state) {
         return r;
     }
-    let audit_action = if q.older_than_days.is_some() { "logs.prune" } else { "logs.clear" };
-    let res = match q.older_than_days {
-        Some(days) if days >= 0 => state.db.prune_logs_older_than_days(days),
-        Some(_) => return err_response(StatusCode::BAD_REQUEST, "olderThanDays 参数无效"),
-        None => state.db.clear_all_logs(),
-    };
+    let older_than_days = q.older_than_days;
+    if matches!(older_than_days, Some(days) if days < 0) {
+        return err_response(StatusCode::BAD_REQUEST, "olderThanDays 参数无效");
+    }
+    let audit_action = if older_than_days.is_some() { "logs.prune" } else { "logs.clear" };
+    let db = state.db.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        let deleted = match older_than_days {
+            Some(days) => db.prune_logs_older_than_days(days)?,
+            None => db.clear_all_logs()?,
+        };
+        if deleted > 0 {
+            let _ = db.vacuum();
+        }
+        Ok::<_, rusqlite::Error>(deleted)
+    })
+    .await;
     match res {
-        Ok(deleted) => {
+        Ok(Ok(deleted)) => {
             if deleted > 0 {
-                let db = state.db.clone();
-                let _ = tokio::task::spawn_blocking(move || db.vacuum()).await;
                 audit(
                     &state,
                     Some(&headers),
@@ -967,7 +978,8 @@ pub async fn delete_logs(
             }
             Json(json!({ "deleted": deleted })).into_response()
         }
-        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        Ok(Err(e)) => err_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        Err(_) => err_response(StatusCode::INTERNAL_SERVER_ERROR, "日志清理失败"),
     }
 }
 
@@ -1060,39 +1072,56 @@ pub async fn cleanup_storage(
         }
     }
 
-    let before = state.db.get_database_usage();
-    let mut cleared_request_logs = 0i64;
-    let mut cleared_audit_logs = 0i64;
-    let mut cleared_ip_geo = 0i64;
-    let mut purged_cache_entries = 0i64;
+    let blocking_state = state.clone();
+    let cleanup_res = tokio::task::spawn_blocking(move || {
+        let before = blocking_state.db.get_database_usage();
+        let mut cleared_request_logs = 0i64;
+        let mut cleared_audit_logs = 0i64;
+        let mut cleared_ip_geo = 0i64;
+        let mut purged_cache_entries = 0i64;
 
-    if want_logs {
-        match state.db.clear_all_logs() {
-            Ok(n) => cleared_request_logs = n as i64,
-            Err(e) => {
-                return err_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
-            }
+        if want_logs {
+            cleared_request_logs = blocking_state.db.clear_all_logs()? as i64;
         }
-    }
-    if want_geo {
-        match state.geo.clear_cache() {
-            Ok(n) => cleared_ip_geo = n as i64,
-            Err(e) => {
-                return err_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
-            }
+        if want_geo {
+            cleared_ip_geo = blocking_state.geo.clear_cache()? as i64;
         }
-    }
-    if want_audit {
-        match state.db.clear_audit_logs() {
-            Ok(n) => cleared_audit_logs = n as i64,
-            Err(e) => {
-                return err_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
-            }
+        if want_audit {
+            cleared_audit_logs = blocking_state.db.clear_audit_logs()? as i64;
         }
-    }
-    if want_cache {
-        purged_cache_entries = state.cache.purge() as i64;
-    }
+        if want_cache {
+            purged_cache_entries = blocking_state.cache.purge() as i64;
+        }
+        let db_touched = want_logs || want_audit || want_geo;
+        let vacuumed = if db_touched {
+            blocking_state.db.vacuum().is_ok()
+        } else {
+            false
+        };
+        let after = blocking_state.db.get_database_usage();
+        Ok::<_, rusqlite::Error>((
+            cleared_request_logs,
+            cleared_audit_logs,
+            cleared_ip_geo,
+            purged_cache_entries,
+            before.disk_bytes.saturating_sub(after.disk_bytes),
+            vacuumed,
+        ))
+    })
+    .await;
+
+    let (
+        cleared_request_logs,
+        cleared_audit_logs,
+        cleared_ip_geo,
+        purged_cache_entries,
+        reclaimed_bytes,
+        vacuumed,
+    ) = match cleanup_res {
+        Ok(Ok(v)) => v,
+        Ok(Err(e)) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        Err(_) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, "存储清理失败"),
+    };
 
     audit(
         &state,
@@ -1110,26 +1139,21 @@ pub async fn cleanup_storage(
         ),
     );
 
-    let db_touched = want_logs || want_audit || want_geo;
-    let vacuumed = if db_touched {
-        let db = state.db.clone();
-        tokio::task::spawn_blocking(move || db.vacuum().is_ok())
-            .await
-            .unwrap_or(false)
-    } else {
-        false
+    let overview_state = state.clone();
+    let storage = match tokio::task::spawn_blocking(move || build_storage_overview(&overview_state))
+        .await
+    {
+        Ok(Ok(v)) => v,
+        Ok(Err(e)) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        Err(_) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, "存储清理失败"),
     };
-    let after = state.db.get_database_usage();
-    let storage = match build_storage_overview(&state) {
-        Ok(storage) => storage,
-        Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
-    };
+
     Json(StorageCleanupResult {
         cleared_request_logs,
         cleared_audit_logs,
         cleared_ip_geo,
         purged_cache_entries,
-        reclaimed_bytes: before.disk_bytes.saturating_sub(after.disk_bytes),
+        reclaimed_bytes,
         vacuumed,
         storage,
     })
@@ -1150,9 +1174,12 @@ pub async fn list_blacklist(
     if let Some(r) = require_auth(&headers, &state) {
         return r;
     }
-    match state.db.list_blacklist(q.rule_type.as_deref(), true) {
-        Ok(items) => Json(items).into_response(),
-        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    let db = state.db.clone();
+    let rule_type = q.rule_type;
+    match tokio::task::spawn_blocking(move || db.list_blacklist(rule_type.as_deref(), true)).await {
+        Ok(Ok(items)) => Json(items).into_response(),
+        Ok(Err(e)) => err_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        Err(_) => err_response(StatusCode::INTERNAL_SERVER_ERROR, "黑名单查询失败"),
     }
 }
 
@@ -1242,15 +1269,18 @@ pub async fn list_short_links_handler(
     }
     let page = q.page.unwrap_or(1).max(1);
     let page_size = q.page_size.unwrap_or(20).clamp(1, 100);
-    match state.db.list_short_links(
-        q.query.as_deref().unwrap_or(""),
-        q.status.as_deref().unwrap_or(""),
-        page,
-        page_size,
-        now_ms(),
-    ) {
-        Ok(res) => Json(res).into_response(),
-        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    let query = q.query.unwrap_or_default();
+    let status = q.status.unwrap_or_default();
+    let db = state.db.clone();
+    let now = now_ms();
+    match tokio::task::spawn_blocking(move || {
+        db.list_short_links(&query, &status, page, page_size, now)
+    })
+    .await
+    {
+        Ok(Ok(res)) => Json(res).into_response(),
+        Ok(Err(e)) => err_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        Err(_) => err_response(StatusCode::INTERNAL_SERVER_ERROR, "短链查询失败"),
     }
 }
 
@@ -2399,9 +2429,11 @@ pub async fn list_audit_handler(
     }
     let page = q.get("page").and_then(|v| v.parse().ok()).unwrap_or(1);
     let page_size = q.get("pageSize").and_then(|v| v.parse().ok()).unwrap_or(20);
-    match state.db.list_audit(page, page_size) {
-        Ok(res) => Json(res).into_response(),
-        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    let db = state.db.clone();
+    match tokio::task::spawn_blocking(move || db.list_audit(page, page_size)).await {
+        Ok(Ok(res)) => Json(res).into_response(),
+        Ok(Err(e)) => err_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        Err(_) => err_response(StatusCode::INTERNAL_SERVER_ERROR, "审计日志查询失败"),
     }
 }
 
@@ -2456,7 +2488,10 @@ pub async fn export_config_handler(
             obj
         })
         .collect();
-    let blacklist = state.db.list_blacklist(None, true).unwrap_or_default();
+    let db = state.db.clone();
+    let blacklist = tokio::task::spawn_blocking(move || db.list_blacklist(None, true).unwrap_or_default())
+        .await
+        .unwrap_or_default();
     let mut settings_value =
         serde_json::to_value(state.get_settings().as_ref()).unwrap_or_else(|_| json!({}));
     if !include_secrets
@@ -2789,7 +2824,10 @@ pub async fn import_config_handler(
         .map(|settings| serde_json::to_string(settings).unwrap_or_else(|_| "{}".into()));
 
     let imported_backends = backends.as_ref().map(Vec::len).unwrap_or(0);
+    let has_backends = backends.is_some();
     let has_blacklist_entries = blacklist.is_some();
+    let routing_update = routing.clone();
+    let settings_update = settings.clone();
     let plan = ConfigImportPlan {
         backends,
         routing,
@@ -2797,24 +2835,31 @@ pub async fn import_config_handler(
         blacklist,
         alerts_json,
     };
-    if let Err(e) = state.db.apply_config_import(&plan) {
-        return err_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
+    let db = state.db.clone();
+    match tokio::task::spawn_blocking(move || db.apply_config_import(&plan)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        Err(_) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, "配置导入失败"),
     }
 
-    if plan.backends.is_some()
-        && let Err(e) = reload_pool_from_db(&state)
-    {
-        return err_response(StatusCode::INTERNAL_SERVER_ERROR, &e);
+    if has_backends {
+        let reload_state = state.clone();
+        match tokio::task::spawn_blocking(move || reload_pool_from_db(&reload_state)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, &e),
+            Err(_) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, "重载后端池失败"),
+        }
     }
-    if let Some(routing) = &plan.routing {
-        state.pool.set_routing(routing.clone());
+    if let Some(routing) = routing_update {
+        state.pool.set_routing(routing);
         state.cache.purge();
     }
-    if let Some(settings) = &plan.settings {
-        state.set_settings(settings.clone());
+    if let Some(settings) = settings_update {
+        state.set_settings(settings);
     }
     if has_blacklist_entries {
-        state.guard.reload();
+        let guard_state = state.clone();
+        let _ = tokio::task::spawn_blocking(move || guard_state.guard.reload()).await;
     }
     if let Some(settings) = &alerts {
         state.alerts.update_settings(settings.clone());

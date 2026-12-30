@@ -156,7 +156,7 @@ pub const PUBLIC_PREVIEW_PER_MINUTE: usize = 6;
 
 pub struct GuardEngine {
     db: Arc<GuardDatabase>,
-    rules: RwLock<RuleSet>,
+    rules: Arc<RwLock<RuleSet>>,
     rate_buckets: Mutex<HashMap<String, Vec<i64>>>,
     sub_id_buckets: Mutex<HashMap<String, Vec<i64>>>,
     short_link_buckets: Mutex<HashMap<String, Vec<i64>>>,
@@ -177,7 +177,7 @@ impl GuardEngine {
         let initial = RuleSet::from_entries(db.list_blacklist(None, false).unwrap_or_default());
         Self {
             db,
-            rules: RwLock::new(initial),
+            rules: Arc::new(RwLock::new(initial)),
             rate_buckets: Mutex::new(HashMap::new()),
             sub_id_buckets: Mutex::new(HashMap::new()),
             short_link_buckets: Mutex::new(HashMap::new()),
@@ -380,21 +380,32 @@ impl GuardEngine {
         };
 
         if should_ban && is_valid_ip(norm_ip) {
-            let _ = self.db.upsert_blacklist(
-                &BlacklistInput {
-                    rule_type: BlacklistType::Ip,
-                    pattern: norm_ip.to_string(),
-                    reason: Some(format!(
-                        "触发自动封禁（连续 {} 次触发频率限制）",
-                        settings.auto_ban_threshold
-                    )),
-                    enabled: Some(true),
-                    expires_in_minutes: Some(settings.auto_ban_duration_min),
-                    expires_at: None,
-                },
-                "auto",
-            );
-            self.reload();
+            let input = BlacklistInput {
+                rule_type: BlacklistType::Ip,
+                pattern: norm_ip.to_string(),
+                reason: Some(format!(
+                    "触发自动封禁（连续 {} 次触发频率限制）",
+                    settings.auto_ban_threshold
+                )),
+                enabled: Some(true),
+                expires_in_minutes: Some(settings.auto_ban_duration_min),
+                expires_at: None,
+            };
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                let db = Arc::clone(&self.db);
+                let rules = Arc::clone(&self.rules);
+                handle.spawn_blocking(move || {
+                    if db.upsert_blacklist(&input, "auto").is_ok()
+                        && let Ok(fresh) = db.list_blacklist(None, false)
+                        && let Ok(mut guard) = rules.write()
+                    {
+                        *guard = RuleSet::from_entries(fresh);
+                    }
+                });
+            } else {
+                let _ = self.db.upsert_blacklist(&input, "auto");
+                self.reload();
+            }
         }
     }
 

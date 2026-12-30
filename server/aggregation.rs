@@ -3,7 +3,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
 use axum::extract::{Path, Query, State};
@@ -293,15 +293,15 @@ struct SourceNodesCacheState {
 
 type InflightSender = tokio::sync::broadcast::Sender<Result<AggSourceRow, String>>;
 
-static PROFILE_CACHE: OnceLock<Mutex<ProfileCacheState>> = OnceLock::new();
+static PROFILE_CACHE: OnceLock<RwLock<ProfileCacheState>> = OnceLock::new();
 static SOURCE_NODES_CACHE: OnceLock<Mutex<SourceNodesCacheState>> = OnceLock::new();
 type InflightKey = (u64, i64, i64);
 type InflightMap = HashMap<InflightKey, InflightSender>;
 static INFLIGHT_REFRESHES: OnceLock<Mutex<InflightMap>> = OnceLock::new();
 static AGG_MUTATION_GEN: AtomicU64 = AtomicU64::new(1);
 
-fn profile_cache() -> &'static Mutex<ProfileCacheState> {
-    PROFILE_CACHE.get_or_init(|| Mutex::new(ProfileCacheState::default()))
+fn profile_cache() -> &'static RwLock<ProfileCacheState> {
+    PROFILE_CACHE.get_or_init(|| RwLock::new(ProfileCacheState::default()))
 }
 
 fn source_nodes_cache() -> &'static Mutex<SourceNodesCacheState> {
@@ -487,7 +487,7 @@ fn load_sources_with_cached_nodes(
     if !missing_ids.is_empty() {
         let generation = current_mutation_gen();
         let rows = db
-            .with_conn(|conn| list_sources_for_ids_conn(conn, &missing_ids, true))
+            .with_read_conn(|conn| list_sources_for_ids_conn(conn, &missing_ids, true))
             .unwrap_or_default();
         let mut to_cache = Vec::with_capacity(rows.len());
         for mut row in rows {
@@ -733,11 +733,11 @@ fn get_profile_by_token_conn(
 }
 
 pub fn list_sources_meta(db: &GuardDatabase) -> rusqlite::Result<Vec<AggSourceRow>> {
-    db.with_conn(list_sources_meta_conn)
+    db.with_read_conn(list_sources_meta_conn)
 }
 
 pub fn get_source(db: &GuardDatabase, id: i64) -> rusqlite::Result<Option<AggSourceRow>> {
-    db.with_conn(|conn| get_source_conn(conn, id))
+    db.with_read_conn(|conn| get_source_conn(conn, id))
 }
 
 fn next_sort_order(conn: &Connection, table: &str) -> rusqlite::Result<i64> {
@@ -909,11 +909,11 @@ fn delete_source_conn(conn: &Connection, id: i64) -> rusqlite::Result<bool> {
 }
 
 pub fn list_profiles(db: &GuardDatabase) -> rusqlite::Result<Vec<AggProfileRow>> {
-    db.with_conn(list_profiles_conn)
+    db.with_read_conn(list_profiles_conn)
 }
 
 pub fn get_profile(db: &GuardDatabase, id: i64) -> rusqlite::Result<Option<AggProfileRow>> {
-    db.with_conn(|conn| get_profile_conn(conn, id))
+    db.with_read_conn(|conn| get_profile_conn(conn, id))
 }
 
 fn generate_token() -> String {
@@ -3903,16 +3903,15 @@ fn cached_profile_summary(
 ) -> ProfileSummary {
     let key = (db.instance_id(), profile.id);
     let fingerprint = profile_fingerprint(profile, sources_meta);
-    if let Ok(mut cache) = profile_cache().lock() {
-        sync_cache_generation(&mut cache);
-        if let Some(entry) = cache.entries.get(&key)
-            && entry.fingerprint == fingerprint
-            && let Some(summary) = &entry.summary
-        {
-            return summary.clone();
-        }
-    }
     let generation = current_mutation_gen();
+    if let Ok(cache) = profile_cache().read()
+        && cache.generation == generation
+        && let Some(entry) = cache.entries.get(&key)
+        && entry.fingerprint == fingerprint
+        && let Some(summary) = &entry.summary
+    {
+        return summary.clone();
+    }
     let loaded = load_sources_with_cached_nodes(db, sources_meta, &profile.source_ids);
     let built = build_profile_from_sources(
         profile,
@@ -3922,7 +3921,7 @@ fn cached_profile_summary(
     );
     let summary = profile_summary_from_built(&built);
     if current_mutation_gen() == generation
-        && let Ok(mut cache) = profile_cache().lock()
+        && let Ok(mut cache) = profile_cache().write()
     {
         sync_cache_generation(&mut cache);
         let entry = cache.entries.entry(key).or_default();
@@ -3941,13 +3940,16 @@ fn batch_profile_summaries(
     let db_id = db.instance_id();
     let mut results: Vec<Option<ProfileSummary>> = vec![None; profiles.len()];
     let mut fingerprints: Vec<u64> = Vec::with_capacity(profiles.len());
-    for (index, profile) in profiles.iter().enumerate() {
-        let fingerprint = profile_fingerprint(profile, sources_meta);
-        fingerprints.push(fingerprint);
-        if let Ok(mut cache) = profile_cache().lock() {
-            sync_cache_generation(&mut cache);
+    for profile in profiles {
+        fingerprints.push(profile_fingerprint(profile, sources_meta));
+    }
+    let generation = current_mutation_gen();
+    if let Ok(cache) = profile_cache().read()
+        && cache.generation == generation
+    {
+        for (index, profile) in profiles.iter().enumerate() {
             if let Some(entry) = cache.entries.get(&(db_id, profile.id))
-                && entry.fingerprint == fingerprint
+                && entry.fingerprint == fingerprints[index]
                 && let Some(summary) = &entry.summary
             {
                 results[index] = Some(summary.clone());
@@ -3955,7 +3957,6 @@ fn batch_profile_summaries(
         }
     }
     if results.iter().any(Option::is_none) {
-        let generation = current_mutation_gen();
         let mut needed_ids: Vec<i64> = Vec::new();
         for (index, profile) in profiles.iter().enumerate() {
             if results[index].is_some() {
@@ -3984,7 +3985,7 @@ fn batch_profile_summaries(
             built_summaries.push((index, summary));
         }
         if current_mutation_gen() == generation
-            && let Ok(mut cache) = profile_cache().lock()
+            && let Ok(mut cache) = profile_cache().write()
         {
             sync_cache_generation(&mut cache);
             for (index, summary) in built_summaries {
@@ -4018,16 +4019,20 @@ fn cached_profile_output(
 ) -> Result<PublicProfileOutput, String> {
     let key = (db.instance_id(), profile.id);
     let fingerprint = profile_fingerprint(profile, sources_meta);
+    let generation = current_mutation_gen();
     let cached = {
-        let mut cache = profile_cache()
-            .lock()
+        let cache = profile_cache()
+            .read()
             .map_err(|_| "聚合缓存锁异常".to_string())?;
-        sync_cache_generation(&mut cache);
-        cache
-            .entries
-            .get(&key)
-            .filter(|entry| entry.fingerprint == fingerprint)
-            .and_then(|entry| entry.outputs.get(&format).cloned())
+        if cache.generation == generation {
+            cache
+                .entries
+                .get(&key)
+                .filter(|entry| entry.fingerprint == fingerprint)
+                .and_then(|entry| entry.outputs.get(&format).cloned())
+        } else {
+            None
+        }
     };
     if let Some(output) = cached {
         return Ok(PublicProfileOutput {
@@ -4039,7 +4044,6 @@ fn cached_profile_output(
             update_interval_hours: output.update_interval_hours,
         });
     }
-    let generation = current_mutation_gen();
     let loaded = load_sources_with_cached_nodes(db, sources_meta, &profile.source_ids);
     let built = build_profile_from_sources(
         profile,
@@ -4070,7 +4074,7 @@ fn cached_profile_output(
             &loaded.iter().map(|(s, _)| s.clone()).collect::<Vec<_>>(),
         );
         let mut cache = profile_cache()
-            .lock()
+            .write()
             .map_err(|_| "聚合缓存锁异常".to_string())?;
         sync_cache_generation(&mut cache);
         let entry = cache.entries.entry(key).or_default();
@@ -4234,13 +4238,16 @@ pub async fn list_sources_handler(State(state): State<AppState>, headers: Header
         .agg_default_refresh_minutes
         .clamp(MIN_AGG_REFRESH_MINUTES, MAX_AGG_REFRESH_MINUTES);
     // 聚合源地址已在数据库层通过 db.key 加密存储；接口对已登录管理员直接返回明文。
-    match list_sources_meta(&state.db) {
-        Ok(items) => Json(json!({
+    let db = Arc::clone(&state.db);
+    let result = tokio::task::spawn_blocking(move || list_sources_meta(&db)).await;
+    match result {
+        Ok(Ok(items)) => Json(json!({
             "items": items.iter().map(source_view).collect::<Vec<_>>(),
             "defaultRefreshIntervalMinutes": default_refresh,
         }))
         .into_response(),
-        Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+        Ok(Err(err)) => api_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+        Err(_) => api_error(StatusCode::INTERNAL_SERVER_ERROR, "查询订阅源失败"),
     }
 }
 
@@ -4677,20 +4684,24 @@ pub async fn source_logs_handler(
     if let Some(res) = crate::admin::require_auth(&headers, &state) {
         return res;
     }
-    let source = match get_source(&state.db, id) {
-        Ok(Some(row)) => row,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "订阅源不存在"),
-        Err(err) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
-    };
     let limit = query.limit.unwrap_or(30).clamp(1, 100);
     let offset = query.offset.unwrap_or(0).max(0);
     let failed_only = query.failed_only.unwrap_or(false);
-    let (rows, total, failed_total) = match state
-        .db
-        .with_conn(|conn| list_agg_refresh_logs_conn(conn, source.id, failed_only, limit, offset))
-    {
-        Ok(v) => v,
-        Err(err) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+    let db = Arc::clone(&state.db);
+    let queried = tokio::task::spawn_blocking(move || {
+        let Some(source) = get_source(&db, id)? else {
+            return Ok(None);
+        };
+        let (rows, total, failed_total) = db
+            .with_read_conn(|conn| list_agg_refresh_logs_conn(conn, source.id, failed_only, limit, offset))?;
+        Ok::<_, rusqlite::Error>(Some((source, rows, total, failed_total)))
+    })
+    .await;
+    let (source, rows, total, failed_total) = match queried {
+        Ok(Ok(Some(v))) => v,
+        Ok(Ok(None)) => return api_error(StatusCode::NOT_FOUND, "订阅源不存在"),
+        Ok(Err(err)) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "查询抓取日志失败"),
     };
     let items: Vec<Value> = rows
         .into_iter()
@@ -4734,62 +4745,70 @@ pub async fn source_nodes_handler(
     if let Some(res) = crate::admin::require_auth(&headers, &state) {
         return res;
     }
-    let source = match get_source(&state.db, id) {
-        Ok(Some(row)) => row,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "订阅源不存在"),
-        Err(err) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
-    };
-    let stored_nodes = load_source_nodes_cached(&state.db, source.id, source.updated_at);
-    let mut supported_count = 0usize;
-    let mut info_count = 0usize;
-    let mut nodes = Vec::with_capacity(stored_nodes.len());
-    for (index, node) in stored_nodes.iter().enumerate() {
-        let is_info = is_info_node_name(&node.name);
-        if is_info {
-            info_count += 1;
+    let db = Arc::clone(&state.db);
+    let result = tokio::task::spawn_blocking(move || {
+        let source = match get_source(&db, id) {
+            Ok(Some(row)) => row,
+            Ok(None) => return Err(api_error(StatusCode::NOT_FOUND, "订阅源不存在")),
+            Err(err) => return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string())),
+        };
+        let stored_nodes = load_source_nodes_cached(&db, source.id, source.updated_at);
+        let mut supported_count = 0usize;
+        let mut info_count = 0usize;
+        let mut nodes = Vec::with_capacity(stored_nodes.len());
+        for (index, node) in stored_nodes.iter().enumerate() {
+            let is_info = is_info_node_name(&node.name);
+            if is_info {
+                info_count += 1;
+            }
+            let parsed_proxy = clash_proxy_from_node(node).map(|(_, p)| p);
+            let supported = parsed_proxy.is_some();
+            if supported {
+                supported_count += 1;
+            }
+            let (region, region_code, _) = classify_region_full(&node.name);
+            let (network, tls) = source_node_network_and_tls(node, parsed_proxy.as_ref());
+            let protocol = parsed_proxy
+                .as_ref()
+                .and_then(|p| p.get("type").and_then(Value::as_str))
+                .unwrap_or(&node.protocol)
+                .to_ascii_lowercase();
+            nodes.push(json!({
+                "index": index + 1,
+                "name": node.name,
+                "protocol": protocol,
+                "server": node.server,
+                "port": node.port,
+                "region": region,
+                "regionCode": region_code,
+                "network": network,
+                "tls": tls,
+                "isInfoNode": is_info,
+                "clashSupported": supported,
+                "sourceId": source.id,
+                "sourceName": source.name,
+            }));
         }
-        let parsed_proxy = clash_proxy_from_node(node).map(|(_, p)| p);
-        let supported = parsed_proxy.is_some();
-        if supported {
-            supported_count += 1;
-        }
-        let (region, region_code, _) = classify_region_full(&node.name);
-        let (network, tls) = source_node_network_and_tls(node, parsed_proxy.as_ref());
-        let protocol = parsed_proxy
-            .as_ref()
-            .and_then(|p| p.get("type").and_then(Value::as_str))
-            .unwrap_or(&node.protocol)
-            .to_ascii_lowercase();
-        nodes.push(json!({
-            "index": index + 1,
-            "name": node.name,
-            "protocol": protocol,
-            "server": node.server,
-            "port": node.port,
-            "region": region,
-            "regionCode": region_code,
-            "network": network,
-            "tls": tls,
-            "isInfoNode": is_info,
-            "clashSupported": supported,
+        let (protocols, regions, _) = build_facet_counts(&nodes);
+        Ok(json!({
             "sourceId": source.id,
             "sourceName": source.name,
-        }));
+            "format": source.format,
+            "lastFetchAt": source.last_fetch_at,
+            "total": nodes.len(),
+            "supportedCount": supported_count,
+            "infoCount": info_count,
+            "protocols": protocols,
+            "regions": regions,
+            "nodes": nodes,
+        }))
+    })
+    .await;
+    match result {
+        Ok(Ok(payload)) => Json(payload).into_response(),
+        Ok(Err(res)) => res,
+        Err(_) => api_error(StatusCode::INTERNAL_SERVER_ERROR, "读取节点列表失败"),
     }
-    let (protocols, regions, _) = build_facet_counts(&nodes);
-    Json(json!({
-        "sourceId": source.id,
-        "sourceName": source.name,
-        "format": source.format,
-        "lastFetchAt": source.last_fetch_at,
-        "total": nodes.len(),
-        "supportedCount": supported_count,
-        "infoCount": info_count,
-        "protocols": protocols,
-        "regions": regions,
-        "nodes": nodes,
-    }))
-    .into_response()
 }
 
 pub async fn refresh_all_sources_handler(
@@ -4924,35 +4943,43 @@ pub async fn profile_nodes_handler(
     if let Some(res) = crate::admin::require_auth(&headers, &state) {
         return res;
     }
-    let profile = match get_profile(&state.db, id) {
-        Ok(Some(row)) => row,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "聚合分组不存在"),
-        Err(err) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
-    };
-    let sources_meta = list_sources_meta(&state.db).unwrap_or_default();
-    let loaded = load_sources_with_cached_nodes(&state.db, &sources_meta, &profile.source_ids);
-    let built = build_profile_from_sources(
-        &profile,
-        loaded
-            .iter()
-            .map(|(source, nodes)| (source, nodes.as_slice())),
-    );
-    let (nodes, truncated) = built_profile_nodes_json(&built, None);
-    let (protocols, regions, sources) = build_facet_counts(&nodes);
-    Json(json!({
-        "profileId": profile.id,
-        "profileName": profile.name,
-        "totalRaw": built.total_raw,
-        "total": built.meta.len(),
-        "filteredOutCount": built.filtered_out_count,
-        "dedupedCount": built.deduped_count,
-        "protocols": protocols,
-        "regions": regions,
-        "sources": sources,
-        "nodes": nodes,
-        "truncated": truncated,
-    }))
-    .into_response()
+    let db = Arc::clone(&state.db);
+    let result = tokio::task::spawn_blocking(move || {
+        let profile = match get_profile(&db, id) {
+            Ok(Some(row)) => row,
+            Ok(None) => return Err(api_error(StatusCode::NOT_FOUND, "聚合分组不存在")),
+            Err(err) => return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string())),
+        };
+        let sources_meta = list_sources_meta(&db).unwrap_or_default();
+        let loaded = load_sources_with_cached_nodes(&db, &sources_meta, &profile.source_ids);
+        let built = build_profile_from_sources(
+            &profile,
+            loaded
+                .iter()
+                .map(|(source, nodes)| (source, nodes.as_slice())),
+        );
+        let (nodes, truncated) = built_profile_nodes_json(&built, None);
+        let (protocols, regions, sources) = build_facet_counts(&nodes);
+        Ok(json!({
+            "profileId": profile.id,
+            "profileName": profile.name,
+            "totalRaw": built.total_raw,
+            "total": built.meta.len(),
+            "filteredOutCount": built.filtered_out_count,
+            "dedupedCount": built.deduped_count,
+            "protocols": protocols,
+            "regions": regions,
+            "sources": sources,
+            "nodes": nodes,
+            "truncated": truncated,
+        }))
+    })
+    .await;
+    match result {
+        Ok(Ok(payload)) => Json(payload).into_response(),
+        Ok(Err(res)) => res,
+        Err(_) => api_error(StatusCode::INTERNAL_SERVER_ERROR, "读取聚合节点失败"),
+    }
 }
 
 pub async fn preview_profile_handler(
@@ -4971,7 +4998,6 @@ pub async fn preview_profile_handler(
         Ok(value) => value,
         Err(message) => return api_error(StatusCode::BAD_REQUEST, &message),
     };
-    let sources_meta = list_sources_meta(&state.db).unwrap_or_default();
     let source_ids = match input.source_ids {
         Some(ids) => match sanitize_source_ids(&ids) {
             Ok(ids) => ids,
@@ -5005,56 +5031,68 @@ pub async fn preview_profile_handler(
         created_at: 0,
         updated_at: 0,
     };
-    let loaded = load_sources_with_cached_nodes(&state.db, &sources_meta, &source_ids);
-    let built = build_profile_from_sources(
-        &draft,
-        loaded
-            .iter()
-            .map(|(source, nodes)| (source, nodes.as_slice())),
-    );
-    let (all_nodes, _) = built_profile_nodes_json(&built, None);
-    let (protocols, regions, sources) = build_facet_counts(&all_nodes);
-    let truncated = all_nodes.len() > MAX_PREVIEW_NODES;
-    let preview_nodes = if truncated {
-        all_nodes.into_iter().take(MAX_PREVIEW_NODES).collect()
-    } else {
-        all_nodes
-    };
-    Json(json!({
-        "totalRaw": built.total_raw,
-        "total": built.meta.len(),
-        "filteredOutCount": built.filtered_out_count,
-        "dedupedCount": built.deduped_count,
-        "protocols": protocols,
-        "regions": regions,
-        "sources": sources,
-        "nodes": preview_nodes,
-        "truncated": truncated,
-    }))
-    .into_response()
+    let db = Arc::clone(&state.db);
+    let result = tokio::task::spawn_blocking(move || {
+        let sources_meta = list_sources_meta(&db).unwrap_or_default();
+        let loaded = load_sources_with_cached_nodes(&db, &sources_meta, &source_ids);
+        let built = build_profile_from_sources(
+            &draft,
+            loaded
+                .iter()
+                .map(|(source, nodes)| (source, nodes.as_slice())),
+        );
+        let (all_nodes, _) = built_profile_nodes_json(&built, None);
+        let (protocols, regions, sources) = build_facet_counts(&all_nodes);
+        let truncated = all_nodes.len() > MAX_PREVIEW_NODES;
+        let preview_nodes = if truncated {
+            all_nodes.into_iter().take(MAX_PREVIEW_NODES).collect()
+        } else {
+            all_nodes
+        };
+        json!({
+            "totalRaw": built.total_raw,
+            "total": built.meta.len(),
+            "filteredOutCount": built.filtered_out_count,
+            "dedupedCount": built.deduped_count,
+            "protocols": protocols,
+            "regions": regions,
+            "sources": sources,
+            "nodes": preview_nodes,
+            "truncated": truncated,
+        })
+    })
+    .await;
+    match result {
+        Ok(payload) => Json(payload).into_response(),
+        Err(_) => api_error(StatusCode::INTERNAL_SERVER_ERROR, "预览聚合节点失败"),
+    }
 }
 
 pub async fn list_profiles_handler(State(state): State<AppState>, headers: HeaderMap) -> Response {
     if let Some(res) = crate::admin::require_auth(&headers, &state) {
         return res;
     }
-    let db: &GuardDatabase = &state.db;
-    let sources = list_sources_meta(db).unwrap_or_default();
-    let short_counts = db.count_short_links_by_agg_profiles(now_ms()).unwrap_or_default();
-    match list_profiles(db) {
-        Ok(profiles) => {
-            let summaries = batch_profile_summaries(db, &profiles, &sources);
-            let items: Vec<Value> = profiles
-                .iter()
-                .zip(summaries.iter())
-                .map(|(profile, summary)| {
-                    let counts = short_counts.get(&profile.id).copied().unwrap_or((0, 0));
-                    profile_view(profile, &sources, summary, counts)
-                })
-                .collect();
-            Json(json!({ "items": items })).into_response()
-        }
-        Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+    let db = Arc::clone(&state.db);
+    let result = tokio::task::spawn_blocking(move || {
+        let sources = list_sources_meta(&db).unwrap_or_default();
+        let short_counts = db.count_short_links_by_agg_profiles(now_ms()).unwrap_or_default();
+        let profiles = list_profiles(&db)?;
+        let summaries = batch_profile_summaries(&db, &profiles, &sources);
+        let items: Vec<Value> = profiles
+            .iter()
+            .zip(summaries.iter())
+            .map(|(profile, summary)| {
+                let counts = short_counts.get(&profile.id).copied().unwrap_or((0, 0));
+                profile_view(profile, &sources, summary, counts)
+            })
+            .collect();
+        Ok::<_, rusqlite::Error>(items)
+    })
+    .await;
+    match result {
+        Ok(Ok(items)) => Json(json!({ "items": items })).into_response(),
+        Ok(Err(err)) => api_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+        Err(_) => api_error(StatusCode::INTERNAL_SERVER_ERROR, "查询聚合分组失败"),
     }
 }
 
@@ -5399,17 +5437,25 @@ fn insert_agg_access_log_conn(
             log.status as i64,
         ],
     )?;
-    let _ = conn.execute(
-        "DELETE FROM agg_access_logs
-         WHERE profile_id = ?1
-           AND id NOT IN (
-             SELECT id FROM agg_access_logs
+    let boundary: Option<(i64, i64)> = conn
+        .prepare_cached(
+            "SELECT ts, id FROM agg_access_logs
              WHERE profile_id = ?1
              ORDER BY ts DESC, id DESC
-             LIMIT ?2
-           )",
-        params![profile_id, MAX_AGG_ACCESS_LOGS_PER_PROFILE],
-    );
+             LIMIT 1 OFFSET ?2",
+        )?
+        .query_row(
+            params![profile_id, MAX_AGG_ACCESS_LOGS_PER_PROFILE.saturating_sub(1)],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    if let Some((cut_ts, cut_id)) = boundary {
+        let _ = conn.execute(
+            "DELETE FROM agg_access_logs
+             WHERE profile_id = ?1 AND (ts < ?2 OR (ts = ?2 AND id < ?3))",
+            params![profile_id, cut_ts, cut_id],
+        );
+    }
     Ok(())
 }
 
@@ -5444,7 +5490,8 @@ pub fn record_profile_access_by_token(
         return;
     }
     let _ = db.with_conn(|conn| {
-        let changed = conn.execute(
+        let tx = conn.unchecked_transaction()?;
+        let changed = tx.execute(
             "UPDATE agg_profiles
              SET last_access_at = MAX(COALESCE(last_access_at, 0), ?1),
                  access_count = access_count + 1
@@ -5454,9 +5501,9 @@ pub fn record_profile_access_by_token(
             params![log.ts, &normalized],
         )?;
         if changed == 0 {
-            return Ok(());
+            return tx.commit();
         }
-        let profile_id: Option<i64> = conn
+        let profile_id: Option<i64> = tx
             .query_row(
                 "SELECT id FROM agg_profiles WHERE token = ?1",
                 [&normalized],
@@ -5464,9 +5511,9 @@ pub fn record_profile_access_by_token(
             )
             .ok();
         if let Some(profile_id) = profile_id {
-            insert_agg_access_log_conn(conn, profile_id, &log)?;
+            insert_agg_access_log_conn(&tx, profile_id, &log)?;
         }
-        Ok(())
+        tx.commit()
     });
 }
 
@@ -5483,7 +5530,7 @@ pub fn lookup_enabled_profile_meta_by_token(
     if !valid_token(&normalized) {
         return Ok(ProfileLookupOutcome::NotFound);
     }
-    db.with_conn(|conn| {
+    db.with_read_conn(|conn| {
         let Some(profile) = get_profile_by_token_conn(conn, &normalized)? else {
             return Ok(ProfileLookupOutcome::NotFound);
         };
@@ -5517,7 +5564,7 @@ pub fn prepare_profile_by_token(
         return Ok(None);
     }
     let loaded = db
-        .with_conn(|conn| {
+        .with_read_conn(|conn| {
             let profile = get_profile_by_token_conn(conn, &normalized)?;
             let Some(profile) = profile else {
                 return Ok(None);
@@ -5546,7 +5593,8 @@ pub fn record_profile_access_by_id(
     log: AggAccessLogInput<'_>,
 ) -> Result<ProfileAccessOutcome, String> {
     db.with_conn(|conn| {
-        let changed = conn.execute(
+        let tx = conn.unchecked_transaction()?;
+        let changed = tx.execute(
             "UPDATE agg_profiles
              SET last_access_at = MAX(COALESCE(last_access_at, 0), ?1),
                  access_count = access_count + 1
@@ -5556,16 +5604,18 @@ pub fn record_profile_access_by_id(
             params![log.ts, profile_id],
         )?;
         if changed > 0 {
-            insert_agg_access_log_conn(conn, profile_id, &log)?;
+            insert_agg_access_log_conn(&tx, profile_id, &log)?;
+            tx.commit()?;
             return Ok(ProfileAccessOutcome::Allowed);
         }
-        let state_row: Option<(i64, Option<i64>, i64)> = conn
+        let state_row: Option<(i64, Option<i64>, i64)> = tx
             .query_row(
                 "SELECT enabled, max_access_count, access_count FROM agg_profiles WHERE id = ?1",
                 [profile_id],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?;
+        tx.commit()?;
         if let Some((enabled, max_access_count, access_count)) = state_row
             && enabled != 0
             && max_access_count.is_some_and(|limit| access_count >= limit)
@@ -5676,133 +5726,139 @@ pub async fn profile_stats_handler(
     if let Some(res) = crate::admin::require_auth(&headers, &state) {
         return res;
     }
-    let profile = match get_profile(&state.db, id) {
-        Ok(Some(row)) => row,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "聚合分组不存在"),
-        Err(err) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
-    };
-    let now = now_ms();
-    let day_ms = 86_400_000_i64;
-    let since_24h = now - day_ms;
-    let since_7d = now - 7 * day_ms;
+    let db = Arc::clone(&state.db);
+    let result = tokio::task::spawn_blocking(move || {
+        let profile = match get_profile(&db, id) {
+            Ok(Some(row)) => row,
+            Ok(None) => return Err(api_error(StatusCode::NOT_FOUND, "聚合分组不存在")),
+            Err(err) => return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string())),
+        };
+        let now = now_ms();
+        let day_ms = 86_400_000_i64;
+        let since_24h = now - day_ms;
+        let since_7d = now - 7 * day_ms;
 
-    let short_links = state
-        .db
-        .list_short_links_by_agg_profile(id)
-        .unwrap_or_default();
-    let total_short_links = short_links.len() as i64;
-    let active_short_links = short_links
-        .iter()
-        .filter(|link| link.enabled && link.expires_at > now)
-        .count() as i64;
-    let issued_link_count = i64::from(profile.enabled) + active_short_links;
+        let short_links = db.list_short_links_by_agg_profile(id).unwrap_or_default();
+        let total_short_links = short_links.len() as i64;
+        let active_short_links = short_links
+            .iter()
+            .filter(|link| link.enabled && link.expires_at > now)
+            .count() as i64;
+        let issued_link_count = i64::from(profile.enabled) + active_short_links;
 
-    let stats_result = state.db.with_conn(|conn| {
-        let access_24h: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM agg_access_logs WHERE profile_id = ?1 AND ts >= ?2",
-            params![id, since_24h],
-            |row| row.get(0),
-        )?;
-        let access_7d: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM agg_access_logs WHERE profile_id = ?1 AND ts >= ?2",
-            params![id, since_7d],
-            |row| row.get(0),
-        )?;
-        let unique_ips_7d: i64 = conn.query_row(
-            "SELECT COUNT(DISTINCT client_ip) FROM agg_access_logs WHERE profile_id = ?1 AND ts >= ?2 AND client_ip != ''",
-            params![id, since_7d],
-            |row| row.get(0),
-        )?;
-        let unique_ips_total: i64 = conn.query_row(
-            "SELECT COUNT(DISTINCT client_ip) FROM agg_access_logs WHERE profile_id = ?1 AND client_ip != ''",
-            [id],
-            |row| row.get(0),
-        )?;
-        let mut by_format = Vec::new();
-        {
-            let mut stmt = conn.prepare(
-                "SELECT CASE WHEN format = '' THEN 'auto' ELSE format END AS k, COUNT(*) AS c
-                 FROM agg_access_logs
-                 WHERE profile_id = ?1
-                 GROUP BY k
-                 ORDER BY c DESC, k ASC",
+        let stats_result = db.with_read_conn(|conn| {
+            let access_24h: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM agg_access_logs WHERE profile_id = ?1 AND ts >= ?2",
+                params![id, since_24h],
+                |row| row.get(0),
             )?;
-            let rows = stmt.query_map([id], |row| {
-                Ok(json!({ "name": row.get::<_, String>(0)?, "count": row.get::<_, i64>(1)? }))
-            })?;
-            for row in rows {
-                by_format.push(row?);
-            }
-        }
-        let mut by_via = Vec::new();
-        {
-            let mut stmt = conn.prepare(
-                "SELECT CASE WHEN via = '' THEN 'direct' ELSE via END AS k, COUNT(*) AS c
-                 FROM agg_access_logs
-                 WHERE profile_id = ?1
-                 GROUP BY k
-                 ORDER BY c DESC, k ASC",
+            let access_7d: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM agg_access_logs WHERE profile_id = ?1 AND ts >= ?2",
+                params![id, since_7d],
+                |row| row.get(0),
             )?;
-            let rows = stmt.query_map([id], |row| {
-                Ok(json!({ "name": row.get::<_, String>(0)?, "count": row.get::<_, i64>(1)? }))
-            })?;
-            for row in rows {
-                by_via.push(row?);
-            }
-        }
-        let mut day_counts: HashMap<String, i64> = HashMap::new();
-        {
-            let mut stmt = conn.prepare(
-                "SELECT ts FROM agg_access_logs WHERE profile_id = ?1 AND ts >= ?2",
+            let unique_ips_7d: i64 = conn.query_row(
+                "SELECT COUNT(DISTINCT client_ip) FROM agg_access_logs WHERE profile_id = ?1 AND ts >= ?2 AND client_ip != ''",
+                params![id, since_7d],
+                |row| row.get(0),
             )?;
-            let rows = stmt.query_map(params![id, since_7d], |row| row.get::<_, i64>(0))?;
-            for row in rows {
-                let ts = row?;
-                *day_counts.entry(day_key_shanghai(ts)).or_default() += 1;
+            let unique_ips_total: i64 = conn.query_row(
+                "SELECT COUNT(DISTINCT client_ip) FROM agg_access_logs WHERE profile_id = ?1 AND client_ip != ''",
+                [id],
+                |row| row.get(0),
+            )?;
+            let mut by_format = Vec::new();
+            {
+                let mut stmt = conn.prepare(
+                    "SELECT CASE WHEN format = '' THEN 'auto' ELSE format END AS k, COUNT(*) AS c
+                     FROM agg_access_logs
+                     WHERE profile_id = ?1
+                     GROUP BY k
+                     ORDER BY c DESC, k ASC",
+                )?;
+                let rows = stmt.query_map([id], |row| {
+                    Ok(json!({ "name": row.get::<_, String>(0)?, "count": row.get::<_, i64>(1)? }))
+                })?;
+                for row in rows {
+                    by_format.push(row?);
+                }
             }
-        }
-        let mut daily_trend = Vec::with_capacity(7);
-        for offset in (0..7).rev() {
-            let key = day_key_shanghai(now - offset * day_ms);
-            let count = day_counts.get(&key).copied().unwrap_or(0);
-            daily_trend.push(json!({ "date": key, "count": count }));
-        }
-        Ok((
-            access_24h,
-            access_7d,
-            unique_ips_7d,
-            unique_ips_total,
-            by_format,
-            by_via,
-            daily_trend,
-        ))
-    });
+            let mut by_via = Vec::new();
+            {
+                let mut stmt = conn.prepare(
+                    "SELECT CASE WHEN via = '' THEN 'direct' ELSE via END AS k, COUNT(*) AS c
+                     FROM agg_access_logs
+                     WHERE profile_id = ?1
+                     GROUP BY k
+                     ORDER BY c DESC, k ASC",
+                )?;
+                let rows = stmt.query_map([id], |row| {
+                    Ok(json!({ "name": row.get::<_, String>(0)?, "count": row.get::<_, i64>(1)? }))
+                })?;
+                for row in rows {
+                    by_via.push(row?);
+                }
+            }
+            let mut day_counts: HashMap<String, i64> = HashMap::new();
+            {
+                let mut stmt = conn.prepare(
+                    "SELECT ts FROM agg_access_logs WHERE profile_id = ?1 AND ts >= ?2",
+                )?;
+                let rows = stmt.query_map(params![id, since_7d], |row| row.get::<_, i64>(0))?;
+                for row in rows {
+                    let ts = row?;
+                    *day_counts.entry(day_key_shanghai(ts)).or_default() += 1;
+                }
+            }
+            let mut daily_trend = Vec::with_capacity(7);
+            for offset in (0..7).rev() {
+                let key = day_key_shanghai(now - offset * day_ms);
+                let count = day_counts.get(&key).copied().unwrap_or(0);
+                daily_trend.push(json!({ "date": key, "count": count }));
+            }
+            Ok((
+                access_24h,
+                access_7d,
+                unique_ips_7d,
+                unique_ips_total,
+                by_format,
+                by_via,
+                daily_trend,
+            ))
+        });
 
-    match stats_result {
-        Ok((access_24h, access_7d, unique_ips_7d, unique_ips_total, by_format, by_via, daily_trend)) => {
-            Json(json!({
-                "profileId": profile.id,
-                "profileName": profile.name,
-                "directLink": format!("/agg/{}", profile.token),
-                "directLinkEnabled": profile.enabled,
-                "issuedLinkCount": issued_link_count,
-                "activeShortLinkCount": active_short_links,
-                "totalShortLinkCount": total_short_links,
-                "totalAccessCount": profile.access_count,
-                "maxAccessCount": profile.max_access_count,
-                "lastAccessAt": profile.last_access_at,
-                "access24h": access_24h,
-                "access7d": access_7d,
-                "uniqueIps7d": unique_ips_7d,
-                "uniqueIpsTotal": unique_ips_total,
-                "byFormat": by_format,
-                "byVia": by_via,
-                "dailyTrend": daily_trend,
-                "shortLinks": short_links,
-            }))
-            .into_response()
+        match stats_result {
+            Ok((access_24h, access_7d, unique_ips_7d, unique_ips_total, by_format, by_via, daily_trend)) => {
+                Ok(json!({
+                    "profileId": profile.id,
+                    "profileName": profile.name,
+                    "directLink": format!("/agg/{}", profile.token),
+                    "directLinkEnabled": profile.enabled,
+                    "issuedLinkCount": issued_link_count,
+                    "activeShortLinkCount": active_short_links,
+                    "totalShortLinkCount": total_short_links,
+                    "totalAccessCount": profile.access_count,
+                    "maxAccessCount": profile.max_access_count,
+                    "lastAccessAt": profile.last_access_at,
+                    "access24h": access_24h,
+                    "access7d": access_7d,
+                    "uniqueIps7d": unique_ips_7d,
+                    "uniqueIpsTotal": unique_ips_total,
+                    "byFormat": by_format,
+                    "byVia": by_via,
+                    "dailyTrend": daily_trend,
+                    "shortLinks": short_links,
+                }))
+            }
+            Err(err) => Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string())),
         }
-        Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+    })
+    .await;
+
+    match result {
+        Ok(Ok(payload)) => Json(payload).into_response(),
+        Ok(Err(res)) => res,
+        Err(_) => api_error(StatusCode::INTERNAL_SERVER_ERROR, "查询聚合统计失败"),
     }
 }
 
@@ -5815,77 +5871,86 @@ pub async fn profile_logs_handler(
     if let Some(res) = crate::admin::require_auth(&headers, &state) {
         return res;
     }
-    match get_profile(&state.db, id) {
-        Ok(Some(_)) => {}
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "聚合分组不存在"),
-        Err(err) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
-    }
     let page = q.page.unwrap_or(1).max(1);
     let page_size = q.page_size.unwrap_or(30).clamp(1, 100);
     let offset = (page - 1) * page_size;
     let via_filter = q.via.unwrap_or_default().trim().to_ascii_lowercase();
     let keyword = q.query.unwrap_or_default().trim().to_ascii_lowercase();
     let like_pattern = format!("%{keyword}%");
+    let db = Arc::clone(&state.db);
 
-    let result = state.db.with_conn(|conn| {
-        let mut where_sql = String::from("profile_id = ?1");
-        let mut args: Vec<rusqlite::types::Value> = vec![id.into()];
-        if matches!(via_filter.as_str(), "direct" | "short_link" | "convert") {
-            args.push(via_filter.clone().into());
-            where_sql.push_str(&format!(" AND via = ?{}", args.len()));
+    let result = tokio::task::spawn_blocking(move || {
+        match get_profile(&db, id) {
+            Ok(Some(_)) => {}
+            Ok(None) => return Err(api_error(StatusCode::NOT_FOUND, "聚合分组不存在")),
+            Err(err) => return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string())),
         }
-        if !keyword.is_empty() {
-            let idx = args.len() + 1;
-            args.push(like_pattern.clone().into());
-            where_sql.push_str(&format!(
-                " AND (LOWER(client_ip) LIKE ?{idx} OR LOWER(user_agent) LIKE ?{idx} OR LOWER(short_code) LIKE ?{idx} OR LOWER(format) LIKE ?{idx})"
-            ));
+        let queried = db.with_read_conn(|conn| {
+            let mut where_sql = String::from("profile_id = ?1");
+            let mut args: Vec<rusqlite::types::Value> = vec![id.into()];
+            if matches!(via_filter.as_str(), "direct" | "short_link" | "convert") {
+                args.push(via_filter.clone().into());
+                where_sql.push_str(&format!(" AND via = ?{}", args.len()));
+            }
+            if !keyword.is_empty() {
+                let idx = args.len() + 1;
+                args.push(like_pattern.clone().into());
+                where_sql.push_str(&format!(
+                    " AND (LOWER(client_ip) LIKE ?{idx} OR LOWER(user_agent) LIKE ?{idx} OR LOWER(short_code) LIKE ?{idx} OR LOWER(format) LIKE ?{idx})"
+                ));
+            }
+            let total: i64 = conn.query_row(
+                &format!("SELECT COUNT(*) FROM agg_access_logs WHERE {where_sql}"),
+                rusqlite::params_from_iter(args.iter().cloned()),
+                |row| row.get(0),
+            )?;
+            let mut query_args = args;
+            let limit_idx = query_args.len() + 1;
+            let offset_idx = query_args.len() + 2;
+            query_args.push(page_size.into());
+            query_args.push(offset.into());
+            let mut stmt = conn.prepare(&format!(
+                "SELECT id, profile_id, ts, client_ip, user_agent, format, via, short_code, rule_url, node_count, status
+                 FROM agg_access_logs
+                 WHERE {where_sql}
+                 ORDER BY ts DESC, id DESC
+                 LIMIT ?{limit_idx} OFFSET ?{offset_idx}"
+            ))?;
+            let rows = stmt.query_map(rusqlite::params_from_iter(query_args), |row| {
+                Ok(json!({
+                    "id": row.get::<_, i64>(0)?,
+                    "profileId": row.get::<_, i64>(1)?,
+                    "ts": row.get::<_, i64>(2)?,
+                    "clientIp": row.get::<_, String>(3)?,
+                    "userAgent": row.get::<_, String>(4)?,
+                    "format": row.get::<_, String>(5)?,
+                    "via": row.get::<_, String>(6)?,
+                    "shortCode": row.get::<_, String>(7)?,
+                    "ruleUrl": row.get::<_, String>(8)?,
+                    "nodeCount": row.get::<_, i64>(9)?,
+                    "status": row.get::<_, i64>(10)?,
+                }))
+            })?;
+            let items: rusqlite::Result<Vec<Value>> = rows.collect();
+            Ok((items?, total))
+        });
+
+        match queried {
+            Ok((items, total)) => Ok(json!({
+                "items": items,
+                "total": total,
+                "page": page,
+                "pageSize": page_size,
+            })),
+            Err(err) => Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string())),
         }
-        let total: i64 = conn.query_row(
-            &format!("SELECT COUNT(*) FROM agg_access_logs WHERE {where_sql}"),
-            rusqlite::params_from_iter(args.iter().cloned()),
-            |row| row.get(0),
-        )?;
-        let mut query_args = args;
-        let limit_idx = query_args.len() + 1;
-        let offset_idx = query_args.len() + 2;
-        query_args.push(page_size.into());
-        query_args.push(offset.into());
-        let mut stmt = conn.prepare(&format!(
-            "SELECT id, profile_id, ts, client_ip, user_agent, format, via, short_code, rule_url, node_count, status
-             FROM agg_access_logs
-             WHERE {where_sql}
-             ORDER BY ts DESC, id DESC
-             LIMIT ?{limit_idx} OFFSET ?{offset_idx}"
-        ))?;
-        let rows = stmt.query_map(rusqlite::params_from_iter(query_args), |row| {
-            Ok(json!({
-                "id": row.get::<_, i64>(0)?,
-                "profileId": row.get::<_, i64>(1)?,
-                "ts": row.get::<_, i64>(2)?,
-                "clientIp": row.get::<_, String>(3)?,
-                "userAgent": row.get::<_, String>(4)?,
-                "format": row.get::<_, String>(5)?,
-                "via": row.get::<_, String>(6)?,
-                "shortCode": row.get::<_, String>(7)?,
-                "ruleUrl": row.get::<_, String>(8)?,
-                "nodeCount": row.get::<_, i64>(9)?,
-                "status": row.get::<_, i64>(10)?,
-            }))
-        })?;
-        let items: rusqlite::Result<Vec<Value>> = rows.collect();
-        Ok((items?, total))
-    });
+    })
+    .await;
 
     match result {
-        Ok((items, total)) => Json(json!({
-            "items": items,
-            "total": total,
-            "page": page,
-            "pageSize": page_size,
-        }))
-        .into_response(),
-        Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+        Ok(Ok(payload)) => Json(payload).into_response(),
+        Ok(Err(res)) => res,
+        Err(_) => api_error(StatusCode::INTERNAL_SERVER_ERROR, "查询聚合日志失败"),
     }
 }
 
