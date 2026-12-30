@@ -7890,8 +7890,9 @@ onMounted(() => {
     font-size: 13.5px;
   }
   .st-rc-item .st-pill {
-    height: 21px;
-    padding: 0 7px;
+    height: auto;
+    min-height: 21px;
+    padding: 2px 7px;
     font-size: 11px;
   }
   .st-rc-item-url {

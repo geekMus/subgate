@@ -1434,6 +1434,7 @@ export interface AggProfileListResponse {
 export interface AggProfileInput {
   name?: string;
   description?: string;
+  token?: string;
   sourceIds?: number[];
   includeKeywords?: string;
   excludeKeywords?: string;

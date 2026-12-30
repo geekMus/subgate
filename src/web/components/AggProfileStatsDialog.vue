@@ -15,6 +15,7 @@ import {
   Copy,
   Download,
   Globe,
+  KeyRound,
   Layers,
   Link2,
   MapPin,
@@ -57,6 +58,7 @@ const emit = defineEmits<{
   "update:open": [open: boolean];
   notify: [msg: string, tone?: "ok" | "err"];
   changed: [];
+  updated: [profile: AggProfileView];
   openPublicSettings: [section?: "services" | "shortlink" | "base-url"];
 }>();
 
@@ -141,6 +143,14 @@ const directFullUrl = computed(() => {
   const path = stats.value?.directLink ?? props.profile?.link ?? "";
   if (!path) return "";
   return buildAbsolutePublicUrl(path, normalizedBaseUrl.value);
+});
+
+const currentToken = computed(() => {
+  const direct = stats.value?.directLink ?? "";
+  if (direct.startsWith("/agg/")) {
+    return direct.slice("/agg/".length);
+  }
+  return props.profile?.token ?? "";
 });
 
 function percentOf(count: number, total: number): number {
@@ -353,9 +363,10 @@ async function confirmResetToken() {
   if (!profile || resettingToken.value) return;
   resettingToken.value = true;
   try {
-    await api.resetAggProfileToken(profile.id);
+    const updated = await api.resetAggProfileToken(profile.id);
     resetTokenOpen.value = false;
-    emit("notify", t("已重置匿名订阅链接"), "ok");
+    emit("updated", updated);
+    emit("notify", t("已重置订阅 ID，旧订阅链接已失效"), "ok");
     await loadStats();
     emit("changed");
   } catch (err) {
@@ -620,6 +631,23 @@ function exportLogs(): void {
               </UiButton>
             </div>
           </div>
+          <div v-if="currentToken" class="st-agg-stats-token-row">
+            <span class="st-agg-stats-token-label">
+              <KeyRound class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              {{ t("订阅 ID") }}
+            </span>
+            <code class="mono min-w-0 flex-1 break-all text-xs font-semibold text-ink">{{ currentToken }}</code>
+            <UiButton
+              variant="quiet"
+              size="sm"
+              class="shrink-0"
+              @click="copyText(currentToken, 'stats:token', t('已复制订阅 ID'))"
+            >
+              <Check v-if="isCopied('stats:token')" class="h-3.5 w-3.5 text-ok" />
+              <Copy v-else class="h-3.5 w-3.5" />
+              {{ isCopied("stats:token") ? t("已复制") : t("复制 ID") }}
+            </UiButton>
+          </div>
           <div v-if="hasPublicBase" class="st-agg-stats-link-row">
             <code class="mono min-w-0 flex-1 break-all text-xs text-ink">{{ directFullUrl }}</code>
             <UiButton
@@ -816,6 +844,34 @@ function exportLogs(): void {
 
       <!-- Tab 2: Access Logs -->
       <div v-else class="st-agg-logs-pane">
+        <div v-if="currentToken" class="st-agg-logs-token-bar">
+          <div class="st-agg-logs-token-meta">
+            <span class="st-agg-stats-token-label">
+              <KeyRound class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              {{ t("订阅 ID") }}
+            </span>
+            <code class="mono min-w-0 break-all text-xs font-semibold text-ink">{{ currentToken }}</code>
+          </div>
+          <div class="st-agg-logs-token-actions">
+            <UiButton
+              variant="quiet"
+              size="sm"
+              @click="copyText(currentToken, 'logs:token', t('已复制订阅 ID'))"
+            >
+              <Check v-if="isCopied('logs:token')" class="h-3.5 w-3.5 text-ok" />
+              <Copy v-else class="h-3.5 w-3.5" />
+              {{ isCopied("logs:token") ? t("已复制") : t("复制 ID") }}
+            </UiButton>
+            <UiButton
+              variant="danger-quiet"
+              size="sm"
+              @click="resetTokenOpen = true"
+            >
+              <RotateCcw class="h-3.5 w-3.5" />
+              {{ t("重置 ID") }}
+            </UiButton>
+          </div>
+        </div>
         <div class="st-agg-logs-toolbar">
           <form class="st-agg-logs-search" @submit.prevent="applyLogSearch">
             <el-input
@@ -1447,18 +1503,22 @@ function exportLogs(): void {
   align-items: center;
   gap: 4px;
   max-width: 100%;
-  height: 22px;
-  padding: 0 8px;
+  min-height: 22px;
+  padding: 2px 8px;
   border: 1px solid color-mix(in srgb, var(--st-teal) 28%, transparent);
-  border-radius: 999px;
+  border-radius: 11px;
   background: var(--st-teal-soft);
   color: var(--st-teal);
   font-size: 11.5px;
   font-weight: 600;
-  line-height: 1;
+  line-height: 1.3;
   white-space: nowrap;
 }
+.st-ledger-geo-pill svg {
+  flex: none;
+}
 .st-ledger-geo-pill span {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -1471,11 +1531,13 @@ function exportLogs(): void {
 .st-ledger-via {
   display: inline-flex;
   align-items: center;
-  height: 20px;
-  padding: 0 7px;
+  max-width: 100%;
+  min-height: 20px;
+  padding: 2px 7px;
   border-radius: 999px;
   font-size: 10.5px;
   font-weight: 600;
+  line-height: 1.25;
   background: var(--st-bg-soft);
   color: var(--st-ink-2);
 }
@@ -1494,14 +1556,16 @@ function exportLogs(): void {
 .st-ledger-fmt {
   display: inline-flex;
   align-items: center;
-  height: 20px;
-  padding: 0 6px;
+  max-width: 100%;
+  min-height: 20px;
+  padding: 2px 6px;
   border: 1px solid var(--st-line);
   border-radius: 5px;
   background: var(--st-bg-soft);
   color: var(--st-ink-2);
   font-size: 10px;
   font-weight: 700;
+  line-height: 1.25;
 }
 .st-ledger-fmt.is-brand {
   border-color: var(--st-brand-line);
@@ -1531,13 +1595,15 @@ function exportLogs(): void {
 .st-ledger-short {
   display: inline-flex;
   align-items: center;
-  height: 20px;
-  padding: 0 6px;
+  max-width: 100%;
+  min-height: 20px;
+  padding: 2px 6px;
   border-radius: 5px;
   background: var(--st-brand-soft);
   color: var(--st-brand-text);
   font-size: 10.5px;
   font-weight: 600;
+  line-height: 1.25;
 }
 .st-ledger-sub {
   display: flex;
@@ -1555,15 +1621,21 @@ function exportLogs(): void {
   gap: 4px;
   min-width: 0;
   max-width: 100%;
-  height: 21px;
-  padding: 0 7px;
+  min-height: 21px;
+  padding: 2px 7px;
   border: 1px solid var(--st-line);
   border-radius: 6px;
   background: var(--st-bg-soft);
   color: var(--st-ink-2);
+  line-height: 1.3;
+}
+.st-ledger-device svg,
+.st-ledger-rule-pill svg {
+  flex: none;
 }
 .st-ledger-device span,
 .st-ledger-rule-pill span {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1584,14 +1656,16 @@ function exportLogs(): void {
 .st-ledger-nodes {
   display: inline-flex;
   align-items: center;
-  height: 22px;
-  padding: 0 8px;
+  max-width: 100%;
+  min-height: 22px;
+  padding: 2px 8px;
   border: 1px solid var(--st-line);
   border-radius: 999px;
   background: var(--st-bg-soft);
   color: var(--st-ink);
   font-size: 11px;
   font-weight: 600;
+  line-height: 1.25;
   white-space: nowrap;
 }
 .st-ledger-time {
@@ -1675,17 +1749,32 @@ function exportLogs(): void {
     grid-column: 1 / -1;
     grid-row: 2;
   }
+  .st-ledger-geo-pill {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    max-width: 100%;
+  }
   .st-ledger-device {
     height: auto;
     min-height: 22px;
     padding: 2px 7px;
   }
-  .st-ledger-device span {
+  .st-ledger-device span,
+  .st-ledger-rule-pill span {
     white-space: normal;
+    overflow-wrap: anywhere;
     word-break: break-word;
   }
   .st-ledger-rule-pill {
     max-width: 100%;
+  }
+  .st-agg-stats-token-row,
+  .st-agg-logs-token-bar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .st-agg-logs-token-actions {
+    justify-content: flex-end;
   }
 }
 @media (max-width: 767px) {
@@ -1701,6 +1790,51 @@ function exportLogs(): void {
   .st-agg-trend-bar {
     transition: none;
   }
+}
+.st-agg-stats-token-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border: 1px solid var(--st-line);
+  border-radius: 8px;
+  background: var(--st-bg-soft);
+}
+.st-agg-stats-token-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--st-ink-2);
+}
+.st-agg-logs-token-bar {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--st-line);
+  border-radius: 8px;
+  background: var(--st-bg-soft);
+}
+.st-agg-logs-token-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
+  flex: 1 1 180px;
+}
+.st-agg-logs-token-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  flex: none;
 }
 @media (max-width: 639px) {
   .st-agg-stats-link-row {

@@ -15,13 +15,16 @@ import {
   CircleAlert,
   Copy,
   FileCode2,
+  KeyRound,
   Layers,
   Pencil,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   Server,
   Share2,
+  Shuffle,
   Trash2,
 } from "lucide-vue-next";
 import { computed, onMounted, reactive, ref } from "vue";
@@ -73,6 +76,7 @@ const editing = ref<AggProfileView | null>(null);
 const form = reactive({
   name: "",
   description: "",
+  token: "",
   sourceIds: [] as number[],
   includeKeywords: "",
   excludeKeywords: "",
@@ -90,6 +94,83 @@ const form = reactive({
 });
 
 const MAX_ACCESS_COUNT_LIMIT = 1_000_000;
+const AGG_TOKEN_ALPHABET = "23456789abcdefghjkmnpqrstuvwxyz";
+const AGG_TOKEN_RANDOM_LEN = 24;
+const AGG_TOKEN_MIN_LEN = 4;
+const AGG_TOKEN_MAX_LEN = 64;
+const AGG_RESERVED_TOKENS = new Set([
+  "api",
+  "admin",
+  "agg",
+  "sub",
+  "d",
+  "ui",
+  "assets",
+  "static",
+  "healthz",
+  "metrics",
+  "version",
+  "convert",
+  "getprofile",
+  "getruleset",
+  "render",
+  "preview",
+  "new",
+  "create",
+  "edit",
+  "delete",
+  "reset",
+  "logs",
+  "stats",
+  "nodes",
+  "export",
+  "import",
+  "default",
+  "public",
+  "private",
+  "raw",
+  "short",
+  "token",
+  "null",
+  "undefined",
+  "none",
+]);
+
+function generateRandomAggToken(): string {
+  const bytes = new Uint8Array(AGG_TOKEN_RANDOM_LEN);
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i++) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  let out = "";
+  for (let i = 0; i < AGG_TOKEN_RANDOM_LEN; i++) {
+    out += AGG_TOKEN_ALPHABET[bytes[i]! % AGG_TOKEN_ALPHABET.length]!;
+  }
+  return out;
+}
+
+function validateAggTokenInput(raw: string): string {
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed) {
+    return "";
+  }
+  if (trimmed.length < AGG_TOKEN_MIN_LEN || trimmed.length > AGG_TOKEN_MAX_LEN) {
+    return t("订阅 ID 长度需在 4–64 个字符之间");
+  }
+  if (!/^[a-z0-9_-]+$/.test(trimmed)) {
+    return t("订阅 ID 仅支持字母、数字、短横线（-）与下划线（_）");
+  }
+  if (!/^[a-z0-9].*[a-z0-9]$/.test(trimmed)) {
+    return t("订阅 ID 必须以字母或数字开头和结尾");
+  }
+  if (AGG_RESERVED_TOKENS.has(trimmed)) {
+    return t("该订阅 ID 为系统保留词，请更换其他名称");
+  }
+  return "";
+}
 
 function parseMaxAccessCountInput(raw: string): { valid: boolean; value: number | null } {
   const trimmed = raw.trim();
@@ -122,6 +203,8 @@ const statsDialog = reactive({
 
 const pendingDelete = ref<AggProfileView | null>(null);
 const confirming = ref(false);
+const resetEditingTokenOpen = ref(false);
+const resettingEditingToken = ref(false);
 
 const sourceMap = computed(() => new Map(sources.value.map((source) => [source.id, source])));
 
@@ -404,6 +487,7 @@ function openCreate() {
   Object.assign(form, {
     name: "",
     description: "",
+    token: "",
     sourceIds: sources.value.filter((source) => source.enabled).map((source) => source.id),
     includeKeywords: "",
     excludeKeywords: "",
@@ -428,6 +512,7 @@ function openEdit(profile: AggProfileView) {
   Object.assign(form, {
     name: profile.name,
     description: profile.description,
+    token: profile.token,
     sourceIds: [...profile.sourceIds],
     includeKeywords: profile.includeKeywords,
     excludeKeywords: profile.excludeKeywords,
@@ -467,6 +552,60 @@ function clearSources() {
   form.sourceIds = [];
 }
 
+function randomizeFormToken() {
+  form.token = generateRandomAggToken();
+  formError.value = "";
+}
+
+async function copyFormToken() {
+  const token = form.token.trim();
+  if (!token) return;
+  try {
+    await copyToClipboard(token);
+    markCopied("form:token");
+    emit("notify", t("已复制订阅 ID"), "ok");
+  } catch {
+    emit("notify", t("复制失败，请手动复制"), "err");
+  }
+}
+
+function handleProfileUpdated(updated: AggProfileView) {
+  profiles.value = profiles.value.map((item) => (item.id === updated.id ? updated : item));
+  if (exportDialog.profile?.id === updated.id) {
+    exportDialog.profile = updated;
+  }
+  if (statsDialog.profile?.id === updated.id) {
+    statsDialog.profile = updated;
+  }
+  if (editing.value?.id === updated.id) {
+    editing.value = updated;
+    form.token = updated.token;
+  }
+}
+
+async function confirmResetEditingToken() {
+  const target = editing.value;
+  if (!target || resettingEditingToken.value) return;
+  resettingEditingToken.value = true;
+  try {
+    const updated = await api.resetAggProfileToken(target.id);
+    resetEditingTokenOpen.value = false;
+    handleProfileUpdated(updated);
+    emit("notify", t("已重置订阅 ID，旧订阅链接已失效"), "ok");
+    await load(true);
+  } catch (err) {
+    emit(
+      "notify",
+      t("重置订阅 ID 失败：{reason}", {
+        reason: err instanceof Error ? err.message : t("未知错误"),
+      }),
+      "err",
+    );
+  } finally {
+    resettingEditingToken.value = false;
+  }
+}
+
 async function submitForm() {
   if (saving.value) return;
   const name = form.name.trim();
@@ -478,6 +617,12 @@ async function submitForm() {
     formError.value = t("请选择默认分流规则");
     return;
   }
+  const tokenErr = validateAggTokenInput(form.token);
+  if (tokenErr) {
+    formError.value = tokenErr;
+    return;
+  }
+  const normalizedToken = form.token.trim().toLowerCase();
   const parsedMax = parseMaxAccessCountInput(form.maxAccessCount);
   if (!parsedMax.valid) {
     formError.value = t("最大访问次数需为 1-1000000 的整数，或留空表示不限");
@@ -501,6 +646,13 @@ async function submitForm() {
     enabled: form.enabled,
     maxAccessCount: parsedMax.value,
   };
+  if (!editing.value) {
+    if (normalizedToken) {
+      payload.token = normalizedToken;
+    }
+  } else if (normalizedToken && normalizedToken !== editing.value.token.toLowerCase()) {
+    payload.token = normalizedToken;
+  }
   saving.value = true;
   formError.value = "";
   try {
@@ -916,6 +1068,8 @@ onMounted(() => {
       :remote-configs="remoteConfigs"
       @update:open="(val) => (exportDialog.open = val)"
       @notify="(msg, tone) => emit('notify', msg, tone)"
+      @changed="load(true)"
+      @updated="handleProfileUpdated"
       @open-public-settings="(section) => emit('openPublicSettings', section)"
     />
 
@@ -926,6 +1080,7 @@ onMounted(() => {
       @update:open="(val) => (statsDialog.open = val)"
       @notify="(msg, tone) => emit('notify', msg, tone)"
       @changed="load(true)"
+      @updated="handleProfileUpdated"
       @open-public-settings="(section) => emit('openPublicSettings', section)"
     />
 
@@ -962,6 +1117,62 @@ onMounted(() => {
               <label class="st-label">{{ t("说明（可选）") }}</label>
               <el-input v-model="form.description" maxlength="200" :placeholder="t('记录用途或包含的机场')" />
             </div>
+          </div>
+          <div class="st-agg-token-field">
+            <label class="st-label inline-flex items-center gap-1.5">
+              <KeyRound class="h-3.5 w-3.5 text-ink-3" aria-hidden="true" />
+              {{ t("订阅 ID") }}
+              <span v-if="!editing" class="font-normal text-ink-3">{{ t("（可选，留空自动随机生成）") }}</span>
+            </label>
+            <div class="st-agg-token-row">
+              <el-input
+                v-model="form.token"
+                class="mono st-agg-token-input"
+                maxlength="64"
+                :placeholder="editing ? t('4-64 位字母、数字、- 或 _') : t('留空自动生成随机 ID，或自定义 4-64 位字符')"
+              >
+                <template #prepend>/agg/</template>
+              </el-input>
+              <div class="st-agg-token-actions">
+                <UiButton
+                  type="button"
+                  variant="quiet"
+                  size="sm"
+                  @click="randomizeFormToken"
+                >
+                  <Shuffle class="h-3.5 w-3.5" />
+                  {{ t("随机生成") }}
+                </UiButton>
+                <UiButton
+                  type="button"
+                  variant="quiet"
+                  size="sm"
+                  :disabled="!form.token.trim()"
+                  @click="copyFormToken"
+                >
+                  <Check v-if="isCopied('form:token')" class="h-3.5 w-3.5 text-ok" />
+                  <Copy v-else class="h-3.5 w-3.5" />
+                  {{ isCopied("form:token") ? t("已复制") : t("复制 ID") }}
+                </UiButton>
+                <UiButton
+                  v-if="editing"
+                  type="button"
+                  variant="danger-quiet"
+                  size="sm"
+                  @click="resetEditingTokenOpen = true"
+                >
+                  <RotateCcw class="h-3.5 w-3.5" />
+                  {{ t("重置 ID") }}
+                </UiButton>
+              </div>
+            </div>
+            <p class="mt-1 text-[11px] leading-[1.5] text-ink-3">
+              {{
+                editing
+                  ? t("支持 4-64 位字母、数字、短横线（-）或下划线（_），自动转为小写；修改或重置后旧订阅链接会立即失效。")
+                  : t("支持 4-64 位字母、数字、短横线（-）或下划线（_），自动转为小写；留空将自动生成高强度随机 ID。")
+              }}
+            </p>
           </div>
         </section>
 
@@ -1171,6 +1382,16 @@ onMounted(() => {
       :loading="confirming"
       @update:open="(value) => !value && (pendingDelete = null)"
       @confirm="confirmDelete"
+    />
+
+    <ConfirmDialog
+      :open="resetEditingTokenOpen"
+      :title="t('重置订阅 ID')"
+      :message="editing ? t('重置后「{name}」的旧订阅链接会立即失效，客户端需更换新链接。', { name: editing.name }) : ''"
+      :confirm-label="t('确认重置')"
+      :loading="resettingEditingToken"
+      @update:open="(value) => !value && (resetEditingTokenOpen = false)"
+      @confirm="confirmResetEditingToken"
     />
   </div>
 </template>
@@ -1582,7 +1803,34 @@ onMounted(() => {
 .st-agg-rename-preview__fallback {
   color: var(--st-ink-3);
 }
+.st-agg-token-field {
+  margin-top: 2px;
+}
+.st-agg-token-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.st-agg-token-input {
+  flex: 1 1 240px;
+  min-width: 0;
+}
+.st-agg-token-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
 @media (max-width: 639px) {
+  .st-agg-token-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .st-agg-token-actions {
+    justify-content: flex-end;
+  }
   .st-agg-form {
     gap: 10px;
   }

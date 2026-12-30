@@ -30,7 +30,46 @@ const MAX_SOURCE_BODY_BYTES: usize = 8 * 1024 * 1024;
 const FETCH_TIMEOUT_SECS: u64 = 20;
 const REFRESH_SCAN_SECS: u64 = 15;
 const TOKEN_LEN: usize = 24;
+const TOKEN_MIN_LEN: usize = 4;
+const TOKEN_MAX_LEN: usize = 64;
 const TOKEN_ALPHABET: &[u8] = b"23456789abcdefghjkmnpqrstuvwxyz";
+const RESERVED_PROFILE_TOKENS: &[&str] = &[
+    "api",
+    "admin",
+    "agg",
+    "sub",
+    "d",
+    "ui",
+    "assets",
+    "static",
+    "healthz",
+    "metrics",
+    "version",
+    "convert",
+    "getprofile",
+    "getruleset",
+    "render",
+    "preview",
+    "new",
+    "create",
+    "edit",
+    "delete",
+    "reset",
+    "logs",
+    "stats",
+    "nodes",
+    "export",
+    "import",
+    "default",
+    "public",
+    "private",
+    "raw",
+    "short",
+    "token",
+    "null",
+    "undefined",
+    "none",
+];
 const PASSWORD_KEY: &str = concat!("pass", "word");
 const OBFS_PASSWORD_KEY: &str = concat!("obfs-", "pass", "word");
 
@@ -915,19 +954,89 @@ fn create_unique_token(conn: &Connection) -> rusqlite::Result<String> {
     Ok(format!("{}{}", &base[..TOKEN_LEN - 4], now_ms() % 10_000))
 }
 
+fn is_reserved_profile_token(value: &str) -> bool {
+    RESERVED_PROFILE_TOKENS.contains(&value)
+}
+
 fn valid_token(raw: &str) -> bool {
     let value = raw.trim();
-    (16..=64).contains(&value.len())
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+    if !(TOKEN_MIN_LEN..=TOKEN_MAX_LEN).contains(&value.len()) {
+        return false;
+    }
+    let bytes = value.as_bytes();
+    let is_alnum = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+    if !is_alnum(bytes[0]) || !is_alnum(bytes[bytes.len() - 1]) {
+        return false;
+    }
+    if !bytes
+        .iter()
+        .all(|&b| is_alnum(b) || b == b'-' || b == b'_')
+    {
+        return false;
+    }
+    !is_reserved_profile_token(value)
+}
+
+pub(crate) fn validate_custom_token(raw: &str) -> Result<String, String> {
+    let value = raw.trim().to_ascii_lowercase();
+    if value.is_empty() {
+        return Err("订阅 ID 不能为空".into());
+    }
+    if !(TOKEN_MIN_LEN..=TOKEN_MAX_LEN).contains(&value.len()) {
+        return Err("订阅 ID 长度需在 4–64 个字符之间".into());
+    }
+    let bytes = value.as_bytes();
+    let is_alnum = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+    if !bytes
+        .iter()
+        .all(|&b| is_alnum(b) || b == b'-' || b == b'_')
+    {
+        return Err("订阅 ID 仅支持字母、数字、短横线（-）与下划线（_）".into());
+    }
+    if !is_alnum(bytes[0]) || !is_alnum(bytes[bytes.len() - 1]) {
+        return Err("订阅 ID 必须以字母或数字开头和结尾".into());
+    }
+    if is_reserved_profile_token(&value) {
+        return Err("该订阅 ID 为系统保留词，请更换其他名称".into());
+    }
+    Ok(value)
+}
+
+fn token_in_use_conn(
+    conn: &Connection,
+    token: &str,
+    exclude_id: Option<i64>,
+) -> rusqlite::Result<bool> {
+    let found: Option<i64> = match exclude_id {
+        Some(id) => conn
+            .query_row(
+                "SELECT id FROM agg_profiles WHERE token = ?1 AND id != ?2",
+                params![token, id],
+                |row| row.get(0),
+            )
+            .ok(),
+        None => conn
+            .query_row(
+                "SELECT id FROM agg_profiles WHERE token = ?1",
+                [token],
+                |row| row.get(0),
+            )
+            .ok(),
+    };
+    Ok(found.is_some())
+}
+
+fn is_token_unique_conflict(err: &rusqlite::Error) -> bool {
+    let msg = err.to_string();
+    msg.contains("UNIQUE constraint failed") && msg.contains("agg_profiles.token")
 }
 
 #[allow(clippy::too_many_arguments)]
-fn insert_profile_conn(
+fn insert_profile_with_token_conn(
     conn: &Connection,
     name: &str,
     description: &str,
+    custom_token: Option<&str>,
     source_ids: &[i64],
     include_keywords: &str,
     exclude_keywords: &str,
@@ -945,7 +1054,10 @@ fn insert_profile_conn(
     max_access_count: Option<i64>,
     now: i64,
 ) -> rusqlite::Result<AggProfileRow> {
-    let token = create_unique_token(conn)?;
+    let token = match custom_token {
+        Some(t) => t.to_string(),
+        None => create_unique_token(conn)?,
+    };
     let sort_order = next_sort_order(conn, "agg_profiles")?;
     let source_ids_json = serde_json::to_string(source_ids).unwrap_or_else(|_| "[]".into());
     conn.execute(
@@ -984,13 +1096,21 @@ fn update_profile_conn(
     row: &AggProfileRow,
     now: i64,
 ) -> rusqlite::Result<AggProfileRow> {
+    let prev_token: Option<String> = conn
+        .query_row(
+            "SELECT token FROM agg_profiles WHERE id = ?1",
+            [row.id],
+            |r| r.get(0),
+        )
+        .ok();
     let source_ids_json =
         serde_json::to_string(&row.source_ids).unwrap_or_else(|_| "[]".into());
     conn.execute(
-        "UPDATE agg_profiles SET name = ?1, description = ?2, enabled = ?3, source_ids_json = ?4, include_keywords = ?5, exclude_keywords = ?6, region_groups = ?7, prefix_source_name = ?8, dedup_nodes = ?9, node_sort = ?10, rule_config_url = ?11, updated_at = ?12, rename_nodes = ?13, keep_node_traits = ?14, hide_traffic = ?15, hide_expire = ?16, block_browser = ?17, max_access_count = ?18 WHERE id = ?19",
+        "UPDATE agg_profiles SET name = ?1, description = ?2, token = ?3, enabled = ?4, source_ids_json = ?5, include_keywords = ?6, exclude_keywords = ?7, region_groups = ?8, prefix_source_name = ?9, dedup_nodes = ?10, node_sort = ?11, rule_config_url = ?12, updated_at = ?13, rename_nodes = ?14, keep_node_traits = ?15, hide_traffic = ?16, hide_expire = ?17, block_browser = ?18, max_access_count = ?19 WHERE id = ?20",
         params![
             row.name,
             row.description,
+            row.token,
             if row.enabled { 1 } else { 0 },
             source_ids_json,
             row.include_keywords,
@@ -1010,6 +1130,12 @@ fn update_profile_conn(
             row.id
         ],
     )?;
+    if prev_token.as_deref().is_some_and(|old| old != row.token) {
+        let _ = conn.execute(
+            "UPDATE short_links SET enabled = 0, updated_at = ?1 WHERE agg_profile_id = ?2 AND enabled = 1",
+            params![now, row.id],
+        );
+    }
     bump_mutation_gen();
     get_profile_conn(conn, row.id)?.ok_or(rusqlite::Error::QueryReturnedNoRows)
 }
@@ -4014,6 +4140,7 @@ pub struct ReorderInput {
 pub struct ProfileInput {
     pub name: Option<String>,
     pub description: Option<String>,
+    pub token: Option<String>,
     pub source_ids: Option<Vec<i64>>,
     pub include_keywords: Option<String>,
     pub exclude_keywords: Option<String>,
@@ -5019,6 +5146,22 @@ pub async fn create_profile_handler(
         Err(message) => return api_error(StatusCode::BAD_REQUEST, &message),
     };
     let description = sanitize_description(input.description.as_deref());
+    let custom_token = match input.token.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => match validate_custom_token(raw) {
+            Ok(valid) => {
+                let in_use = match state.db.with_conn(|conn| token_in_use_conn(conn, &valid, None)) {
+                    Ok(v) => v,
+                    Err(err) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+                };
+                if in_use {
+                    return api_error(StatusCode::CONFLICT, "该订阅 ID 已被其他聚合分组占用，请更换");
+                }
+                Some(valid)
+            }
+            Err(message) => return api_error(StatusCode::BAD_REQUEST, &message),
+        },
+        None => None,
+    };
     let include_keywords = match sanitize_keywords(input.include_keywords.as_deref()) {
         Ok(value) => value,
         Err(message) => return api_error(StatusCode::BAD_REQUEST, &message),
@@ -5059,10 +5202,11 @@ pub async fn create_profile_handler(
     };
     let now = now_ms();
     match state.db.with_conn(|conn| {
-        insert_profile_conn(
+        insert_profile_with_token_conn(
             conn,
             &name,
             &description,
+            custom_token.as_deref(),
             &source_ids,
             &include_keywords,
             &exclude_keywords,
@@ -5094,6 +5238,9 @@ pub async fn create_profile_handler(
             let counts = profile_short_link_counts(&state.db, profile.id, now);
             (StatusCode::CREATED, Json(profile_view(&profile, &sources, &summary, counts))).into_response()
         }
+        Err(err) if is_token_unique_conflict(&err) => {
+            api_error(StatusCode::CONFLICT, "该订阅 ID 已被其他聚合分组占用，请更换")
+        }
         Err(err) => api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             &format!("创建聚合分组失败：{err}"),
@@ -5124,6 +5271,27 @@ pub async fn update_profile_handler(
     }
     if let Some(description) = input.description.as_deref() {
         next.description = sanitize_description(Some(description));
+    }
+    let mut token_changed = false;
+    if let Some(raw_token) = input.token.as_deref() {
+        let valid = match validate_custom_token(raw_token) {
+            Ok(v) => v,
+            Err(message) => return api_error(StatusCode::BAD_REQUEST, &message),
+        };
+        if valid != current.token {
+            let in_use = match state
+                .db
+                .with_conn(|conn| token_in_use_conn(conn, &valid, Some(current.id)))
+            {
+                Ok(v) => v,
+                Err(err) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+            };
+            if in_use {
+                return api_error(StatusCode::CONFLICT, "该订阅 ID 已被其他聚合分组占用，请更换");
+            }
+            next.token = valid;
+            token_changed = true;
+        }
     }
     if let Some(ids) = input.source_ids.as_ref() {
         match sanitize_source_ids(ids) {
@@ -5194,9 +5362,17 @@ pub async fn update_profile_handler(
                 "",
                 "aggregation.profile.update",
                 &format!("#{} {}", profile.id, profile.name),
-                &format!("sources={} enabled={}", profile.source_ids.len(), profile.enabled),
+                &format!(
+                    "sources={} enabled={} tokenChanged={}",
+                    profile.source_ids.len(),
+                    profile.enabled,
+                    token_changed
+                ),
             );
             Json(profile_view(&profile, &sources, &summary, counts)).into_response()
+        }
+        Err(err) if is_token_unique_conflict(&err) => {
+            api_error(StatusCode::CONFLICT, "该订阅 ID 已被其他聚合分组占用，请更换")
         }
         Err(err) => api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -6065,7 +6241,7 @@ mod tests {
         .unwrap();
         let profile = db
             .with_conn(|conn| {
-                insert_profile_conn(conn, "分组", "", &[source.id], "", "", true, false, false, false, true, false, false, true, "default", "", true, None, 3)
+                insert_profile_with_token_conn(conn, "分组", "", None, &[source.id], "", "", true, false, false, false, true, false, false, true, "default", "", true, None, 3)
             })
             .unwrap();
         let first = serve_profile_by_token(&db, &profile.token, 10).unwrap().unwrap();
@@ -6250,10 +6426,11 @@ Connection: close
 
         let profile = db
             .with_conn(|conn| {
-                insert_profile_conn(
+                insert_profile_with_token_conn(
                     conn,
                     "限次分组",
                     "",
+                    None,
                     &[source.id],
                     "",
                     "",
@@ -6397,7 +6574,7 @@ Connection: close
             .with_conn(|conn| insert_source_conn(conn, "机场A", "https://example.com/sub", "", "", "", true, false, 0, 1))
             .unwrap();
         let profile = db
-            .with_conn(|conn| insert_profile_conn(conn, "分组", "", &[source.id], "", "", true, false, false, false, true, false, false, true, "default", "", true, None, 1))
+            .with_conn(|conn| insert_profile_with_token_conn(conn, "分组", "", None, &[source.id], "", "", true, false, false, false, true, false, false, true, "default", "", true, None, 1))
             .unwrap();
         assert!(valid_token(&profile.token));
         assert_eq!(profile.token.len(), TOKEN_LEN);
@@ -6410,6 +6587,76 @@ Connection: close
         assert_ne!(reset.token, profile.token);
         assert!(serve_profile_by_token(&db, &profile.token, 30).unwrap().is_none());
         assert!(serve_profile_by_token(&db, &reset.token, 30).unwrap().is_some());
+    }
+
+    #[test]
+    fn validates_and_persists_custom_profile_tokens() {
+        assert_eq!(validate_custom_token("  My-Home_01 ").unwrap(), "my-home_01");
+        assert!(validate_custom_token("").is_err());
+        assert!(validate_custom_token("abc").is_err());
+        assert!(validate_custom_token(&"a".repeat(65)).is_err());
+        assert!(validate_custom_token("-leading").is_err());
+        assert!(validate_custom_token("trailing_").is_err());
+        assert!(validate_custom_token("bad/slash").is_err());
+        assert!(validate_custom_token("admin").is_err());
+        assert!(validate_custom_token("HEALTHZ").is_err());
+        assert!(valid_token("my-home_01"));
+        assert!(!valid_token("admin"));
+
+        let db = GuardDatabase::open(":memory:").unwrap();
+        let source = db
+            .with_conn(|conn| {
+                insert_source_conn(
+                    conn,
+                    "机场A",
+                    "https://example.com/sub",
+                    "",
+                    "",
+                    "",
+                    true,
+                    false,
+                    0,
+                    1,
+                )
+            })
+            .unwrap();
+        let custom = db
+            .with_conn(|conn| {
+                insert_profile_with_token_conn(
+                    conn,
+                    "自定义分组",
+                    "",
+                    Some("my-home_01"),
+                    &[source.id],
+                    "",
+                    "",
+                    true,
+                    false,
+                    false,
+                    false,
+                    true,
+                    false,
+                    false,
+                    true,
+                    "default",
+                    "",
+                    true,
+                    None,
+                    10,
+                )
+            })
+            .unwrap();
+        assert_eq!(custom.token, "my-home_01");
+        assert!(serve_profile_by_token(&db, "MY-HOME_01", 15).unwrap().is_some());
+        assert!(db.with_conn(|conn| token_in_use_conn(conn, "my-home_01", None)).unwrap());
+        assert!(!db.with_conn(|conn| token_in_use_conn(conn, "my-home_01", Some(custom.id))).unwrap());
+
+        let mut updated = custom.clone();
+        updated.token = "office_sub-2".into();
+        let saved = db.with_conn(|conn| update_profile_conn(conn, &updated, 20)).unwrap();
+        assert_eq!(saved.token, "office_sub-2");
+        assert!(serve_profile_by_token(&db, "my-home_01", 25).unwrap().is_none());
+        assert!(serve_profile_by_token(&db, "office_sub-2", 25).unwrap().is_some());
     }
 
     #[test]

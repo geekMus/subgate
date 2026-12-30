@@ -4934,5 +4934,25 @@
   {
     "zh": "项目仓库内置的 CM 与 ACL4SSR 常用规则配置合集",
     "en": "Built-in CM and ACL4SSR rule configuration collection from the repository"
+  },
+  {
+    "zh": "订阅 ID 长度需在 4–64 个字符之间",
+    "en": "Subscription ID must be 4–64 characters"
+  },
+  {
+    "zh": "订阅 ID 仅支持字母、数字、短横线（-）与下划线（_）",
+    "en": "Subscription ID may only contain letters, digits, hyphens (-), and underscores (_)"
+  },
+  {
+    "zh": "订阅 ID 必须以字母或数字开头和结尾",
+    "en": "Subscription ID must start and end with a letter or digit"
+  },
+  {
+    "zh": "该订阅 ID 为系统保留词，请更换其他名称",
+    "en": "This subscription ID is reserved; please choose another"
+  },
+  {
+    "zh": "该订阅 ID 已被其他聚合分组占用，请更换",
+    "en": "This subscription ID is already used by another aggregate group"
   }
 ]

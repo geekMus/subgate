@@ -9,14 +9,18 @@ import {
   Copy,
   ExternalLink,
   Globe,
+  KeyRound,
   QrCode,
+  RotateCcw,
   Smartphone,
   Sparkles,
 } from "lucide-vue-next";
 import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { api } from "../api";
 import { copyToClipboard } from "../clipboard";
 import { useCopyFeedback } from "../composables/useCopyFeedback";
 import { generateQrSvg } from "@shared/qrcode";
+import ConfirmDialog from "./ui/ConfirmDialog.vue";
 import UiButton from "./ui/UiButton.vue";
 import UiDialog from "./ui/UiDialog.vue";
 import RuleConfigSelect from "./RuleConfigSelect.vue";
@@ -39,6 +43,8 @@ const props = withDefaults(
 const emit = defineEmits<{
   "update:open": [open: boolean];
   notify: [msg: string, tone?: "ok" | "err" | "warn"];
+  changed: [];
+  updated: [profile: AggProfileView];
   openPublicSettings: [section?: "services" | "shortlink" | "base-url"];
 }>();
 
@@ -46,6 +52,8 @@ const { isCopied, markCopied, clearCopyFeedback } = useCopyFeedback();
 
 const selectedFormat = ref<AggOutputFormat>("auto");
 const selectedRule = ref("");
+const resetTokenOpen = ref(false);
+const resettingToken = ref(false);
 
 const normalizedBaseUrl = computed(() => normalizeBaseUrl(props.publicBaseUrl));
 const hasPublicBase = computed(() => Boolean(normalizedBaseUrl.value));
@@ -230,6 +238,29 @@ watch(
 
 onBeforeUnmount(clearImportFallback);
 
+async function confirmResetToken() {
+  const profile = props.profile;
+  if (!profile || resettingToken.value) return;
+  resettingToken.value = true;
+  try {
+    const updated = await api.resetAggProfileToken(profile.id);
+    resetTokenOpen.value = false;
+    emit("updated", updated);
+    emit("changed");
+    emit("notify", t("已重置订阅 ID，旧订阅链接已失效"), "ok");
+  } catch (err) {
+    emit(
+      "notify",
+      t("重置订阅 ID 失败：{reason}", {
+        reason: err instanceof Error ? err.message : t("未知错误"),
+      }),
+      "err",
+    );
+  } finally {
+    resettingToken.value = false;
+  }
+}
+
 function goConfigureBaseUrl() {
   emit("update:open", false);
   emit("openPublicSettings", "base-url");
@@ -245,6 +276,35 @@ function goConfigureBaseUrl() {
     @update:open="emit('update:open', $event)"
   >
     <div v-if="profile" class="st-exp-body">
+      <div class="st-exp-token-bar">
+        <div class="st-exp-token-meta">
+          <span class="st-exp-token-label">
+            <KeyRound class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            {{ t("订阅 ID") }}
+          </span>
+          <code class="mono st-exp-token-value">{{ profile.token }}</code>
+        </div>
+        <div class="st-exp-token-actions">
+          <UiButton
+            variant="quiet"
+            size="sm"
+            @click="copyText(profile.token, 'exp:token', t('已复制订阅 ID'))"
+          >
+            <Check v-if="isCopied('exp:token')" class="h-3.5 w-3.5 text-ok" />
+            <Copy v-else class="h-3.5 w-3.5" />
+            {{ isCopied("exp:token") ? t("已复制") : t("复制 ID") }}
+          </UiButton>
+          <UiButton
+            variant="danger-quiet"
+            size="sm"
+            @click="resetTokenOpen = true"
+          >
+            <RotateCcw class="h-3.5 w-3.5" />
+            {{ t("重置 ID") }}
+          </UiButton>
+        </div>
+      </div>
+
       <div v-if="!hasPublicBase" class="st-exp-setup-gate" role="status">
         <span class="st-exp-setup-icon" aria-hidden="true">
           <Globe class="h-5 w-5" />
@@ -439,6 +499,16 @@ function goConfigureBaseUrl() {
       <UiButton variant="quiet" size="sm" @click="emit('update:open', false)">{{ t("关闭") }}</UiButton>
     </template>
   </UiDialog>
+
+  <ConfirmDialog
+    :open="resetTokenOpen"
+    :title="t('重置订阅 ID')"
+    :message="profile ? t('重置后「{name}」的旧订阅链接会立即失效，客户端需更换新链接。', { name: profile.name }) : ''"
+    :confirm-label="t('确认重置')"
+    :loading="resettingToken"
+    @update:open="(val) => !val && (resetTokenOpen = false)"
+    @confirm="confirmResetToken"
+  />
 </template>
 
 <style scoped>
@@ -642,7 +712,56 @@ function goConfigureBaseUrl() {
   border-radius: 6px;
   background: var(--st-bg-soft);
 }
+.st-exp-token-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 9px 12px;
+  border: 1px solid var(--st-line);
+  border-radius: 10px;
+  background: var(--st-bg-soft);
+}
+.st-exp-token-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  min-width: 0;
+  flex: 1 1 200px;
+}
+.st-exp-token-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--st-ink-2);
+}
+.st-exp-token-value {
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--st-ink);
+  word-break: break-all;
+}
+.st-exp-token-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
 @media (max-width: 639px) {
+  .st-exp-token-bar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .st-exp-token-actions {
+    justify-content: flex-end;
+  }
   .st-exp-formats {
     grid-template-columns: minmax(0, 1fr);
   }

@@ -976,16 +976,23 @@ async function copyText(text: string, label = "", key = "") {
 .log-geo {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  height: 20px;
-  padding: 0 7px;
+  gap: 4px;
+  max-width: 100%;
+  min-height: 20px;
+  padding: 2px 7px;
   border: 1px solid color-mix(in srgb, var(--st-teal) 26%, transparent);
-  border-radius: 999px;
+  border-radius: 10px;
   background: var(--st-teal-soft);
   color: var(--st-teal);
   font-size: 11px;
   font-weight: 600;
-  line-height: 1;
+  line-height: 1.3;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.log-geo svg {
+  flex: none;
 }
 
 .log-copy-btn {

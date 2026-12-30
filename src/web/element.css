@@ -917,8 +917,10 @@ html.dark {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 20px;
-  padding: 0 7px;
+  max-width: 100%;
+  height: auto;
+  min-height: 20px;
+  padding: 2px 7px;
   border: 1px solid var(--st-line);
   border-radius: 999px;
   background: var(--st-bg-soft);
@@ -926,14 +928,19 @@ html.dark {
   font-family: inherit;
   font-size: 11px;
   font-weight: 500;
-  line-height: 1;
-  white-space: nowrap;
+  line-height: 1.25;
+  white-space: normal;
 }
 .el-tag.st-pill .el-tag__content {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.el-tag.st-pill svg {
+  flex: none;
 }
 .el-tag.st-pill.mono {
   font-family: var(--st-font-mono);
