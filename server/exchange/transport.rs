@@ -1,7 +1,7 @@
 use super::{
-    Failure,
-    backends::{self, Transport},
+    Failure, backends,
     native::{self, Payload},
+    planner::{self, Route},
     rules,
 };
 use crate::{
@@ -14,10 +14,7 @@ use crate::{
 };
 use axum::http::HeaderMap;
 use bytes::Bytes;
-use std::{
-    collections::HashMap,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 use url::form_urlencoded;
 
 pub struct Job<'a> {
@@ -26,6 +23,7 @@ pub struct Job<'a> {
     pub headers: &'a HeaderMap,
     pub mask: bool,
     pub aggregate: Option<&'a [u8]>,
+    pub canonical: Option<&'a crate::aggregation::ConversionSnapshot>,
     pub short_code: Option<&'a str>,
     pub ini: Option<String>,
 }
@@ -233,7 +231,7 @@ pub(super) async fn receive(
     Err(failure)
 }
 
-fn convert_error(e: node_mask::MaskedRequestError) -> Failure {
+pub(super) fn convert_error(e: node_mask::MaskedRequestError) -> Failure {
     match e.status {
         400 => Failure::INVALID,
         413 => Failure::LARGE,
@@ -255,6 +253,7 @@ fn verify_nodes(masked: &MaskedRequest, data: &[u8]) -> Result<(), Failure> {
 }
 struct Prepared<'a> {
     job: Job<'a>,
+    origin: super::origin::Origin,
     local: Option<MaskedRequest>,
     remote: Option<MaskedRequest>,
     payload: Option<Payload>,
@@ -265,12 +264,12 @@ impl Prepared<'_> {
         &mut self,
         state: &AppState,
         b: &Backend,
-        method: Transport,
+        method: Route,
         budget: Duration,
     ) -> Result<CachedResponse, Failure> {
         let job = &self.job;
         let mut result = match method {
-            Transport::PrivatePull => {
+            Route::Private => {
                 if job.mask && self.local.is_none() {
                     let mask = node_mask::prepare_snapshot(
                         state,
@@ -308,7 +307,7 @@ impl Prepared<'_> {
                 }
                 data
             }
-            Transport::NativePush => {
+            Route::V1 => {
                 if self.payload.is_none() {
                     if self.remote.is_none() {
                         let mask = node_mask::prepare_remote_snapshot(
@@ -316,7 +315,7 @@ impl Prepared<'_> {
                             job.query,
                             job.headers,
                             job.short_code,
-                            job.aggregate,
+                            job.canonical.map(|s| s.yaml.as_bytes()).or(job.aggregate),
                         )
                         .await
                         .map_err(convert_error)?;
@@ -357,7 +356,7 @@ impl Prepared<'_> {
                     rules::restore_groups(&data.body, self.snapshot.as_ref(), emoji)?.into();
                 data
             }
-            _ => return Err(Failure::UNSUPPORTED),
+            Route::V2 => self.origin.run(state, job, Some((b, budget))).await?,
         };
         if String::from_utf8_lossy(&result.body).contains("/__sg/f/") {
             return Err(Failure::OUTPUT);
@@ -382,66 +381,48 @@ pub(crate) async fn execute(
     };
     let routing = state.pool.routing();
     let deadline = Instant::now() + Duration::from_millis(routing.total_timeout_ms);
-    let mut methods = HashMap::new();
-    let mut failed = Failure::UNAVAILABLE;
-    let mut configured = false;
-    let mut backends = state.pool.backends();
-    backends.retain(|b| b.enabled && !b.drain && pinned.is_none_or(|id| id == b.id));
-    let count = backends.len();
-    // Probe cold HTTPS candidates together, with bounded fanout and per-backend single flight.
-    // Do not spend a local request's deadline waiting for unrelated remote installations.
-    let have_local = backends.iter().any(|b| backends::can_execute(state, b));
-    let discovery_budget = if have_local {
-        Duration::from_millis(150)
-    } else {
-        Duration::from_secs(6)
-    };
-    let until = deadline.min(Instant::now() + discovery_budget);
-    let mut pending = tokio::task::JoinSet::new();
-    let needs_rule = job.ini.is_some();
-    for b in backends {
-        let s = state.clone();
-        pending.spawn(async move {
-            let found = tokio::time::timeout(
-                until.saturating_duration_since(Instant::now()),
-                backends::capability(&s, &b, needs_rule),
+    match job.local(state) {
+        Err(e) => return DispatchResult::rejected(e),
+        Ok(true) => {
+            let mut origin = super::origin::Origin::default();
+            let result = tokio::time::timeout(
+                deadline.saturating_duration_since(Instant::now()),
+                origin.run(state, &job, None),
             )
             .await
             .unwrap_or(Err(Failure::TIMEOUT));
-            (b, found)
-        });
-    }
-    while let Some(outcome) = pending.join_next().await {
-        let Ok((b, found)) = outcome else {
-            failed = Failure::UNAVAILABLE;
-            continue;
-        };
-        let result = match found {
-            Ok(Transport::NativePush) if !matches!(job.target, "clash" | "mihomo" | "clashr") => {
-                Err(Failure::TARGET)
-            }
-            Ok(Transport::NativePush)
-                if job.ini.is_none()
-                    && form_urlencoded::parse(job.query.as_bytes())
-                        .any(|(k, v)| k.eq_ignore_ascii_case("config") && !v.is_empty()) =>
-            {
-                Err(Failure::RULE)
-            }
-            other => other,
-        };
-        match result {
-            Ok(method) => {
-                methods.insert(b.id, (method, b.updated_at, b.url, b.internal_url));
-            }
-            Err(e) => {
-                if !configured || e.retryable || e == Failure::AUTH {
-                    failed = e;
+            match result {
+                Ok(response) => {
+                    return DispatchResult {
+                        canonical: Some(response.body.clone()),
+                        pending_mask: origin.take(),
+                        failure: None,
+                        response,
+                        attempts: Vec::new(),
+                        backend_id: None,
+                        backend_name: None,
+                        from_upstream: true,
+                        upstream_status: None,
+                        error_detail: None,
+                    };
                 }
-                configured = true;
+                Err(e) => {
+                    if let Some(mask) = origin.take() {
+                        mask.finish_failure(e.reason)
+                    }
+                    return DispatchResult::rejected(e);
+                }
             }
         }
+        Ok(false) => {}
     }
+    let planner::Choices {
+        methods,
+        mut failed,
+        count,
+    } = planner::candidates(state, &job, pinned, deadline).await;
     let mut data = Prepared {
+        origin: Default::default(),
         job,
         local: None,
         remote: None,
@@ -460,7 +441,7 @@ pub(crate) async fn execute(
         let private = eligible
             .iter()
             .copied()
-            .filter(|id| methods[id].0 == Transport::PrivatePull && !tried.contains(id))
+            .filter(|id| methods[id].0 == Route::Private && !tried.contains(id))
             .collect::<Vec<_>>();
         let candidates = if private.is_empty() {
             &eligible
@@ -498,15 +479,14 @@ pub(crate) async fn execute(
         match result {
             Ok(response) => {
                 lease.finish_success(ms);
-                let selected = if *mode == Transport::NativePush {
-                    data.remote.take()
-                } else {
-                    data.local.take()
+                let selected = match mode {
+                    Route::V2 => data.origin.take(),
+                    Route::V1 => data.remote.take(),
+                    Route::Private => data.local.take(),
                 };
-                if let Some(mask) = selected {
-                    mask.finish_success();
-                }
                 return DispatchResult {
+                    pending_mask: selected,
+                    canonical: (*mode == Route::V2).then(|| response.body.clone()),
                     failure: None,
                     upstream_status: Some(response.status),
                     response,
@@ -529,7 +509,10 @@ pub(crate) async fn execute(
             }
         }
     }
-    for mask in [data.local, data.remote].into_iter().flatten() {
+    for mask in [data.local, data.remote, data.origin.take()]
+        .into_iter()
+        .flatten()
+    {
         mask.finish_failure(failed.reason);
     }
     let mut rejection = DispatchResult::rejected(failed);

@@ -1,3 +1,5 @@
+pub(crate) mod render;
+
 use std::borrow::Cow;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
@@ -179,6 +181,12 @@ pub enum OutputFormat {
     SingBox,
     Base64,
     Uri,
+    Ss,
+    SsSub,
+    Ssr,
+    Ssd,
+    V2Ray,
+    Trojan,
 }
 
 impl OutputFormat {
@@ -186,7 +194,8 @@ impl OutputFormat {
         match self {
             Self::Clash => "text/yaml; charset=utf-8",
             Self::SingBox => "application/json; charset=utf-8",
-            Self::Base64 | Self::Uri => "text/plain; charset=utf-8",
+            Self::SsSub => "application/json; charset=utf-8",
+            Self::Base64 | Self::Uri | Self::Ss | Self::Ssr | Self::Ssd | Self::V2Ray | Self::Trojan => "text/plain; charset=utf-8",
         }
     }
 
@@ -196,6 +205,12 @@ impl OutputFormat {
             Self::SingBox => "singbox",
             Self::Base64 => "base64",
             Self::Uri => "uri",
+            Self::Ss => "ss",
+            Self::SsSub => "sssub",
+            Self::Ssr => "ssr",
+            Self::Ssd => "ssd",
+            Self::V2Ray => "v2ray",
+            Self::Trojan => "trojan",
         }
     }
 }
@@ -209,7 +224,13 @@ pub fn resolve_output_format(explicit: Option<&str>, user_agent: Option<&str>) -
                 "singbox" | "sing-box" | "sfa" | "sfi" | "sfm" | "hiddify" | "karing" | "json" => {
                     OutputFormat::SingBox
                 }
-                "base64" | "b64" | "v2ray" | "shadowrocket" | "mixed" => OutputFormat::Base64,
+                "base64" | "b64" | "shadowrocket" | "mixed" => OutputFormat::Base64,
+                "ss" => OutputFormat::Ss,
+                "sssub" => OutputFormat::SsSub,
+                "ssr" => OutputFormat::Ssr,
+                "ssd" => OutputFormat::Ssd,
+                "v2ray" | "vmess" => OutputFormat::V2Ray,
+                "trojan" => OutputFormat::Trojan,
                 "uri" | "plain" | "text" | "links" => OutputFormat::Uri,
                 _ => OutputFormat::Clash,
             };
@@ -2095,7 +2116,7 @@ fn server_port_from_uri(url: &Url) -> Option<(String, u16)> {
         .host_str()
         .map(|host| host.trim_matches(['[', ']']).to_string())
         .filter(|host| !host.is_empty())?;
-    let port = url.port().filter(|port| *port > 0)?;
+    let port = url.port_or_known_default().filter(|port| *port > 0)?;
     Some((server, port))
 }
 
@@ -2158,6 +2179,11 @@ fn vmess_json_to_clash(obj: &JsonMap<String, Value>) -> Option<Value> {
     });
     insert_str(&mut map, "servername", sni);
     insert_bool(&mut map, "skip-cert-verify", json_bool(obj.get("allowInsecure")));
+    insert_str(&mut map, "client-fingerprint", json_string(obj, &["fp"]));
+    insert_str(&mut map, "packet-encoding", json_string(obj, &["packetEncoding"]));
+    if let Some(alpn) = json_string(obj, &["alpn"]) {
+        map.insert("alpn".into(), json!(alpn.split(',').map(str::trim).collect::<Vec<_>>()));
+    }
     let network = json_string(obj, &["net", "network"]).unwrap_or_else(|| "tcp".into());
     insert_str(&mut map, "network", Some(network.clone()));
     let path = json_string(obj, &["path"]);
@@ -2223,7 +2249,7 @@ fn ss_uri_to_clash(uri: &str) -> Option<Value> {
         let (cred, host) = text.rsplit_once('@')?;
         (parse_ss_credential(cred)?, host.to_string())
     };
-    build_ss_clash_parts(&credential, &host_port, query)
+    build_ss_clash_parts(&credential, host_port.trim_end_matches('/'), query)
 }
 
 fn build_ss_clash_parts(
@@ -2250,10 +2276,10 @@ fn build_ss_clash_parts(
                 for part in parts {
                     let (k, v) = part.split_once('=').unwrap_or((part, ""));
                     match k.to_ascii_lowercase().as_str() {
-                        "mode" => {
+                        "mode" | "obfs" => {
                             opts.insert("mode".into(), Value::String(v.to_string()));
                         }
-                        "host" => {
+                        "host" | "obfs-host" => {
                             opts.insert("host".into(), Value::String(v.to_string()));
                         }
                         "path" => {
@@ -2562,7 +2588,7 @@ fn clash_proxy_from_uri(uri: &str) -> Option<Value> {
     }
     let url = Url::parse(trimmed).ok()?;
     let scheme = url.scheme().to_ascii_lowercase();
-    match scheme.as_str() {
+    let mut proxy = match scheme.as_str() {
         "vless" => vless_uri_to_clash(&url),
         "trojan" => trojan_uri_to_clash(&url),
         "hysteria2" | "hy2" => hysteria2_uri_to_clash(&url),
@@ -2571,7 +2597,21 @@ fn clash_proxy_from_uri(uri: &str) -> Option<Value> {
         "http" | "https" => http_proxy_uri_to_clash(&url, false),
         "socks5" | "socks" => http_proxy_uri_to_clash(&url, true),
         _ => None,
+    }?;
+    if let Some(alpn) = query_value(&url, "alpn") {
+        proxy["alpn"] = json!(alpn.split(',').map(str::trim).collect::<Vec<_>>());
     }
+    for (param, field) in [("tfo", "tfo"), ("udp", "udp"), ("tls13", "tls13"), ("reduce_rtt", "reduce-rtt"), ("disable_sni", "disable-sni")] {
+        if query_value(&url, param).is_some() {
+            proxy[field] = json!(query_bool(&url, param));
+        }
+    }
+    for (param, field) in [("fp", "client-fingerprint"), ("packetEncoding", "packet-encoding"), ("ports", "ports"), ("hopInterval", "hop-interval"), ("heartbeat_interval", "heartbeat-interval")] {
+        if let Some(value) = query_value(&url, param) {
+            proxy[field] = json!(value);
+        }
+    }
+    Some(proxy)
 }
 
 fn json_tls_enabled(obj: &JsonMap<String, Value>) -> (bool, Option<String>, bool) {
@@ -3049,7 +3089,7 @@ fn build_profile(profile: &AggProfileRow, sources: &[AggSourceRow]) -> BuiltProf
     )
 }
 
-fn encode_base64_standard(input: &[u8]) -> String {
+pub(crate) fn encode_base64_standard(input: &[u8]) -> String {
     let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     for chunk in input.chunks(3) {
         let b0 = chunk[0] as usize;
@@ -3111,252 +3151,16 @@ fn rewrite_uri_fragment(uri: &str, name: &str) -> String {
     format!("{}#{}", base, percent_encode_component(name))
 }
 
-fn proxy_to_uri(name: &str, proxy: &Value, raw_uri: Option<&str>) -> Option<String> {
-    if let Some(uri) = raw_uri {
-        return Some(rewrite_uri_fragment(uri, name));
+fn build_uri_lines(built: &BuiltProfile) -> Option<String> {
+    let mut lines = Vec::with_capacity(built.proxies.len());
+    for ((name, proxy), meta) in built.proxies.iter().zip(&built.meta) {
+        // Keep original share-link extensions. SSR embeds its name in the payload.
+        lines.push(match meta.raw_uri.as_deref() {
+            Some(uri) if proxy["type"] != "ssr" && !uri.contains(['\r', '\n']) => rewrite_uri_fragment(uri, name),
+            _ => render::uri(proxy, "")?,
+        });
     }
-    let obj = proxy.as_object()?;
-    let kind = obj.get("type").and_then(Value::as_str)?.to_ascii_lowercase();
-    let server = json_string(obj, &["server"])?;
-    let port = json_port(obj, &["port"])?;
-    let host_port = format_host_port(&server, port);
-    let fragment = percent_encode_component(name);
-    match kind.as_str() {
-        "ss" => {
-            let cipher = json_string(obj, &["cipher"])?;
-            let secret = json_string(obj, &[PASSWORD_KEY])?;
-            let cred = encode_base64_standard(format!("{cipher}:{secret}").as_bytes());
-            Some(format!("ss://{cred}@{host_port}#{fragment}"))
-        }
-        "vmess" => {
-            let uuid = json_string(obj, &["uuid"])?;
-            let mut doc = JsonMap::new();
-            doc.insert("v".into(), Value::String("2".into()));
-            doc.insert("ps".into(), Value::String(name.to_string()));
-            doc.insert("add".into(), Value::String(server));
-            doc.insert("port".into(), Value::String(port.to_string()));
-            doc.insert("id".into(), Value::String(uuid));
-            let aid = obj
-                .get("alterId")
-                .and_then(Value::as_i64)
-                .unwrap_or(0)
-                .to_string();
-            doc.insert("aid".into(), Value::String(aid));
-            doc.insert(
-                "scy".into(),
-                Value::String(json_string(obj, &["cipher"]).unwrap_or_else(|| "auto".into())),
-            );
-            let network = json_string(obj, &["network"]).unwrap_or_else(|| "tcp".into());
-            doc.insert("net".into(), Value::String(network.clone()));
-            if json_bool(obj.get("tls")) {
-                doc.insert("tls".into(), Value::String("tls".into()));
-            }
-            if let Some(sni) = json_string(obj, &["servername", "sni"]) {
-                doc.insert("sni".into(), Value::String(sni));
-            }
-            if network == "ws"
-                && let Some(ws) = obj.get("ws-opts").and_then(Value::as_object)
-            {
-                if let Some(path) = json_string(ws, &["path"]) {
-                    doc.insert("path".into(), Value::String(path));
-                }
-                if let Some(host) = ws
-                    .get("headers")
-                    .and_then(Value::as_object)
-                    .and_then(|h| json_string(h, &["Host", "host"]))
-                {
-                    doc.insert("host".into(), Value::String(host));
-                }
-            }
-            let raw = serde_json::to_vec(&doc).ok()?;
-            Some(format!("vmess://{}", encode_base64_standard(&raw)))
-        }
-        "vless" => {
-            let uuid = json_string(obj, &["uuid"])?;
-            let mut params: Vec<String> = Vec::new();
-            let network = json_string(obj, &["network"]).unwrap_or_else(|| "tcp".into());
-            params.push(format!("type={}", percent_encode_component(&network)));
-            if let Some(reality) = obj.get("reality-opts").and_then(Value::as_object) {
-                params.push("security=reality".into());
-                if let Some(pbk) = json_string(reality, &["public-key"]) {
-                    params.push(format!("pbk={}", percent_encode_component(&pbk)));
-                }
-                if let Some(sid) = json_string(reality, &["short-id"]) {
-                    params.push(format!("sid={}", percent_encode_component(&sid)));
-                }
-            } else if json_bool(obj.get("tls")) {
-                params.push("security=tls".into());
-            } else {
-                params.push("security=none".into());
-            }
-            if let Some(sni) = json_string(obj, &["servername", "sni"]) {
-                params.push(format!("sni={}", percent_encode_component(&sni)));
-            }
-            if let Some(flow) = json_string(obj, &["flow"]) {
-                params.push(format!("flow={}", percent_encode_component(&flow)));
-            }
-            if let Some(fp) = json_string(obj, &["client-fingerprint"]) {
-                params.push(format!("fp={}", percent_encode_component(&fp)));
-            }
-            if json_bool(obj.get("skip-cert-verify")) {
-                params.push("allowInsecure=1".into());
-            }
-            if network == "ws"
-                && let Some(ws) = obj.get("ws-opts").and_then(Value::as_object)
-            {
-                if let Some(path) = json_string(ws, &["path"]) {
-                    params.push(format!("path={}", percent_encode_component(&path)));
-                }
-                if let Some(host) = ws
-                    .get("headers")
-                    .and_then(Value::as_object)
-                    .and_then(|h| json_string(h, &["Host", "host"]))
-                {
-                    params.push(format!("host={}", percent_encode_component(&host)));
-                }
-            } else if network == "grpc"
-                && let Some(grpc) = obj.get("grpc-opts").and_then(Value::as_object)
-                && let Some(service) = json_string(grpc, &["grpc-service-name"])
-            {
-                params.push(format!("serviceName={}", percent_encode_component(&service)));
-            }
-            Some(format!(
-                "vless://{}@{host_port}?{}#{fragment}",
-                percent_encode_component(&uuid),
-                params.join("&")
-            ))
-        }
-        "trojan" => {
-            let secret = json_string(obj, &[PASSWORD_KEY])?;
-            let mut params: Vec<String> = Vec::new();
-            if let Some(sni) = json_string(obj, &["sni", "servername"]) {
-                params.push(format!("sni={}", percent_encode_component(&sni)));
-            }
-            if json_bool(obj.get("skip-cert-verify")) {
-                params.push("allowInsecure=1".into());
-            }
-            if let Some(network) = json_string(obj, &["network"]) {
-                params.push(format!("type={}", percent_encode_component(&network)));
-            }
-            let query = if params.is_empty() {
-                String::new()
-            } else {
-                format!("?{}", params.join("&"))
-            };
-            Some(format!(
-                "trojan://{}@{host_port}{query}#{fragment}",
-                percent_encode_component(&secret)
-            ))
-        }
-        "hysteria2" | "hy2" => {
-            let secret = json_string(obj, &[PASSWORD_KEY])?;
-            let mut params: Vec<String> = Vec::new();
-            if let Some(sni) = json_string(obj, &["sni", "servername"]) {
-                params.push(format!("sni={}", percent_encode_component(&sni)));
-            }
-            if json_bool(obj.get("skip-cert-verify")) {
-                params.push("insecure=1".into());
-            }
-            if let Some(obfs) = json_string(obj, &["obfs"]) {
-                params.push(format!("obfs={}", percent_encode_component(&obfs)));
-            }
-            if let Some(obfs_pw) = json_string(obj, &[OBFS_PASSWORD_KEY]) {
-                params.push(format!(
-                    "{OBFS_PASSWORD_KEY}={}",
-                    percent_encode_component(&obfs_pw)
-                ));
-            }
-            let query = if params.is_empty() {
-                String::new()
-            } else {
-                format!("?{}", params.join("&"))
-            };
-            Some(format!(
-                "hysteria2://{}@{host_port}{query}#{fragment}",
-                percent_encode_component(&secret)
-            ))
-        }
-        "tuic" => {
-            let uuid = json_string(obj, &["uuid"])?;
-            let secret = json_string(obj, &[PASSWORD_KEY]).unwrap_or_default();
-            let auth = if secret.is_empty() {
-                percent_encode_component(&uuid)
-            } else {
-                format!(
-                    "{}:{}",
-                    percent_encode_component(&uuid),
-                    percent_encode_component(&secret)
-                )
-            };
-            let mut params: Vec<String> = Vec::new();
-            if let Some(sni) = json_string(obj, &["sni", "servername"]) {
-                params.push(format!("sni={}", percent_encode_component(&sni)));
-            }
-            if json_bool(obj.get("skip-cert-verify")) {
-                params.push("allow_insecure=1".into());
-            }
-            if let Some(cc) = json_string(obj, &["congestion-controller"]) {
-                params.push(format!("congestion_controller={}", percent_encode_component(&cc)));
-            }
-            let query = if params.is_empty() {
-                String::new()
-            } else {
-                format!("?{}", params.join("&"))
-            };
-            Some(format!("tuic://{auth}@{host_port}{query}#{fragment}"))
-        }
-        "anytls" => {
-            let secret = json_string(obj, &[PASSWORD_KEY])?;
-            let mut params: Vec<String> = Vec::new();
-            if let Some(sni) = json_string(obj, &["sni", "servername"]) {
-                params.push(format!("sni={}", percent_encode_component(&sni)));
-            }
-            if json_bool(obj.get("skip-cert-verify")) {
-                params.push("insecure=1".into());
-            }
-            let query = if params.is_empty() {
-                String::new()
-            } else {
-                format!("?{}", params.join("&"))
-            };
-            Some(format!(
-                "anytls://{}@{host_port}{query}#{fragment}",
-                percent_encode_component(&secret)
-            ))
-        }
-        "socks5" | "http" => {
-            let scheme = if kind == "http" && json_bool(obj.get("tls")) {
-                "https"
-            } else {
-                kind.as_str()
-            };
-            let user = json_string(obj, &["username"]);
-            let secret = json_string(obj, &[PASSWORD_KEY]);
-            let auth = match (user, secret) {
-                (Some(u), Some(p)) => {
-                    format!(
-                        "{}:{}@{host_port}",
-                        percent_encode_component(&u),
-                        percent_encode_component(&p)
-                    )
-                }
-                (Some(u), None) => format!("{}@{host_port}", percent_encode_component(&u)),
-                _ => host_port.clone(),
-            };
-            Some(format!("{scheme}://{auth}#{fragment}"))
-        }
-        _ => None,
-    }
-}
-
-fn build_uri_lines(built: &BuiltProfile) -> String {
-    built
-        .proxies
-        .iter()
-        .zip(built.meta.iter())
-        .filter_map(|((name, proxy), meta)| proxy_to_uri(name, proxy, meta.raw_uri.as_deref()))
-        .collect::<Vec<_>>()
-        .join("\n")
+    Some(lines.join("\n"))
 }
 
 fn aggregate_userinfo_header<'a>(
@@ -3423,205 +3227,12 @@ fn aggregate_update_interval_hours<'a>(
     (min_minutes.max(60) + 59) / 60
 }
 
-fn clash_proxy_to_singbox_outbound(name: &str, proxy: &Value) -> Option<Value> {
-    let obj = proxy.as_object()?;
-    let kind = obj.get("type").and_then(Value::as_str)?.to_ascii_lowercase();
-    let server = json_string(obj, &["server"])?;
-    let port = json_port(obj, &["port"])?;
-    let mut out = JsonMap::new();
-    out.insert("tag".into(), Value::String(name.to_string()));
-    out.insert("server".into(), Value::String(server));
-    out.insert("server_port".into(), Value::Number(port.into()));
-
-    let apply_tls = |out: &mut JsonMap<String, Value>, force: bool| {
-        let enabled = force || json_bool(obj.get("tls"));
-        if !enabled {
-            return;
-        }
-        let mut tls = JsonMap::new();
-        tls.insert("enabled".into(), Value::Bool(true));
-        if let Some(sni) = json_string(obj, &["servername", "sni"]) {
-            tls.insert("server_name".into(), Value::String(sni));
-        }
-        if json_bool(obj.get("skip-cert-verify")) {
-            tls.insert("insecure".into(), Value::Bool(true));
-        }
-        if let Some(alpn) = obj.get("alpn").and_then(Value::as_array) {
-            let items: Vec<Value> = alpn.to_vec();
-            if !items.is_empty() {
-                tls.insert("alpn".into(), Value::Array(items));
-            }
-        }
-        if let Some(fp) = json_string(obj, &["client-fingerprint"]) {
-            tls.insert(
-                "utls".into(),
-                json!({ "enabled": true, "fingerprint": fp }),
-            );
-        }
-        if let Some(reality) = obj.get("reality-opts").and_then(Value::as_object)
-            && let Some(pbk) = json_string(reality, &["public-key"])
-        {
-            let mut r = JsonMap::new();
-            r.insert("enabled".into(), Value::Bool(true));
-            r.insert("public_key".into(), Value::String(pbk));
-            if let Some(sid) = json_string(reality, &["short-id"]) {
-                r.insert("short_id".into(), Value::String(sid));
-            }
-            tls.insert("reality".into(), Value::Object(r));
-        }
-        out.insert("tls".into(), Value::Object(tls));
-    };
-
-    let apply_transport = |out: &mut JsonMap<String, Value>| {
-        let network = json_string(obj, &["network"])
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        match network.as_str() {
-            "ws" => {
-                let mut tr = JsonMap::new();
-                tr.insert("type".into(), Value::String("ws".into()));
-                if let Some(ws) = obj.get("ws-opts").and_then(Value::as_object) {
-                    if let Some(path) = json_string(ws, &["path"]) {
-                        tr.insert("path".into(), Value::String(path));
-                    }
-                    if let Some(headers) = ws.get("headers").and_then(Value::as_object) {
-                        tr.insert("headers".into(), Value::Object(headers.clone()));
-                    }
-                }
-                out.insert("transport".into(), Value::Object(tr));
-            }
-            "grpc" => {
-                let mut tr = JsonMap::new();
-                tr.insert("type".into(), Value::String("grpc".into()));
-                if let Some(grpc) = obj.get("grpc-opts").and_then(Value::as_object)
-                    && let Some(service) = json_string(grpc, &["grpc-service-name"])
-                {
-                    tr.insert("service_name".into(), Value::String(service));
-                }
-                out.insert("transport".into(), Value::Object(tr));
-            }
-            "h2" | "http" => {
-                let mut tr = JsonMap::new();
-                tr.insert("type".into(), Value::String("http".into()));
-                if let Some(h2) = obj.get("h2-opts").and_then(Value::as_object) {
-                    if let Some(path) = json_string(h2, &["path"]) {
-                        tr.insert("path".into(), Value::String(path));
-                    }
-                    if let Some(hosts) = h2.get("host") {
-                        tr.insert("host".into(), hosts.clone());
-                    }
-                }
-                out.insert("transport".into(), Value::Object(tr));
-            }
-            _ => {}
-        }
-    };
-
-    match kind.as_str() {
-        "ss" => {
-            out.insert("type".into(), Value::String("shadowsocks".into()));
-            out.insert("method".into(), Value::String(json_string(obj, &["cipher"])?));
-            out.insert(
-                PASSWORD_KEY.into(),
-                Value::String(json_string(obj, &[PASSWORD_KEY])?),
-            );
-        }
-        "vmess" => {
-            out.insert("type".into(), Value::String("vmess".into()));
-            out.insert("uuid".into(), Value::String(json_string(obj, &["uuid"])?));
-            let cipher = json_string(obj, &["cipher"]).unwrap_or_else(|| "auto".into());
-            out.insert("security".into(), Value::String(cipher));
-            let aid = obj.get("alterId").and_then(Value::as_i64).unwrap_or(0).max(0);
-            out.insert("alter_id".into(), Value::Number(aid.into()));
-            apply_tls(&mut out, false);
-            apply_transport(&mut out);
-        }
-        "vless" => {
-            out.insert("type".into(), Value::String("vless".into()));
-            out.insert("uuid".into(), Value::String(json_string(obj, &["uuid"])?));
-            if let Some(flow) = json_string(obj, &["flow"]) {
-                out.insert("flow".into(), Value::String(flow));
-            }
-            apply_tls(&mut out, false);
-            apply_transport(&mut out);
-        }
-        "trojan" => {
-            out.insert("type".into(), Value::String("trojan".into()));
-            out.insert(
-                PASSWORD_KEY.into(),
-                Value::String(json_string(obj, &[PASSWORD_KEY])?),
-            );
-            apply_tls(&mut out, true);
-            apply_transport(&mut out);
-        }
-        "hysteria2" | "hy2" => {
-            out.insert("type".into(), Value::String("hysteria2".into()));
-            out.insert(
-                PASSWORD_KEY.into(),
-                Value::String(json_string(obj, &[PASSWORD_KEY])?),
-            );
-            if let Some(obfs) = json_string(obj, &["obfs"]) {
-                let mut o = JsonMap::new();
-                o.insert("type".into(), Value::String(obfs));
-                if let Some(pw) = json_string(obj, &[OBFS_PASSWORD_KEY]) {
-                    o.insert(PASSWORD_KEY.into(), Value::String(pw));
-                }
-                out.insert("obfs".into(), Value::Object(o));
-            }
-            apply_tls(&mut out, true);
-        }
-        "tuic" => {
-            out.insert("type".into(), Value::String("tuic".into()));
-            out.insert("uuid".into(), Value::String(json_string(obj, &["uuid"])?));
-            if let Some(pw) = json_string(obj, &[PASSWORD_KEY]) {
-                out.insert(PASSWORD_KEY.into(), Value::String(pw));
-            }
-            if let Some(cc) = json_string(obj, &["congestion-controller"]) {
-                out.insert("congestion_control".into(), Value::String(cc));
-            }
-            if let Some(mode) = json_string(obj, &["udp-relay-mode"]) {
-                out.insert("udp_relay_mode".into(), Value::String(mode));
-            }
-            apply_tls(&mut out, true);
-        }
-        "anytls" => {
-            out.insert("type".into(), Value::String("anytls".into()));
-            out.insert(
-                PASSWORD_KEY.into(),
-                Value::String(json_string(obj, &[PASSWORD_KEY])?),
-            );
-            apply_tls(&mut out, true);
-        }
-        "socks5" | "socks" => {
-            out.insert("type".into(), Value::String("socks".into()));
-            if let Some(user) = json_string(obj, &["username"]) {
-                out.insert("username".into(), Value::String(user));
-            }
-            if let Some(pw) = json_string(obj, &[PASSWORD_KEY]) {
-                out.insert(PASSWORD_KEY.into(), Value::String(pw));
-            }
-        }
-        "http" => {
-            out.insert("type".into(), Value::String("http".into()));
-            if let Some(user) = json_string(obj, &["username"]) {
-                out.insert("username".into(), Value::String(user));
-            }
-            if let Some(pw) = json_string(obj, &[PASSWORD_KEY]) {
-                out.insert(PASSWORD_KEY.into(), Value::String(pw));
-            }
-            apply_tls(&mut out, false);
-        }
-        _ => return None,
-    }
-    Some(Value::Object(out))
-}
-
-fn build_singbox_json(profile: &AggProfileRow, built: &BuiltProfile) -> String {
+fn build_singbox_json(profile: &AggProfileRow, built: &BuiltProfile) -> Option<String> {
     let node_outbounds: Vec<Value> = built
         .proxies
         .iter()
-        .filter_map(|(name, proxy)| clash_proxy_to_singbox_outbound(name, proxy))
-        .collect();
+        .map(|(_, proxy)| render::outbound(proxy))
+        .collect::<Option<_>>()?;
     let node_tags: Vec<Value> = node_outbounds
         .iter()
         .filter_map(|item| item.get("tag").cloned())
@@ -3695,7 +3306,7 @@ fn build_singbox_json(profile: &AggProfileRow, built: &BuiltProfile) -> String {
             "auto_detect_interface": true,
         },
     });
-    serde_json::to_string_pretty(&doc).unwrap_or_else(|_| "{}".into())
+    serde_json::to_string_pretty(&doc).ok()
 }
 
 fn build_clash_yaml(profile: &AggProfileRow, built: &BuiltProfile) -> String {
@@ -4016,11 +3627,16 @@ fn cached_profile_output(
     sources_meta: &[AggSourceRow],
     format: OutputFormat,
     default_refresh_minutes: i64,
-) -> Result<PublicProfileOutput, String> {
+    conversion: bool,
+) -> Result<(PublicProfileOutput, Option<ConversionSnapshot>), String> {
     let key = (db.instance_id(), profile.id);
     let fingerprint = profile_fingerprint(profile, sources_meta);
     let generation = current_mutation_gen();
-    let cached = {
+    // Conversion needs both representations from the same node snapshot. Never
+    // reconstruct canonical fields by decoding a cached, lossy share link.
+    let cached = if conversion {
+        None
+    } else {
         let cache = profile_cache()
             .read()
             .map_err(|_| "聚合缓存锁异常".to_string())?;
@@ -4035,14 +3651,14 @@ fn cached_profile_output(
         }
     };
     if let Some(output) = cached {
-        return Ok(PublicProfileOutput {
+        return Ok((PublicProfileOutput {
             node_count: output.node_count,
             body: output.body.clone(),
             filename: output.filename.clone(),
             content_type: format.content_type(),
             userinfo: output.userinfo.clone(),
             update_interval_hours: output.update_interval_hours,
-        });
+        }, None));
     }
     let loaded = load_sources_with_cached_nodes(db, sources_meta, &profile.source_ids);
     let built = build_profile_from_sources(
@@ -4051,14 +3667,32 @@ fn cached_profile_output(
             .iter()
             .map(|(source, nodes)| (source, nodes.as_slice())),
     );
-    let body = match format {
-        OutputFormat::Clash => build_clash_yaml(profile, &built),
-        OutputFormat::SingBox => build_singbox_json(profile, &built),
-        OutputFormat::Uri => build_uri_lines(&built),
-        OutputFormat::Base64 => encode_base64_standard(build_uri_lines(&built).as_bytes()),
+    let canonical = if conversion && format == OutputFormat::Base64 {
+        #[derive(Serialize)]
+        struct Snapshot<'a> {
+            proxies: Vec<&'a Value>,
+        }
+        let snapshot = Snapshot { proxies: built.proxies.iter().map(|(_, proxy)| proxy).collect() };
+        Some(ConversionSnapshot {
+            yaml: serde_yaml::to_string(&snapshot).map_err(|_| "聚合节点序列化失败".to_string())?,
+            labels: built.meta.iter().map(|m| m.source_name.clone()).collect(),
+        })
+    } else {
+        None
     };
     let summary = profile_summary_from_built(&built);
-    let node_count = summary.node_count;
+    let all = |body| (body, summary.node_count);
+    let (body, node_count) = match format {
+        OutputFormat::Clash => Some(all(build_clash_yaml(profile, &built))),
+        OutputFormat::SingBox => build_singbox_json(profile, &built).map(all),
+        OutputFormat::Uri => build_uri_lines(&built).map(all),
+        OutputFormat::Base64 => build_uri_lines(&built)
+            .map(|lines| all(encode_base64_standard(lines.as_bytes())))
+            // Private converters also accept Clash input. Never require a lossy URI
+            // round trip just to run a conversion over structured nodes.
+            .or_else(|| canonical.as_ref().map(|s| all(s.yaml.clone()))),
+        _ => render::subscription(format.as_str(), built.proxies.iter().map(|(_, p)| p), false, &profile.name),
+    }.ok_or_else(|| "聚合节点无法完整输出为目标格式".to_string())?;
     let filename = profile_filename(&profile.name, "", format);
     let active_sources: Vec<&AggSourceRow> = profile
         .source_ids
@@ -4068,7 +3702,8 @@ fn cached_profile_output(
     let userinfo = aggregate_userinfo_header(active_sources.iter().copied(), !profile.hide_traffic, !profile.hide_expire);
     let update_interval_hours =
         aggregate_update_interval_hours(active_sources.iter().copied(), default_refresh_minutes);
-    if current_mutation_gen() == generation {
+    // The conversion input may be canonical YAML, not a public Base64 export.
+    if !conversion && current_mutation_gen() == generation {
         let fresh_fingerprint = profile_fingerprint(
             profile,
             &loaded.iter().map(|(s, _)| s.clone()).collect::<Vec<_>>(),
@@ -4094,14 +3729,14 @@ fn cached_profile_output(
         }
         prune_profile_cache(&mut cache);
     }
-    Ok(PublicProfileOutput {
+    Ok((PublicProfileOutput {
         node_count,
         body,
         filename,
         content_type: format.content_type(),
         userinfo,
         update_interval_hours,
-    })
+    }, canonical))
 }
 
 fn api_error(status: StatusCode, message: &str) -> Response {
@@ -5517,9 +5152,16 @@ pub fn record_profile_access_by_token(
     });
 }
 
+/// Labels follow the sorted node order and are never serialized into a converter input.
+pub struct ConversionSnapshot {
+    pub yaml: String,
+    pub labels: Vec<String>,
+}
+
 pub struct PreparedAggProfile {
     pub profile_id: i64,
     pub output: PublicProfileOutput,
+    pub canonical: Option<ConversionSnapshot>,
 }
 
 pub fn lookup_enabled_profile_meta_by_token(
@@ -5559,6 +5201,33 @@ pub fn prepare_profile_by_token(
     default_refresh_minutes: i64,
     default_name: &str,
 ) -> Result<Option<PreparedAggProfile>, String> {
+    prepare_profile(db, token, format, default_refresh_minutes, default_name, false)
+}
+
+pub fn prepare_profile_for_conversion(
+    db: &GuardDatabase,
+    token: &str,
+    default_refresh_minutes: i64,
+    default_name: &str,
+) -> Result<Option<PreparedAggProfile>, String> {
+    prepare_profile(
+        db,
+        token,
+        OutputFormat::Base64,
+        default_refresh_minutes,
+        default_name,
+        true,
+    )
+}
+
+fn prepare_profile(
+    db: &GuardDatabase,
+    token: &str,
+    format: OutputFormat,
+    default_refresh_minutes: i64,
+    default_name: &str,
+    conversion: bool,
+) -> Result<Option<PreparedAggProfile>, String> {
     let normalized = token.trim().to_ascii_lowercase();
     if !valid_token(&normalized) {
         return Ok(None);
@@ -5579,11 +5248,19 @@ pub fn prepare_profile_by_token(
     let Some((profile, sources_meta)) = loaded else {
         return Ok(None);
     };
-    let mut output = cached_profile_output(db, &profile, &sources_meta, format, default_refresh_minutes)?;
+    let (mut output, canonical) = cached_profile_output(
+        db,
+        &profile,
+        &sources_meta,
+        format,
+        default_refresh_minutes,
+        conversion,
+    )?;
     output.filename = profile_filename(&profile.name, default_name, format);
     Ok(Some(PreparedAggProfile {
         profile_id: profile.id,
         output,
+        canonical,
     }))
 }
 
@@ -6270,6 +5947,46 @@ mod tests {
     }
 
     #[test]
+    fn conversion_uses_canonical_nodes_even_after_a_base64_cache_hit() {
+        let db = GuardDatabase::open(":memory:").unwrap();
+        let source = db.with_conn(|conn| {
+            insert_source_conn(conn, "A", "https://example.org/sub", "", "", "", true, false, 0, 1)
+        }).unwrap();
+        let mut node = clash_node("HK");
+        node.detail["plugin"] = json!("obfs");
+        node.detail["plugin-opts"] = json!({"mode":"tls", "host":"example.org"});
+        db.with_conn(|conn| save_source_success_conn(conn, source.id, 2, "clash", std::slice::from_ref(&node), None)).unwrap();
+        let profile = db.with_conn(|conn| {
+            insert_profile_with_token_conn(conn, "分组", "", None, &[source.id], "", "", true, false, false, false, true, false, false, true, "default", "", true, None, 3)
+        }).unwrap();
+        let plain = prepare_profile_by_token(&db, &profile.token, OutputFormat::Base64, 30, "").unwrap().unwrap();
+        assert!(plain.canonical.is_none());
+        let prepared = prepare_profile_for_conversion(&db, &profile.token, 30, "").unwrap().unwrap();
+        assert_eq!(prepared.output.body, plain.output.body);
+        let link = String::from_utf8(decode_base64_loose(&plain.output.body).unwrap()).unwrap();
+        assert_eq!(clash_proxy_from_uri(&link).unwrap()["plugin-opts"], node.detail["plugin-opts"]);
+        assert_eq!(clash_proxy_from_uri("https://example.org:443#test").unwrap()["port"], 443);
+        let snapshot = prepared.canonical.unwrap();
+        assert_eq!(snapshot.labels, ["A"]);
+        let doc: Value = serde_yaml::from_str(&snapshot.yaml).unwrap();
+        assert_eq!(doc, json!({"proxies":[node.detail]}));
+        assert!(prepare_profile_by_token(&db, &profile.token, OutputFormat::Base64, 30, "").unwrap().unwrap().canonical.is_none());
+    }
+
+    #[test]
+    fn unsupported_nodes_never_disappear_from_aggregate_output() {
+        let mut other = clash_node("other");
+        other.detail["type"] = json!("unsupported");
+        let profile = profile_for(vec![1]);
+        let built = build_profile(&profile, &[source_with_nodes(1, "A", vec![clash_node("HK"), other])]);
+        assert!(build_uri_lines(&built).is_none());
+        assert!(build_singbox_json(&profile, &built).is_none());
+        for target in ["ss", "ssr", "sssub", "ssd", "trojan", "v2ray"] {
+            assert_eq!(resolve_output_format(Some(target), None).as_str(), target);
+        }
+    }
+
+    #[test]
     fn filters_and_dedupes_nodes_with_region_groups() {
         let source = source_with_nodes(
             1,
@@ -6670,7 +6387,7 @@ Connection: close
         assert_eq!(built.proxies[0].0, "[A] 美国 01");
 
         // Verify URI and Base64 output format without leaking anything invalid
-        let uri_lines = build_uri_lines(&built);
+        let uri_lines = build_uri_lines(&built).unwrap();
         assert!(uri_lines.starts_with("ss://"));
         assert!(uri_lines.contains("example.com:8388"));
         let b64 = encode_base64_standard(uri_lines.as_bytes());
@@ -6749,7 +6466,7 @@ Connection: close
         let s = source_with_nodes(1, "Global", vec![hk, jp]);
         let profile = profile_for(vec![1]);
         let built = build_profile(&profile, &[s]);
-        let raw = build_singbox_json(&profile, &built);
+        let raw = build_singbox_json(&profile, &built).unwrap();
         let doc: Value = serde_json::from_str(&raw).unwrap();
         assert_eq!(doc["route"]["final"], "🚀 节点选择");
         let outbounds = doc["outbounds"].as_array().unwrap();

@@ -91,7 +91,7 @@ pub fn check_output(body: &[u8], rule: Option<&RuleSnapshot>) -> Result<Vec<u8>,
                 &mut budget,
             )?);
         }
-        let entries = check_rules(rules, sequence(&doc, "rules")?, &targets)?;
+        let entries = render_rules(rules, Some(sequence(&doc, "rules")?), &targets)?;
         safe.insert("proxy-groups".into(), Value::Sequence(rebuilt));
         safe.insert("rules".into(), Value::Sequence(entries));
     }
@@ -113,7 +113,7 @@ fn sequence<'a>(doc: &'a Mapping, key: &str) -> Result<&'a [Value], Failure> {
     }
 }
 
-fn check_group(
+pub(super) fn check_group(
     group: &Group,
     actual: Option<&Value>,
     names: &[&str],
@@ -188,9 +188,9 @@ fn check_group(
     Ok(Value::Mapping(expected))
 }
 
-fn check_rules(
+pub(super) fn render_rules(
     rules: &Rules,
-    actual: &[Value],
+    actual: Option<&[Value]>,
     targets: &HashSet<&str>,
 ) -> Result<Vec<Value>, Failure> {
     if rules.generate == Some(false) && !rules.entries.is_empty() {
@@ -206,10 +206,6 @@ fn check_rules(
             return Err(unsupported());
         }
         for line in text.split_terminator('\n') {
-            let returned = actual
-                .get(result.len())
-                .and_then(Value::as_str)
-                .ok_or(Failure::OUTPUT)?;
             let expected = if matches!(line, "FINAL" | "MATCH") {
                 format!("MATCH,{target}")
             } else if let Some(prefix) = line
@@ -220,15 +216,21 @@ fn check_rules(
             } else {
                 format!("{line},{target}")
             };
-            if returned != expected
-                && !matches!(returned.strip_prefix("FINAL,"), Some(t) if t == target && matches!(line, "FINAL" | "MATCH"))
-            {
-                return Err(Failure::OUTPUT);
+            if let Some(actual) = actual {
+                let returned = actual
+                    .get(result.len())
+                    .and_then(Value::as_str)
+                    .ok_or(Failure::OUTPUT)?;
+                if returned != expected
+                    && !matches!(returned.strip_prefix("FINAL,"), Some(t) if t == target && matches!(line, "FINAL" | "MATCH"))
+                {
+                    return Err(Failure::OUTPUT);
+                }
             }
             result.push(Value::String(expected));
         }
     }
-    if result.len() != actual.len() {
+    if actual.is_some_and(|a| result.len() != a.len()) {
         return Err(Failure::OUTPUT);
     }
     Ok(result)

@@ -766,6 +766,10 @@ export interface BackendExchange extends Omit<BackendExchangeInput, "credential"
   transport: "private_pull" | "native_push" | "legacy" | "unknown";
   mask: boolean;
   ruleSnapshot: boolean;
+  version: number | null;
+  targets: string[];
+  features: string[];
+  maxBytes: number | null;
   reason: string;
   checkedAt: number | null;
 }

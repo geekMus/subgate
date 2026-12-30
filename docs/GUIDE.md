@@ -13,17 +13,20 @@
 | `/sub` | GET / HEAD | 订阅转换入口 |
 | `/convert`、`/getprofile`、`/getruleset`、`/render`、`/sub2clashr`、`/surge2clash`、`/qx-rewrite`、`/qx-script` | GET | subconverter 兼容路径 |
 | `/d/<code>` | GET / HEAD | 短链跳转（公开创建仅限 `/sub?...`，管理端同时支持 `/agg/<token>`） |
-| `/agg/<token>` | GET / HEAD | 私有聚合订阅（按 UA 自动识别格式，默认禁止浏览器访问，支持 `?target=`、`?format=`、`?config=` 与 `?raw=1`） |
+| `/agg/<token>` | GET / HEAD | 私有聚合订阅（按 UA 自动识别格式，默认禁止浏览器访问，支持 `?target=`、`?format=`、`?config=`、`?raw=1` 及 `?target=surge&ver=5`） |
 | `/__sg/rules/<id>.ini`、`/__sg/rules/<id>--dev.ini` | GET / HEAD | 已发布规则动态渲染（正式版 / 测试版；ETag / 304；仅在被公开配置或聚合分组引用时可访问） |
-| `/api/exchange/v1/capabilities` | GET | 原生转换能力、访问模式及执行端就绪提示 |
-| `/api/exchange/v1/convert` | POST | 接收合规的脱敏快照，不接受订阅 URL；见 [EXCHANGE.md](EXCHANGE.md) |
+| `/api/exchange/v2/capabilities`、`/api/exchange/v1/capabilities` | GET | 目标、访问模式、大小及就绪提示；v2 还协商 `canonical-nodes` 等特性 |
+| `/api/exchange/v2/convert`、`/api/exchange/v1/convert` | POST | v2 接收规范化脱敏节点，返回匿名 ID 顺序；v1 保留受限快照。均不接受原始订阅 URL，见 [EXCHANGE.md](EXCHANGE.md) |
 | `/__sg/f/<token>` | GET / HEAD | 仅供显式配置旧版回调的普通脱敏兼容，不读取私有监听中的资源 |
 | `/`、`/ui/*` | GET | 公开转换页（后台可关闭） |
 | `/api/public/config`、`/api/public/project-rules`、`/api/public/short-links`、`/api/public/preview` | GET / POST | 公开页配置、项目规则正式版清单、短链创建与订阅快检 |
+| `/api/public/preflight` | POST | 同源 JSON `{path:"/sub", query:"已编码的查询串"}`，最大查询串 16 KiB，每 IP 每分钟 30 次；不拉取订阅源 |
 | `/api/public/rules/inspect/sources`、`/api/public/rules/inspect` | GET / POST | 公开页规则检验（每分钟限流 20 次） |
 | `/version`、`/healthz` | GET | 版本与健康检查 |
 
 后台「公开服务配置」可独立开关公开页、转换接口、短链与聚合订阅，关闭后对应入口返回 404，数据保留。已保存的「订阅转换接口」也是原生服务总开关；原生模式和凭证单独保存，不会给传统 `/sub` 加上凭证校验。
+
+公开页读取 `GET /api/public/config`，当 `preflightEnabled: true` 时，在生成长链、短链、预览或快捷导入前先预检。成功返回 `{ok:true, target, transport, version}`，不保证源站可达、规则依赖可下载或实际输出一定可表示。只有有效旧站配置缺少该字段时才跳过，接口离线或响应异常不会自动放行。纯节点格式及 `list=true` 不自动携带默认规则；若显式选择了冲突规则，请主动清除或换格式。
 
 所有非 HTML 的公开错误响应以及全部 `/api/public/*` 接口错误均统一返回英文结构化 JSON（`Content-Type: application/json; charset=utf-8`、`Cache-Control: no-store`）：
 
@@ -48,6 +51,7 @@
 | 基础 | `HOST` / `PORT` | `0.0.0.0` / `27100` | 公网监听地址与端口 |
 | | `ADMIN_HOST` / `ADMIN_PORT` | `127.0.0.1` / `27101` | 管理监听地址与端口（镜像内 `0.0.0.0`，建议回环映射） |
 | | `EXCHANGE_HOST` / `EXCHANGE_PORT` | `127.0.0.1` / `27104` | 回读监听，Docker 容器默认 `0.0.0.0`，不要发布端口 |
+| | `EXCHANGE_INSERT_FILE` | 空（关闭） | A 启动时读取一次的管理员普通订阅文件，非空且 ≤ 1 MiB；所有可用插入功能的用户均可获得节点，勿放私人节点。未配置时本地/v2 `insert=true` 返回 422 `insert_unavailable` |
 | | `DATA_DIR` / `DB_PATH` | `data` / `<DATA_DIR>/subgate.db` | 数据目录与 SQLite 路径（支持 `:memory:`） |
 | | `ADMIN_PASSWORD` | 无 | 初始密码（未设时 release 为 `password`，debug 为 `pw`）；数据库密码优先 |
 | | `SESSION_TTL_HOURS` | `168` | 后台管理登录会话有效期（小时，控制 `sg_session`） |
@@ -90,6 +94,7 @@
 - **规则中心**：首部署自动预置「基于 CM_Online_Full_CF 动态增强规则」（ID `subgate-default`），规则管理页提供统一「导入规则」（项目预设/远程链接/本地 JSON）与列表/编辑器「导出规则」；CM/ACL 静态包可在「公开服务配置 → 导入规则配置」中直接下拉选择仓库 RAW 预设（`rules/cm-acl-rule-configs.json`）导入。详见 [RULE_ENGINE.md](RULE_ENGINE.md)。
 - **公开页快检与本地预设**：生成前可「先检查」上游连通性、节点数、协议分布、策略组/规则数与样本；结果只在本页展示，不落库。预设与最近记录仅保存在浏览器 localStorage，不包含订阅源链接。
 - **规则版本历史**：每次发布或恢复前自动保存快照，每个规则最多保留 20 版；可查看行级差异并恢复为草稿，恢复后需重新发布。
+- **聚合导出**：默认按客户端和分组规则处理。无规则可直接输出 Clash/Mihomo、Sing-box、Base64 或 URI；仅节点用 `?target=base64&raw=1` 或 `?target=uri&raw=1`。单协议节点可选 `ss`、`sssub`、`ssr`、`ssd`、`trojan`、`v2ray`。扩展客户端如 `?target=surge&ver=5` 可不选规则，但仍需转换服务。`/agg` 由后端在访问时复核，不把聚合链接提交到 `/sub` 预检。
 - **访问上限**：短链与聚合分组可设置最大访问次数（留空不限）；达到上限返回 410，停用或过期优先返回 404。
 - **系统自检**：安全与维护页可一键检查数据库/密钥、存储、后端池、托管转换器、出站、聚合、短链、规则与公网端点；不可用项自动跳过，不输出 URL、token 或密钥。
 - **数据加密**：订阅地址（含订阅源抓取日志）与上游后端 Token 通过 `db.key`（AES-256-GCM）加密落库；已登录管理端直接显示完整明文。
@@ -127,9 +132,9 @@
 
 ## 7. 已知限制
 
-- 原生 v1 仅限 HTTPS 单跳推送与可安全核验的 Clash / Mihomo / ClashR 快照子集；不会自动转为 `data:` URI，也不保证第三方兼容。见[安全规则与限制](EXCHANGE.md)。
+- 仅配置一台公网 Subgate B 时，A 可显式选择 `native_push`，协商 v2 后仅经 HTTPS 单跳推送脱敏节点，由 A 本地组装最终输出。v1 仍限可核验的 Clash / Mihomo / ClashR 快照。两版均不自动转为 `data:` URI，不保证任意第三方兼容。见[能力与限制](EXCHANGE.md)。
 - 托管转换器仅支持 Docker，不再支持本地进程模式。
 - 规则检验为静态分析，不发真实代理请求；公开页仅可见已发布且被引用的规则。
-- 动态策略（地区分组、隐藏策略组、清理纯直连组、防 DNS 泄露）仅对 Clash / Mihomo 生效；其他客户端仅使用静态规则。
+- v2 在 A 的本地规范化配置上执行适用的地区分组、清理、附加规则和 DNS 策略，再渲染目标格式；无法完整表示的策略或节点会报错。传统及 v1 的动态后处理仍限支持的 Clash 系结果。
 - 「防 DNS 泄露」与「移除仅含 DIRECT 的策略组」默认开启，可在「规则管理 → 动态策略」按规则调整。
 - 「系统代理」读取进程环境变量代理，不读取 Windows 注册表 / WinHTTP 设置。

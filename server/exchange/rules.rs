@@ -1,7 +1,12 @@
 //! 原生交换只传规则基座。源地址只存在于发送端的 Plan，接收端没有解析外部引用的入口。
 mod dependency;
+pub(crate) mod local;
 mod output;
 mod syntax;
+
+pub(crate) fn precheck_v1(ini: &str) -> Result<(), Failure> {
+    Plan::parse(ini).map(|_| ())
+}
 
 pub use output::{check_output, restore_groups};
 

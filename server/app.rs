@@ -1796,6 +1796,7 @@ async fn public_converter_config(State(state): State<AppState>) -> Response {
             crate::naming::now_shanghai(),
         ),
         "convertEnabled": settings.public_convert_enabled,
+        "preflightEnabled": true,
         "shortLink": {
             "enabled": short_link_effective,
             "serviceEnabled": settings.short_link_enabled,
@@ -1911,6 +1912,35 @@ struct PublicPreviewInput {
 }
 
 const MAX_PUBLIC_PREVIEW_QUERY_BYTES: usize = 16 * 1024;
+
+async fn public_preflight_handler(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    input: Result<Json<PublicPreviewInput>, axum::extract::rejection::JsonRejection>,
+) -> Result<Response, crate::exchange::Failure> {
+    use crate::exchange::Failure;
+    let settings = state.get_settings();
+    if !settings.public_page_enabled || !settings.public_convert_enabled {
+        return Err(Failure::DISABLED);
+    }
+    let Json(input) = input.map_err(|_| Failure::INVALID)?;
+    let query = input.query.trim().trim_start_matches('?');
+    if input.path != "/sub"
+        || query.is_empty()
+        || query.len() > MAX_PUBLIC_PREVIEW_QUERY_BYTES
+        || query.bytes().any(|b| b.is_ascii_control())
+    {
+        return Err(Failure::INVALID);
+    }
+    let ip = public_client_ip(&state, &settings, &headers, addr);
+    if !state.guard.allow_preflight(&ip) {
+        return Err(Failure::new(429, "rate_limited", true));
+    }
+    let trusted = settings.trust_proxy && state.get_trusted_proxies().contains(addr.ip());
+    let result = crate::proxy::preflight(&state, query, &headers, &ip, trusted).await?;
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(result)).into_response())
+}
 
 /// 公开页订阅快检与转换结果预览：与 /sub 同口，受 public_service_gate、每 IP 限流（默认 6 次/分钟）
 /// 及 guard / SSRF / 黑名单约束，不写缓存、不记录响应正文。
@@ -2516,7 +2546,7 @@ fn public_service_disabled(path: &str, settings: &RuntimeSettings) -> bool {
             || !settings.short_link_enabled
             || !settings.public_convert_enabled;
     }
-    if path == "/api/public/preview" {
+    if matches!(path,"/api/public/preview"|"/api/public/preflight") {
         return !settings.public_page_enabled || !settings.public_convert_enabled;
     }
     if path.starts_with("/api/public/rules/inspect") {
@@ -2759,20 +2789,32 @@ async fn handle_agg_public_request(
         return res;
     }
 
-    if !effective_rule.is_empty() && !settings.public_convert_enabled {
+    let Some(target) = crate::proxy::map_agg_target_to_sub(explicit_target.as_deref()) else {
+        return crate::exchange::Failure::TARGET.into_response();
+    };
+    let version = crate::exchange::formats::param(origin_query, "ver")
+        .or_else(|| crate::exchange::formats::param(target_query, "ver"));
+    if let Some(v) = version.as_deref()
+        && (target != "surge" || !matches!(v, "2" | "3" | "4" | "5" | "6"))
+    {
+        return crate::exchange::Failure::TARGET.into_response();
+    }
+    // An extended target is never a request for fallback Clash YAML, even without a rule.
+    let convert = !effective_rule.is_empty() || matches!(target,
+        "clashr" | "surge" | "loon" | "quan" | "quanx" | "surfboard" | "mellow");
+    if convert && !settings.public_convert_enabled {
         return crate::exchange::Failure::DISABLED.into_response();
     }
-    if !effective_rule.is_empty() {
+    if convert {
         let prepared = {
             let db = Arc::clone(&state.db);
             let token_owned = raw_token.to_string();
             let default_refresh = settings.agg_default_refresh_minutes;
             let default_name_owned = default_name.clone();
             match tokio::task::spawn_blocking(move || {
-                crate::aggregation::prepare_profile_by_token(
+                crate::aggregation::prepare_profile_for_conversion(
                     &db,
                     &token_owned,
-                    crate::aggregation::OutputFormat::Base64,
                     default_refresh,
                     &default_name_owned,
                 )
@@ -2808,6 +2850,7 @@ async fn handle_agg_public_request(
             peer_trusted_proxy,
             prepared,
             explicit_target.as_deref(),
+            version.as_deref(),
             &effective_rule,
             via,
             short_code,
@@ -2879,6 +2922,7 @@ pub fn build_public_router(state: AppState) -> Router {
         )
         .route("/api/public/short-links", post(create_public_short_link))
         .route("/api/public/preview", post(public_preview_handler))
+        .route("/api/public/preflight", post(public_preflight_handler))
         .route(
             "/api/public/rules/inspect/sources",
             get(crate::rule_center::list_public_inspect_sources_handler),

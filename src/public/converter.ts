@@ -1,10 +1,11 @@
-import { t } from "@shared/i18n";
-import { normalizeSourceUrls } from "@shared/urlScheme";
-import type { RemoteConfigTag } from "@shared/types";
+import { t } from "../shared/i18n";
+import { normalizeSourceUrls } from "../shared/urlScheme";
+import type { RemoteConfigTag } from "../shared/types";
 export interface ConverterForm {
   sourceSubUrl: string;
   targetKey: string;
   remoteConfig: string;
+  skipDefaultRule: boolean;
   includeRemarks: string;
   excludeRemarks: string;
   filename: string;
@@ -153,6 +154,7 @@ export function createDefaultForm(): ConverterForm {
     sourceSubUrl: "",
     targetKey: "auto",
     remoteConfig: "",
+    skipDefaultRule: false,
     includeRemarks: "",
     excludeRemarks: "",
     filename: "",
@@ -182,6 +184,17 @@ export function targetOptionByKey(key: string): TargetOption {
   return TARGET_OPTIONS.find((option) => option.key === key) ?? TARGET_OPTIONS[0]!;
 }
 
+const NODE_ONLY_TARGETS = new Set(["mixed", "v2ray", "ss", "sssub", "ssr", "ssd", "trojan"]);
+
+export function isNodeOnlyOutput(form: ConverterForm): boolean {
+  return form.nodeList || NODE_ONLY_TARGETS.has(form.targetKey);
+}
+
+/** An empty selection follows the site default only for formats that support rules. */
+export function effectiveRule(form: ConverterForm, defaultRule: string): string {
+  return form.remoteConfig.trim() || (form.skipDefaultRule || isNodeOnlyOutput(form) ? "" : defaultRule.trim());
+}
+
 export type FormErrors = Partial<Record<"sourceSubUrl" | "targetKey" | "interval" | "remoteConfig", string>>;
 
 export function validateConverterForm(form: ConverterForm): FormErrors {
@@ -191,6 +204,9 @@ export function validateConverterForm(form: ConverterForm): FormErrors {
   }
   if (!form.targetKey) {
     errors.targetKey = t("converter.outputRequired");
+  }
+  if (isNodeOnlyOutput(form) && form.remoteConfig.trim()) {
+    errors.remoteConfig = t("publicErrors.ruleNotRepresentable");
   }
   const interval = form.interval.trim();
   if (interval && (!/^[1-9]\d*$/.test(interval) || Number(interval) > 3650)) {
@@ -204,13 +220,13 @@ export function sourceUrlsForForm(raw: string, preferredBaseUrl?: string): strin
 }
 
 /** Build a same-site /sub?... link; the backend is always the current gateway. */
-export function buildSubPath(form: ConverterForm, preferredBaseUrl?: string): string {
+export function buildSubPath(form: ConverterForm, preferredBaseUrl?: string, defaultRule = ""): string {
   const option = targetOptionByKey(form.targetKey);
   const params: Array<[string, string]> = [["target", option.target]];
   if (option.ver) params.push(["ver", option.ver]);
   params.push(["url", sourceUrlsForForm(form.sourceSubUrl, preferredBaseUrl)]);
 
-  const config = (form.remoteConfig ?? "").trim();
+  const config = effectiveRule(form, defaultRule);
   if (config) params.push(["config", config]);
   if (form.excludeRemarks.trim()) params.push(["exclude", form.excludeRemarks.trim()]);
   if (form.includeRemarks.trim()) params.push(["include", form.includeRemarks.trim()]);
@@ -224,11 +240,12 @@ export function buildSubPath(form: ConverterForm, preferredBaseUrl?: string): st
   params.push(["insert", String(form.insert)]);
   params.push(["emoji", String(form.emoji)]);
   params.push(["list", String(form.nodeList)]);
-  params.push(["xudp", String(form.xudp)]);
-  params.push(["udp", String(form.udp)]);
-  params.push(["tfo", String(form.tfo)]);
+  // Unchecked overrides must preserve source settings and protocol defaults.
+  if (form.xudp) params.push(["xudp", "true"]);
+  if (form.udp) params.push(["udp", "true"]);
+  if (form.tfo) params.push(["tfo", "true"]);
   params.push(["expand", String(form.expand)]);
-  params.push(["scv", String(form.scv)]);
+  if (form.scv) params.push(["scv", "true"]);
   params.push(["fdn", String(form.fdn)]);
   if (form.appendType) params.push(["append_type", "true"]);
   if (form.tls13) params.push(["tls13", "true"]);
@@ -304,6 +321,7 @@ export function parseSubPath(raw: string): ConverterForm {
     .filter(Boolean)
     .join("\n");
   form.remoteConfig = params.get("config")?.trim() ?? "";
+  form.skipDefaultRule = !form.remoteConfig;
   form.excludeRemarks = params.get("exclude")?.trim() ?? "";
   form.includeRemarks = params.get("include")?.trim() ?? "";
   form.filename = params.get("filename")?.trim() ?? "";

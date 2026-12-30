@@ -46,6 +46,12 @@ bun run dev
 bun run check && bun run check:rust && bun run test
 ```
 
+### 2.1 原生 v2 与预检回归
+
+- `server/exchange/planner.rs` 供预检和执行共用；`native.rs` 负责 v2/v1 发现和接收额度，`v2.rs` 校验匿名节点与回执。`origin.rs`、`server/node_mask/v2.rs`、`rules/local.rs` 和 `formats/` 在 A 处理节点、规则与目标渲染。`EXCHANGE_INSERT_FILE` 只读启动配置，测试只用可公开的合成节点。
+- `bun test ./tests` 覆盖公开页旧站识别、预检失败和取消、规则冲突及聚合 URL。构建前端后运行 `cargo test exchange`、`cargo test node_mask` 检查 Rust 子集，完整闸门仍按上表执行。检查 v2 POST 中不含原名、订阅 URL、规则、筛选器或恢复映射；拒绝未知、重复、缺失 ID 和错误请求 ID，不接受脚本、客户端文件引用或原生多跳。
+- HTTPS 集成测试只在回环上使用临时证书及测试客户端的专用信任配置，模拟 v2、错误回执和仅 v1 的接收端。**不修改生产信任库，不关闭 TLS 校验**。格式样例覆盖的是可表示子集，不等同所有版本的客户端实测，详见 [EXCHANGE.md](EXCHANGE.md)。
+
 ## 3. 前端约定
 
 - **国际化**：组件使用 `@shared/i18n` 的 `t("common.save")`、`t("common.itemCount", { count })`。键为稳定的 `业务域.语义名`，类型由中文资源推导；不要把中文句子、行号或文件编号当键。改文案只改资源，不改调用方。

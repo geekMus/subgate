@@ -21,11 +21,12 @@ import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { api } from "../api";
 import { copyToClipboard } from "../clipboard";
 import { useCopyFeedback } from "../composables/useCopyFeedback";
-import { splitAggSubscriptionUrl } from "../utils/aggUrl";
+import { buildAggExportPath, isRawAggFormat, ruleExportOptions, splitAggSubscriptionUrl } from "../utils/aggUrl";
 import { generateQrSvg } from "@shared/qrcode";
 import ConfirmDialog from "./ui/ConfirmDialog.vue";
 import UiButton from "./ui/UiButton.vue";
 import UiDialog from "./ui/UiDialog.vue";
+import UiSelect from "./ui/UiSelect.vue";
 import RuleConfigSelect from "./RuleConfigSelect.vue";
 
 const props = withDefaults(
@@ -53,7 +54,9 @@ const emit = defineEmits<{
 
 const { isCopied, markCopied, clearCopyFeedback } = useCopyFeedback();
 
-const selectedFormat = ref<AggOutputFormat>("auto");
+const selectedFormat = ref("auto");
+const rawFormat = computed(() => isRawAggFormat(selectedFormat.value));
+const ruleFormat = computed(() => ruleExportOptions.find((opt) => opt.value === selectedFormat.value));
 const selectedRule = ref("");
 const resetTokenOpen = ref(false);
 const resettingToken = ref(false);
@@ -98,9 +101,9 @@ const exportOptions = computed<ExportOption[]>(() => [
 ]);
 
 const ruleError = computed(() => {
-  if (!props.publicConvertEnabled) return "";
+  if (rawFormat.value || !props.publicConvertEnabled) return "";
   const raw = selectedRule.value.trim();
-  if (!raw) return t("profiles.selectRoutingRule");
+  if (!raw) return "";
   if (/\s/.test(raw)) return t("profiles.ruleUrlMustNotContainWhitespace");
   if (isInternalRuleUrl(raw)) return "";
   try {
@@ -114,39 +117,22 @@ const ruleError = computed(() => {
   return t("profiles.selectRoutingRuleEnterValidHttp");
 });
 
-const hasRule = computed(() => Boolean(selectedRule.value.trim()) && !ruleError.value);
+const hasRule = computed(() => props.publicConvertEnabled && !rawFormat.value && !!selectedRule.value.trim() && !ruleError.value);
 
-const activePath = computed(() => {
+const activeUrl = computed(() => {
   const p = props.profile;
-  if (!p) return "";
-  const params: Array<[string, string]> = [];
-  if (selectedFormat.value !== "auto") {
-    params.push(["target", selectedFormat.value]);
-  }
-  if (props.publicConvertEnabled) {
-    const defaultRule = (p.ruleConfigUrl ?? "").trim();
-    const chosenRule = hasRule.value ? selectedRule.value.trim() : "";
-    if (chosenRule && !sameRuleConfigUrl(chosenRule, defaultRule)) {
-      params.push(["config", chosenRule]);
-    } else if (!chosenRule && defaultRule) {
-      params.push(["raw", "1"]);
-    }
-  }
-  if (params.length === 0) return p.link;
-  const qs = params.map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join("&");
-  return `${p.link}?${qs}`;
+  if (!p || !hasPublicBase.value || ruleError.value) return "";
+  const path = buildAggExportPath(
+    p.link, selectedFormat.value, hasRule.value ? selectedRule.value.trim() : "", (p.ruleConfigUrl ?? "").trim(),
+  );
+  return path ? buildAbsolutePublicUrl(path, normalizedBaseUrl.value) : "";
 });
-
-const activeUrl = computed(() =>
-  hasPublicBase.value && activePath.value && (!props.publicConvertEnabled || hasRule.value)
-    ? buildAbsolutePublicUrl(activePath.value, normalizedBaseUrl.value)
-    : "",
-);
 
 const displayUrl = computed(() => activeUrl.value);
 const displayUrlParts = computed(() => splitAggSubscriptionUrl(displayUrl.value));
 
 const outputBadgeLabel = computed(() => {
+  if (ruleFormat.value) return ruleFormat.value.label;
   if (hasRule.value) return t("admin.ruleConvert");
   if (selectedFormat.value === "auto") return t("admin.autoDetect");
   return exportOptions.value.find((opt) => opt.value === selectedFormat.value)?.label ?? "";
@@ -265,6 +251,15 @@ async function confirmResetToken() {
   }
 }
 
+// A closed Element Plus select still consumes Escape on its read-only input.
+function onFormatEscape(event: KeyboardEvent) {
+  if (event.isComposing || !(event.target instanceof HTMLInputElement)) return;
+  if (!event.target.readOnly || event.target.getAttribute("aria-expanded") !== "false") return;
+  event.preventDefault();
+  event.stopPropagation();
+  emit("update:open", false);
+}
+
 function goConfigureBaseUrl() {
   emit("update:open", false);
   emit("openPublicSettings", "base-url");
@@ -285,7 +280,7 @@ function goConfigureBaseUrl() {
       </span>
     </template>
 
-    <div v-if="profile" class="st-exp-body">
+    <div v-if="profile" class="st-exp-body" @keydown.esc.capture="onFormatEscape">
       <div v-if="!hasPublicBase" class="st-exp-token-bar">
         <div class="st-exp-token-meta">
           <span class="st-exp-token-label">
@@ -351,10 +346,18 @@ function goConfigureBaseUrl() {
               <p class="mt-0.5 truncate text-[11px] text-ink-3">{{ opt.desc }}</p>
             </button>
           </div>
+          <UiSelect
+            v-if="publicConvertEnabled"
+            :model-value="ruleFormat?.value ?? ''"
+            :options="ruleExportOptions"
+            :placeholder="t('profiles.moreRuleFormats')"
+            :aria-label="t('profiles.moreRuleFormats')"
+            @update:model-value="selectedFormat = $event"
+          />
         </div>
 
-        <!-- Rule selection: required, shared selector with the profile editor -->
-        <div v-if="publicConvertEnabled" class="st-exp-section">
+        <p v-if="rawFormat" class="st-hint" role="status">{{ t("profiles.nodesOnlyHint") }}</p>
+        <div v-else-if="publicConvertEnabled" class="st-exp-section">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <p class="st-exp-label">{{ t("common.routingRules") }}</p>
             <span
@@ -369,21 +372,28 @@ function goConfigureBaseUrl() {
             >
               {{
                 !hasRule
-                  ? t("profiles.routingPending")
+                  ? (ruleError ? t("profiles.routingPending") : ruleFormat ? t("profiles.noCustomRule") : t("statistics.directAggregate"))
                   : profile.ruleConfigUrl && sameRuleConfigUrl(selectedRule, profile.ruleConfigUrl)
                     ? t("profiles.usingGroupDefaultRule")
                     : t("profiles.customExportRule")
               }}
             </span>
           </div>
-          <RuleConfigSelect
-            v-model="selectedRule"
-            :items="remoteConfigs"
-            :placeholder="t('common.selectEnterRuleUrl')"
-            :aria-label="t('common.routingRules')"
-          />
+          <div class="flex items-center gap-2">
+            <div class="min-w-0 flex-1">
+              <RuleConfigSelect
+                v-model="selectedRule"
+                :items="remoteConfigs"
+                :placeholder="t('common.selectEnterRuleUrl')"
+                :aria-label="t('common.routingRules')"
+              />
+            </div>
+            <UiButton v-if="selectedRule" @click="selectedRule = ''">
+              {{ t("profiles.skipRule") }}
+            </UiButton>
+          </div>
           <p v-if="ruleError" class="st-field-error !mt-0 !text-[11px] !leading-[1.5]" role="alert">{{ ruleError }}</p>
-          <p v-else class="text-[11px] leading-[1.5] text-ink-3">
+          <p v-else-if="hasRule" class="text-[11px] leading-[1.5] text-ink-3">
             {{ t("profiles.anonymousRoutingHint") }}
           </p>
         </div>
@@ -466,6 +476,7 @@ function goConfigureBaseUrl() {
             <div class="grid grid-cols-2 gap-2">
               <template v-if="importLinks">
                 <a
+                  v-if="['auto', 'clash', 'clashr'].includes(selectedFormat)"
                   :href="importLinks.clash"
                   class="st-exp-import-btn"
                   @click="handleClientImportClick($event, 'Clash / Verge', importLinks.clash)"
@@ -474,6 +485,7 @@ function goConfigureBaseUrl() {
                   <span>Clash / Verge</span>
                 </a>
                 <a
+                  v-if="selectedFormat === 'auto' || rawFormat"
                   :href="importLinks.shadowrocket"
                   class="st-exp-import-btn"
                   @click="handleClientImportClick($event, 'Shadowrocket', importLinks.shadowrocket)"
@@ -482,6 +494,7 @@ function goConfigureBaseUrl() {
                   <span>Shadowrocket</span>
                 </a>
                 <a
+                  v-if="['auto', 'singbox'].includes(selectedFormat)"
                   :href="importLinks.singbox"
                   class="st-exp-import-btn"
                   @click="handleClientImportClick($event, 'Sing-Box', importLinks.singbox)"

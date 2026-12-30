@@ -2,25 +2,32 @@
 pub mod access;
 mod backends;
 mod error;
+pub(crate) mod formats;
 mod native;
+mod origin;
+mod planner;
 mod private;
 pub mod rules;
 mod transport;
+mod v2;
 
 use crate::db::GuardDatabase;
 use std::net::SocketAddr;
 use std::sync::{Arc, OnceLock};
 use tokio::sync::Semaphore;
 
+pub(crate) use backends::requires_native;
 pub use backends::{admin_routes, legacy_only, private_base, refresh};
 pub use error::Failure;
 pub use native::public_routes;
+pub(crate) use planner::{Readiness, preflight};
 pub use private::router as private_router;
 pub(crate) use transport::{Job, execute};
 
 pub struct Exchange {
     pub access: access::Access,
     pub listen: OnceLock<SocketAddr>,
+    insert: Option<String>,
     store: private::Store,
     backends: backends::Registry,
     http: reqwest::Client,
@@ -29,6 +36,11 @@ pub struct Exchange {
 }
 
 impl Exchange {
+    #[cfg(test)]
+    pub(crate) fn set_test_http(&mut self, client: reqwest::Client) {
+        self.http = client;
+    }
+
     pub fn add_exchange_stats(&self, stats: &mut serde_json::Value) {
         self.store.add_stats(stats);
     }
@@ -36,6 +48,7 @@ impl Exchange {
         Self {
             access: access::Access::new(db),
             listen: OnceLock::new(),
+            insert: origin::insert_nodes(),
             store: private::Store::default(),
             backends: backends::Registry::new(db),
             http: reqwest::Client::builder()

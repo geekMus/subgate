@@ -43,6 +43,7 @@ import {
   onMounted,
   reactive,
   ref,
+  shallowRef,
   watch,
 } from "vue";
 import type { ComponentPublicInstance } from "vue";
@@ -68,8 +69,11 @@ import PubHelp from "./PubHelp.vue";
 import PubImportGuide from "./PubImportGuide.vue";
 import PubTextarea from "./PubTextarea.vue";
 import { resolvePreviewWarning, resolvePublicApiError } from "./errorMessages";
+import { conversionBody, preflightMode, useConversionRequest, type PreflightMode } from "./preflight";
 import {
   buildSubPath,
+  effectiveRule,
+  isNodeOnlyOutput,
   createDefaultForm,
   parseSubPath,
   TARGET_OPTIONS,
@@ -113,6 +117,7 @@ interface PublicConfig {
   publicBaseUrl: string;
   defaultSubscriptionName: string;
   convertEnabled: boolean;
+  preflightEnabled?: boolean;
   shortLink: {
     enabled: boolean;
     serviceEnabled: boolean;
@@ -172,7 +177,7 @@ const config = reactive<PublicConfig>({
   brandIcon: "",
   publicBaseUrl: "",
   defaultSubscriptionName: "",
-  convertEnabled: true,
+  convertEnabled: false,
   shortLink: {
     enabled: true,
     serviceEnabled: true,
@@ -204,13 +209,14 @@ const shortUrl = ref("");
 const shortPath = ref("");
 const shortExpiresAt = ref<number | null>(null);
 const shortTtlDays = ref<number | null>(null);
-const creatingShort = ref(false);
+const mode = shallowRef<PreflightMode>("loading");
+const { pending, run, cancel } = useConversionRequest();
+const creatingShort = computed(() => pending.value === "short");
 const previewCardRef = ref<HTMLElement | null>(null);
-const previewLoading = ref(false);
+const previewLoading = computed(() => pending.value === "preview");
 const previewResult = ref<PublicPreviewResponse | null>(null);
 const previewError = ref("");
 const previewPath = ref("");
-let previewAbortController: AbortController | null = null;
 const { isCopied, markCopied, clearCopyFeedback } = useCopyFeedback();
 const parseOpen = ref(false);
 const safetyNoticeOpen = ref(false);
@@ -241,27 +247,32 @@ const resetTriggerRef = ref<ComponentPublicInstance | null>(null);
 const resetCancelRef = ref<ComponentPublicInstance | null>(null);
 const targetMenuOpen = ref(false);
 const remoteMenuOpen = ref(false);
-let remotePointerIsTouch = false;
 
 function stopSelectTriggerEvent(event: Event) {
   event.preventDefault();
   event.stopPropagation();
 }
 
-// 触屏设备首次点击只展开选项，不聚焦文本输入框；展开后再手动点击输入区域才允许弹出输入法。
-function remoteSelectAllowsInput(target: Element | null, isTouch: boolean) {
-  const onInput = Boolean(target?.closest(".el-select__input"));
-  return onInput && (!isTouch || remoteMenuOpen.value);
+// Touch devices may emit compatibility mouse events. Opening a menu is not an
+// editing gesture; only a second click on the expanded input starts filtering.
+function remoteSelectAllowsInput(target: Element | null) {
+  return remoteMenuOpen.value && Boolean(target?.closest(".el-select__input"));
+}
+
+function blurPreviousEditor() {
+  const active = document.activeElement;
+  if (active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement) active.blur();
 }
 
 function handleTargetSelectPointerDown(event: PointerEvent) {
+  blurPreviousEditor();
   event.preventDefault();
 }
 
 function handleRemoteSelectPointerDown(event: PointerEvent) {
   const target = event.target as Element | null;
-  remotePointerIsTouch = event.pointerType === "touch";
-  if (remoteSelectAllowsInput(target, remotePointerIsTouch)) return;
+  if (remoteSelectAllowsInput(target)) return;
+  blurPreviousEditor();
   event.preventDefault();
 }
 
@@ -274,9 +285,8 @@ function handleTargetSelectClick(event: MouseEvent) {
 }
 
 function handleRemoteSelectClick(event: MouseEvent) {
-  const isTouch = remotePointerIsTouch;
   const target = event.target as Element | null;
-  if (remoteSelectAllowsInput(target, isTouch)) return;
+  if (remoteSelectAllowsInput(target)) return;
   stopSelectTriggerEvent(event);
   const wasOpen = remoteMenuOpen.value;
   if (!wasOpen && targetMenuOpen.value) targetSelectRef.value?.blur?.();
@@ -302,16 +312,20 @@ const currentThemeTitle = computed(() =>
   t("common.currentTheme", { theme: currentTheme.value.label }),
 );
 
-const remoteConfigValue = computed({
-  get: () => form.remoteConfig ?? "",
+const nodeOnly = computed(() => isNodeOnlyOutput(form));
+const NO_RULE = "__subgate_without_rule__";
+const remoteConfigValue = computed(() => effectiveRule(form, defaultRemoteConfig.value));
+const ruleSelection = computed({
+  get: () => remoteConfigValue.value || (form.skipDefaultRule ? NO_RULE : ""),
   set: (value: string | undefined | null) => {
     const next = (value ?? "").trim();
     if (!next) return;
-    form.remoteConfig = next;
+    form.skipDefaultRule = next === NO_RULE;
+    form.remoteConfig = form.skipDefaultRule ? "" : next;
   },
 });
 const remoteConfigCustom = computed(() => {
-  const value = (form.remoteConfig ?? "").trim();
+  const value = remoteConfigValue.value;
   if (!value) return "";
   const preset = remoteConfigGroups.value.some((group) =>
     group.options.some((option) => option.value === value),
@@ -319,7 +333,7 @@ const remoteConfigCustom = computed(() => {
   return preset ? "" : value;
 });
 const selectedRemoteLabel = computed(() => {
-  const value = (form.remoteConfig ?? "").trim();
+  const value = remoteConfigValue.value;
   if (!value) return "";
   for (const group of remoteConfigGroups.value) {
     const option = group.options.find((item) => item.value === value);
@@ -327,7 +341,7 @@ const selectedRemoteLabel = computed(() => {
   }
   return "";
 });
-const canInspectSelectedRemote = computed(() => Boolean((form.remoteConfig ?? "").trim()));
+const canInspectSelectedRemote = computed(() => Boolean(remoteConfigValue.value));
 
 function remoteTagsForValue(value: unknown): RemoteConfigTag[] {
   const target = String(value ?? "");
@@ -357,14 +371,15 @@ const advancedActiveCount = computed(() => {
 const isDefaultForm = computed(() => {
   if (form.sourceSubUrl.trim()) return false;
   if (form.targetKey !== DEFAULT_FORM_VALUES.targetKey) return false;
-  if ((form.remoteConfig ?? "").trim() !== defaultRemoteConfig.value.trim()) return false;
+  if (form.remoteConfig || form.skipDefaultRule) return false;
   return advancedActiveCount.value === 0;
 });
+const currentPath = computed(() => buildSubPath(form, effectiveOrigin.value, defaultRemoteConfig.value));
 const longStale = computed(
-  () => Boolean(longPath.value) && longPath.value !== buildSubPath(form, effectiveOrigin.value),
+  () => Boolean(longPath.value) && longPath.value !== currentPath.value,
 );
 const shortStale = computed(
-  () => Boolean(shortPath.value) && shortPath.value !== buildSubPath(form, effectiveOrigin.value),
+  () => Boolean(shortPath.value) && shortPath.value !== currentPath.value,
 );
 const shortRenewalHint = computed(() => {
   const days = shortTtlDays.value ?? config.shortLink.defaultTtlDays;
@@ -377,7 +392,7 @@ const previewVisible = computed(
   () => previewLoading.value || previewResult.value !== null || Boolean(previewError.value),
 );
 const previewStale = computed(
-  () => Boolean(previewPath.value) && previewPath.value !== buildSubPath(form, effectiveOrigin.value),
+  () => Boolean(previewPath.value) && previewPath.value !== currentPath.value,
 );
 const previewProtocols = computed(() => {
   const counts = previewResult.value?.protocolCounts;
@@ -394,7 +409,7 @@ function utf8ToBase64(text: string): string {
   return btoa(binary);
 }
 
-const activeImportUrl = computed(() => shortUrl.value || longUrl.value);
+const activeImportUrl = computed(() => longStale.value || shortStale.value ? "" : shortUrl.value || longUrl.value);
 const importProfileName = computed(
   () =>
     form.filename.trim() ||
@@ -508,6 +523,8 @@ const shortLinkBlockedReason = computed(() => {
   return t("converter.shortLinkServiceDisabled");
 });
 const serviceNotice = computed(() => {
+  if (mode.value === "loading") return "";
+  if (mode.value === "failed") return t("converter.configUnavailable");
   if (!config.convertEnabled) {
     return config.shortLink.serviceEnabled
       ? t("converter.conversionDisabledNotice")
@@ -537,18 +554,18 @@ const clearImportFallback = () => {
   cancelImportWatch = null;
 };
 
-function handleQuickImportClick(event: MouseEvent, item: QuickImportItem) {
-  if (
-    event.metaKey ||
-    event.ctrlKey ||
-    event.shiftKey ||
-    event.altKey ||
-    event.button !== 0 ||
-    item.external ||
-    !isCustomProtocolUrl(item.href)
-  ) {
-    return;
-  }
+function handleQuickImportClick(item: QuickImportItem) {
+  if (!activeImportUrl.value) return;
+  return runConversion("import", () => {
+    if (item.external) window.open(item.href, "_blank", "noopener,noreferrer");
+    else if (isCustomProtocolUrl(item.href)) {
+      watchImport(item);
+      window.location.assign(item.href);
+    }
+  });
+}
+
+function watchImport(item: QuickImportItem) {
   clearImportFallback();
   cancelImportWatch = watchClientImportFallback(() => {
     cancelImportWatch = null;
@@ -583,9 +600,11 @@ function handleQuickImportClick(event: MouseEvent, item: QuickImportItem) {
 }
 
 watch(activeImportUrl, clearImportFallback);
+watch([form, activeFeature], cancel, { flush: "sync" });
+watch([nodeOnly, remoteConfigValue], () => { delete errors.remoteConfig; });
 onBeforeUnmount(() => {
   clearImportFallback();
-  cancelPreview(true);
+  cancel();
 });
 
 function switchFeature(next: "convert" | "inspect") {
@@ -609,7 +628,7 @@ function onBrandClick(event: MouseEvent) {
 }
 
 async function inspectSelectedRemote() {
-  const url = (form.remoteConfig ?? "").trim();
+  const url = remoteConfigValue.value;
   if (!url || remoteInspectLoading.value) return;
   remoteInspectLoading.value = true;
   try {
@@ -680,14 +699,13 @@ function clearErrors() {
   for (const key of Object.keys(errors)) delete errors[key];
 }
 
-function resetResult() {
+function clearLinks() {
   longUrl.value = "";
   longPath.value = "";
   shortUrl.value = "";
   shortPath.value = "";
   shortExpiresAt.value = null;
   shortTtlDays.value = null;
-  clearPreview();
   clearCopyFeedback();
 }
 
@@ -727,15 +745,9 @@ function scrollPreviewIntoView() {
 }
 
 function cancelPreview(silent = false) {
-  if (previewAbortController) {
-    previewAbortController.abort();
-    previewAbortController = null;
-  }
-  const wasLoading = previewLoading.value;
-  previewLoading.value = false;
-  if (wasLoading && !silent) {
-    notify(t("converter.subscriptionCheckCancelled"), "warn");
-  }
+  if (!previewLoading.value) return;
+  cancel();
+  if (!silent) notify(t("converter.subscriptionCheckCancelled"), "warn");
 }
 
 function clearPreview() {
@@ -745,26 +757,25 @@ function clearPreview() {
   previewPath.value = "";
 }
 
-async function runPreview() {
-  if (previewLoading.value) return;
-  if (!config.convertEnabled) {
-    notify(convertBlockedReason.value || t("converter.conversionApiDisabledCannotRunPreview"), "err");
-    return;
+function runConversion(
+  action: Parameters<typeof run>[0],
+  proceed: (path: string, signal: AbortSignal) => void | Promise<void>,
+) {
+  if (pending.value || !config.convertEnabled || !ensureValid()) return;
+  const path = currentPath.value;
+  if (action === "preview") {
+    clearPreview();
+    previewPath.value = path;
+    scrollPreviewIntoView();
   }
-  if (!ensureValid()) return;
-  const subPath = buildSubPath(form, effectiveOrigin.value);
-  const qIndex = subPath.indexOf("?");
-  const path = qIndex >= 0 ? subPath.slice(0, qIndex) : subPath;
-  const query = qIndex >= 0 ? subPath.slice(qIndex + 1) : "";
+  return run(action, mode.value, path, (signal) => proceed(path, signal), (message) => {
+    clearLinks();
+    if (action === "preview") previewError.value = message;
+    else notify(message, "err");
+  });
+}
 
-  cancelPreview(true);
-  const controller = new AbortController();
-  previewAbortController = controller;
-  previewLoading.value = true;
-  previewError.value = "";
-  previewPath.value = subPath;
-  scrollPreviewIntoView();
-
+async function requestPreview(subPath: string, signal: AbortSignal) {
   try {
     const res = await fetch("/api/public/preview", {
       method: "POST",
@@ -773,13 +784,15 @@ async function runPreview() {
         Accept: "application/json",
         "Accept-Language": acceptLanguage(),
       },
-      body: JSON.stringify({ path, query }),
-      signal: controller.signal,
+      body: conversionBody(subPath),
+      redirect: "error",
+      signal,
     });
     const data = (await res.json().catch(() => ({}))) as Partial<PublicPreviewResponse> & {
       code?: unknown;
       error?: unknown;
     };
+    if (signal.aborted) return;
     if (!res.ok) {
       throw new Error(resolvePublicApiError(data, res.status));
     }
@@ -804,7 +817,7 @@ async function runPreview() {
     scrollPreviewIntoView();
   } catch (error) {
     if (
-      controller.signal.aborted ||
+      signal.aborted ||
       (error instanceof DOMException && error.name === "AbortError")
     ) {
       return;
@@ -813,24 +826,19 @@ async function runPreview() {
     previewError.value =
       error instanceof Error && error.message ? error.message : t("converter.subscriptionCheckFailedTryAgain");
     scrollPreviewIntoView();
-  } finally {
-    if (previewAbortController === controller) {
-      previewAbortController = null;
-      previewLoading.value = false;
-    }
   }
 }
 
 function applyForm(next: ConverterForm) {
   clearErrors();
   Object.assign(form, next);
-  resetResult();
+  cancel();
+  clearLinks();
+  clearPreview();
 }
 
 function resetForm() {
-  const next = createDefaultForm();
-  next.remoteConfig = defaultRemoteConfig.value;
-  applyForm(next);
+  applyForm(createDefaultForm());
   advancedOpen.value = false;
   notify(t("converter.resetDefaultParameters"));
 }
@@ -883,13 +891,12 @@ async function copyText(text: string, label: string, key: string) {
   }
 }
 
-async function generateLong() {
-  if (!config.convertEnabled) {
-    notify(t("converter.conversionDisabledError"), "err");
-    return;
-  }
-  if (!ensureValid()) return;
-  const path = buildSubPath(form, effectiveOrigin.value);
+function generateLong() {
+  return runConversion("long", publishLong);
+}
+
+function publishLong(path: string) {
+  clearCopyFeedback();
   longPath.value = path;
   longUrl.value = buildAbsolutePublicUrl(path, config.publicBaseUrl, fallbackOrigin);
   if (shortPath.value && shortPath.value !== path) {
@@ -902,19 +909,15 @@ async function generateLong() {
   scrollResultIntoView();
 }
 
-async function generateShort() {
-  await createShortLink(false);
-}
-
-async function createShortLink(fallbackToLong: boolean) {
-  if (creatingShort.value) return;
+function generateShort() {
   if (!shortLinkAvailable.value) {
     notify(shortLinkBlockedReason.value || t("converter.shortLinkFeatureDisabledCannotGenerate"), "err");
     return;
   }
-  if (!ensureValid()) return;
-  creatingShort.value = true;
-  const path = buildSubPath(form, effectiveOrigin.value);
+  return runConversion("short", createShortLink);
+}
+
+async function createShortLink(path: string, signal: AbortSignal) {
   try {
     // 请求期间不改动结果状态：结果区完全由 longUrl / shortUrl 驱动，
     // 提前写入会让界面在 loading 中弹出只含长链接的半成品结果。
@@ -926,6 +929,8 @@ async function createShortLink(fallbackToLong: boolean) {
         "Accept-Language": acceptLanguage(),
       },
       body: JSON.stringify({ targetPath: path }),
+      redirect: "error",
+      signal,
     });
     const data = (await res.json().catch(() => ({}))) as {
       code?: unknown;
@@ -935,6 +940,7 @@ async function createShortLink(fallbackToLong: boolean) {
       reused?: unknown;
       error?: unknown;
     };
+    if (signal.aborted) return;
     if (!res.ok) {
       throw new Error(
         resolvePublicApiError(data, res.status, t("converter.failedCreateShortLinkStatus", { status: res.status })),
@@ -965,37 +971,13 @@ async function createShortLink(fallbackToLong: boolean) {
     notify(reused ? t("converter.reusedExistingShortLink") : t("converter.shortLinkGenerated"));
     scrollResultIntoView();
   } catch (error) {
-    if (fallbackToLong) {
-      clearCopyFeedback();
-      longPath.value = path;
-      longUrl.value = buildAbsolutePublicUrl(path, config.publicBaseUrl, fallbackOrigin);
-      shortUrl.value = "";
-      shortPath.value = "";
-      shortExpiresAt.value = null;
-      shortTtlDays.value = null;
-      notify(t("converter.shortLinkFallback"));
-      scrollResultIntoView();
-    } else {
-      notify(
-        error instanceof Error ? error.message : t("converter.failedCreateShortLinkTryAgain"),
-        "err",
-      );
-    }
-  } finally {
-    creatingShort.value = false;
+    if (signal.aborted) return;
+    notify(error instanceof Error ? error.message : t("converter.failedCreateShortLinkTryAgain"), "err");
   }
 }
 
-async function generateRecommended() {
-  if (!config.convertEnabled) {
-    notify(t("converter.conversionDisabledError"), "err");
-    return;
-  }
-  if (shortLinkAvailable.value) {
-    await createShortLink(true);
-  } else {
-    await generateLong();
-  }
+function generateRecommended() {
+  return shortLinkAvailable.value ? generateShort() : generateLong();
 }
 
 function persistLocalStore() {
@@ -1101,9 +1083,6 @@ function confirmParse() {
         }
       }
     }
-    if (!next.remoteConfig.trim() && defaultRemoteConfig.value) {
-      next.remoteConfig = defaultRemoteConfig.value;
-    }
     applyForm(next);
     parseOpen.value = false;
     notify(t("converter.parsedParametersFilledIntoForm"));
@@ -1193,6 +1172,8 @@ onMounted(async () => {
   void loadServiceVersion();
   try {
     const res = await fetch("/api/public/config", {
+      cache: "no-store",
+      redirect: "error",
       headers: { Accept: "application/json", "Accept-Language": acceptLanguage() },
     });
     if (res.ok) {
@@ -1203,7 +1184,6 @@ onMounted(async () => {
       if (typeof data.defaultSubscriptionName === "string") {
         config.defaultSubscriptionName = data.defaultSubscriptionName;
       }
-      if (typeof data.convertEnabled === "boolean") config.convertEnabled = data.convertEnabled;
       if (data.shortLink && typeof data.shortLink === "object") {
         if (typeof data.shortLink.enabled === "boolean") {
           config.shortLink.enabled = data.shortLink.enabled;
@@ -1245,12 +1225,13 @@ onMounted(async () => {
         typeof data.defaultRemoteConfig === "string"
           ? data.defaultRemoteConfig
           : (remoteConfigGroups.value[0]?.options[0]?.value ?? "");
-      if (!form.remoteConfig.trim() && defaultRemoteConfig.value) {
-        form.remoteConfig = defaultRemoteConfig.value;
-      }
+      mode.value = preflightMode(data);
+      config.convertEnabled = mode.value === "enabled" || mode.value === "legacy";
+    } else {
+      mode.value = "failed";
     }
   } catch {
-    // Fall back to safe defaults when the bootstrap request fails.
+    mode.value = "failed";
   }
   applyBrand();
 });
@@ -1621,7 +1602,7 @@ onMounted(async () => {
                         <el-select
                           id="remote-config"
                           ref="remoteSelectRef"
-                          v-model="remoteConfigValue"
+                          v-model="ruleSelection"
                           class="pub-select"
                           fit-input-width
                           filterable
@@ -1650,6 +1631,7 @@ onMounted(async () => {
                               </span>
                             </span>
                           </template>
+                          <el-option :value="NO_RULE" :label="t('converter.skipRoutingRule')" />
                           <el-option
                             v-if="remoteConfigCustom"
                             :label="internalRuleId(remoteConfigCustom) ? t('common.internalRuleReferenceId', { id: internalRuleId(remoteConfigCustom)! }) : remoteConfigCustom"
@@ -1686,6 +1668,19 @@ onMounted(async () => {
                     </div>
                   </div>
 
+                  <el-alert
+                    v-if="nodeOnly"
+                    class="pub-note"
+                    :type="form.remoteConfig ? 'warning' : 'info'"
+                    :closable="false"
+                    show-icon
+                    :title="form.remoteConfig ? t('publicErrors.ruleNotRepresentable') : t('converter.nodesOnlyHint')"
+                  >
+                    <button v-if="form.remoteConfig" type="button" class="pub-inline-action" @click="form.remoteConfig = ''">
+                      {{ t("converter.clearRule") }}
+                    </button>
+                  </el-alert>
+
                   <AdvancedOptions
                     v-model:open="advancedOpen"
                     :form="form"
@@ -1721,9 +1716,9 @@ onMounted(async () => {
                       class="pub-main-btn pub-main-btn--secondary pub-main-btn--preview"
                       :icon="ScanSearch"
                       :loading="previewLoading"
-                      :disabled="previewLoading || !config.convertEnabled"
-                      :title="convertBlockedReason || undefined"
-                      @click="runPreview"
+                      :disabled="!!pending || !config.convertEnabled"
+                      :title="mode === 'disabled' ? t('converter.conversionApiDisabledCannotRunPreview') : undefined"
+                      @click="runConversion('preview', requestPreview)"
                     >
                       {{ previewLoading ? t("converter.checking") : t("converter.quickCheck") }}
                     </el-button>
@@ -1731,7 +1726,8 @@ onMounted(async () => {
                       native-type="button"
                       class="pub-main-btn pub-main-btn--secondary"
                       :icon="Link2"
-                      :disabled="!config.convertEnabled"
+                      :loading="pending === 'long'"
+                      :disabled="!!pending || !config.convertEnabled"
                       :title="convertBlockedReason || undefined"
                       @click="generateLong"
                     >
@@ -1743,7 +1739,7 @@ onMounted(async () => {
                       class="pub-main-btn pub-main-btn--primary"
                       :icon="Scissors"
                       :loading="creatingShort"
-                      :disabled="!shortLinkAvailable"
+                      :disabled="!!pending || !shortLinkAvailable"
                       :title="shortLinkBlockedReason || undefined"
                     >
                       {{ creatingShort ? t("converter.generating") : t("converter.generateShortLink") }}
@@ -1932,6 +1928,9 @@ onMounted(async () => {
                     </span>
                   </div>
 
+                  <el-text v-if="mode === 'enabled'" class="pub-hint" size="small" type="info">
+                    {{ t("converter.preflightHint") }}
+                  </el-text>
                   <div class="pub-output__grid">
                     <div v-if="shortUrl" class="pub-output__item is-active">
                       <div class="pub-output__head">
@@ -2021,19 +2020,18 @@ onMounted(async () => {
                           </div>
                         </div>
                         <div class="pub-quick-import__grid">
-                          <a
+                          <button
                             v-for="item in quickImportItems"
                             :key="item.key"
-                            :href="item.href"
-                            :target="item.external ? '_blank' : undefined"
-                            :rel="item.external ? 'noopener noreferrer' : undefined"
+                            type="button"
+                            :disabled="!!pending"
                             class="pub-import-btn"
                             :class="{ 'is-matched': item.matched }"
-                            @click="handleQuickImportClick($event, item)"
+                            @click="handleQuickImportClick(item)"
                           >
                             <ExternalLink class="pub-import-btn__icon" aria-hidden="true" />
                             <span>{{ item.label }}</span>
-                          </a>
+                          </button>
                         </div>
                         <p class="pub-quick-import__hint">
                           {{
@@ -2067,6 +2065,7 @@ onMounted(async () => {
                           <span class="pub-qr-fallback__text">{{ t("converter.urlTooLongQrConvertShort") }}</span>
                           <button
                             v-if="shortLinkAvailable && !creatingShort"
+                            :disabled="!!pending"
                             type="button"
                             class="pub-inline-action"
                             @click="generateShort"
@@ -2083,7 +2082,7 @@ onMounted(async () => {
                       <button
                         type="button"
                         class="pub-inline-action"
-                        :disabled="creatingShort"
+                        :disabled="!!pending"
                         @click="generateShort"
                       >
                         <Scissors aria-hidden="true" />

@@ -194,12 +194,30 @@ impl GuardEngine {
         }
     }
 
+    pub(crate) fn allow_preflight(&self, client_ip: &str) -> bool {
+        let now = now_ms();
+        let key = format!("preflight:{}", normalize_ip(client_ip));
+        let mut buckets = self.preview_buckets.lock().unwrap_or_else(|e| e.into_inner());
+        push_bucket(&mut buckets, &key, now.saturating_sub(60_000), now) <= 30
+    }
+
     pub fn evaluate(
         &self,
         client_ip: &str,
         user_agent: &str,
         parsed: &ParsedSubRequest,
         settings: &RuntimeSettings,
+    ) -> GuardDecision {
+        self.check(client_ip, user_agent, parsed, settings, false)
+    }
+
+    pub(crate) fn check(
+        &self,
+        client_ip: &str,
+        user_agent: &str,
+        parsed: &ParsedSubRequest,
+        settings: &RuntimeSettings,
+        preflight: bool,
     ) -> GuardDecision {
         let now = now_ms();
         let norm_ip = normalize_ip(client_ip);
@@ -270,7 +288,7 @@ impl GuardEngine {
         }
 
         // 2. Sliding-window rate limiting
-        if settings.rate_limit_enabled && !norm_ip.is_empty() && norm_ip != "unknown" {
+        if !preflight && settings.rate_limit_enabled && !norm_ip.is_empty() && norm_ip != "unknown" {
             let window_ms = window_ms(settings.rate_limit_window_sec);
             let cutoff = now.saturating_sub(window_ms);
             let over_limit = {
@@ -293,7 +311,7 @@ impl GuardEngine {
         }
 
         // 3. Per-subscription-ID sliding-window rate limiting
-        if settings.sub_id_rate_limit_enabled && !parsed.sub_ids.is_empty() {
+        if !preflight && settings.sub_id_rate_limit_enabled && !parsed.sub_ids.is_empty() {
             let window_ms = window_ms(settings.sub_id_rate_limit_window_sec);
             let cutoff = now.saturating_sub(window_ms);
             let mut over_limit = false;

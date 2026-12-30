@@ -717,6 +717,8 @@ async fn write_log(state: &AppState, meta: &RequestMeta<'_>, details: LogDetails
 }
 
 pub(crate) struct DispatchResult {
+    pub(crate) canonical: Option<Bytes>,
+    pub(crate) pending_mask: Option<crate::node_mask::MaskedRequest>,
     pub(crate) failure: Option<crate::exchange::Failure>,
     pub(crate) response: CachedResponse,
     pub(crate) attempts: Vec<AttemptRecord>,
@@ -739,6 +741,8 @@ impl DispatchResult {
             .map(|(_, v)| v.as_str())
             .unwrap_or_default();
         Self {
+            canonical: None,
+            pending_mask: None,
             failure: Some(f),
             error_detail: Some(format!(
                 "{}; requestId={id}; retryable={}",
@@ -1073,6 +1077,8 @@ async fn dispatch_upstream(
                     (response, None)
                 };
                 return DispatchResult {
+                    canonical: None,
+                    pending_mask: None,
                     failure: None,
                     response,
                     attempts,
@@ -1138,6 +1144,8 @@ async fn dispatch_upstream(
             (true, Some(original_status))
         };
         return DispatchResult {
+            canonical: None,
+            pending_mask: None,
             failure: None,
             response,
             attempts,
@@ -1152,6 +1160,8 @@ async fn dispatch_upstream(
     let detail = last_error.unwrap_or_else(|| "upstream request failed".into());
     let last_attempt = attempts.last();
     DispatchResult {
+        canonical: None,
+        pending_mask: None,
         failure: None,
         response: crate::public_error::public_cached_json_error(
             502,
@@ -1742,6 +1752,41 @@ struct RuleExecutionPlan<'a> {
 }
 
 impl RuleExecutionPlan<'_> {
+    fn check(
+        &self,
+        parsed: &ParsedSubRequest,
+        target: &str,
+        query: &str,
+    ) -> Result<(), crate::exchange::Failure> {
+        use crate::exchange::Failure;
+        if (self.dynamic.is_none()
+            && crate::rule_center::dynamic_rule_id_from_config_url(&parsed.config_url).is_some())
+            || (self.builtin.is_none()
+                && crate::builtin_rules::rule_from_config_url(&parsed.config_url).is_some())
+        {
+            return Err(Failure::RULE);
+        }
+        if matches!(
+            target,
+            "surge" | "loon" | "surfboard" | "quan" | "quanx" | "mellow"
+        ) && (self.dynamic.is_some_and(|r| r.profile.prevent_dns_leak)
+            || (self.builtin.is_some_and(|b| b.has_region_policy())
+                && self.settings.rule_postprocess.prevent_dns_leak))
+        {
+            return Err(crate::exchange::formats::UNREPRESENTABLE);
+        }
+        if self.dynamic.is_some() && !crate::exchange::formats::TARGETS.contains(&target) {
+            return Err(Failure::TARGET);
+        }
+        if self.dynamic.is_some()
+            && (crate::exchange::formats::node_only(target)
+                || crate::exchange::formats::flag(query, "list"))
+        {
+            return Err(crate::exchange::formats::UNREPRESENTABLE);
+        }
+        Ok(())
+    }
+
     fn snapshot(&self, query: &str, protected: bool) -> Option<String> {
         if let Some(rule) = self.dynamic {
             return Some(crate::rule_center::render_ini(rule));
@@ -1809,7 +1854,7 @@ async fn dispatch_with_optional_mask(
     short_code: Option<&str>,
     builtin: Option<&'static crate::builtin_rules::BuiltinRule>,
     dynamic: Option<crate::rule_center::DynamicRule>,
-    aggregate: Option<&[u8]>,
+    aggregate: Option<&crate::aggregation::PreparedAggProfile>,
 ) -> DispatchResult {
     use crate::exchange::{Failure, Job};
     let target = effective_output_target(query_raw, headers);
@@ -1819,25 +1864,12 @@ async fn dispatch_with_optional_mask(
         dynamic: dynamic.as_ref(),
     };
     let mask = settings.node_mask_enabled && path == crate::node_mask::MASK_SUPPORTED_PATH;
-    if let Some(rule) = &plan.dynamic {
-        if !is_clash_family_target(&target) {
-            return DispatchResult::rejected(Failure::TARGET);
-        }
-        if !rule.spec.groups.is_empty()
-            && url::form_urlencoded::parse(query_raw.as_bytes())
-                .any(|(key, value)| key == "list" && matches!(value.as_ref(), "true" | "1"))
-        {
-            return DispatchResult::rejected(Failure::TARGET);
-        }
+    let protected =
+        mask || aggregate.is_some() || (path == "/sub" && crate::exchange::requires_native(state));
+    if let Err(e) = plan.check(parsed, &target, query_raw) {
+        return DispatchResult::rejected(e);
     }
-    if (plan.dynamic.is_none()
-        && crate::rule_center::dynamic_rule_id_from_config_url(&parsed.config_url).is_some())
-        || (plan.builtin.is_none()
-            && crate::builtin_rules::rule_from_config_url(&parsed.config_url).is_some())
-    {
-        return DispatchResult::rejected(Failure::RULE);
-    }
-    let ini = plan.snapshot(query_raw, mask || aggregate.is_some());
+    let ini = plan.snapshot(query_raw, protected);
     let legacy_allowed = mask
         && aggregate.is_none()
         && ini.is_none()
@@ -1883,7 +1915,7 @@ async fn dispatch_with_optional_mask(
             return DispatchResult::rejected(Failure::UNAVAILABLE);
         }
         legacy
-    } else if path == "/sub" && (mask || aggregate.is_some() || ini.is_some()) {
+    } else if path == "/sub" && (protected || ini.is_some()) {
         crate::exchange::execute(
             state,
             Job {
@@ -1891,7 +1923,8 @@ async fn dispatch_with_optional_mask(
                 query: query_raw,
                 headers,
                 mask,
-                aggregate,
+                aggregate: aggregate.map(|a| a.output.body.as_bytes()),
+                canonical: aggregate.and_then(|a| a.canonical.as_ref()),
                 short_code,
                 ini,
             },
@@ -1914,24 +1947,43 @@ async fn dispatch_with_optional_mask(
         )
         .await
     };
-    if result.from_upstream
-        && (200..300).contains(&result.response.status)
-        && !plan
+    if result.from_upstream && (200..300).contains(&result.response.status) {
+        // V2 normalizes before final serialization; every client receives the same pinned policy.
+        let policy_target = if result.canonical.is_some() {
+            "clash"
+        } else {
+            target.as_str()
+        };
+        let outcome = if !plan
             .finish(
                 state,
                 &mut result.response,
-                &target,
+                policy_target,
                 allow_create_region_groups(state, parsed),
             )
             .await
-    {
-        let mut failure =
-            DispatchResult::rejected(Failure::new(502, "rule_postprocess_failed", false));
-        failure.attempts = result.attempts;
-        failure.backend_id = result.backend_id;
-        failure.backend_name = result.backend_name;
-        failure.upstream_status = result.upstream_status;
-        return failure;
+        {
+            Err(Failure::new(502, "rule_postprocess_failed", false))
+        } else if result.canonical.is_some() {
+            result.canonical = Some(result.response.body.clone());
+            crate::exchange::formats::finish(&mut result.response, &target, query_raw)
+        } else {
+            Ok(())
+        };
+        if let Err(err) = outcome {
+            if let Some(mask) = result.pending_mask.take() {
+                mask.finish_failure(err.reason);
+            }
+            let mut failure = DispatchResult::rejected(err);
+            failure.attempts = result.attempts;
+            failure.backend_id = result.backend_id;
+            failure.backend_name = result.backend_name;
+            failure.upstream_status = result.upstream_status;
+            return failure;
+        }
+        if let Some(mask) = result.pending_mask.take() {
+            mask.finish_success();
+        }
     }
     if method == Method::HEAD {
         result.response.body = Bytes::new();
@@ -2055,6 +2107,7 @@ fn validate_guarded_execution(
     parsed: &ParsedSubRequest,
     has_internal_rule_config: bool,
     peer_trusted_proxy: bool,
+    preflight:bool,
 ) -> Result<SelectionContext, GuardedReject> {
     if headers.contains_key("x-subgate-executor") {
         let code = crate::public_error::PublicErrorCode::Forbidden;
@@ -2072,7 +2125,7 @@ fn validate_guarded_execution(
 
     let decision = state
         .guard
-        .evaluate(client_ip, user_agent, parsed, settings);
+        .check(client_ip, user_agent, parsed, settings,preflight);
     if !decision.allowed {
         return Err(GuardedReject::Guard(Box::new(decision)));
     }
@@ -2150,6 +2203,89 @@ fn validate_guarded_execution(
     })
 }
 
+/// Plan only: no subscription downloads, admission counters or short-link access records.
+pub(crate) async fn preflight(
+    state: &AppState,
+    query: &str,
+    headers: &HeaderMap,
+    ip: &str,
+    peer_trusted_proxy: bool,
+) -> Result<crate::exchange::Readiness, crate::exchange::Failure> {
+    use crate::exchange::{self, Failure, Job, Readiness};
+    let settings = state.get_settings();
+    let parsed = parse_subscription_request("/sub", query);
+    if parsed.sub_urls.is_empty() || parsed.target.is_empty() {
+        return Err(Failure::INVALID);
+    }
+    let ua = headers
+        .get("user-agent")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    let (rewritten, builtin, dynamic) = resolve_upstream_query_and_rules(
+        state,
+        &settings,
+        headers,
+        query,
+        None,
+        &parsed,
+        peer_trusted_proxy,
+    );
+    validate_guarded_execution(
+        state,
+        &settings,
+        headers,
+        "/sub",
+        query,
+        ip,
+        ua,
+        &parsed,
+        builtin.is_some() || dynamic.is_some(),
+        peer_trusted_proxy,
+        true,
+    )
+    .map_err(|reason| match reason {
+        GuardedReject::Guard(_) => Failure::new(403, "access_denied", false),
+        GuardedReject::Block(status, code, _) => {
+            Failure::new(status.as_u16(), code.as_str(), false)
+        }
+    })?;
+    let upstream = rewritten.as_deref().unwrap_or(query);
+    let target = effective_output_target(upstream, headers);
+    let plan = RuleExecutionPlan {
+        settings: &settings,
+        builtin: builtin.filter(|_| settings.builtin_rules_enabled),
+        dynamic: dynamic.as_ref(),
+    };
+    plan.check(&parsed, &target, upstream)?;
+    let protected = settings.node_mask_enabled || exchange::requires_native(state);
+    let ini = plan.snapshot(upstream, protected);
+    if !state.pool.backends().iter().any(|b| b.enabled && !b.drain) && !protected {
+        return Err(Failure::UNAVAILABLE);
+    }
+    if ini.is_none()
+        && (!protected
+            || (settings.node_mask_enabled
+                && !settings.node_mask_public_base_url.trim().is_empty()
+                && exchange::legacy_only(state, None)))
+    {
+        return Ok(Readiness::new(&target, "legacy", None));
+    }
+    exchange::preflight(
+        state,
+        &Job {
+            target: &target,
+            query: upstream,
+            headers,
+            mask: settings.node_mask_enabled,
+            aggregate: None,
+            canonical: None,
+            short_code: None,
+            ini,
+        },
+    )
+    .await
+}
+
 /// 公开页订阅快检与转换预览：复用与 `/sub` 相同的 guard / SSRF / 黑名单 / 规则改写 / 后端选择管道，
 /// 但不读写响应缓存，也不记录响应正文。
 pub async fn handle_guarded_preview(
@@ -2196,11 +2332,12 @@ pub async fn handle_guarded_preview(
         &parsed,
         builtin_config_rule.is_some() || dynamic_config_rule.is_some(),
         peer_trusted_proxy,
+        false,
     ) {
         Ok(ctx) => ctx,
         Err(GuardedReject::Guard(decision)) => {
-            let status = StatusCode::from_u16(decision.status_code)
-                .unwrap_or(StatusCode::FORBIDDEN);
+            let status =
+                StatusCode::from_u16(decision.status_code).unwrap_or(StatusCode::FORBIDDEN);
             let code = if decision.action == RequestAction::Ratelimit {
                 crate::public_error::PublicErrorCode::RateLimited
             } else {
@@ -2258,6 +2395,26 @@ pub async fn handle_guarded_preview(
     }
     let effective_target = effective_output_target(upstream_query, headers);
     let elapsed_ms = start.elapsed().as_millis() as u64;
+    if let Some(canonical) = result.canonical.as_ref() {
+        let mut preview = analyze_preview_response(
+            result.response.status,
+            true,
+            result.upstream_status,
+            &[],
+            canonical,
+            "clash",
+            elapsed_ms,
+        );
+        preview.bytes = result.response.body.len();
+        preview.format = match effective_target.as_str() {
+            "clash" | "clashr" | "mihomo" => "clash_yaml",
+            "singbox" => "singbox_json",
+            "mixed" | "v2ray" => "base64",
+            other => other,
+        }
+        .to_owned();
+        return Ok(preview);
+    }
     Ok(analyze_preview_response(
         result.response.status,
         result.from_upstream,
@@ -2867,6 +3024,7 @@ async fn handle_guarded_request(
         &parsed,
         builtin_config_rule.is_some() || dynamic_config_rule.is_some(),
         peer_trusted_proxy,
+        false,
     ) {
         Ok(ctx) => ctx,
         Err(GuardedReject::Guard(decision)) => {
@@ -3175,18 +3333,22 @@ async fn handle_guarded_request(
     response
 }
 
-fn map_agg_target_to_sub(explicit_target: Option<&str>) -> &'static str {
-    match explicit_target
-        .unwrap_or("")
+pub(crate) fn map_agg_target_to_sub(explicit_target: Option<&str>) -> Option<&'static str> {
+    let name = explicit_target
+        .unwrap_or("auto")
         .trim()
-        .to_ascii_lowercase()
-        .as_str()
-    {
-        "clash" | "mihomo" => "clash",
-        "singbox" | "sing-box" => "singbox",
-        "base64" | "mixed" | "shadowrocket" => "mixed",
-        "uri" | "v2ray" | "plain" => "v2ray",
-        _ => "auto",
+        .to_ascii_lowercase();
+    match name.as_str() {
+        "" | "auto" => Some("auto"),
+        "sing-box" | "sfa" | "sfi" | "sfm" | "hiddify" | "karing" | "json" => Some("singbox"),
+        "yaml" => Some("clash"),
+        "vmess" => Some("v2ray"),
+        "base64" | "shadowrocket" | "b64" => Some("mixed"),
+        "plain" | "text" | "links" => Some("uri"),
+        _ => crate::exchange::formats::TARGETS
+            .iter()
+            .copied()
+            .find(|t| *t == name),
     }
 }
 
@@ -3201,6 +3363,7 @@ pub async fn handle_agg_rule_conversion(
     peer_trusted_proxy: bool,
     prepared: crate::aggregation::PreparedAggProfile,
     explicit_target: Option<&str>,
+    version: Option<&str>,
     effective_rule_url: &str,
     via: &str,
     short_code: Option<&str>,
@@ -3229,7 +3392,7 @@ pub async fn handle_agg_rule_conversion(
                 .find(|rule| rule.id == id && rule.status == "published")
                 .cloned()
         });
-    if builtin_config_rule.is_none() && dynamic_config_rule.is_none() {
+    if !effective_rule_url.is_empty() && builtin_config_rule.is_none() && dynamic_config_rule.is_none() {
         if effective_rule_url.starts_with('/') {
             return crate::public_error::public_json_error(
                 StatusCode::BAD_REQUEST,
@@ -3257,11 +3420,14 @@ pub async fn handle_agg_rule_conversion(
         effective_rule_url.to_owned()
     };
 
-    let requested_target = map_agg_target_to_sub(explicit_target);
+    let Some(requested_target) = map_agg_target_to_sub(explicit_target) else {return axum::response::IntoResponse::into_response(crate::exchange::Failure::TARGET)};
     let base_query = {
         let mut ser = url::form_urlencoded::Serializer::new(String::new());
         ser.append_pair("target", requested_target);
-        ser.append_pair("config", &upstream_config_url);
+        if let Some(ver)=version{ser.append_pair("ver",ver);}
+        if !upstream_config_url.is_empty() {
+            ser.append_pair("config", &upstream_config_url);
+        }
         ser.append_pair("emoji", "true");
         ser.append_pair("new_name", "true");
         ser.finish()
@@ -3327,7 +3493,7 @@ pub async fn handle_agg_rule_conversion(
             None
         },
         dynamic_config_rule,
-        Some(prepared.output.body.as_bytes()),
+        Some(&prepared),
     )
     .await;
 

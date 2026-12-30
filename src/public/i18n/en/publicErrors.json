@@ -1,4 +1,10 @@
 {
+  "nodeNotRepresentable": "Some nodes cannot be represented in this format. Choose another output format or adjust the node filters.",
+  "insertUnavailable": "The local gateway has no default nodes configured for insertion. Turn off insertion or contact the administrator.",
+  "backendCapabilityMissing": "No conversion backend supports this request. Choose another format or options.",
+  "invalidFilter": "Invalid node filter. Check the include and exclude expressions.",
+  "ruleNotRepresentable": "This format cannot apply the selected routing rule. Clear the rule or change formats.",
+  "unsupportedOptions": "The conversion service does not support the selected options. Review the advanced settings.",
   "badGateway": "Upstream conversion service is unavailable. Please try again later.",
   "badRequest": "Invalid request parameters.",
   "backendAuthRequired": "The upstream conversion service requires authorization. Contact the administrator.",

@@ -56,7 +56,13 @@ pub fn validate_snapshot_body(body: &[u8]) -> bool {
     canonical(body).is_some()
 }
 
+pub fn validate_v2_body(body: &[u8]) -> bool {
+    check_canonical(body, true).is_some()
+}
 fn canonical(body: &[u8]) -> Option<Snapshot> {
+    check_canonical(body, false)
+}
+fn check_canonical(body: &[u8], v2: bool) -> Option<Snapshot> {
     let doc = parse(body)?;
     let nonce = doc
         .proxies
@@ -80,7 +86,7 @@ fn canonical(body: &[u8]) -> Option<Snapshot> {
     };
     let mut names = std::collections::HashSet::with_capacity(doc.proxies.len());
     for node in &doc.proxies {
-        if !schema.node(node.as_mapping()?) || !names.insert(node.get("name")?.as_str()?) {
+        if !schema.node(node.as_mapping()?, v2) || !names.insert(node.get("name")?.as_str()?) {
             return None;
         }
     }
@@ -139,7 +145,7 @@ impl Schema<'_> {
         id != "000000" && tail == format!("{}{}", self.nonce, &id[2..])
     }
 
-    fn node(&self, node: &YamlMapping) -> bool {
+    fn node(&self, node: &YamlMapping, v2: bool) -> bool {
         let string = |key: &str| {
             node.get(key)
                 .and_then(YamlValue::as_str)
@@ -159,6 +165,7 @@ impl Schema<'_> {
             "vmess" | "vless" | "tuic" => self.uuid(string("uuid")),
             "hysteria" => self.token(string("auth-str"), 's'),
             "socks5" => true,
+            "http" if v2 => true,
             _ => false,
         };
         credentials

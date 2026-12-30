@@ -1,4 +1,8 @@
 {
+  "version": "Negotiated version",
+  "targets": "Output formats",
+  "features": "Features",
+  "maxBytes": "Request size limit",
   "accessMode": "Access mode",
   "backendTitle": "Exchange capabilities · {name}",
   "callbackBase": "Private callback base URL (optional)",

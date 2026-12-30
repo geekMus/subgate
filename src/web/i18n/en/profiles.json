@@ -1,4 +1,8 @@
 {
+  "skipRule": "Skip rules",
+  "moreRuleFormats": "More clients and node formats",
+  "noCustomRule": "No custom routing rule",
+  "nodesOnlyHint": "Nodes only. Routing rules are bypassed. Switch back to restore your rule selection.",
   "addSubscriptionSourceFirst": "Add a subscription source first",
   "aggregateGroupNameCreated": "Aggregate group \"{name}\" created",
   "aggregateGroupNameDeleted": "Aggregate group \"{name}\" deleted",
@@ -130,7 +134,6 @@
   "searchNodeNameHostProtocol": "Search node name, host, or protocol",
   "searchNodes": "Search nodes",
   "selectedTotalSelected": "{selected} / {total} selected",
-  "selectRoutingRule": "Select a routing rule",
   "selectRoutingRuleEnterValidHttp": "Select a routing rule or enter a valid http(s) rule URL",
   "server": "Server",
   "setPublicBaseUrlFirstCopy": "Set your public base URL first to copy full subscription links, scan QR codes, or import into clients.",

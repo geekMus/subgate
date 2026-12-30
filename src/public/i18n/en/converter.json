@@ -1,4 +1,10 @@
 {
+  "skipRoutingRule": "No routing rule",
+  "clearRule": "Clear rule and export nodes only",
+  "configUnavailable": "Could not load conversion settings. Refresh the page and try again.",
+  "nodesOnlyHint": "This format exports nodes only. The default routing rule is not applied.",
+  "preflightFailed": "Could not verify support for this conversion. Try again later.",
+  "preflightHint": "Generating a link checks conversion capabilities without fetching the source. Use Quick Check to verify the output.",
   "advancedSettings": "Advanced Settings",
   "allowSingBoxResolveConnectVia": "Allow Sing-Box to resolve and connect via IPv6; enable only for Sing-Box targets with IPv6-capable nodes.",
   "appliedPresetName": "Applied preset \"{name}\"",
@@ -122,7 +128,6 @@
   "savePreset": "Save as Preset",
   "selectOutputType": "Select output type",
   "shadowrocketMixedSubscription": "Shadowrocket / Mixed subscription",
-  "shortLinkFallback": "Short links are temporarily unavailable; generated the full subscription URL instead",
   "shortLinkFeatureDisabledCannotGenerate": "Short link feature is disabled; cannot generate",
   "shortLinkGenerated": "Short link generated",
   "shortLinksDCodeCannotParsed": "Short links (/d/<code>) cannot be parsed here to avoid exposing the original subscription URL.",

@@ -26,6 +26,8 @@ services:
       # 私有回读仅复用现有可信容器网络；不要添加 ports 映射或公网反代。
       EXCHANGE_HOST: ${EXCHANGE_HOST:-0.0.0.0}
       EXCHANGE_PORT: ${EXCHANGE_PORT:-27104}
+      # A 启动时可选读取的公开默认节点文件（容器内路径，≤ 1 MiB），禁止放私人节点。
+      EXCHANGE_INSERT_FILE: ${EXCHANGE_INSERT_FILE:-}
       NODE_MASK_INTERNAL_BASE_URL: ${NODE_MASK_INTERNAL_BASE_URL:-}
       # 管理后台登录密码（可选）：留空时默认使用固定初始密码 `password`，首次登录后请立即在「系统 → 管理密码」中修改
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}

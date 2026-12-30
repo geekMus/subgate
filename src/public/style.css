@@ -2248,7 +2248,12 @@ html.pub-textarea-resizing body {
   gap: 8px;
 }
 
+.pub-import-btn:disabled {
+  cursor: wait;
+  opacity: 0.65;
+}
 .pub-import-btn {
+  cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -2646,6 +2651,10 @@ html.pub-textarea-resizing body {
   border-radius: 10px;
 }
 
+.pub-note .pub-inline-action {
+  min-height: 36px;
+  white-space: normal;
+}
 .pub-note .el-alert__title {
   font-size: 12.5px;
   line-height: 1.4;

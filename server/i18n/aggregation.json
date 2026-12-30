@@ -1,4 +1,6 @@
 [
+  { "zh": "聚合节点序列化失败", "en": "Failed to serialize aggregate nodes" },
+  { "zh": "聚合节点无法完整输出为目标格式", "en": "Some aggregate nodes cannot be represented in the target format" },
   { "zh": "剩余流量", "en": "Remaining traffic" },
   { "zh": "过期时间", "en": "Expiry time" },
   { "zh": "到期时间", "en": "Expiry date" },

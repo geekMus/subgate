@@ -61,6 +61,7 @@ struct Check {
     failure: Option<Failure>,
     checked: i64,
     rule: bool,
+    caps: Option<native::Capabilities>,
 }
 #[derive(Default)]
 struct Data {
@@ -290,6 +291,7 @@ async fn inspect(state: &AppState, b: &Backend, deep: bool) -> Check {
     let cfg = reg.config(b);
     let mut transport = preferred(b, &cfg);
     let mut rule = false;
+    let mut caps = None;
     let result = tokio::time::timeout(Duration::from_secs(6), async {
         match transport {
             Transport::PrivatePull => {
@@ -299,7 +301,9 @@ async fn inspect(state: &AppState, b: &Backend, deep: bool) -> Check {
                 rule = true;
             }
             Transport::NativePush => {
-                rule = native::discover(state, b).await?;
+                let negotiated = native::discover(state, b).await?;
+                rule = negotiated.rule_snapshot;
+                caps = Some(negotiated);
             }
             _ => return Err(Failure::UNSUPPORTED),
         }
@@ -314,6 +318,7 @@ async fn inspect(state: &AppState, b: &Backend, deep: bool) -> Check {
         key: identity(b),
         transport,
         rule,
+        caps,
         failure: result.err(),
         checked: now_ms(),
     };
@@ -376,10 +381,13 @@ async fn list(State(s): State<AppState>) -> Json<Value> {
         let c = r.config(b);
         let checked = r.check(b);
         let transport = checked.as_ref().map(|v| v.transport).unwrap_or(Transport::Unknown);
+        let caps=checked.as_ref().and_then(|v|v.caps.as_ref());
         let ok = checked.as_ref().is_some_and(|v| v.failure.is_none());
         json!({
             "id": b.id, "mode": c.mode, "callbackBase": c.callback,
             "hasCredential": !c.encrypted.is_empty() && b.url == c.destination,
+            "version":caps.map(|c|c.version),"targets":caps.map(|c|c.targets.as_slice()).unwrap_or_default(),
+            "features":caps.map(|c|c.features.as_slice()).unwrap_or_default(),"maxBytes":caps.map(|c|c.max_bytes),
             "transport": transport, "mask": ok,
             "ruleSnapshot": ok && checked.as_ref().is_some_and(|v| v.rule),
             "reason": checked.as_ref().and_then(|v| v.failure).map(|e| e.reason).unwrap_or_default(),
@@ -498,4 +506,19 @@ pub(crate) async fn opt_in_legacy(state: &AppState, id: i64) {
     )
     .await
     .unwrap();
+}
+
+pub(super) fn negotiated(s: &AppState, b: &Backend) -> Option<native::Capabilities> {
+    s.exchange.backends.check(b)?.caps
+}
+
+/// A native candidate must never be selected by the ordinary URL-forwarding pool.
+/// A failed discovery (including two 404s) is not permission to disclose a source.
+/// Traditional HTTPS converters can still be selected explicitly as legacy.
+pub(crate) fn requires_native(s: &AppState) -> bool {
+    s.pool.backends().iter().any(|b| {
+        b.enabled
+            && !b.drain
+            && preferred(b, &s.exchange.backends.config(b)) == Transport::NativePush
+    })
 }

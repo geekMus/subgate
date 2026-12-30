@@ -1,3 +1,43 @@
+import { sameRuleConfigUrl } from "../../shared/remoteConfig";
+
+/** Additional formats are rendered by the conversion service, never by native /agg output. */
+export const ruleExportOptions = [
+  { value: "surge5", label: "Surge 5 / 6", target: "surge", ver: "5" },
+  { value: "surge4", label: "Surge 4", target: "surge", ver: "4" },
+  { value: "surge3", label: "Surge 3", target: "surge", ver: "3" },
+  { value: "surge2", label: "Surge 2", target: "surge", ver: "2" },
+  { value: "loon", label: "Loon" },
+  { value: "surfboard", label: "Surfboard" },
+  { value: "quanx", label: "Quantumult X" },
+  { value: "quan", label: "Quantumult" },
+  { value: "mellow", label: "Mellow" },
+  { value: "clashr", label: "ClashR" },
+  { value: "ss", label: "Shadowsocks (SIP002)" },
+  { value: "sssub", label: "Shadowsocks (SIP008)" },
+  { value: "ssr", label: "ShadowsocksR" },
+  { value: "ssd", label: "ShadowsocksD" },
+  { value: "trojan", label: "Trojan" },
+  { value: "v2ray", label: "VMess" },
+];
+
+export function isRawAggFormat(format: string): boolean {
+  return ["base64", "uri", "ss", "sssub", "ssr", "ssd", "trojan", "v2ray"].includes(format);
+}
+
+export function buildAggExportPath(link: string, format: string, chosenRule: string, defaultRule: string): string {
+  const option = ruleExportOptions.find((item) => item.value === format);
+  const raw = isRawAggFormat(format);
+  if (!option && !raw && !["auto", "clash", "singbox"].includes(format)) return "";
+  const params: Array<[string, string]> = [];
+  if (format !== "auto") params.push(["target", option?.target ?? format]);
+  if (option?.ver) params.push(["ver", option.ver]);
+  if (raw || (!chosenRule && defaultRule)) params.push(["raw", "1"]);
+  else if (chosenRule && !sameRuleConfigUrl(chosenRule, defaultRule)) params.push(["config", chosenRule]);
+  if (!params.length) return link;
+  const query = params.map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join("&");
+  return `${link}?${query}`;
+}
+
 export interface AggUrlParts {
   origin: string;
   prefix: string;

@@ -1,4 +1,10 @@
 {
+  "skipRoutingRule": "不使用分流规则",
+  "clearRule": "清除规则，仅输出节点",
+  "configUnavailable": "无法读取转换服务配置，请刷新页面后重试。",
+  "nodesOnlyHint": "此格式仅输出节点，不套用默认分流规则。",
+  "preflightFailed": "无法确认转换服务是否支持此请求，请稍后重试。",
+  "preflightHint": "生成链接只检查转换能力，不会拉取订阅源。请用「先检查」验证实际输出。",
   "advancedSettings": "高级设置",
   "allowSingBoxResolveConnectVia": "允许 Sing-Box 通过 IPv6 解析并连接节点，仅在目标为 Sing-Box 且节点支持 IPv6 时开启。",
   "appliedPresetName": "已应用预设「{name}」",
@@ -122,7 +128,6 @@
   "savePreset": "保存当前为预设",
   "selectOutputType": "选择生成类型",
   "shadowrocketMixedSubscription": "Shadowrocket（小火箭）/ 混合订阅",
-  "shortLinkFallback": "短链暂不可用，已为你生成原始订阅链接",
   "shortLinkFeatureDisabledCannotGenerate": "短链功能已关闭，无法生成",
   "shortLinkGenerated": "短链已生成",
   "shortLinksDCodeCannotParsed": "不支持解析 /d/<code> 短链，以免暴露原始订阅链接。",

@@ -1,4 +1,10 @@
 {
+  "nodeNotRepresentable": "所选格式无法表示部分节点，请更换输出格式或调整节点筛选条件",
+  "insertUnavailable": "本地网关未配置可插入的默认节点，请关闭插入选项或联系管理员",
+  "backendCapabilityMissing": "当前没有支持此请求的转换后端，请更换格式或选项",
+  "invalidFilter": "节点筛选表达式无效，请检查包含和排除条件",
+  "ruleNotRepresentable": "所选格式无法应用此分流规则，请清除规则或更换格式",
+  "unsupportedOptions": "当前转换服务不支持所选选项，请调整高级配置",
   "badGateway": "上游转换服务暂不可用，请稍后重试",
   "badRequest": "请求参数无效",
   "backendAuthRequired": "上游转换服务需要授权，请联系管理员",

@@ -5,7 +5,7 @@ import { RefreshCw } from "lucide-vue-next";
 import { computed, onMounted, shallowRef } from "vue";
 import { api } from "../api";
 import { backendExchangeInput, validCallbackBase } from "../backendExchange";
-import { formatTime } from "../format";
+import { formatBytes, formatTime } from "../format";
 import UiButton from "./ui/UiButton.vue";
 import UiDialog from "./ui/UiDialog.vue";
 import UiSelect from "./ui/UiSelect.vue";
@@ -134,6 +134,16 @@ onMounted(() => run("load"));
           </span>
           <span>{{ current.checkedAt === null ? t("admin.notCheckedYet") : t("backends.lastCheckedTime", { time: formatTime(current.checkedAt) }) }}</span>
         </div>
+        <dl class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1.5 [overflow-wrap:anywhere]">
+          <dt>{{ t("exchange.version") }}</dt>
+          <dd>{{ current.version == null ? t("common.unknown") : `v${current.version}` }}</dd>
+          <dt>{{ t("exchange.targets") }}</dt>
+          <dd>{{ current.targets?.join(", ") || "—" }}</dd>
+          <dt>{{ t("exchange.features") }}</dt>
+          <dd>{{ current.features?.join(", ") || "—" }}</dd>
+          <dt>{{ t("exchange.maxBytes") }}</dt>
+          <dd>{{ current.maxBytes == null ? "—" : formatBytes(current.maxBytes) }}</dd>
+        </dl>
         <p v-if="reason">{{ reason }}</p>
         <p v-if="dirty">{{ t("exchange.saveBeforeProbe") }}</p>
       </section>

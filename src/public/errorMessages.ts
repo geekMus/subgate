@@ -17,8 +17,19 @@ export interface PublicApiErrorPayload {
 export function publicErrorMessageByCode(code: string): string | null {
   switch (code) {
     case "conversion_unsupported":
-    case "backend_capability_missing":
       return t("publicErrors.conversionUnsupported");
+    case "backend_capability_missing":
+      return t("publicErrors.backendCapabilityMissing");
+    case "node_not_representable":
+      return t("publicErrors.nodeNotRepresentable");
+    case "insert_unavailable":
+      return t("publicErrors.insertUnavailable");
+    case "invalid_filter":
+      return t("publicErrors.invalidFilter");
+    case "rule_not_representable":
+      return t("publicErrors.ruleNotRepresentable");
+    case "unsupported_options":
+      return t("publicErrors.unsupportedOptions");
     case "rule_snapshot_unsupported":
       return t("publicErrors.ruleSnapshotUnsupported");
     case "inline_limit_exceeded":

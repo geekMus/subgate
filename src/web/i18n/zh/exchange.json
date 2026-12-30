@@ -1,4 +1,8 @@
 {
+  "version": "协商版本",
+  "targets": "支持格式",
+  "features": "支持特性",
+  "maxBytes": "请求上限",
   "accessMode": "访问模式",
   "backendTitle": "交换能力 · {name}",
   "callbackBase": "私有回读基址（可选）",

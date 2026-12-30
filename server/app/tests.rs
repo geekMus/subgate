@@ -569,6 +569,7 @@ mod auth;
 mod converters;
 mod dev_proxy;
 mod exchange;
+mod exchange_v2;
 mod gateway;
 mod public_services;
 mod publishing;

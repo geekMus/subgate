@@ -31,6 +31,7 @@ describe("public error message mapping", () => {
   test("prefers safe localized conversion reasons to generic codes and raw diagnostics", async () => {
     await initLocale(zh, () => import("../src/public/i18n/en"));
     const reasons = [
+      "invalid_filter", "rule_not_representable", "unsupported_options", "node_not_representable", "insert_unavailable",
       "backend_capability_missing", "rule_snapshot_unsupported", "inline_limit_exceeded",
       "rule_dependency_unsupported", "target_unsupported", "payload_too_large", "credential_required",
       "access_denied", "rate_limited", "conversion_result_invalid", "mask_restore_failed",

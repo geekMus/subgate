@@ -56,7 +56,11 @@ fn transport(error: reqwest::Error) -> Failure {
     }
 }
 
-async fn download(client: OutboundClient, url: Url, limit: usize) -> Result<String, Failure> {
+pub(super) async fn download(
+    client: OutboundClient,
+    url: Url,
+    limit: usize,
+) -> Result<String, Failure> {
     client.check_resolved(&url).await.map_err(|e| match e {
         OutboundError::ResolveFailed => Failure::UNAVAILABLE,
         _ => unsupported(),
@@ -82,7 +86,7 @@ async fn download(client: OutboundClient, url: Url, limit: usize) -> Result<Stri
     String::from_utf8(bytes).map_err(|_| unsupported())
 }
 
-pub(super) async fn fetch(state: &AppState, plan: &Plan) -> Result<Vec<String>, Failure> {
+pub(super) fn public_client(state: &AppState) -> Result<OutboundClient, Failure> {
     let client = if state.outbound.policy() == OutboundPolicy::PublicOnly {
         state.outbound.clone()
     } else {
@@ -91,6 +95,11 @@ pub(super) async fn fetch(state: &AppState, plan: &Plan) -> Result<Vec<String>, 
         OutboundClient::new(OutboundPolicy::PublicOnly, proxy.as_ref())
             .map_err(|_| Failure::UNAVAILABLE)?
     };
+    Ok(client)
+}
+
+pub(super) async fn fetch(state: &AppState, plan: &Plan) -> Result<Vec<String>, Failure> {
+    let client = public_client(state)?;
     let mut urls = plan.lists.iter().chain(&plan.base).enumerate();
     let mut documents = vec![String::new(); plan.lists.len() + usize::from(plan.base.is_some())];
     let mut total = 0;

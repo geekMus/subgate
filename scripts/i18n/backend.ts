@@ -37,13 +37,22 @@ function walkRust(dir: string) {
     else if (entry.name.endsWith(".rs")) rustFiles.push(p);
   }
 }
+// Detect only external modules that Rust actually guards with #[cfg(test)].
+// A production file named tests.rs must still be scanned when not guarded.
+function isExternalTest(file: string): boolean {
+  if (path.basename(file) !== "tests.rs") return false;
+  const dir = path.dirname(file);
+  return [dir + ".rs", path.join(dir, "mod.rs")].some(parent =>
+    fs.existsSync(parent) && /^\s*#\[cfg\(test\)\]\s*mod\s+tests\s*;/m.test(fs.readFileSync(parent, "utf8")),
+  );
+}
 walkRust(path.join(root, "server"));
 let rustLiteralCount = 0;
 let rustMissing = 0;
 for (const file of rustFiles) {
   // The gateway test suite is an external #[cfg(test)] module.
   const sourcePath = rel(file);
-  if (sourcePath === "server/i18n.rs" || sourcePath === "server/app/tests.rs" || sourcePath.startsWith("server/app/tests/")) continue;
+  if (sourcePath === "server/i18n.rs" || isExternalTest(file) || sourcePath.startsWith("server/app/tests/")) continue;
   const source = fs.readFileSync(file, "utf8");
   const tokens = lexRust(source);
   const skip = new Uint8Array(tokens.length);
@@ -60,6 +69,7 @@ for (const file of rustFiles) {
       }
     }
     if (!isTestCfg) continue;
+    if (tokens[i].value === "mod" && tokens[i + 2]?.value === ";") continue;
     let open = i + 1;
     while (open < tokens.length && tokens[open].value !== "{") open++;
     if (open >= tokens.length) continue;
