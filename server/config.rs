@@ -33,9 +33,7 @@ pub struct ServerConfig {
     /// When set, "/" and "/ui/*" on the public listener are proxied there (hot reload).
     pub dev_public_url: Option<String>,
     pub secret_key: Option<String>,
-    pub alert_webhook_url: Option<String>,
-    pub alert_cooldown_sec: u64,
-    /// Allow subscription/aggregation/webhook outbound requests to resolve to
+    /// Allow subscription/aggregation outbound requests to resolve to
     /// loopback or private networks (metadata and link-local remain blocked).
     pub allow_private_outbound: bool,
     /// Docker Engine endpoint (env: DOCKER_API_URL, then DOCKER_HOST). Supports
@@ -127,8 +125,6 @@ impl ServerConfig {
             dev_frontend_url,
             dev_public_url,
             secret_key: env_var("SUBGATE_SECRET_KEY"),
-            alert_webhook_url: env_var("ALERT_WEBHOOK_URL"),
-            alert_cooldown_sec: parse_u64("ALERT_COOLDOWN_SEC", 300, 10, 86_400),
             allow_private_outbound: parse_bool("SSRF_ALLOW_PRIVATE_NETWORKS", false),
             docker_api_url: env_var("DOCKER_API_URL")
                 .or_else(|| env_var("DOCKER_HOST"))

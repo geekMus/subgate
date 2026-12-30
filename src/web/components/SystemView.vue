@@ -339,8 +339,7 @@ function hasImportableConfig(data: Record<string, unknown>): boolean {
     Array.isArray(data.backends) ||
     Array.isArray(data.blacklist) ||
     (data.routing !== undefined && data.routing !== null) ||
-    (data.settings !== undefined && data.settings !== null) ||
-    (data.alerts !== undefined && data.alerts !== null)
+    (data.settings !== undefined && data.settings !== null)
   );
 }
 
@@ -359,7 +358,6 @@ const importMessage = computed(() => {
   }
   const hasRouting = data.routing !== undefined && data.routing !== null;
   const hasSettings = data.settings !== undefined && data.settings !== null;
-  const hasAlerts = data.alerts !== undefined && data.alerts !== null;
   const overrides: string[] = [];
   if (hasRouting) {
     parts.push(t("admin.routingCacheSettings"));
@@ -368,10 +366,6 @@ const importMessage = computed(() => {
   if (hasSettings) {
     parts.push(t("system.protectionLogSettings"));
     overrides.push(t("system.protectionLogSettings"));
-  }
-  if (hasAlerts) {
-    parts.push(t("system.alertNotifications"));
-    overrides.push(t("system.alertNotifications"));
   }
   if (overrides.length > 0) {
     effects.push(t("system.itemsOverwriteCurrentValues", { items: overrides.join(t("admin.listSeparator")) }));
@@ -498,9 +492,8 @@ async function confirmImport() {
     pendingImport.value = null;
     emit(
       "notify",
-      t("system.configurationImportedCountBackendAlerts", {
+      t("system.configurationImportedCountBackend", {
         count: res.importedBackends,
-        alerts: res.alertsImported ? t("system.alertSettingsUpdated") : "",
       }),
       "ok",
     );
@@ -611,9 +604,6 @@ const AUDIT_ACTION_LABELS: Record<string, string> = {
   },
   get "config.import"() {
     return t("admin.importConfiguration");
-  },
-  get "alert.test"() {
-    return t("system.testAlert");
   },
   get "login.success"() {
     return t("system.loginSucceeded");
@@ -786,7 +776,7 @@ onMounted(() => {
           </p>
           <div class="flex flex-wrap items-center gap-3">
             <label class="flex items-center gap-2.5 text-xs text-ink-2">
-              <UiSwitch v-model="includeSecrets" :label="t('system.alsoExportBackendTokensAlertSettings')" />
+              <UiSwitch v-model="includeSecrets" :label="t('system.alsoExportBackendTokens')" />
               {{ t("system.sensitiveExport") }}
             </label>
             <div class="ml-auto flex flex-wrap items-center gap-2">

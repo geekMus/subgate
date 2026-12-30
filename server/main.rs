@@ -1,6 +1,5 @@
 mod admin;
 mod aggregation;
-mod alert;
 mod app;
 mod assets;
 mod auth;

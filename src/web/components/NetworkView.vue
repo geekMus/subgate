@@ -507,7 +507,7 @@ onMounted(() => {
                 <ul>
                   <li>{{ t("network.externalRuleUrlsRulesetFetchingRule") }}</li>
                   <li>{{ t("network.fetchScope") }}</li>
-                  <li>{{ t("network.alertWebhooksVersionChecksBackendProbes") }}</li>
+                  <li>{{ t("network.versionChecksBackendProbes") }}</li>
                   <li>{{ t("network.backendHttpRequestsSuchRegistryDigest") }}</li>
                 </ul>
               </div>

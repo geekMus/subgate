@@ -61,7 +61,6 @@ async fn multi_backend_failover_cache_admin_apis() {
     cfg.db_path = ":memory:".into();
     cfg.admin_password = Some("test-admin-secret".into());
     cfg.secret_key = Some("test-master-key".into());
-    cfg.alert_webhook_url = None;
     cfg.dev_frontend_url = None;
     cfg.default_settings = RuntimeSettings {
         rate_limit_enabled: false,
@@ -256,7 +255,6 @@ async fn multi_backend_failover_cache_admin_apis() {
         .unwrap();
     assert!(metrics.contains("subgate_build_info{version=\""), "{metrics}");
     assert!(metrics.contains("subgate_uptime_seconds "), "{metrics}");
-    assert!(metrics.contains("subgate_alert_configured 0"), "{metrics}");
     assert!(metrics.contains("subgate_backends_total 2"));
     assert!(metrics.contains("subgate_converters_total 0"));
     assert!(metrics.contains("subgate_converters_running 0"));

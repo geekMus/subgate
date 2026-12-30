@@ -1,6 +1,5 @@
 export * from "../../shared/i18n/en";
 export { default as admin } from "./en/admin.json";
-export { default as alerts } from "./en/alerts.json";
 export { default as backends } from "./en/backends.json";
 export { default as blacklist } from "./en/blacklist.json";
 export { default as configTransfer } from "./en/configTransfer.json";

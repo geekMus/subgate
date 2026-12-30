@@ -13,7 +13,6 @@ use axum::{Json, Router};
 use tokio::sync::broadcast;
 
 use crate::admin;
-use crate::alert::{AlertManager, AlertSettings};
 use crate::assets::{serve_admin_asset, serve_public_asset, serve_public_index};
 use crate::auth::{AdminCredential, SessionStore, hash_secret};
 use crate::cache::ResponseCache;
@@ -166,7 +165,6 @@ pub struct AppState {
     region_diagnostics: Arc<Mutex<std::collections::VecDeque<RegionDiagnosticEntry>>>,
     pub pool: Arc<BackendPool>,
     pub cache: Arc<ResponseCache>,
-    pub alerts: Arc<AlertManager>,
     pub started_at: Instant,
     pub metrics: Arc<Metrics>,
     pub sessions: Arc<SessionStore>,
@@ -203,16 +201,9 @@ impl AppState {
         );
         let (log_tx, _) = broadcast::channel(512);
         let geo = Arc::new(IpGeoResolver::new(db.clone(), http.clone()));
-        let saved_alert = db
-            .get_app_setting(crate::alert::ALERT_SETTINGS_KEY)
-            .and_then(|raw| serde_json::from_str::<AlertSettings>(&raw).ok());
-        let initial_alert = saved_alert
-            .or_else(|| AlertSettings::from_config(&config))
-            .unwrap_or_else(|| AlertSettings::disabled_default(&config));
         let outbound =
             crate::net_guard::OutboundClient::new(config.outbound_policy(), initial_proxy.as_ref())
                 .expect("failed to build outbound HTTP client");
-        let alerts = AlertManager::new(outbound.clone(), initial_alert);
         let total_timeout = config.upstream_timeout_ms.clamp(1_000, 300_000);
         let default_routing = RoutingSettings {
             total_timeout_ms: total_timeout,
@@ -229,7 +220,6 @@ impl AppState {
             routing,
             config.secret_key.as_deref(),
             Some(&store),
-            Some(alerts.clone()),
         ));
 
         let log_writer = LogBatchWriter::spawn(Arc::clone(&db));
@@ -247,7 +237,6 @@ impl AppState {
             region_diagnostics: Arc::new(Mutex::new(std::collections::VecDeque::new())),
             pool,
             cache: Arc::new(ResponseCache::new()),
-            alerts,
             started_at: Instant::now(),
             metrics: Arc::new(Metrics::default()),
             sessions: Arc::new(SessionStore::new()),
@@ -3233,11 +3222,6 @@ pub fn build_admin_router(state: AppState) -> Router {
             "/api/admin/config/import",
             post(admin::import_config_handler),
         )
-        .route(
-            "/api/admin/alerts/settings",
-            get(admin::get_alert_settings_handler).put(admin::save_alert_settings_handler),
-        )
-        .route("/api/admin/alerts/test", post(admin::test_alert_handler))
         .route(
             "/api/admin/aggregation/sources",
             get(crate::aggregation::list_sources_handler)

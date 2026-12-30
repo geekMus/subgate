@@ -564,7 +564,6 @@ fn seed_test_backend(state: &AppState, name: &str, url: &str, token: &str) -> i6
 
 mod access;
 mod aggregation;
-mod alerts;
 mod auth;
 mod converters;
 mod dev_proxy;

@@ -74,7 +74,6 @@
 | 其它 | `PUBLIC_BASE_URL` / `VERSION_PROVIDER` | 空 | 对外展示/分享基址与页脚版权名 |
 | | `NODE_MASK_ENABLED` / `NODE_MASK_PUBLIC_BASE_URL` | `false` / 空 | 节点脱敏初始开关、旧版兼容回调地址（建议清空，不用于聚合或内部规则） |
 | | `NODE_MASK_INTERNAL_BASE_URL` | 空 | 私有回读全局基址；后端 `callbackBase` 优先，两者均空则自动选择。`PUBLIC_BASE_URL` 不参与回读 |
-| | `ALERT_WEBHOOK_URL` / `ALERT_COOLDOWN_SEC` | 无 / `300` | 告警 Webhook 与冷却时间 |
 | | `SSRF_ALLOW_PRIVATE_NETWORKS` / `SUBGATE_ALLOW_FAKE_IP` | `false` / `true` | 允许服务端抓取回环/私网（元数据与链路本地始终禁止）；是否允许域名解析出 Fake-IP |
 | | `DOCKER_API_URL` / `DOCKER_HOST` / `DOCKER_NETWORK` | 空 | Docker 端点与容器网络（已挂载 socket 时优先；`docker-socket-proxy` 仅走内网，勿在 URL 中嵌入明文凭据） |
 | | `CONVERTER_AUTO_UPDATE_CHECK_SEC` | `60` | 托管转换器自动更新检查间隔（秒） |
@@ -115,12 +114,11 @@
 | 原生转换与交换能力 | `exchange`（GET / PUT）、`exchange/credentials`（POST）、`exchange/credentials/{id}`（PUT / DELETE）、`exchange/backends`（GET）、`exchange/backends/{id}`（PUT）、`exchange/backends/{id}/probe`（POST）；[请求与响应](EXCHANGE.md) |
 | 规则中心 | `rules`（`/{id}/publish`、`/{id}/public-config`、`/{id}/export`、`/{id}/revisions`、`/{id}/revisions/{rev_id}`、`/{id}/revisions/{rev_id}/restore`、`/import`、`/restore-preset`、`/sources`、`/parse`、`/validate`、`/preview`、`/inspect`、`/inspect/sources`）、`rule-postprocess/defaults`、`project-rules`（`/refresh`、`/apply`、`/remove`）、`remote-config-presets`（`/{id}`） |
 | 聚合订阅 | `aggregation/sources/*`、`aggregation/profiles/*`（含 `nodes`/`stats`/`logs`/`short-links`/`reset-token`） |
-| 运维 | `self-check`、`config/export`、`config/import`、`alerts/settings`、`alerts/test`、`version/check`、`version/self-update/*`（`capability`/`status`/`start`）、`ip-geo`、`region-diagnostics` |
+| 运维 | `self-check`、`config/export`、`config/import`、`version/check`、`version/self-update/*`（`capability`/`status`/`start`）、`ip-geo`、`region-diagnostics` |
 
-## 5. 指标与告警
+## 5. 监控指标
 
 - **`/metrics`**（仅管理端口且需认证）：暴露构建信息、运行时间、请求计数（放行/拦截/限流/错误/切换）、缓存指标（命中/未命中/合并/旧缓存）、空节点重试与地区策略指标。
-- **告警 Webhook**：覆盖后端熔断、后端恢复、全池不可用三类事件，可通过 `GET/PUT /api/admin/alerts/settings` 配置（或在「安全与维护 → 配置导入导出」中同步）并调用 `POST /api/admin/alerts/test` 发送测试。
 
 ## 6. 数据与备份
 

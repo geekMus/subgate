@@ -37,16 +37,9 @@
   { "zh": "服务器", "en": "Server" },
   { "zh": "端口", "en": "Port" },
   { "zh": "配置", "en": "Config" },
-  { "zh": "所有转换后端均不可用", "en": "All conversion backends are unavailable" },
-  { "zh": "转换后端已恢复", "en": "Conversion backend recovered" },
-  { "zh": "转换后端已自动暂停", "en": "Conversion backend auto-paused" },
-  { "zh": "转换后端连接检测恢复", "en": "Conversion backend connection check recovered" },
-  { "zh": "转换后端连接检测失败", "en": "Conversion backend connection check failed" },
   { "zh": "镜像仓库凭据响应格式无效", "en": "Invalid registry token response format" },
   { "zh": "镜像仓库凭据为空", "en": "Registry token is empty" },
   { "zh": "版本标签响应格式无效", "en": "Invalid version tags response format" },
   { "zh": "镜像仓库中未找到日期版本标签", "en": "No date-based version tags found in registry" },
-  { "zh": "未知错误", "en": "Unknown error" },
-  { "zh": "请求失败（详情请查看后台日志）", "en": "Request failed (check admin logs for details)" },
   { "zh": "公开访问地址格式无效", "en": "Invalid public base URL format" }
 ]

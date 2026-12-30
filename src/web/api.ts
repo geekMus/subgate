@@ -13,8 +13,6 @@ import type {
   AggSourceLogsResponse,
   AggSourceNodesResponse,
   AggSourceView,
-  AlertSettingsInput,
-  AlertSettingsView,
   AuthState,
   BackendListResponse,
   BackendStatus,
@@ -480,20 +478,9 @@ export const api = {
       `/api/admin/config/export${includeSecrets ? "?includeSecrets=true" : ""}`,
     ),
   importConfig: (config: unknown) =>
-    request<{ ok: boolean; importedBackends: number; alertsImported?: boolean }>("/api/admin/config/import", {
+    request<{ ok: boolean; importedBackends: number }>("/api/admin/config/import", {
       method: "POST",
       body: JSON.stringify(config),
-    }),
-
-  alertSettings: () => request<AlertSettingsView>("/api/admin/alerts/settings"),
-  saveAlertSettings: (input: AlertSettingsInput) =>
-    request<AlertSettingsView>("/api/admin/alerts/settings", {
-      method: "PUT",
-      body: JSON.stringify(input),
-    }),
-  testAlert: () =>
-    request<{ ok: boolean; status?: number; body?: string; error?: string }>("/api/admin/alerts/test", {
-      method: "POST",
     }),
 
   weightSuggestions: () => request<WeightSuggestionsResponse>("/api/admin/backends/weight-suggestions"),

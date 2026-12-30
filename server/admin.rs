@@ -15,7 +15,6 @@ use serde_json::json;
 use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::StreamExt;
 
-use crate::alert::{ALERT_SETTINGS_KEY, AlertEvent, AlertSettings};
 use crate::app::AppState;
 use crate::backend_adapter::BackendAdapterKind;
 use crate::auth::{
@@ -2496,7 +2495,7 @@ pub async fn export_config_handler(
         let redacted = crate::net_proxy::redact_proxy_credentials(raw);
         obj.insert("proxyUrl".into(), json!(redacted));
     }
-    let mut payload = json!({
+    let payload = json!({
         "version": 1,
         "exportedAt": now_ms(),
         "includeSecrets": include_secrets,
@@ -2505,13 +2504,6 @@ pub async fn export_config_handler(
         "settings": settings_value,
         "blacklist": blacklist,
     });
-    if include_secrets && let Some(obj) = payload.as_object_mut() {
-        obj.insert(
-            "alerts".into(),
-            serde_json::to_value(state.alerts.current_settings())
-                .unwrap_or(serde_json::Value::Null),
-        );
-    }
     Json(payload).into_response()
 }
 
@@ -2530,8 +2522,7 @@ pub async fn import_config_handler(
     let has_routing = obj.get("routing").is_some_and(|v| !v.is_null());
     let has_settings = obj.get("settings").is_some_and(|v| !v.is_null());
     let has_blacklist = obj.get("blacklist").is_some_and(|v| !v.is_null());
-    let has_alerts = obj.get("alerts").is_some_and(|v| !v.is_null());
-    if !has_backends && !has_routing && !has_settings && !has_blacklist && !has_alerts {
+    if !has_backends && !has_routing && !has_settings && !has_blacklist {
         return err_response(StatusCode::BAD_REQUEST, "配置文件中没有可导入的配置项");
     }
 
@@ -2790,29 +2781,6 @@ pub async fn import_config_handler(
         None
     };
 
-    let alerts = if let Some(value) = obj.get("alerts").filter(|v| !v.is_null()) {
-        match serde_json::from_value::<AlertSettings>(value.clone()) {
-            Ok(settings) => {
-                let settings = settings.normalized();
-                match settings.validate_with_policy(state.outbound.policy()) {
-                    Ok(()) => Some(settings),
-                    Err(msg) => {
-                        return err_response(
-                            StatusCode::BAD_REQUEST,
-                            &format!("alerts 配置无效：{msg}"),
-                        );
-                    }
-                }
-            }
-            Err(e) => return err_response(StatusCode::BAD_REQUEST, &format!("alerts 配置无效: {e}")),
-        }
-    } else {
-        None
-    };
-    let alerts_json = alerts
-        .as_ref()
-        .map(|settings| serde_json::to_string(settings).unwrap_or_else(|_| "{}".into()));
-
     let imported_backends = backends.as_ref().map(Vec::len).unwrap_or(0);
     let has_backends = backends.is_some();
     let has_blacklist_entries = blacklist.is_some();
@@ -2823,7 +2791,6 @@ pub async fn import_config_handler(
         routing,
         settings,
         blacklist,
-        alerts_json,
     };
     let db = state.db.clone();
     match tokio::task::spawn_blocking(move || db.apply_config_import(&plan)).await {
@@ -2851,9 +2818,6 @@ pub async fn import_config_handler(
         let guard_state = state.clone();
         let _ = tokio::task::spawn_blocking(move || guard_state.guard.reload()).await;
     }
-    if let Some(settings) = &alerts {
-        state.alerts.update_settings(settings.clone());
-    }
 
     audit(
         &state,
@@ -2861,115 +2825,13 @@ pub async fn import_config_handler(
         "",
         "config.import",
         "config",
-        &format!("backends={imported_backends} alerts={}", alerts.is_some()),
+        &format!("backends={imported_backends}"),
     );
     Json(json!({
         "ok": true,
         "importedBackends": imported_backends,
-        "alertsImported": alerts.is_some(),
     }))
     .into_response()
-}
-
-fn alert_settings_view(state: &AppState) -> serde_json::Value {
-    let settings = state.alerts.current_settings();
-    json!({
-        "configured": settings.is_enabled(),
-        "webhookUrl": settings.webhook_url,
-        "cooldownSec": settings.cooldown_sec,
-    })
-}
-
-pub async fn get_alert_settings_handler(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> Response {
-    if let Some(r) = require_auth(&headers, &state) {
-        return r;
-    }
-    Json(alert_settings_view(&state)).into_response()
-}
-
-#[derive(Deserialize, Default)]
-#[serde(rename_all = "camelCase", default)]
-pub struct AlertSettingsBody {
-    pub webhook_url: Option<String>,
-    pub cooldown_sec: Option<u64>,
-}
-
-pub async fn save_alert_settings_handler(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(body): Json<AlertSettingsBody>,
-) -> Response {
-    if let Some(r) = require_auth(&headers, &state) {
-        return r;
-    }
-    let current = state.alerts.current_settings();
-    let webhook_url = body
-        .webhook_url
-        .unwrap_or(current.webhook_url)
-        .trim()
-        .to_string();
-    let cooldown_sec = body.cooldown_sec.unwrap_or(current.cooldown_sec);
-    let settings = AlertSettings {
-        webhook_url,
-        cooldown_sec,
-    }
-    .normalized();
-    if let Err(message) = settings.validate_with_policy(state.outbound.policy()) {
-        return err_response(StatusCode::BAD_REQUEST, &message);
-    }
-    let enabled = settings.is_enabled();
-    let cooldown_sec = settings.cooldown_sec;
-    let raw = serde_json::to_string(&settings).unwrap_or_else(|_| "{}".into());
-    if let Err(error) = state.db.set_app_setting(ALERT_SETTINGS_KEY, &raw) {
-        return err_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            &format!("保存告警配置失败：{error}"),
-        );
-    }
-    state.alerts.update_settings(settings);
-    audit(
-        &state,
-        Some(&headers),
-        "",
-        "alert.settings.save",
-        "webhook",
-        &format!("enabled={enabled} cooldownSec={cooldown_sec}"),
-    );
-    Json(alert_settings_view(&state)).into_response()
-}
-
-pub async fn test_alert_handler(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    if let Some(r) = require_auth(&headers, &state) {
-        return r;
-    }
-    if !state.alerts.is_configured() {
-        return err_response(
-            StatusCode::BAD_REQUEST,
-            "还没有配置告警 Webhook，请先到「通知」页填写并保存",
-        );
-    }
-    let event = AlertEvent {
-        key: "manual-test".into(),
-        level: "info".into(),
-        title: "subgate 测试告警".into(),
-        message: "这是一条来自后台的测试告警，说明 Webhook 配置可用。".into(),
-    };
-    let result = state.alerts.send_now(&event).await;
-    audit(
-        &state,
-        Some(&headers),
-        "",
-        "alert.test",
-        "webhook",
-        if result.is_ok() { "ok" } else { "failed" },
-    );
-    match result {
-        Ok((status, body)) => Json(json!({ "ok": true, "status": status, "body": body })).into_response(),
-        Err(e) => (StatusCode::BAD_GATEWAY, Json(json!({ "ok": false, "error": e }))).into_response(),
-    }
 }
 
 fn metrics_label(value: &str) -> String {
@@ -3002,7 +2864,6 @@ pub async fn metrics(State(state): State<AppState>, headers: HeaderMap) -> Respo
     let _ = writeln!(out, "# HELP subgate_uptime_seconds Process uptime in seconds.");
     let _ = writeln!(out, "# TYPE subgate_uptime_seconds gauge");
     let _ = writeln!(out, "subgate_uptime_seconds {}", state.started_at.elapsed().as_secs());
-    let _ = writeln!(out, "subgate_alert_configured {}", if state.alerts.is_configured() { 1 } else { 0 });
     let _ = writeln!(out, "# HELP subgate_requests_total Total guarded requests handled.");
     let _ = writeln!(out, "# TYPE subgate_requests_total counter");
     let _ = writeln!(out, "subgate_requests_total {}", m.requests_total.load(Ordering::Relaxed));

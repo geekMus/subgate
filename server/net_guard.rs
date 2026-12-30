@@ -499,12 +499,6 @@ impl OutboundClient {
         Ok(target.get(url.clone()))
     }
 
-    pub fn post(&self, url: &Url) -> Result<RequestBuilder, OutboundError> {
-        self.validate_url(url)?;
-        let target = self.current_proxied().unwrap_or_else(|| self.http.clone());
-        Ok(target.post(url.clone()))
-    }
-
     /// Shared direct HTTP client for explicitly configured admin internal endpoints.
     /// Uses `OutboundPolicy::AllowPrivate` (direct, no external proxy) while keeping
     /// cloud-metadata, link-local, scheme, DNS-rebinding, and redirect guards active.

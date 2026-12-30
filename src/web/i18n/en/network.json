@@ -1,6 +1,5 @@
 {
   "addressesMatchedNoProxySystemProxy": "Addresses matched by NO_PROXY in system proxy mode",
-  "alertWebhooksVersionChecksBackendProbes": "Alert webhooks, version checks, backend probes and remote conversion backend requests",
   "alwaysDirect": "Always direct",
   "backendHttpRequestsSuchRegistryDigest": "Backend HTTP(S) requests such as registry digest lookups for managed converters",
   "carrierGradeNat": "Carrier-grade NAT",
@@ -50,5 +49,6 @@
   "systemProxyReadsHttpProxyHttps": "System proxy reads HTTP_PROXY / HTTPS_PROXY / ALL_PROXY / NO_PROXY; Direct ignores every proxy; loopback, private networks and Docker internal traffic always stay direct.",
   "unknownAddress": "Unknown address",
   "unspecifiedAddress": "Unspecified address",
-  "useCustomAddressBelow": "Use the custom address below"
+  "useCustomAddressBelow": "Use the custom address below",
+  "versionChecksBackendProbes": "Version checks, backend probes and remote conversion backend requests"
 }

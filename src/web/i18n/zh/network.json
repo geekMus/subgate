@@ -1,6 +1,5 @@
 {
   "addressesMatchedNoProxySystemProxy": "系统代理模式下由 NO_PROXY 命中的地址",
-  "alertWebhooksVersionChecksBackendProbes": "告警 Webhook、版本检查、后端探测与远程转换后端请求",
   "alwaysDirect": "始终直连",
   "backendHttpRequestsSuchRegistryDigest": "托管转换器镜像仓库摘要查询等后端 HTTP(S) 请求",
   "carrierGradeNat": "运营商共享地址",
@@ -50,5 +49,6 @@
   "systemProxyReadsHttpProxyHttps": "系统代理读取 HTTP_PROXY / HTTPS_PROXY / ALL_PROXY / NO_PROXY；直连忽略所有代理；本机回环、内网地址与 Docker 内部通信始终直连。",
   "unknownAddress": "未知地址",
   "unspecifiedAddress": "未指定地址",
-  "useCustomAddressBelow": "使用下方自定义地址"
+  "useCustomAddressBelow": "使用下方自定义地址",
+  "versionChecksBackendProbes": "版本检查、后端探测与远程转换后端请求"
 }
