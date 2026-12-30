@@ -7,7 +7,7 @@ use rcgen::{BasicConstraints, CertificateParams, IsCa, KeyPair};
 use tokio::net::TcpStream;
 use tokio_rustls::{TlsAcceptor, rustls, server::TlsStream};
 
-struct TlsListener(TcpListener, TlsAcceptor);
+pub(super) struct TlsListener(TcpListener, TlsAcceptor);
 
 impl axum::serve::Listener for TlsListener {
     type Io = TlsStream<TcpStream>;
@@ -111,11 +111,13 @@ async fn relay(
     if version == 1 {
         return res.bytes().await.unwrap().into_response();
     }
+    assert_eq!(task["cascade"]["via"].as_array().unwrap().len(), 1);
+    assert!(task["cascade"]["budgetMs"].as_u64().unwrap() > 0);
     let target_version = (target == "surge").then_some("5");
     assert!(
         task == json!({
             "version": 2, "requestId": task["requestId"], "target": target,
-            "targetVersion": target_version, "sources": [source]
+            "targetVersion": target_version, "sources": [source], "cascade":task["cascade"]
         })
     );
     let doc: Value = serde_yaml::from_str(source).unwrap();
@@ -141,6 +143,18 @@ pub(super) async fn start(
     mode: Mode,
     seen: Share<Vec<String>>,
 ) -> (String, Client) {
+    let (base, http, listener) = bind().await;
+    let app = Router::new().fallback(relay).with_state(Relay {
+        public,
+        mode,
+        seen,
+        client: client().build().unwrap(),
+    });
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (base, http)
+}
+
+pub(super) async fn bind() -> (String, Client, TlsListener) {
     const HOST: &str = "exchange.test";
     let mut issuer = CertificateParams::new(Vec::<String>::new()).unwrap();
     issuer.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
@@ -170,18 +184,11 @@ pub(super) async fn start(
     let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = socket.local_addr().unwrap();
     let listener = TlsListener(socket, TlsAcceptor::from(Arc::new(server)));
-    let app = Router::new().fallback(relay).with_state(Relay {
-        public,
-        mode,
-        seen,
-        client: client().build().unwrap(),
-    });
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let http = client()
         .tls_built_in_root_certs(false)
         .add_root_certificate(reqwest::Certificate::from_der(root.der()).unwrap())
         .resolve(HOST, addr)
         .build()
         .unwrap();
-    (format!("https://{HOST}:{}", addr.port()), http)
+    (format!("https://{HOST}:{}", addr.port()), http, listener)
 }

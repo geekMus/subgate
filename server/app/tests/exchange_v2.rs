@@ -5,6 +5,7 @@ use https::Mode;
 use reqwest::RequestBuilder;
 use serde_json::Value;
 
+mod cascade;
 mod https;
 
 const SOURCE: &str = "proxies:

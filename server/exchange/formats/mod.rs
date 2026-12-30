@@ -29,6 +29,7 @@ pub(crate) const TARGETS: &[&str] = &[
 ];
 pub(crate) const FEATURES: &[&str] = &[
     "canonical-nodes",
+    super::cascade::FEATURE,
     "local-rules",
     "local-filters",
     "source-tags",

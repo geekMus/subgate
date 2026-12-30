@@ -40,7 +40,7 @@ impl Origin {
         &mut self,
         state: &AppState,
         job: &Job<'_>,
-        peer: Option<(&Backend, Duration)>,
+        peer: Option<(&Backend, Duration, std::time::Instant)>,
     ) -> Result<CachedResponse, Failure> {
         if self.mask.is_none() {
             if self.rule.is_none() {
@@ -86,15 +86,19 @@ impl Origin {
             }
             labels.clone_from(&snapshot.labels);
         }
-        if let Some((b, budget)) = peer {
+        if let Some((b, budget, deadline)) = peer {
             mask.mark_backend(&b.name);
             let caps = backends::negotiated(state, b).ok_or(Failure::UNAVAILABLE)?;
             if self.wire.is_none() {
                 self.wire = Some(v2::Submission::build(job, mask)?);
             }
-            let wire = self.wire.as_ref().ok_or(Failure::INVALID)?;
-            wire.fits(&caps)?;
-            let order = tokio::time::timeout(budget, v2::push(state, b, wire, caps.max_bytes))
+            let wire = self.wire.as_mut().ok_or(Failure::INVALID)?;
+            let budget = budget.min(deadline.saturating_duration_since(std::time::Instant::now()));
+            if budget.as_millis() == 0 {
+                return Err(Failure::TIMEOUT);
+            }
+            let path = super::cascade::Trace::origin(state, budget);
+            let (order, _) = tokio::time::timeout(budget, v2::push(state, b, wire, &caps, path))
                 .await
                 .map_err(|_| Failure::TIMEOUT)??;
             let original = nodes["proxies"].as_sequence_mut().ok_or(Failure::OUTPUT)?;

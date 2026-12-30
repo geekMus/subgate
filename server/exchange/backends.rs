@@ -67,6 +67,7 @@ struct Check {
 struct Data {
     configs: HashMap<i64, Config>,
     checks: HashMap<i64, Check>,
+    relay_after: HashMap<i64, i64>,
 }
 pub(super) struct Registry {
     inner: Mutex<Data>,
@@ -104,7 +105,9 @@ impl Registry {
             .filter(|v| {
                 v.key == identity(b)
                     && now_ms().saturating_sub(v.checked)
-                        < if v.failure.is_some_and(|e| e.retryable) {
+                        < if v.transport == Transport::NativePush
+                            || v.failure.is_some_and(|e| e.retryable)
+                        {
                             30_000
                         } else {
                             TTL
@@ -301,7 +304,7 @@ async fn inspect(state: &AppState, b: &Backend, deep: bool) -> Check {
                 rule = true;
             }
             Transport::NativePush => {
-                let negotiated = native::discover(state, b).await?;
+                let negotiated = native::discover(state, b, None).await?;
                 rule = negotiated.rule_snapshot;
                 caps = Some(negotiated);
             }
@@ -326,6 +329,64 @@ async fn inspect(state: &AppState, b: &Backend, deep: bool) -> Check {
         reg.inner.lock().unwrap().checks.insert(b.id, check.clone());
     }
     check
+}
+
+pub(super) fn native_candidate(state: &AppState, b: &Backend) -> bool {
+    b.enabled
+        && !b.drain
+        && preferred(b, &state.exchange.backends.config(b)) == Transport::NativePush
+}
+
+/// Never cache a path-specific failure as an origin-wide incompatibility.
+pub(super) async fn probe_v2(
+    state: &AppState,
+    b: &Backend,
+    path: super::cascade::Trace,
+) -> Option<native::Capabilities> {
+    let reg = &state.exchange.backends;
+    let _gate = tokio::time::timeout(
+        Duration::from_millis(250),
+        reg.scan[b.id as usize % reg.scan.len()].lock(),
+    )
+    .await
+    .ok()?;
+    if !native_candidate(state, b) {
+        return None;
+    }
+    if let Some(c) = reg.check(b) {
+        return c.caps.filter(|c| c.version == 2);
+    }
+    {
+        let mut data = reg.inner.lock().ok()?;
+        let now = now_ms();
+        if data.relay_after.get(&b.id).is_some_and(|&t| t > now) {
+            return None;
+        }
+        data.relay_after.retain(|_, t| *t > now);
+        data.relay_after.insert(b.id, now + 2000);
+    }
+    let caps = native::discover(state, b, Some(path)).await.ok()?;
+    let check = Check {
+        key: identity(b),
+        transport: Transport::NativePush,
+        failure: None,
+        checked: now_ms(),
+        rule: caps.rule_snapshot,
+        caps: Some(caps.clone()),
+    };
+    reg.inner.lock().ok()?.checks.insert(b.id, check);
+    Some(caps)
+}
+
+pub(super) fn invalidate_native(state: &AppState, b: &Backend) {
+    let mut data = state.exchange.backends.inner.lock().unwrap();
+    if data
+        .checks
+        .get(&b.id)
+        .is_some_and(|c| c.key == identity(b) && c.transport == Transport::NativePush)
+    {
+        data.checks.remove(&b.id);
+    }
 }
 
 pub(super) async fn capability(
@@ -445,6 +506,7 @@ async fn update(
     .map_err(|_| Failure::UNAVAILABLE)?;
     data.configs = configs;
     data.checks.remove(&id);
+    data.relay_after.remove(&id);
     drop(data);
     s.cache.purge();
     crate::admin::audit(

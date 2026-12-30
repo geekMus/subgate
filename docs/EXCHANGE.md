@@ -6,14 +6,14 @@
 
 先区分**客户端访问 A**与**A 向 B 提交任务**。本地 Subgate A 可以没有公网入站；客户端仍须通过局域网或 VPN 访问 A 的公开页、订阅或短链。要让 A 只配置一个公网后端，按以下顺序操作：
 
-1. 在公网 Subgate B 开启订阅转换与原生服务，准备一个启用、未排空的可信私有转换器，验证 B 能通过既有内网完成私有回读。只在 HTTPS 入口反代 B 的用户端口 `27100`，不公开管理口 `27101`、私有回读口 `27104` 或转换器端口。
+1. 在公网 Subgate B 开启订阅转换与原生服务，配置可信私有转换器或另一台 HTTPS Subgate C。只有末端网关需要能通过已有内网完成私有回读。只在 HTTPS 入口反代 B 的用户端口 `27100`，不公开管理口 `27101`、私有回读口 `27104` 或转换器端口。
 2. 在 A「转换 → 后端池」只添加 B 的 HTTPS 主地址，不填内部地址或公网回调。在「交换能力」选择 `native_push`，按需填 B 签发的独立出站凭证并检测；确认协商版本为 `v2`，且目标和特性匹配。建议开启 A 的节点脱敏，清空旧版兼容回调地址。A 不需要再部署一个本地转换器。
-3. 客户端使用 A 的 `/sub`、公开页、`/d/<code>` 或 `/agg/<token>`。A 拉取源、处理规则并交付最终结果；B 只执行单跳匿名节点任务。**若客户端直接使用 B，原始链接由 B 处理**，不是这个隐私边界。
+3. 客户端使用 A 的 `/sub`、公开页、`/d/<code>` 或 `/agg/<token>`。A 拉取源、处理规则并交付最终结果；B 可在本地执行，也可继续转交匿名节点任务。**若客户端直接使用 B，原始链接由 B 处理**，不是这个隐私边界。
 
 | 请求 | A → 可信私有转换器 | A → 单一公网 Subgate B（原生 v2） | A → 普通公网 Subconverter |
 | --- | --- | --- | --- |
 | 普通 `/sub`、公开页生成的转换链接与对应短链 | 未启用脱敏且无内部规则时可传统转发 | 受支持的任务由 A 本地处理或脱敏后 HTTPS POST；不把源 URL 交给 B | 传统转发可能暴露原始 URL，不具备 v2 能力 |
-| 需要脱敏的远端任务 | 可信转换器私有回读假节点 | B 的转换器只回读 B 的临时假节点；A 无须被回连 | 无法回连 A 时不支持 |
+| 需要脱敏的远端任务 | 可信转换器私有回读假节点 | 只有执行端的转换器回读该端的临时假节点；不回连 A | 无法回连 A 时不支持 |
 | 无规则聚合的本地直出格式 | A 本地直出 | A 本地直出 | A 本地直出 |
 | 带规则聚合、已发布动态规则 | 私有回读任务级内容；保护真实字段需开启脱敏 | A 编译规则、按真实名称与来源组装并渲染；不把规则发给 B | 无法回读 A 的本地快照时不支持 |
 | 远程 `config` | 传统路径依赖转换器可达性 | A 下载受限的公网 HTTPS INI 并按数据解析；不是任意模板引擎 | 传统路径取决于远端支持范围和可达性 |
@@ -27,7 +27,7 @@
 | 方式 | 适用场景 | 数据流向 |
 | --- | --- | --- |
 | `private_pull` 私有回读 | 可信本机、局域网或托管转换器 | 后端回读网关临时资源。启用脱敏时回读假订阅；未启用时，聚合内容可能含真实节点，内部规则转换也可保留原订阅 URL。 |
-| `native_push` 原生推送 | 主地址为 HTTPS 的兼容 Subgate | 优先 v2：匿名节点入、匿名 ID 顺序回执出；旧 v1 走受限快照。两版都只推送一跳，接收端只能使用私有执行端，还原映射不离开发送端。 |
+| `native_push` 原生推送 | 主地址为 HTTPS 的兼容 Subgate | 优先 v2：匿名节点入、匿名 ID 顺序回执出；旧 v1 走受限快照。v2 可受控级联至本机后端池的 HTTPS v2 节点；v1 仅单跳。还原映射不离开 A。 |
 | `legacy` 仅传统 | 只需普通转换的后端 | 不具备私有回读或原生快照能力，不作为交换失败的降级路径。 |
 | `auto` 自动（默认） | 按后端配置判断 | 托管、有内部地址、主地址为私网 IP 或内部名称时优先私有回读；其余 HTTPS 地址探测原生能力，其他地址走传统。`/version` 可达不等于支持交换。 |
 
@@ -43,20 +43,29 @@
 
 ## 开通原生服务与轮换凭证
 
-1. **接收端**先准备启用且未排空的私有回读后端。在「系统 → 公开服务配置 → 更多设置」保存「订阅转换接口」总开关。关闭时能力查询和提交均返回 404，凭证无法绕过；带有效规则的聚合转换也需要总开关，原始聚合另受聚合服务开关控制。
+1. **接收端**先准备启用且未排空的私有回读后端，或能接收 v2 的 HTTPS 网关。在「系统 → 公开服务配置 → 更多设置」保存「订阅转换接口」总开关。关闭时能力查询和提交均返回 404，凭证无法绕过；带有效规则的聚合转换也需要总开关，原始聚合另受聚合服务开关控制。
 2. 在同页「原生转换服务」选择 `public`（允许匿名或有效凭证）、`credential`（提交须持凭证）或 `disabled`（关闭）。首次初始化按已存总开关设为 `public` 或 `disabled`，未设置总开关时默认 `public`。此后单独保存，重新开启总开关不会重置模式。**原生凭证不会保护传统 `/sub`**。
 3. 接收端按调用方创建独立凭证，指定名称、每分钟上限和有效天数（留空不过期）。原文只返回一次，立即安全保存。**发送端**在对应 HTTPS 后端的「交换能力」填写原生推送出站凭证，保存后检测。不要复用管理密码、普通后端 Token 或订阅凭证，不要把凭证放在 URL 中。
 4. 轮换时先签发新凭证，更新发送端，用受控样本完成一次实际转换，再停用并撤销旧凭证。检测能力不会用凭证试转，`lastUsedAt` 只表示通过凭证检查，不代表转换成功。停用可恢复；启用不续期，撤销不可恢复。后端主地址变更后须重新核对目标并更新或清除旧出站凭证。
 
 匿名按规范化 IP 每 60 秒最多 30 次，认证请求按凭证独立计数（1–10000 次/分钟）。两类各共享 8 个并发名额，仍受通用 IP 限流和 IP/CIDR/UA 防护约束。即使在公开模式，显式无效、重复、已停用或过期的凭证也会被拒绝，不转匿名。
 
+## v2 透明级联
+
+示例：`A → B → C → 私有转换器`。A 只配置 B，B 只配置 C。先让 C 完成私有回读检测，再在 B 添加 C 的 HTTPS 主地址，在 A 添加 B 的 HTTPS 主地址。每条网关间连接均建议显式选择 `native_push`，公网 HTTPS 的 `auto` 候选也可用。B 无须安装本地转换器、填写回调地址或把 C 的地址、凭证交给 A。
+
+- 中继须升级到声明 `cascade-v2` 的版本。旧 v2 可作为末端执行者，旧发送端不带级联字段时按已用一跳计算。v1 仍需本机私有执行端，不能作中继，也不能作为 v2 中继的降级出口。
+- B 有私有执行端时优先使用，发生可重试故障且本机仍有尝试次数时可切换至原生后端。没有私有执行端时，B 汇总已就绪下游的目标、协议和各项上限，受自身上限约束。多后端的能力列表是候选并集，不代表任意组合可用；实际提交须由同一个后端完整承接。能力不含下游地址、名称或凭证。
+- A 使用 B 签发的凭证；B 独立使用 C 签发的凭证，不向 C 复制入站认证、Cookie、客户端 IP 或订阅请求头。每一级执行本机的访问策略、并发和限流。**公开模式允许匿名任务使用本机配置的下游配额**，私用中继应选 `credential`，不代转时关闭原生服务。关闭本机入站原生服务不影响本机作为发起端。
+- 网关间最多 4 跳（A → B 算 1 跳，私有回读不计）。每次 v2 探测通过 `X-Subgate-Cascade` 传递受限 JSON；反代请保留该头且不缓存。提交仅在协商出 `cascade-v2` 后附加 `cascade` 对象，包含 `nonce`、`via`（仅匿名标记）、`budgetMs` 和 `work`，不包含下一跳地址。每跳检查重复标记与长度，按当前剩余超时和本机路由配置取更小值，单次接收最长 30 秒。每条初始推送分支的工作预算上限为 16，中继在备选分支间拆分而不重置。探测独立计费，一次最多并行冷探测 4 个候选；有效原生结果缓存 30 秒。超深、环路、无可用路径或回执异常均不会改用普通 `/sub`。
+
 ## v2 协商与数据边界
 
 - A 先请求 `GET /api/exchange/v2/capabilities`，**仅此端点返回 404 或 405** 才探测 v1。鉴权失败、超时、容量不足、声明无效、目标不匹配或提交失败都不是降版条件。V2 要求 `protocol=subgate`、`version=2`、`features` 含 `canonical-nodes`；还会检查 `access`、`ready`、`targets`、`maxBytes`，以及适用的 `local-rules` 和 `surge:2,3,4,5,6`。`ready` 仅表示有候选执行端；检测不等于试转或凭证验证。v2 的 `ruleSnapshot` 表示可配合规则任务，不表示接收端接受规则正文。
 - A 在本地解析支持的 Clash YAML、Sing-box JSON、节点 URI 或 Base64 订阅，按目标筛选协议，在本地处理来源标签、`include` / `exclude`、`rename`、排序和名称冲突。线上只允许经校验的规范化（canonical）脱敏节点。原始订阅地址、真实节点地址与凭据、原名、来源标签、过滤表达式、规则与还原映射不发给 B。不能安全传输的扩展字段只在 A 处理；无法形成安全快照时拒绝，不放宽白名单或重发原文。B 仍能看到目标、脱敏节点数量与协议等结构信息。
-- A 以 HTTPS `POST /api/exchange/v2/convert` 发送不压缩的 `application/json`，不带查询串。正文仅含 `version: 2`、`requestId`（32 位十六进制）、`target`、可选 `targetVersion`（仅 Surge 的字符串版本）及 `sources`（只含 `proxies` 的脱敏 YAML 字符串数组），不接受 v1 的 `rule`、`options` 或额外字段。凭证只放在一个 `Authorization: Bearer <凭证>` 头中。
-- B 用固定的 Clash 节点列表参数调用自己的私有执行端，不接受客户端文件路径、脚本、任意下载地址或下一跳。核验节点身份后仅返回 `200 application/json`、`Cache-Control: no-store` 和 `{version, requestId, target, order}`。`order` 是本次匿名节点 ID 的完整排列，不是订阅。A 最多读取 512 KiB 回执；版本、请求 ID、目标不匹配，或 ID 缺失、重复、未知均拒绝。A 只用本地节点生成结果；显式 `sort` 时保留本地排序。
-- v1/v2 共用总开关、凭证、IP/UA 防护、匿名和认证并发与速率额度及在途正文预算，不能靠切换版本增加额度。接收上限为 `maxSources=16`、`maxNodes=3000`、`maxSourceBytes=8 MiB`、`maxBytes=16 MiB`；提交还受协商出的 `protocols` 和更低的对端上限限制。当前声明的传输协议为 `ss`、`ssr`、`vmess`、`vless`、`trojan`、`hysteria`、`hysteria2`、`tuic`、`anytls`、`socks5`。**输入能解析、可经 B 传输、目标可表示是三项独立条件。**
+- A 以 HTTPS `POST /api/exchange/v2/convert` 发送不压缩的 `application/json`，不带查询串。正文包含 `version: 2`、`requestId`（32 位十六进制）、`target`、可选 `targetVersion`（仅 Surge 的字符串版本）、`sources`（只含 `proxies` 的脱敏 YAML 字符串数组）和按特性协商的 `cascade`，不接受 v1 的 `rule`、`options` 或额外字段。凭证只放在一个 `Authorization: Bearer <凭证>` 头中。
+- 末端网关用固定的 Clash 节点列表参数调用自己的私有执行端。任何一级都不接受客户端文件路径、脚本、任意下载地址或指定下一跳。核验节点身份后仅返回 `200 application/json`、`Cache-Control: no-store` 和 `{version, requestId, target, order}`。`order` 是本次匿名节点 ID 的完整排列，不是订阅。每级最多读取 512 KiB 回执；版本、请求 ID、目标不匹配，或 ID 缺失、重复、未知均拒绝。A 只用本地节点生成结果；显式 `sort` 时保留本地排序。
+- v1/v2 共用总开关、凭证、IP/UA 防护、匿名和认证并发与速率额度及在途正文预算，不能靠切换版本增加额度。接收上限为 `maxSources=16`、`maxNodes=3000`、`maxSourceBytes=8 MiB`、`maxBytes=16 MiB`；提交还受协商出的 `protocols` 和更低的对端上限限制。当前声明的传输协议为 `ss`、`ssr`、`vmess`、`vless`、`trojan`、`hysteria`、`hysteria2`、`tuic`、`anytls`、`socks5`、`http`。**输入能解析、可经 B 传输、目标可表示是三项独立条件。**
 
 ### A 本地规则与输出子集
 
@@ -147,16 +156,16 @@ A 按请求选择本地已发布规则，或下载受保护的公网 HTTPS `conf
 
 ## English
 
-**Network capability summary.** A client may reach its local Subgate A over LAN or VPN. A renders unruled Clash/Mihomo, Sing-box, Base64, URI and single-protocol subscriptions locally. Extended clients still need conversion even with `raw=1` (skip rules). An auto HTTPS candidate never grants permission to forward source URLs on failed discovery; explicitly select `legacy` for traditional HTTPS converters. For masking and local rules, A can use a trusted private converter or submit supported snapshots to an HTTPS Subgate B that has its own private converter. A restores and postprocesses; B only executes. A plain Internet-facing Subconverter cannot pull snapshots from an unreachable A. If clients use B directly, B handles their original URLs and its own private converter follows the private-pull model. Only reverse proxy B's user listener; never publish all exposed ports with `-P`.
+**Network capability summary.** A client may reach its local Subgate A over LAN or VPN. A renders unruled Clash/Mihomo, Sing-box, Base64, URI and single-protocol subscriptions locally. Extended clients still need conversion even with `raw=1` (skip rules). An auto HTTPS candidate never grants permission to forward source URLs on failed discovery; explicitly select `legacy` for traditional HTTPS converters. For masking and local rules, A can use a trusted private converter or submit supported snapshots to an HTTPS Subgate B. B can execute locally or relay to a configured HTTPS Subgate C. Only A restores and postprocesses. A plain Internet-facing Subconverter cannot pull snapshots from an unreachable A. If clients use B directly, B handles their original URLs and its own private converter follows the private-pull model. Only reverse proxy B's user listener; never publish all exposed ports with `-P`.
 
-**A single public backend.** Give local A one HTTPS backend pointing at B, explicitly choose `native_push`, enable node masking and clear the old callback. B must have an enabled private executor. Check the negotiated version, targets and features in the backend pool. All-explicit-native pools and a single auto-detected v2 backend use protected `/sub` routing. Unmasked ordinary traffic with a v1-only, legacy or mixed pool can still follow traditional forwarding. Only a 404/405 from `GET /api/exchange/v2/capabilities` triggers v1 discovery; authentication, network, schema or execution errors do not authorize a downgrade.
+**A single public backend.** Give local A one HTTPS backend pointing at B, explicitly choose `native_push`, enable node masking and clear the old callback. Only the terminal gateway needs an enabled private executor. Each relay must support `cascade-v2`. Check the negotiated version, targets and features in the backend pool. Native candidates require protected routing; traditional HTTPS converters must be configured as `legacy`. Only a 404/405 from `GET /api/exchange/v2/capabilities` triggers v1 discovery; authentication, network, schema or execution errors do not authorize a downgrade.
 
-**V2 wire contract.** A filters, renames and labels nodes locally. `POST /api/exchange/v2/convert` sends uncompressed JSON containing only `version: 2`, a per-request `requestId`, `target`, optional Surge `targetVersion` and canonical masked YAML `sources`. No source URLs, original names, real node credentials, filters, rule files or local mappings go to B. Unsafe extra fields stay local or the job is rejected. B checks its private converter's result and returns only `{version, requestId, target, order}`; A requires an exact permutation of anonymous IDs and renders from its own data. Both versions share authentication, rate, concurrency and body limits. No scripts, caller-selected files or native relaying.
+**V2 wire contract.** A filters, renames and labels nodes locally. `POST /api/exchange/v2/convert` sends uncompressed JSON containing only `version: 2`, a per-request `requestId`, `target`, optional Surge `targetVersion` and canonical masked YAML `sources`, plus `cascade` only when negotiated. No source URLs, original names, real node credentials, filters, rule files or local mappings go to B. Unsafe extra fields stay local or the job is rejected. Each hop checks the result and returns only `{version, requestId, target, order}`; A requires an exact permutation of anonymous IDs and renders from its own data. Both versions share authentication, rate, concurrency and body limits. No scripts, caller-selected files or caller-selected destinations.
 
 **Outputs and checks.** Select **No routing rule** to explicitly opt out of a site default. Script rewriting (`dev_id`), incompatible Clash Fake-IP policies and unsupported GEOIP/GEOSITE translations are rejected, never silently stripped. A applies supported policies locally before rendering Clash/Mihomo/ClashR, Sing-box, Surge 2–6, Loon, Surfboard, Quan/QuanX or Mellow subsets. Node-only formats and unruled Sing-box can run locally. Unsupported nodes, rules or options may fail; this is not full client parity. `POST /api/public/preflight` checks `/sub` capability before link generation, preview or quick import, not source availability. Aggregates recheck on access: e.g. `?target=surge&ver=5` with rules or `?target=uri&raw=1` without. Optional `EXCHANGE_INSERT_FILE` is read by A once at startup (nonempty regular subscription file, at most 1 MiB). All users of insertion can receive its nodes; never use private nodes. If unavailable, local/v2 `insert=true` returns 422 `insert_unavailable`.
 
 - **Private pull** uses a trusted local converter. Reuse the existing LAN or Docker network. `EXCHANGE_HOST` defaults to `127.0.0.1` outside Docker and `0.0.0.0` in Docker; `EXCHANGE_PORT` defaults to `27104`. Never publish or publicly proxy this port. The backend's `callbackBase` takes precedence over `NODE_MASK_INTERNAL_BASE_URL`; otherwise the gateway uses its bound address or the actual private source IP on the route to that backend. Do not use the display URL or another container's loopback address. Temporary reads are bound to the backend peer IP, so check NAT and routing on `callback_unreachable`.
-- **Native push** sends masked snapshots over HTTPS to one compatible Subgate receiver. The receiver must have a private-pull executor and cannot relay the request to another native endpoint. The origin verifies output and restores real values locally. No automatic public callback, unmasked retry or `data:` URI fallback is provided.
+- **Native push** sends masked snapshots over HTTPS to one compatible Subgate receiver. V1 remains terminal. V2 prefers private execution and can relay over configured HTTPS v2 links (four hops maximum). Preserve `X-Subgate-Cascade` on discovery. The negotiated JSON `cascade` object carries opaque per-trace markers, remaining milliseconds and a split work budget, not addresses. Each hop uses its own credential and quotas; anonymous users on a public relay also consume its downstream allowance. Use credential mode to restrict transit. The origin verifies output and restores real values locally. No automatic public callback, unmasked retry or `data:` URI fallback is provided.
 - **Migration:** clear the saved legacy callback URL and remove `NODE_MASK_PUBLIC_BASE_URL`. Only ordinary masked requests without an aggregate or internal rule can use an explicitly configured old callback, and only when every eligible backend is explicitly set to `legacy`.
 
 **Access and credentials.** The saved conversion API master switch controls both v1 and v2 endpoints. At first initialization an enabled or unset switch seeds `public`; a closed switch seeds `disabled`. Reopening the switch does not reset this choice. In **Native conversion service**, choose `public`, `credential` or `disabled`. This does not protect legacy `/sub`. In credential mode, issue a separate credential on the receiver, copy it once and save it as the outbound credential for the sender's HTTPS backend. Do not reuse an admin or legacy backend token. Test a conversion before revoking the old credential: discovery does not authenticate a conversion. Recheck credentials after a backend URL change. Back up SQLite, `db.key` and any configured `SUBGATE_SECRET_KEY`; `exchange_credentials` stores only inbound digests and metadata, while `settings` holds `exchangeMode` and `exchangeBackendSettings` with encrypted outbound credentials.

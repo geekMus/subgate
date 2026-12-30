@@ -1,6 +1,7 @@
 //! Transport policy is separate from backend liveness and from the display URL.
 pub mod access;
 mod backends;
+mod cascade;
 mod error;
 pub(crate) mod formats;
 mod native;
@@ -26,6 +27,7 @@ pub(crate) use transport::{Job, execute};
 
 pub struct Exchange {
     pub access: access::Access,
+    instance: u128,
     pub listen: OnceLock<SocketAddr>,
     insert: Option<String>,
     store: private::Store,
@@ -47,6 +49,7 @@ impl Exchange {
     pub fn new(db: &GuardDatabase) -> Self {
         Self {
             access: access::Access::new(db),
+            instance: rand::random(),
             listen: OnceLock::new(),
             insert: origin::insert_nodes(),
             store: private::Store::default(),

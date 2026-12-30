@@ -155,7 +155,30 @@ pub(super) async fn probe_private(state: &AppState, b: &Backend) -> Result<(), F
     Ok(())
 }
 
-/// A receiver never calls another native endpoint or passes through the local policy pipeline.
+/// One terminal attempt. v2 owns the pool lease and retry budget across both
+/// kinds of executor; this function must not start a nested retry loop.
+pub(super) async fn normalize(
+    state: &AppState,
+    b: &Backend,
+    sources: &[String],
+    timeout: Duration,
+) -> Result<CachedResponse, Failure> {
+    let task = Pull {
+        query: "target=clash&new_name=true&list=true&emoji=false&insert=false&sort=false",
+        sources: sources
+            .iter()
+            .map(|s| (String::new(), Bytes::copy_from_slice(s.as_bytes())))
+            .collect(),
+        ini: None,
+        snapshot: None,
+        check_reads: true,
+    };
+    pull(state, b, task, timeout)
+        .await
+        .map(|(response, _)| response)
+}
+
+/// V1 is always terminal. A private converter is never a native relay.
 pub(super) async fn receive(
     state: &AppState,
     ip: &str,
@@ -266,6 +289,7 @@ impl Prepared<'_> {
         b: &Backend,
         method: Route,
         budget: Duration,
+        deadline: Instant,
     ) -> Result<CachedResponse, Failure> {
         let job = &self.job;
         let mut result = match method {
@@ -356,7 +380,11 @@ impl Prepared<'_> {
                     rules::restore_groups(&data.body, self.snapshot.as_ref(), emoji)?.into();
                 data
             }
-            Route::V2 => self.origin.run(state, job, Some((b, budget))).await?,
+            Route::V2 => {
+                self.origin
+                    .run(state, job, Some((b, budget, deadline)))
+                    .await?
+            }
         };
         if String::from_utf8_lossy(&result.body).contains("/__sg/f/") {
             return Err(Failure::OUTPUT);
@@ -463,7 +491,7 @@ pub(crate) async fn execute(
         let budget = left.min(Duration::from_millis(
             b.timeout_ms.unwrap_or(routing.attempt_timeout_ms),
         ));
-        let result = tokio::time::timeout(left, data.attempt(state, &b, *mode, budget))
+        let result = tokio::time::timeout(left, data.attempt(state, &b, *mode, budget, deadline))
             .await
             .unwrap_or(Err(Failure::TIMEOUT));
         let ms = started.elapsed().as_millis() as u64;
@@ -498,6 +526,9 @@ pub(crate) async fn execute(
                 };
             }
             Err(e) => {
+                if *mode == Route::V2 && (e.retryable || e == Failure::AUTH) {
+                    backends::invalidate_native(state, &b);
+                }
                 failed = e;
                 lease.finish_neutral(ms);
                 if !e.retryable {

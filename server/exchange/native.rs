@@ -1,6 +1,6 @@
 //! v1 is a one-hop conversion protocol, not a general URL proxy. Only the origin
 //! gateway owns the restoration map and applies the selected rule's postprocessor.
-use super::{Failure, backends, rules::RuleSnapshot, transport};
+use super::{Failure, backends, cascade, rules::RuleSnapshot, transport};
 use crate::{
     app::AppState, cache::CachedResponse, net_guard::read_response_bytes_limited, upstream::Backend,
 };
@@ -162,7 +162,7 @@ pub(super) struct Capabilities {
     pub rule_snapshot: bool,
     pub targets: Vec<String>,
     pub max_bytes: usize,
-    ready: bool,
+    pub ready: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub features: Vec<String>,
     #[serde(default)]
@@ -177,6 +177,7 @@ pub(super) struct Capabilities {
 async fn capabilities(
     State(state): State<AppState>,
     uri: axum::http::Uri,
+    headers: axum::http::HeaderMap,
 ) -> Result<Response, Failure> {
     let access = state.exchange.access.mode();
     if access == "disabled" || !state.get_settings().public_convert_enabled {
@@ -192,40 +193,41 @@ async fn capabilities(
     } else {
         Vec::new()
     };
-    Ok((
-        [(header::CACHE_CONTROL, "no-store")],
-        Json(Capabilities {
-            protocol: "subgate".into(),
-            version: if v2 { 2 } else { 1 },
-            access,
-            rule_snapshot: true,
-            targets: targets.iter().map(|s| s.to_string()).collect(),
-            features,
-            max_bytes: LIMIT,
-            max_sources: 16,
-            max_nodes: 3000,
-            max_source_bytes: 8 * 1024 * 1024,
-            protocols: [
-                "ss",
-                "ssr",
-                "vmess",
-                "vless",
-                "trojan",
-                "hysteria",
-                "hysteria2",
-                "tuic",
-                "anytls",
-                "socks5",
-            ]
-            .iter()
-            .copied()
-            .chain(v2.then_some("http"))
-            .map(|s| s.to_string())
-            .collect(),
-            ready: backends::has_executor(&state),
-        }),
-    )
-        .into_response())
+    let mut caps = Capabilities {
+        protocol: "subgate".into(),
+        version: if v2 { 2 } else { 1 },
+        access,
+        rule_snapshot: true,
+        targets: targets.iter().map(|s| s.to_string()).collect(),
+        features,
+        max_bytes: LIMIT,
+        max_sources: 16,
+        max_nodes: 3000,
+        max_source_bytes: 8 * 1024 * 1024,
+        protocols: [
+            "ss",
+            "ssr",
+            "vmess",
+            "vless",
+            "trojan",
+            "hysteria",
+            "hysteria2",
+            "tuic",
+            "anytls",
+            "socks5",
+        ]
+        .iter()
+        .copied()
+        .chain(v2.then_some("http"))
+        .map(|s| s.to_string())
+        .collect(),
+        ready: backends::has_executor(&state),
+    };
+    if v2 {
+        let path = cascade::Trace::probe(&state, &headers)?;
+        cascade::advertise(&state, &mut caps, &path).await;
+    }
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(caps)).into_response())
 }
 
 async fn convert(
@@ -233,6 +235,7 @@ async fn convert(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     request: Request,
 ) -> Result<Response, Failure> {
+    let started = std::time::Instant::now();
     let (parts, body) = request.into_parts();
     let settings = state.get_settings();
     let ip = crate::app::public_client_ip(&state, &settings, &parts.headers, addr);
@@ -287,14 +290,14 @@ async fn convert(
         .map_err(|_| Failure::LARGE)?;
     if parts.uri.path() == super::v2::SUBMIT {
         let job = tokio::task::spawn_blocking(move || {
-            let item: super::v2::Submission =
+            let mut item: super::v2::Submission =
                 serde_json::from_slice(&data).map_err(|_| Failure::INVALID)?;
             item.validate()?;
             Ok::<_, Failure>(item)
         })
         .await
         .map_err(|_| Failure::INVALID)??;
-        return super::v2::receive(&state, &ip, job).await;
+        return super::v2::receive(&state, &ip, job, started).await;
     }
     let payload = tokio::task::spawn_blocking(move || {
         let payload: Payload = serde_json::from_slice(&data).map_err(|_| Failure::INVALID)?;
@@ -333,17 +336,28 @@ fn endpoint(b: &Backend, path: &str) -> Result<String, Failure> {
     }
     Ok(format!("{}{path}", b.url.trim_end_matches('/')))
 }
-pub(super) async fn discover(s: &AppState, b: &Backend) -> Result<Capabilities, Failure> {
+pub(super) async fn discover(
+    s: &AppState,
+    b: &Backend,
+    transit: Option<cascade::Trace>,
+) -> Result<Capabilities, Failure> {
     // Fall back only when the v2 route is not implemented. Never treat an authentication,
     // transport, schema or capacity failure as permission to send a less protected request.
     for (version, path) in [(2, super::v2::CAP), (1, CAP)] {
-        let res = s
-            .exchange
-            .http
-            .get(endpoint(b, path)?)
-            .send()
-            .await
-            .map_err(|_| Failure::UNAVAILABLE)?;
+        if version == 1 && transit.is_some() {
+            return Err(Failure::UNSUPPORTED);
+        }
+        let mut request = s.exchange.http.get(endpoint(b, path)?);
+        if version == 2 {
+            let route = transit
+                .clone()
+                .unwrap_or_else(|| cascade::Trace::origin(s, Duration::from_secs(6)));
+            request = request.header(
+                cascade::HEADER,
+                serde_json::to_string(&route).map_err(|_| Failure::INVALID)?,
+            );
+        }
+        let res = request.send().await.map_err(|_| Failure::UNAVAILABLE)?;
         if version == 2 && matches!(res.status().as_u16(), 404 | 405) {
             continue;
         }
@@ -386,6 +400,14 @@ pub(super) async fn discover(s: &AppState, b: &Backend) -> Result<Capabilities, 
         if caps.targets.is_empty() {
             return Err(Failure::TARGET);
         }
+        if version == 2
+            && (caps.max_nodes == 0
+                || caps.max_source_bytes == 0
+                || caps.max_sources == 0
+                || caps.protocols.is_empty())
+        {
+            return Err(Failure::UNSUPPORTED);
+        }
         return Ok(caps);
     }
     Err(Failure::UNSUPPORTED)
@@ -425,6 +447,7 @@ pub(super) async fn submit(
             401 | 403 => Failure::AUTH,
             404 | 405 => Failure::UNSUPPORTED,
             413 => Failure::LARGE,
+            502 if path == super::v2::SUBMIT => Failure::OUTPUT,
             422 if has_rule => Failure::RULE,
             422 => Failure::UNSUPPORTED,
             429 => Failure::BUSY,

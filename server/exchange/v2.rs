@@ -1,11 +1,7 @@
 //! Native v2: only normalized, masked node material crosses the trust boundary.
 //! The remote converter reads one private node list. It cannot author configuration,
 //! return new credentials, or choose the origin's policy, labels, DNS or destination URLs.
-use super::{
-    Failure, formats,
-    native::{self, Payload},
-    transport,
-};
+use super::{Failure, cascade, formats, native, transport};
 use crate::{
     app::AppState, net_guard::read_response_bytes_limited, node_mask::MaskedRequest,
     upstream::Backend,
@@ -18,7 +14,9 @@ use axum::{
 use rand::RngExt;
 use serde::{Deserialize, Serialize};
 use serde_yaml::Value;
-use std::collections::{BTreeMap, HashMap};
+use std::{collections::HashMap, time::Instant};
+
+mod relay;
 
 pub(super) const CAP: &str = "/api/exchange/v2/capabilities";
 pub(super) const SUBMIT: &str = "/api/exchange/v2/convert";
@@ -34,6 +32,10 @@ pub(super) struct Submission {
     #[serde(default)]
     target_version: Option<String>,
     sources: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cascade: Option<cascade::Trace>,
+    #[serde(skip)]
+    index: Option<NodeIndex>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -44,15 +46,30 @@ struct Receipt {
     order: Vec<String>,
 }
 
-fn aliases(sources: &[String]) -> Result<Vec<String>, Failure> {
-    let mut names = Vec::new();
-    for text in sources {
-        let doc: Value = serde_yaml::from_str(text).map_err(|_| Failure::INVALID)?;
-        for node in doc["proxies"].as_sequence().ok_or(Failure::INVALID)? {
-            names.push(node["name"].as_str().ok_or(Failure::INVALID)?.to_owned());
+// Build once in the existing blocking validator, not once for every candidate
+// in each hop's pool. This index is not a client-supplied or serialized field.
+#[derive(Default)]
+struct NodeIndex {
+    positions: HashMap<String, usize>,
+    protocols: std::collections::HashSet<String>,
+}
+impl NodeIndex {
+    fn parse(sources: &[String]) -> Result<Self, Failure> {
+        let mut index = Self::default();
+        for text in sources {
+            let doc: Value = serde_yaml::from_str(text).map_err(|_| Failure::INVALID)?;
+            for node in doc["proxies"].as_sequence().ok_or(Failure::INVALID)? {
+                let name = node["name"].as_str().ok_or(Failure::INVALID)?;
+                let kind = node["type"].as_str().ok_or(Failure::INVALID)?;
+                let position = index.positions.len();
+                if index.positions.insert(name.to_owned(), position).is_some() {
+                    return Err(Failure::INVALID);
+                }
+                index.protocols.insert(kind.to_owned());
+            }
         }
+        Ok(index)
     }
-    Ok(names)
 }
 
 /// Keep optional, client-specific attributes on A. Project only masked identity and
@@ -93,27 +110,33 @@ fn project(body: &[u8]) -> Result<String, Failure> {
 
 impl Submission {
     pub(super) fn fits(&self, caps: &native::Capabilities) -> Result<(), Failure> {
+        if caps.version != 2
+            || !caps.targets.contains(&self.target)
+            || self.target_version.as_deref().is_some_and(|v| {
+                !caps
+                    .features
+                    .iter()
+                    .filter_map(|f| f.strip_prefix("surge:"))
+                    .any(|vs| vs.split(',').any(|n| n == v))
+            })
+        {
+            return Err(Failure::TARGET);
+        }
         if self.sources.len() > caps.max_sources
             || self.sources.iter().map(String::len).sum::<usize>() > caps.max_source_bytes
         {
             return Err(Failure::LARGE);
         }
-        let mut count = 0;
-        for src in &self.sources {
-            let doc: Value = serde_yaml::from_str(src).map_err(|_| Failure::INVALID)?;
-            for node in doc["proxies"].as_sequence().ok_or(Failure::INVALID)? {
-                count += 1;
-                if !caps
-                    .protocols
-                    .iter()
-                    .any(|p| node["type"].as_str() == Some(p))
-                {
-                    return Err(Failure::UNSUPPORTED);
-                }
-            }
-        }
-        if count > caps.max_nodes {
+        let index = self.index.as_ref().ok_or(Failure::INVALID)?;
+        if index.positions.len() > caps.max_nodes {
             return Err(Failure::LARGE);
+        }
+        if !index
+            .protocols
+            .iter()
+            .all(|kind| caps.protocols.contains(kind))
+        {
+            return Err(Failure::UNSUPPORTED);
         }
         Ok(())
     }
@@ -124,12 +147,14 @@ impl Submission {
             .into_iter()
             .map(|(_, body)| project(&body))
             .collect::<Result<Vec<_>, _>>()?;
-        let task = Self {
+        let mut task = Self {
             version: 2,
             request_id: format!("{:032x}", rand::rng().random::<u128>()),
             target: job.target.into(),
             target_version: formats::param(job.query, "ver"),
             sources,
+            cascade: None,
+            index: Default::default(),
         };
         task.validate().map_err(|e| {
             if e == Failure::INVALID {
@@ -140,7 +165,7 @@ impl Submission {
         })?;
         Ok(task)
     }
-    pub(super) fn validate(&self) -> Result<(), Failure> {
+    pub(super) fn validate(&mut self) -> Result<(), Failure> {
         if self.version != 2
             || self.request_id.len() != 32
             || !self.request_id.bytes().all(|b| b.is_ascii_hexdigit())
@@ -155,31 +180,29 @@ impl Submission {
             return Err(Failure::TARGET);
         }
         native::validate_sources(&self.sources, true)?;
-        let ids = aliases(&self.sources)?;
-        if ids.iter().collect::<std::collections::HashSet<_>>().len() != ids.len() {
-            return Err(Failure::INVALID);
-        }
+        self.index = Some(NodeIndex::parse(&self.sources)?);
         Ok(())
     }
-    fn verify(&self, receipt: Receipt) -> Result<Vec<usize>, Failure> {
+    fn verify(&self, receipt: &Receipt) -> Result<Vec<usize>, Failure> {
         if receipt.version != 2
             || receipt.request_id != self.request_id
             || receipt.target != self.target
         {
             return Err(Failure::OUTPUT);
         }
-        let mut map: HashMap<String, usize> = aliases(&self.sources)?
-            .into_iter()
-            .enumerate()
-            .map(|(i, id)| (id, i))
-            .collect();
+        let mut map = self
+            .index
+            .as_ref()
+            .ok_or(Failure::INVALID)?
+            .positions
+            .clone();
         if receipt.order.len() != map.len() {
             return Err(Failure::OUTPUT);
         }
         let order = receipt
             .order
-            .into_iter()
-            .map(|id| map.remove(&id).ok_or(Failure::OUTPUT))
+            .iter()
+            .map(|id| map.remove(id).ok_or(Failure::OUTPUT))
             .collect::<Result<Vec<_>, _>>()?;
         if !map.is_empty() {
             return Err(Failure::OUTPUT);
@@ -188,32 +211,22 @@ impl Submission {
     }
 }
 
-// Normalize via the receiver's existing private converter. The only returned values are
-// opaque IDs matched against this request. Never send converter YAML, headers or logs back.
+// Only rebuild the receipt after verifying the complete permutation at this hop.
 pub(super) async fn receive(
     state: &AppState,
     ip: &str,
-    job: Submission,
+    mut job: Submission,
+    started: Instant,
 ) -> Result<Response, Failure> {
-    let mut options = BTreeMap::new();
-    for (k, v) in [
-        ("new_name", "true"),
-        ("list", "true"),
-        ("emoji", "false"),
-        ("insert", "false"),
-        ("sort", "false"),
-    ] {
-        options.insert(k.to_string(), v.to_string());
+    let path = cascade::Trace::enter(state, job.cascade.take())?;
+    let deadline = path.deadline(started, state.pool.routing().total_timeout_ms);
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return Err(Failure::TIMEOUT);
     }
-    let input = Payload {
-        version: 1,
-        target: "clash".into(),
-        sources: job.sources,
-        options,
-        rule: None,
-    };
-    let response = transport::receive(state, ip, &input).await?;
-    let order = verified_order(&input.sources, &response.body)?;
+    let order = tokio::time::timeout(left, relay::execute(state, ip, &mut job, path, deadline))
+        .await
+        .map_err(|_| Failure::TIMEOUT)??;
     Ok((
         [
             (header::CACHE_CONTROL, "no-store"),
@@ -261,18 +274,30 @@ fn verified_order(sources: &[String], body: &[u8]) -> Result<Vec<String>, Failur
 pub(super) async fn push(
     s: &AppState,
     b: &Backend,
-    job: &Submission,
-    max_bytes: usize,
-) -> Result<Vec<usize>, Failure> {
+    job: &mut Submission,
+    caps: &native::Capabilities,
+    path: cascade::Trace,
+) -> Result<(Vec<usize>, Vec<String>), Failure> {
+    job.fits(caps)?;
+    // Old v2 executors deny unknown fields and cannot relay. Only negotiated
+    // peers receive the path, inside the validated JSON, not a strippable header.
+    job.cascade = caps
+        .features
+        .iter()
+        .any(|f| f == cascade::FEATURE)
+        .then_some(path);
     let data = serde_json::to_vec(job).map_err(|_| Failure::INVALID)?;
-    if data.len() > max_bytes.min(native::LIMIT) {
+    job.cascade = None;
+    if data.len() > caps.max_bytes.min(native::LIMIT) {
         return Err(Failure::LARGE);
     }
     let res = native::submit(s, b, SUBMIT, data, false).await?;
     let bytes = read_response_bytes_limited(res, RECEIPT_LIMIT)
         .await
         .map_err(|_| Failure::OUTPUT)?;
-    job.verify(serde_json::from_slice(&bytes).map_err(|_| Failure::OUTPUT)?)
+    let receipt: Receipt = serde_json::from_slice(&bytes).map_err(|_| Failure::OUTPUT)?;
+    let order = job.verify(&receipt)?;
+    Ok((order, receipt.order))
 }
 
 #[cfg(test)]
@@ -314,7 +339,15 @@ mod tests {
         ] {
             assert!(!data.contains(text))
         }
-        let order = aliases(&task.sources).unwrap();
+        let mut order: Vec<_> = task
+            .index
+            .as_ref()
+            .unwrap()
+            .positions
+            .keys()
+            .cloned()
+            .collect();
+        order.sort_by_key(|id| task.index.as_ref().unwrap().positions[id]);
         assert_eq!(order.len(), 2);
         let receipt = || Receipt {
             version: 2,
@@ -322,19 +355,19 @@ mod tests {
             request_id: task.request_id.clone(),
             order: order.clone(),
         };
-        assert_eq!(task.verify(receipt()).unwrap(), [0, 1]);
+        assert_eq!(task.verify(&receipt()).unwrap(), [0, 1]);
         let mut missing = receipt();
         missing.order.pop();
-        assert_eq!(task.verify(missing), Err(Failure::OUTPUT));
+        assert_eq!(task.verify(&missing), Err(Failure::OUTPUT));
         let mut wrong = receipt();
         wrong.request_id.clear();
-        assert_eq!(task.verify(wrong), Err(Failure::OUTPUT));
+        assert_eq!(task.verify(&wrong), Err(Failure::OUTPUT));
         let mut extra = receipt();
         extra.order.push("extra".into());
-        assert_eq!(task.verify(extra), Err(Failure::OUTPUT));
+        assert_eq!(task.verify(&extra), Err(Failure::OUTPUT));
         let mut wrong = receipt();
         wrong.target = "surge".into();
-        assert_eq!(task.verify(wrong), Err(Failure::OUTPUT));
+        assert_eq!(task.verify(&wrong), Err(Failure::OUTPUT));
         let returned = task.sources[0].replace(".invalid", ".example");
         assert_eq!(
             verified_order(&task.sources, returned.as_bytes()),
