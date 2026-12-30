@@ -9,21 +9,17 @@ import {
   Copy,
   ExternalLink,
   Globe,
-  KeyRound,
   Link2,
   QrCode,
-  RotateCcw,
   Share2,
   Smartphone,
   Sparkles,
 } from "lucide-vue-next";
 import { computed, onBeforeUnmount, ref, watch } from "vue";
-import { api } from "../api";
 import { copyToClipboard } from "../clipboard";
 import { useCopyFeedback } from "../composables/useCopyFeedback";
-import { buildAggExportPath, isRawAggFormat, ruleExportOptions, splitAggSubscriptionUrl } from "../utils/aggUrl";
+import { buildAggExportPath, isRawAggFormat, ruleExportOptions } from "../utils/aggUrl";
 import { generateQrSvg } from "@shared/qrcode";
-import ConfirmDialog from "./ui/ConfirmDialog.vue";
 import UiButton from "./ui/UiButton.vue";
 import UiDialog from "./ui/UiDialog.vue";
 import UiSelect from "./ui/UiSelect.vue";
@@ -47,8 +43,6 @@ const props = withDefaults(
 const emit = defineEmits<{
   "update:open": [open: boolean];
   notify: [msg: string, tone?: "ok" | "err" | "warn"];
-  changed: [];
-  updated: [profile: AggProfileView];
   openPublicSettings: [section?: "services" | "shortlink" | "base-url"];
 }>();
 
@@ -58,8 +52,6 @@ const selectedFormat = ref("auto");
 const rawFormat = computed(() => isRawAggFormat(selectedFormat.value));
 const ruleFormat = computed(() => ruleExportOptions.find((opt) => opt.value === selectedFormat.value));
 const selectedRule = ref("");
-const resetTokenOpen = ref(false);
-const resettingToken = ref(false);
 
 const normalizedBaseUrl = computed(() => normalizeBaseUrl(props.publicBaseUrl));
 const hasPublicBase = computed(() => Boolean(normalizedBaseUrl.value));
@@ -129,7 +121,6 @@ const activeUrl = computed(() => {
 });
 
 const displayUrl = computed(() => activeUrl.value);
-const displayUrlParts = computed(() => splitAggSubscriptionUrl(displayUrl.value));
 
 const outputBadgeLabel = computed(() => {
   if (ruleFormat.value) return ruleFormat.value.label;
@@ -228,29 +219,6 @@ watch(
 
 onBeforeUnmount(clearImportFallback);
 
-async function confirmResetToken() {
-  const profile = props.profile;
-  if (!profile || resettingToken.value) return;
-  resettingToken.value = true;
-  try {
-    const updated = await api.resetAggProfileToken(profile.id);
-    resetTokenOpen.value = false;
-    emit("updated", updated);
-    emit("changed");
-    emit("notify", t("admin.idReset"), "ok");
-  } catch (err) {
-    emit(
-      "notify",
-      t("profiles.failedResetSubscriptionIdReason", {
-        reason: err instanceof Error ? err.message : t("common.unknownError"),
-      }),
-      "err",
-    );
-  } finally {
-    resettingToken.value = false;
-  }
-}
-
 // A closed Element Plus select still consumes Escape on its read-only input.
 function onFormatEscape(event: KeyboardEvent) {
   if (event.isComposing || !(event.target instanceof HTMLInputElement)) return;
@@ -281,35 +249,6 @@ function goConfigureBaseUrl() {
     </template>
 
     <div v-if="profile" class="st-exp-body" @keydown.esc.capture="onFormatEscape">
-      <div v-if="!hasPublicBase" class="st-exp-token-bar">
-        <div class="st-exp-token-meta">
-          <span class="st-exp-token-label">
-            <KeyRound class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            {{ t("admin.subscriptionId") }}
-          </span>
-          <code class="mono st-exp-token-value">{{ profile.token }}</code>
-        </div>
-        <div class="st-exp-token-actions">
-          <UiButton
-            variant="quiet"
-            size="sm"
-            @click="copyText(profile.token, 'exp:token', t('admin.subscriptionIdCopied'))"
-          >
-            <Check v-if="isCopied('exp:token')" class="h-3.5 w-3.5 text-ok" />
-            <Copy v-else class="h-3.5 w-3.5" />
-            {{ isCopied("exp:token") ? t("common.copied") : t("admin.copyId") }}
-          </UiButton>
-          <UiButton
-            variant="danger-quiet"
-            size="sm"
-            @click="resetTokenOpen = true"
-          >
-            <RotateCcw class="h-3.5 w-3.5" />
-            {{ t("admin.resetId") }}
-          </UiButton>
-        </div>
-      </div>
-
       <div v-if="!hasPublicBase" class="st-exp-setup-gate" role="status">
         <span class="st-exp-setup-icon" aria-hidden="true">
           <Globe class="h-5 w-5" />
@@ -422,8 +361,7 @@ function goConfigureBaseUrl() {
             </span>
           </div>
           <div class="st-exp-output-row">
-            <output v-if="displayUrlParts" class="mono st-exp-output-value"><span v-if="displayUrlParts.origin" class="st-agg-url-origin">{{ displayUrlParts.origin }}</span><span class="st-agg-url-prefix">{{ displayUrlParts.prefix }}</span><span class="st-agg-url-token">{{ displayUrlParts.token }}</span><span v-if="displayUrlParts.query" class="st-agg-url-query">{{ displayUrlParts.query }}</span></output>
-            <output v-else class="mono st-exp-output-value">{{ displayUrl || "—" }}</output>
+            <code class="mono st-exp-output-value" :title="displayUrl || undefined">{{ displayUrl || "—" }}</code>
             <UiButton
               variant="primary"
               size="sm"
@@ -435,34 +373,6 @@ function goConfigureBaseUrl() {
               <Copy v-else class="h-3.5 w-3.5" />
               {{ isCopied("exp:active") ? t("common.copied") : t("common.copyLink") }}
             </UiButton>
-          </div>
-          <div class="st-exp-id-strip">
-            <div class="st-exp-id-meta">
-              <span class="st-exp-token-label">
-                <KeyRound class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                {{ t("admin.subscriptionId") }}
-              </span>
-              <code class="mono st-exp-token-value">{{ profile.token }}</code>
-            </div>
-            <div class="st-exp-token-actions">
-              <UiButton
-                variant="quiet"
-                size="sm"
-                @click="copyText(profile.token, 'exp:token', t('admin.subscriptionIdCopied'))"
-              >
-                <Check v-if="isCopied('exp:token')" class="h-3.5 w-3.5 text-ok" />
-                <Copy v-else class="h-3.5 w-3.5" />
-                {{ isCopied("exp:token") ? t("common.copied") : t("admin.copyId") }}
-              </UiButton>
-              <UiButton
-                variant="danger-quiet"
-                size="sm"
-                @click="resetTokenOpen = true"
-              >
-                <RotateCcw class="h-3.5 w-3.5" />
-                {{ t("admin.resetId") }}
-              </UiButton>
-            </div>
           </div>
         </div>
 
@@ -565,16 +475,6 @@ function goConfigureBaseUrl() {
       <UiButton variant="quiet" size="sm" @click="emit('update:open', false)">{{ t("common.close") }}</UiButton>
     </template>
   </UiDialog>
-
-  <ConfirmDialog
-    :open="resetTokenOpen"
-    :title="t('profiles.resetSubscriptionId')"
-    :message="profile ? t('profiles.resetLinkWarning', { name: profile.name }) : ''"
-    :confirm-label="t('common.confirmReset')"
-    :loading="resettingToken"
-    @update:open="(val) => !val && (resetTokenOpen = false)"
-    @confirm="confirmResetToken"
-  />
 </template>
 
 <style scoped>
@@ -670,31 +570,13 @@ function goConfigureBaseUrl() {
   line-height: 1;
 }
 .st-exp-output {
-  position: relative;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 13px 14px;
-  overflow: hidden;
-  border: 1px solid var(--st-brand-line);
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--st-line);
   border-radius: 12px;
-  background: color-mix(in srgb, var(--st-brand-soft) 28%, var(--st-bg));
-  box-shadow: var(--st-shadow-1);
-}
-.st-exp-output::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  background: radial-gradient(
-    220px 100px at 98% 0%,
-    color-mix(in srgb, var(--st-brand) 14%, transparent),
-    transparent 74%
-  );
-}
-.st-exp-output > * {
-  position: relative;
-  z-index: 1;
+  background: var(--st-bg-soft);
 }
 .st-exp-output-head {
   display: flex;
@@ -712,9 +594,8 @@ function goConfigureBaseUrl() {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 8px 8px 8px 12px;
+  padding: 6px 6px 6px 10px;
   border: 1px solid var(--st-line);
-  border-left: 3px solid var(--st-brand);
   border-radius: 9px;
   background: var(--st-bg);
 }
@@ -722,40 +603,10 @@ function goConfigureBaseUrl() {
   min-width: 0;
   flex: 1 1 auto;
   overflow-wrap: anywhere;
-  color: var(--st-ink);
-  font-size: 12px;
-  line-height: 1.55;
+  color: var(--st-ink-2);
+  font-size: 11.5px;
+  line-height: 1.5;
   user-select: all;
-}
-.st-agg-url-origin {
-  color: var(--st-ink-3);
-}
-.st-agg-url-prefix {
-  color: var(--st-ink-2);
-}
-.st-agg-url-token {
-  color: var(--st-brand-text);
-  font-weight: 700;
-}
-.st-agg-url-query {
-  color: var(--st-ink-2);
-}
-.st-exp-id-strip {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px 12px;
-  padding-top: 9px;
-  border-top: 1px dashed color-mix(in srgb, var(--st-brand-line) 70%, var(--st-line));
-}
-.st-exp-id-meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 8px;
-  min-width: 0;
-  flex: 1 1 auto;
 }
 .st-exp-quick {
   display: flex;
@@ -850,79 +701,7 @@ function goConfigureBaseUrl() {
   border-radius: 8px;
   background: var(--st-bg-soft);
 }
-.st-exp-token-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px 12px;
-  padding: 9px 12px;
-  border: 1px solid var(--st-line);
-  border-left: 3px solid color-mix(in srgb, var(--st-violet) 65%, transparent);
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--st-bg-soft) 78%, var(--st-bg));
-}
-.st-exp-token-meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 8px;
-  min-width: 0;
-  flex: 1 1 auto;
-}
-.st-exp-token-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  flex: none;
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--st-ink-2);
-}
-.st-exp-token-value {
-  display: inline-block;
-  min-width: 0;
-  max-width: 100%;
-  padding: 2px 8px;
-  border: 1px solid var(--st-line);
-  border-radius: 6px;
-  background: var(--st-bg);
-  font-size: 12px;
-  font-weight: 600;
-  line-height: 1.45;
-  color: var(--st-ink);
-  word-break: break-all;
-  user-select: all;
-}
-.st-exp-token-actions {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  flex: none;
-}
-.st-exp-token-actions :deep(.el-button + .el-button) {
-  margin-left: 0;
-}
 @media (max-width: 639px) {
-  .st-exp-token-bar,
-  .st-exp-id-strip {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 8px;
-  }
-  .st-exp-token-meta,
-  .st-exp-id-meta {
-    flex: none;
-    width: 100%;
-  }
-  .st-exp-token-actions {
-    width: 100%;
-    justify-content: flex-end;
-  }
-  .st-exp-token-actions :deep(.el-button) {
-    min-height: 34px;
-  }
   .st-exp-formats {
     grid-template-columns: minmax(0, 1fr);
   }
