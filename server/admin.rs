@@ -1879,11 +1879,6 @@ pub async fn save_settings(
         Ok(url) => body.node_mask_public_base_url = url,
         Err(msg) => return err_response(StatusCode::BAD_REQUEST, &msg),
     }
-    if body.node_mask_enabled
-        && let Err(msg) = crate::node_mask::resolve_mask_base_url(&state, &body)
-    {
-        return err_response(StatusCode::BAD_REQUEST, &msg);
-    }
     body.version_provider = sanitize_version_provider(&body.version_provider);
     body.brand_name = sanitize_brand_name(&body.brand_name);
     body.default_subscription_name =
@@ -2765,11 +2760,6 @@ pub async fn import_config_handler(
                     Ok(url) => url,
                     Err(msg) => return err_response(StatusCode::BAD_REQUEST, &msg),
                 };
-                if settings.node_mask_enabled
-                    && let Err(msg) = crate::node_mask::resolve_mask_base_url(&state, &settings)
-                {
-                    return err_response(StatusCode::BAD_REQUEST, &msg);
-                }
                 Some(settings)
             }
             Err(e) => return err_response(StatusCode::BAD_REQUEST, &format!("settings 配置无效: {e}")),

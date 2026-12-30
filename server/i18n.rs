@@ -74,6 +74,7 @@ fn build_catalog() -> Catalog {
         include_str!("i18n/converters.json"),
         include_str!("i18n/diagnostics.json"),
         include_str!("i18n/gateway.json"),
+        include_str!("i18n/mask_exchange.json"),
         include_str!("i18n/network.json"),
         include_str!("i18n/nodes.json"),
         include_str!("i18n/rules.json"),

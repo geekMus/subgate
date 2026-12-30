@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { literalMessage, t } from "@shared/i18n";
 import ConfigImportDialog from "./public-page/ConfigImportDialog.vue";
+import ExchangePanel from "./public-page/ExchangePanel.vue";
 import ConfigExportDialog from "./public-page/ConfigExportDialog.vue";
 import { remoteItemError, validateGroupName, type RemoteConfigEntry } from "./public-page/validation";
 import {
@@ -156,6 +157,7 @@ const {
 
 const loadingSettings = ref(true);
 const loaded = ref(false);
+const savedConvertEnabled = ref(false);
 const loadError = ref("");
 const saving = ref(false);
 const fieldErrors = reactive<Record<string, string>>({});
@@ -1493,6 +1495,7 @@ async function loadSettings() {
       shortLinkPublicBaseUrl: unifiedBase,
     };
     commitSettings(settings);
+    savedConvertEnabled.value = settings.publicConvertEnabled;
     applyBranding(settings);
     loaded.value = true;
   } catch (err) {
@@ -1638,6 +1641,7 @@ async function save() {
   try {
     const saved = await api.saveSettings(settingsPayload());
     commitSettings(saved);
+    savedConvertEnabled.value = saved.publicConvertEnabled;
     applyBranding(saved);
     emit("notify", t("publicPage.settingsSaved"), "ok");
   } catch (err) {
@@ -2522,6 +2526,21 @@ onMounted(() => {
           </div>
         </section>
       </form>
+
+      <section id="native-exchange" class="st-card st-settings-section st-public-section">
+        <header class="st-settings-section-head st-public-section-head">
+          <div class="st-settings-head-main">
+            <span class="st-head-icon st-head-icon--teal"><ArrowLeftRight class="h-3.5 w-3.5" /></span>
+            <div class="st-public-section-heading">
+              <h3>{{ t("exchange.nativeService") }}</h3>
+              <p>{{ t("exchange.serviceHint") }}</p>
+            </div>
+          </div>
+        </header>
+        <div class="st-public-section-body">
+          <ExchangePanel :conversion-enabled="savedConvertEnabled" @notify="(msg, tone) => emit('notify', msg, tone)" />
+        </div>
+      </section>
     </template>
 
     <UiDialog

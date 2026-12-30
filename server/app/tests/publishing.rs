@@ -42,6 +42,9 @@ rules:
                     let seen = Arc::clone(&seen_clone);
                     async move {
                         if let Some(config) = q.get("config") {
+                            let ini = reqwest::get(config).await.unwrap()
+                                .error_for_status().unwrap().text().await.unwrap();
+                            assert!(ini.contains("ruleset="));
                             seen.lock().unwrap().push(config.clone());
                         }
                         Response::builder()
@@ -306,7 +309,8 @@ rules:
     let seen = seen_config.lock().unwrap().clone();
     assert_eq!(seen.len(), 1);
     assert!(seen[0].starts_with("http://127.0.0.1:"), "{}", seen[0]);
-    assert!(seen[0].ends_with(&route), "{}", seen[0]);
+    assert!(seen[0].starts_with(&format!("http://{}/__sg/f/", state.exchange.listen.get().unwrap())));
+    assert_eq!(client.get(&seen[0]).send().await.unwrap().status(), StatusCode::NOT_FOUND);
 
     let mut updated_profile = profile.clone();
     updated_profile["extraRules"] = json!(["DOMAIN-SUFFIX,new-test.example,DIRECT"]);

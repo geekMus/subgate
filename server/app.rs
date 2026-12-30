@@ -153,6 +153,7 @@ impl LogBatchWriter {
 
 #[derive(Clone)]
 pub struct AppState {
+    pub exchange: Arc<crate::exchange::Exchange>,
     pub config: Arc<ServerConfig>,
     pub db: Arc<GuardDatabase>,
     pub log_writer: LogBatchWriter,
@@ -233,6 +234,7 @@ impl AppState {
 
         let log_writer = LogBatchWriter::spawn(Arc::clone(&db));
         Ok(Self {
+            exchange: Arc::new(crate::exchange::Exchange::new(&db)),
             config: Arc::new(config),
             db,
             log_writer,
@@ -503,6 +505,7 @@ impl AppState {
             loop {
                 let interval_sec = state.pool.routing().probe_interval_sec.max(5);
                 probe_all_backends(&state).await;
+                crate::exchange::refresh(&state).await;
                 tokio::time::sleep(Duration::from_secs(interval_sec)).await;
             }
         })
@@ -1685,7 +1688,7 @@ async fn admin_security_headers(req: Request<Body>, next: Next) -> Response {
     res
 }
 
-fn public_client_ip(
+pub(crate) fn public_client_ip(
     state: &AppState,
     settings: &RuntimeSettings,
     headers: &HeaderMap,
@@ -1980,6 +1983,7 @@ async fn public_preview_handler(
                 .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
             res
         }
+        Err(crate::proxy::PublicPreviewError { failure: Some(f), .. }) => f.into_response(),
         Err(err) => crate::public_error::public_json_error(
             err.status,
             err.code,
@@ -2259,7 +2263,9 @@ async fn public_fallback_handler(
     }
 
     if let Some(token) = path.strip_prefix(crate::node_mask::MASK_CALLBACK_PREFIX) {
-        if token.is_empty() || token.contains('/') {
+        if state.get_settings().node_mask_public_base_url.is_empty()
+            || token.is_empty() || token.contains('/')
+        {
             return public_error_response(&method, &headers, StatusCode::NOT_FOUND, &state);
         }
         if method != Method::GET && method != Method::HEAD {
@@ -2753,7 +2759,10 @@ async fn handle_agg_public_request(
         return res;
     }
 
-    if !effective_rule.is_empty() && settings.public_convert_enabled {
+    if !effective_rule.is_empty() && !settings.public_convert_enabled {
+        return crate::exchange::Failure::DISABLED.into_response();
+    }
+    if !effective_rule.is_empty() {
         let prepared = {
             let db = Arc::clone(&state.db);
             let token_owned = raw_token.to_string();
@@ -2861,6 +2870,7 @@ async fn handle_agg_public_request(
 /// conversion endpoints, public bootstrap/short-link APIs and /healthz.
 pub fn build_public_router(state: AppState) -> Router {
     Router::new()
+        .merge(crate::exchange::public_routes())
         .route("/healthz", get(healthz))
         .route("/api/public/config", get(public_converter_config))
         .route(
@@ -2891,6 +2901,8 @@ pub fn build_public_router(state: AppState) -> Router {
 /// Password login is required; keep this listener on trusted networks as well.
 pub fn build_admin_router(state: AppState) -> Router {
     let protected_routes: Router<AppState> = Router::new()
+        .merge(crate::exchange::access::admin_routes())
+        .merge(crate::exchange::admin_routes())
         .route("/metrics", get(admin::metrics))
         .route(
             "/api/admin/password",

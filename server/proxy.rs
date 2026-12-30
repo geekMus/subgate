@@ -595,11 +595,7 @@ async fn write_log(state: &AppState, meta: &RequestMeta<'_>, details: LogDetails
     let latency_ms = meta.start.elapsed().as_millis() as u64;
     state.metrics.observe_latency(latency_ms);
     let failover = details.attempts.len() > 1;
-    let attempt_count = if details.attempts.is_empty() {
-        if details.cache_status.is_some() { 0 } else { 1 }
-    } else {
-        details.attempts.len() as i64
-    };
+    let attempt_count = details.attempts.len() as i64;
     let confirmed = {
         let mut c = confirmed_subscription_fields(
             details.response_kind.as_deref(),
@@ -720,16 +716,42 @@ async fn write_log(state: &AppState, meta: &RequestMeta<'_>, details: LogDetails
     let _ = meta.query_raw;
 }
 
-struct DispatchResult {
-    response: CachedResponse,
-    attempts: Vec<AttemptRecord>,
-    backend_id: Option<i64>,
-    backend_name: Option<String>,
-    from_upstream: bool,
+pub(crate) struct DispatchResult {
+    pub(crate) failure: Option<crate::exchange::Failure>,
+    pub(crate) response: CachedResponse,
+    pub(crate) attempts: Vec<AttemptRecord>,
+    pub(crate) backend_id: Option<i64>,
+    pub(crate) backend_name: Option<String>,
+    pub(crate) from_upstream: bool,
     /// Original upstream status code, if an upstream response was received.
-    upstream_status: Option<u16>,
+    pub(crate) upstream_status: Option<u16>,
     /// Detailed failure reason for admin logs; never sent in the public response body.
-    error_detail: Option<String>,
+    pub(crate) error_detail: Option<String>,
+}
+
+impl DispatchResult {
+    pub(crate) fn rejected(f: crate::exchange::Failure) -> Self {
+        let response = f.cached();
+        let id = response
+            .headers
+            .iter()
+            .find(|(k, _)| k == "x-request-id")
+            .map(|(_, v)| v.as_str())
+            .unwrap_or_default();
+        Self {
+            failure: Some(f),
+            error_detail: Some(format!(
+                "{}; requestId={id}; retryable={}",
+                f.reason, f.retryable
+            )),
+            response,
+            attempts: Vec::new(),
+            backend_id: None,
+            backend_name: None,
+            from_upstream: false,
+            upstream_status: None,
+        }
+    }
 }
 
 fn is_retryable_status(status: u16) -> bool {
@@ -1051,6 +1073,7 @@ async fn dispatch_upstream(
                     (response, None)
                 };
                 return DispatchResult {
+                    failure: None,
                     response,
                     attempts,
                     backend_id: Some(backend.id),
@@ -1115,6 +1138,7 @@ async fn dispatch_upstream(
             (true, Some(original_status))
         };
         return DispatchResult {
+            failure: None,
             response,
             attempts,
             backend_id,
@@ -1128,6 +1152,7 @@ async fn dispatch_upstream(
     let detail = last_error.unwrap_or_else(|| "upstream request failed".into());
     let last_attempt = attempts.last();
     DispatchResult {
+        failure: None,
         response: crate::public_error::public_cached_json_error(
             502,
             crate::public_error::PublicErrorCode::BadGateway,
@@ -1605,14 +1630,10 @@ async fn apply_region_policy_with_profile(
     target: &str,
     rule_id: &str,
     profile: &crate::region_policy::RulePostprocessProfile,
-) {
-    if !(200..300).contains(&response.status) || response.body.is_empty() {
-        return;
-    }
-    if !is_clash_family_target(target) {
-        return;
-    }
-    let settings = state.get_settings();
+    settings: &crate::models::RuntimeSettings,
+) -> bool {
+    if !is_clash_family_target(target) { return true; }
+    if response.body.is_empty() { return false; }
     let config = crate::region_policy::RegionPolicyConfig {
         conflict: crate::region_policy::ConflictPolicy::parse(&settings.region_policy_conflict),
         priority: settings.region_priority.clone(),
@@ -1640,7 +1661,7 @@ async fn apply_region_policy_with_profile(
             let budget = std::time::Duration::from_millis(crate::node_geo::ENRICH_TIMEOUT_MS);
             match tokio::time::timeout(
                 budget,
-                state.node_geo.enrich(&candidates, &state.geo, &settings),
+                state.node_geo.enrich(&candidates, &state.geo, settings),
             )
             .await
             {
@@ -1683,6 +1704,7 @@ async fn apply_region_policy_with_profile(
             .region_policy_errors_total
             .fetch_add(1, Ordering::Relaxed);
     }
+    let success = outcome.report.fallback_reason.is_none();
     state.record_region_diagnostic(outcome.report.clone());
     if let Some(rewritten) = outcome.body {
         response.body = Bytes::from(rewritten);
@@ -1709,56 +1731,66 @@ async fn apply_region_policy_with_profile(
             Ordering::Relaxed,
         );
     }
+    success
 }
 
-async fn apply_builtin_region_policy(
-    state: &AppState,
-    response: &mut CachedResponse,
-    target: &str,
-    rule: &'static crate::builtin_rules::BuiltinRule,
-) {
-    if !rule.has_region_policy() {
-        return;
-    }
-    let settings = state.get_settings();
-    apply_region_policy_with_profile(
-        state,
-        response,
-        target,
-        rule.id,
-        &settings.rule_postprocess,
-    )
-    .await;
+/// Borrow a single settings generation from admission through retries and postprocessing.
+struct RuleExecutionPlan<'a> {
+    settings: &'a crate::models::RuntimeSettings,
+    builtin: Option<&'static crate::builtin_rules::BuiltinRule>,
+    dynamic: Option<&'a crate::rule_center::DynamicRule>,
 }
 
-async fn apply_dynamic_region_policy(
-    state: &AppState,
-    response: &mut CachedResponse,
-    target: &str,
-    rule: &crate::rule_center::DynamicRule,
-) {
-    apply_region_policy_with_profile(state, response, target, &rule.id, &rule.profile).await;
-}
+impl RuleExecutionPlan<'_> {
+    fn snapshot(&self, query: &str, protected: bool) -> Option<String> {
+        if let Some(rule) = self.dynamic {
+            return Some(crate::rule_center::render_ini(rule));
+        }
+        let rule = self.builtin?;
+        if protected
+            && self.settings.builtin_fetch_mode != "mirror"
+            && !self
+                .settings
+                .rule_postprocess
+                .base_source
+                .eq_ignore_ascii_case("upstream")
+        {
+            return Some(rule.static_config.to_owned());
+        }
+        // Mirror and administrator-selected upstream rules remain normal external resources.
+        let config = parse_subscription_request("/sub", query).config_url;
+        crate::builtin_rules::rule_from_config_url(&config).map(|_| rule.static_config.to_string())
+    }
 
-async fn apply_response_region_policy(
-    state: &AppState,
-    response: &mut CachedResponse,
-    target: &str,
-    builtin_rule: Option<&'static crate::builtin_rules::BuiltinRule>,
-    dynamic_rule: Option<&crate::rule_center::DynamicRule>,
-    allow_create: bool,
-) {
-    if let Some(rule) = dynamic_rule {
-        apply_dynamic_region_policy(state, response, target, rule).await;
-        return;
+    async fn finish(
+        &self,
+        state: &AppState,
+        response: &mut CachedResponse,
+        target: &str,
+        allow_create: bool,
+    ) -> bool {
+        let policy = self
+            .dynamic
+            .map(|r| (r.id.as_str(), &r.profile))
+            .or_else(|| {
+                self.builtin
+                    .filter(|b| b.has_region_policy())
+                    .map(|b| (b.id, &self.settings.rule_postprocess))
+            });
+        if let Some((id, profile)) = policy {
+            return apply_region_policy_with_profile(
+                state,
+                response,
+                target,
+                id,
+                profile,
+                self.settings,
+            )
+            .await;
+        }
+        apply_region_group_repair(response, target, allow_create);
+        true
     }
-    if let Some(rule) = builtin_rule
-        && rule.has_region_policy()
-    {
-        apply_builtin_region_policy(state, response, target, rule).await;
-        return;
-    }
-    apply_region_group_repair(response, target, allow_create);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1773,60 +1805,61 @@ async fn dispatch_with_optional_mask(
     parsed: &ParsedSubRequest,
     pinned_backend: Option<i64>,
     sel_ctx: &SelectionContext,
-    mask_enabled: bool,
+    settings: &crate::models::RuntimeSettings,
     short_code: Option<&str>,
-    explicit_builtin_rule: Option<&'static crate::builtin_rules::BuiltinRule>,
-    explicit_dynamic_rule: Option<crate::rule_center::DynamicRule>,
+    builtin: Option<&'static crate::builtin_rules::BuiltinRule>,
+    dynamic: Option<crate::rule_center::DynamicRule>,
+    aggregate: Option<&[u8]>,
 ) -> DispatchResult {
-    let allow_create = allow_create_region_groups(state, parsed);
-    let response_target = effective_output_target(query_raw, headers);
-    let (builtin_rule, dynamic_rule) = if explicit_builtin_rule.is_some() || explicit_dynamic_rule.is_some() {
-        (explicit_builtin_rule, explicit_dynamic_rule)
-    } else {
-        let settings = state.get_settings();
-        let builtin = if settings.builtin_rules_enabled {
-            crate::builtin_rules::rule_from_config_url(&parsed.config_url)
-        } else {
-            None
-        };
-        let dynamic = crate::rule_center::dynamic_rule_id_from_config_url(&parsed.config_url)
-            .and_then(|id| {
-                settings
-                    .dynamic_rules
-                    .iter()
-                    .find(|rule| rule.id == id && rule.status == "published")
-                    .cloned()
-            });
-        (builtin, dynamic)
+    use crate::exchange::{Failure, Job};
+    let target = effective_output_target(query_raw, headers);
+    let plan = RuleExecutionPlan {
+        settings,
+        builtin,
+        dynamic: dynamic.as_ref(),
     };
-    if mask_enabled && path == crate::node_mask::MASK_SUPPORTED_PATH {
-        let mut masked = match crate::node_mask::prepare_masked_request(
-            state,
-            query_raw,
-            headers,
-            short_code,
-        )
-        .await
+    let mask = settings.node_mask_enabled && path == crate::node_mask::MASK_SUPPORTED_PATH;
+    if let Some(rule) = &plan.dynamic {
+        if !is_clash_family_target(&target) {
+            return DispatchResult::rejected(Failure::TARGET);
+        }
+        if !rule.spec.groups.is_empty()
+            && url::form_urlencoded::parse(query_raw.as_bytes())
+                .any(|(key, value)| key == "list" && matches!(value.as_ref(), "true" | "1"))
         {
-            Ok(masked) => masked,
-            Err(err) => {
-                return DispatchResult {
-                    response: crate::public_error::public_cached_json_error(
-                        err.status,
-                        crate::public_error::PublicErrorCode::MaskPrepareFailed,
-                        Some(&err.message),
-                    ),
-                    attempts: Vec::new(),
-                    backend_id: None,
-                    backend_name: None,
-                    from_upstream: false,
-                    upstream_status: None,
-                    error_detail: Some(err.message),
-                };
-            }
-        };
+            return DispatchResult::rejected(Failure::TARGET);
+        }
+    }
+    if (plan.dynamic.is_none()
+        && crate::rule_center::dynamic_rule_id_from_config_url(&parsed.config_url).is_some())
+        || (plan.builtin.is_none()
+            && crate::builtin_rules::rule_from_config_url(&parsed.config_url).is_some())
+    {
+        return DispatchResult::rejected(Failure::RULE);
+    }
+    let ini = plan.snapshot(query_raw, mask || aggregate.is_some());
+    let legacy_allowed = mask
+        && aggregate.is_none()
+        && ini.is_none()
+        && !settings.node_mask_public_base_url.trim().is_empty()
+        && crate::exchange::legacy_only(state, pinned_backend);
+    let mut result = if legacy_allowed {
+        // This compatibility path is never selected after a private/native failure.
+        let mut masked =
+            match crate::node_mask::prepare_masked_request(state, query_raw, headers, short_code)
+                .await
+            {
+                Ok(masked) => masked,
+                Err(_) => {
+                    return DispatchResult::rejected(Failure::new(
+                        502,
+                        "mask_prepare_failed",
+                        false,
+                    ));
+                }
+            };
         masked.mark_dispatching();
-        let mut result = dispatch_upstream(
+        let mut legacy = dispatch_upstream(
             state,
             method,
             path,
@@ -1839,64 +1872,69 @@ async fn dispatch_with_optional_mask(
             sel_ctx,
         )
         .await;
-        if let Some(name) = result.backend_name.as_deref() {
-            masked.mark_backend(name);
-        }
-        if result.from_upstream && (200..300).contains(&result.response.status) {
-            if let Err(message) = masked.restore_response(&mut result.response) {
-                let detail = format!("mask restore failed: {message}");
-                result.response = crate::public_error::public_cached_json_error(
-                    502,
-                    crate::public_error::PublicErrorCode::MaskRestoreFailed,
-                    None,
-                );
-                result.from_upstream = false;
-                result.error_detail = Some(detail.clone());
-                masked.finish_failure(&detail);
-                return result;
+        if legacy.from_upstream && (200..300).contains(&legacy.response.status) {
+            if masked.restore_response(&mut legacy.response).is_err() {
+                masked.finish_failure("mask_restore_failed");
+                return DispatchResult::rejected(Failure::new(502, "mask_restore_failed", false));
             }
             masked.finish_success();
-            apply_response_region_policy(
+        } else {
+            masked.finish_failure("backend_unavailable");
+            return DispatchResult::rejected(Failure::UNAVAILABLE);
+        }
+        legacy
+    } else if path == "/sub" && (mask || aggregate.is_some() || ini.is_some()) {
+        crate::exchange::execute(
+            state,
+            Job {
+                target: &target,
+                query: query_raw,
+                headers,
+                mask,
+                aggregate,
+                short_code,
+                ini,
+            },
+            sel_ctx,
+            pinned_backend,
+        )
+        .await
+    } else {
+        dispatch_upstream(
+            state,
+            method,
+            path,
+            query_raw,
+            headers,
+            body_bytes,
+            client_ip,
+            parsed,
+            pinned_backend,
+            sel_ctx,
+        )
+        .await
+    };
+    if result.from_upstream
+        && (200..300).contains(&result.response.status)
+        && !plan
+            .finish(
                 state,
                 &mut result.response,
-                &response_target,
-                builtin_rule,
-                dynamic_rule.as_ref(),
-                allow_create,
+                &target,
+                allow_create_region_groups(state, parsed),
             )
-            .await;
-        } else {
-            let reason = result
-                .error_detail
-                .clone()
-                .unwrap_or_else(|| format!("后端返回 HTTP {}", result.response.status));
-            masked.finish_failure(&reason);
-        }
-        return result;
+            .await
+    {
+        let mut failure =
+            DispatchResult::rejected(Failure::new(502, "rule_postprocess_failed", false));
+        failure.attempts = result.attempts;
+        failure.backend_id = result.backend_id;
+        failure.backend_name = result.backend_name;
+        failure.upstream_status = result.upstream_status;
+        return failure;
     }
-    let mut result = dispatch_upstream(
-        state,
-        method,
-        path,
-        query_raw,
-        headers,
-        body_bytes,
-        client_ip,
-        parsed,
-        pinned_backend,
-        sel_ctx,
-    )
-    .await;
-    if result.from_upstream && (200..300).contains(&result.response.status) {
-        apply_response_region_policy(
-            state,
-            &mut result.response,
-            &response_target,
-            builtin_rule,
-            dynamic_rule.as_ref(),
-            allow_create,
-        )
-        .await;
+    if method == Method::HEAD {
+        result.response.body = Bytes::new();
     }
     result
 }
@@ -1936,6 +1974,7 @@ pub struct PublicPreviewResponse {
 
 #[derive(Debug, Clone)]
 pub struct PublicPreviewError {
+    pub failure: Option<crate::exchange::Failure>,
     pub status: StatusCode,
     pub code: crate::public_error::PublicErrorCode,
     pub message: String,
@@ -2017,6 +2056,10 @@ fn validate_guarded_execution(
     has_internal_rule_config: bool,
     peer_trusted_proxy: bool,
 ) -> Result<SelectionContext, GuardedReject> {
+    if headers.contains_key("x-subgate-executor") {
+        let code = crate::public_error::PublicErrorCode::Forbidden;
+        return Err(GuardedReject::Block(StatusCode::FORBIDDEN,code,code.default_message().into()));
+    }
     if has_multiple_config_params(query_raw) {
         return Err(GuardedReject::Block(
             StatusCode::BAD_REQUEST,
@@ -2164,6 +2207,7 @@ pub async fn handle_guarded_preview(
                 crate::public_error::PublicErrorCode::Forbidden
             };
             return Err(PublicPreviewError {
+                failure: None,
                 status,
                 code,
                 message: decision.message.to_string(),
@@ -2171,6 +2215,7 @@ pub async fn handle_guarded_preview(
         }
         Err(GuardedReject::Block(status, code, message)) => {
             return Err(PublicPreviewError {
+                failure: None,
                 status,
                 code,
                 message,
@@ -2189,7 +2234,7 @@ pub async fn handle_guarded_preview(
         &parsed,
         None,
         &sel_ctx,
-        settings.node_mask_enabled,
+        &settings,
         None,
         if settings.builtin_rules_enabled {
             builtin_config_rule
@@ -2197,9 +2242,20 @@ pub async fn handle_guarded_preview(
             None
         },
         dynamic_config_rule,
+        None,
     )
     .await;
 
+    if let Some(failure) = result.failure {
+        return Err(PublicPreviewError {
+            status: StatusCode::from_u16(failure.status).unwrap_or(StatusCode::BAD_GATEWAY),
+            code: crate::public_error::code_for_status(
+                StatusCode::from_u16(failure.status).unwrap_or(StatusCode::BAD_GATEWAY),
+            ),
+            message: failure.reason.to_string(),
+            failure: Some(failure),
+        });
+    }
     let effective_target = effective_output_target(upstream_query, headers);
     let elapsed_ms = start.elapsed().as_millis() as u64;
     Ok(analyze_preview_response(
@@ -2923,7 +2979,7 @@ async fn handle_guarded_request(
                         &parsed,
                         None,
                         &sel_ctx,
-                        mask_enabled,
+                        &settings,
                         short_code,
                         if settings.builtin_rules_enabled {
                             builtin_config_rule
@@ -2931,13 +2987,15 @@ async fn handle_guarded_request(
                             None
                         },
                         dynamic_config_rule.clone(),
+                        None,
                     )
                     .await;
                     let cacheable = result.from_upstream
                         && (200..300).contains(&result.response.status)
                         && result.response.body.len() as u64 <= routing.cache_max_body_bytes;
                     let stale = if routing.cache_stale_if_error
-                        && (result.response.status >= 500 || !result.from_upstream)
+                        && result.response.status >= 500
+                        && result.failure.is_none_or(|f| f.retryable)
                     {
                         let max_age_ms =
                             (routing.cache_ttl_sec as i64 * 1000 * 10).max(3_600_000);
@@ -3101,7 +3159,7 @@ async fn handle_guarded_request(
         &parsed,
         None,
         &sel_ctx,
-        mask_enabled,
+        &settings,
         short_code,
         if settings.builtin_rules_enabled {
             builtin_config_rule
@@ -3109,22 +3167,12 @@ async fn handle_guarded_request(
             None
         },
         dynamic_config_rule,
+        None,
     )
     .await;
     let mut response = finish_dispatch_response(state, &meta, result).await;
     apply_default_subscription_filename(state, &mut response, path, query_raw, headers);
     response
-}
-
-struct EphemeralCallbackGuard<'a> {
-    state: &'a AppState,
-    token: String,
-}
-
-impl Drop for EphemeralCallbackGuard<'_> {
-    fn drop(&mut self) {
-        self.state.node_mask.remove_ephemeral_callback(&self.token);
-    }
 }
 
 fn map_agg_target_to_sub(explicit_target: Option<&str>) -> &'static str {
@@ -3199,47 +3247,20 @@ pub async fn handle_agg_rule_conversion(
         }
     }
 
-    let ephemeral_token = match state
-        .node_mask
-        .put_ephemeral_callback(prepared.output.body.into_bytes(), "text/plain; charset=utf-8")
-    {
-        Ok(token) => token,
-        Err(err) => {
-            return crate::public_error::public_json_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                crate::public_error::PublicErrorCode::InternalError,
-                Some(&err),
-            );
-        }
-    };
-    let _callback_guard = EphemeralCallbackGuard {
-        state,
-        token: ephemeral_token.clone(),
-    };
-
-    let service_origin =
-        resolve_service_callback_origin_for_peer(state, &settings, headers, peer_trusted_proxy);
-    let callback_url = format!(
-        "{service_origin}{}{ephemeral_token}",
-        crate::node_mask::MASK_CALLBACK_PREFIX
-    );
-    let upstream_config_url = if let Some(rule) = &dynamic_config_rule {
-        crate::rule_center::dynamic_rule_fetch_url(&rule.id, &settings, Some(service_origin.as_str()))
+    // No synthetic public subscription or HTTP self-fetch. The selected backend receives
+    // a fresh, private lease or a verified native payload for this exact aggregation.
+    let upstream_config_url = if dynamic_config_rule.is_some() {
+        effective_rule_url.to_owned()
     } else if let Some(rule) = builtin_config_rule {
-        crate::builtin_rules::upstream_fetch_url_for_request(
-            rule,
-            &settings,
-            safe_request_url.as_deref(),
-        )
+        crate::builtin_rules::upstream_fetch_url_for_request(rule, &settings, safe_request_url.as_deref())
     } else {
-        effective_rule_url.to_string()
+        effective_rule_url.to_owned()
     };
 
     let requested_target = map_agg_target_to_sub(explicit_target);
     let base_query = {
         let mut ser = url::form_urlencoded::Serializer::new(String::new());
         ser.append_pair("target", requested_target);
-        ser.append_pair("url", &callback_url);
         ser.append_pair("config", &upstream_config_url);
         ser.append_pair("emoji", "true");
         ser.append_pair("new_name", "true");
@@ -3287,8 +3308,6 @@ pub async fn handle_agg_rule_conversion(
         sticky_url: format!("agg:{}", prepared.profile_id),
     };
 
-    // mask_enabled is false because the ephemeral /__sg/f/<token> callback is
-    // already scoped to this request and cleaned up immediately on drop.
     let result = dispatch_with_optional_mask(
         state,
         &method,
@@ -3300,7 +3319,7 @@ pub async fn handle_agg_rule_conversion(
         &parsed,
         None,
         &sel_ctx,
-        false,
+        &settings,
         short_code,
         if settings.builtin_rules_enabled {
             builtin_config_rule
@@ -3308,6 +3327,7 @@ pub async fn handle_agg_rule_conversion(
             None
         },
         dynamic_config_rule,
+        Some(prepared.output.body.as_bytes()),
     )
     .await;
 
@@ -3362,7 +3382,7 @@ pub async fn handle_agg_rule_conversion(
         *response.body_mut() = Body::empty();
     }
 
-    if response_status < 500 {
+    if (200..300).contains(&response_status) {
         let db = Arc::clone(&state.db);
         let profile_id = prepared.profile_id;
         let client_ip_owned = client_ip.clone();

@@ -6,6 +6,7 @@ export { default as blacklist } from "./en/blacklist.json";
 export { default as configTransfer } from "./en/configTransfer.json";
 export { default as converters } from "./en/converters.json";
 export { default as docker } from "./en/docker.json";
+export { default as exchange } from "./en/exchange.json";
 export { default as logs } from "./en/logs.json";
 export { default as network } from "./en/network.json";
 export { default as nodeMask } from "./en/nodeMask.json";

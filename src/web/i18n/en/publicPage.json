@@ -14,7 +14,7 @@
   "clickDropImageReplaceTakesEffect": "Click or drop an image to replace; takes effect after saving",
   "compressedIconTooLarge": "The compressed icon is still too large; use a simpler image",
   "controlsDShortLinkAccessPublic": "Controls /d/* short-link access and the public short-link creation API; when disabled both return 404, while existing short-link records are retained but inaccessible.",
-  "controlsPublicConversionEndpointsSuchSub": "Controls public conversion endpoints such as /sub and /convert; when disabled they return 404 and make short links (/d/*) and the public creation API unavailable as well.",
+  "controlsPublicConversionEndpointsSuchSub": "Controls public conversion APIs such as /sub and /convert, and the native conversion service. Turning this off also disables /d/* short links and public short-link creation.",
   "controlsPublicPageUiAssetsPublic": "Controls the public page, /ui/* assets, public page config API, and public short-link creation API; when disabled these return 404 while the conversion API and other public services are unaffected.",
   "conversionApiDisabledDShortLinks": "Conversion API is disabled: /d/* short links and the public creation API return 404",
   "countNeedAttention": "{count} need attention",
@@ -51,7 +51,7 @@
   "footerVersion": "Footer & Version",
   "groupName": "Group {name}",
   "groupsGroupsItemsItems": "{groups} groups · {items} items",
-  "healthChecksVersionNodeMaskingCallbacks": "Health checks, /version, and node-masking callbacks are not affected by these switches.",
+  "healthChecksVersionNodeMaskingCallbacks": "Health checks, /version and private pull on the internal network are independent of these switches.",
   "iconFileCannotExceed2Mb": "Icon file cannot exceed 2 MB",
   "iconNamePreview": "Icon & name preview",
   "iconProcessingFailedReason": "Icon processing failed: {reason}",
@@ -111,7 +111,7 @@
   "tryAnotherKeywordClearSearchSee": "Try another keyword, or clear the search to see all groups.",
   "unsupportedImageFormat": "Unsupported image format",
   "uploadSiteIcon": "Upload Site Icon",
-  "usedOnlyDisplayCopyExternalUrls": "Used only to display/copy external URLs, QR codes, and one-click imports (e.g. https://sub.example.com, no path). Rule conversion and backend data transfer bind directly to the running service.",
+  "usedOnlyDisplayCopyExternalUrls": "Only for displaying and copying subscription links, QR codes and one-click imports (e.g. https://sub.example.com, no path). This is not a callback URL. Node masking and rule snapshots do not require a public domain.",
   "viewIssueGroup": "View issue group",
   "visitingDCodeUsesSiteSub": "Visiting /d/<code> uses this site's /sub conversion, protection, cache, and logging pipeline; request logs record both the short code and the full link."
 }

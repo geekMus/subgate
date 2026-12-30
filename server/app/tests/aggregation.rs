@@ -748,6 +748,9 @@ async fn agg_profile_backend_rule_conversion_ignores_bogus_public_base_url() {
                 let target = params.get("target").cloned().unwrap_or_default();
                 let url_param = params.get("url").cloned().unwrap_or_default();
                 let config_param = params.get("config").cloned().unwrap_or_default();
+                let ini = reqwest::get(&config_param).await.unwrap()
+                    .error_for_status().unwrap().text().await.unwrap();
+                assert!(ini.contains("ruleset="));
                 let fetch_res = reqwest::Client::new()
                     .get(&url_param)
                     .send()
@@ -760,10 +763,17 @@ async fn agg_profile_backend_rule_conversion_ignores_bogus_public_base_url() {
                     .lock()
                     .unwrap()
                     .push((target, url_param, config_param));
+                if callback_body.starts_with("proxies:") {
+                    assert!(!callback_body.contains("hk.example.com"));
+                    assert!(callback_body.contains("sgmask-"));
+                    return Response::builder().status(StatusCode::OK)
+                        .header("content-type", "text/yaml; charset=utf-8")
+                        .body(Body::from(format!("{callback_body}\nproxy-groups:\n  - {{name: Proxy, type: select, proxies: [DIRECT]}}\nrules: ['MATCH,Proxy']\n"))).unwrap();
+                }
                 Response::builder()
                     .status(StatusCode::OK)
                     .header("content-type", "text/yaml; charset=utf-8")
-                    .body(Body::from("proxies:\n  - {name: 'CONVERTED-HK', type: ss, server: hk.example.com, port: 8388}\n"))
+                    .body(Body::from("proxies:\n  - {name: 'CONVERTED-HK', type: ss, server: hk.example.com, port: 8388}\nproxy-groups:\n  - {name: Proxy, type: select, proxies: ['CONVERTED-HK']}\nrules: [ 'MATCH,Proxy' ]\n"))
                     .unwrap()
             }
         }),
@@ -849,13 +859,12 @@ async fn agg_profile_backend_rule_conversion_ignores_bogus_public_base_url() {
         assert_eq!(captured.len(), 1);
         let (target, url_param, config_param) = &captured[0];
         assert_eq!(target, "clash");
-        assert!(url_param.starts_with(&format!("{public_base}/__sg/f/")), "{url_param}");
-        assert!(!url_param.contains("bogus-display-only"), "{url_param}");
-        assert_eq!(
-            config_param,
-            &format!("{public_base}/__sg/rules/subgate-default.ini")
-        );
-        assert!(!config_param.contains("bogus-display-only"), "{config_param}");
+        let private = format!("http://{}", state.exchange.listen.get().unwrap());
+        assert!(url_param.starts_with(&format!("{private}/__sg/f/")));
+        assert!(config_param.starts_with(&format!("{private}/__sg/f/")));
+        assert_ne!(url_param, config_param);
+        assert!(!url_param.contains("bogus-display-only"));
+        assert!(!config_param.contains("bogus-display-only"));
         url_param
             .rsplit('/')
             .next()
@@ -864,6 +873,8 @@ async fn agg_profile_backend_rule_conversion_ignores_bogus_public_base_url() {
     };
     // Ephemeral callback must be removed immediately after request completes.
     assert!(state.node_mask.get_callback(&callback_token).is_none());
+    let private = state.exchange.listen.get().unwrap();
+    assert_eq!(client.get(format!("http://{private}/__sg/f/{callback_token}")).send().await.unwrap().status(), StatusCode::NOT_FOUND);
 
     // 2. ?raw=1 bypasses subconverter and returns direct aggregation.
     let raw_res = client
@@ -904,4 +915,36 @@ async fn agg_profile_backend_rule_conversion_ignores_bogus_public_base_url() {
         .collect();
     assert!(vias.contains(&"convert"), "{vias:?}");
     assert!(vias.contains(&"direct"), "{vias:?}");
+
+    // A disabled service cannot silently substitute a raw profile; only explicit raw is allowed.
+    let mut next = (*state.get_settings()).clone();
+    next.public_convert_enabled = false;
+    state.set_settings(next.clone());
+    let link = format!("{public_base}/agg/{token}?target=clash");
+    let rejected = client.get(&link).send().await.unwrap();
+    assert_eq!(rejected.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        rejected.json::<serde_json::Value>().await.unwrap()["reason"],
+        "service_disabled"
+    );
+    assert_eq!(seen_queries.lock().unwrap().len(), 1);
+    assert!(
+        client
+            .get(format!("{link}&raw=1"))
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .is_success()
+    );
+    next.public_convert_enabled = true;
+    next.node_mask_enabled = true;
+    next.region_policy_geo_fallback = false;
+    state.set_settings(next);
+    let restored = client.get(&link).send().await.unwrap();
+    assert_eq!(restored.status(), StatusCode::OK);
+    let restored = restored.text().await.unwrap();
+    assert!(restored.contains("hk.example.com"));
+    assert!(!restored.contains("sgmask-") && !restored.contains("/__sg/"));
+    assert_eq!(seen_queries.lock().unwrap().len(), 2);
 }

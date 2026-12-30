@@ -1,6 +1,6 @@
 # 部署指南
 
-Subgate 以单进程双端口运行，推荐使用 GHCR 多架构镜像 `ghcr.io/geekmus/subgate:latest`（支持 `linux/amd64`、`linux/arm64`、`linux/386`、`linux/arm/v7`）。
+Subgate 在一个进程中分别监听公网、管理和私有回读端口，推荐使用 GHCR 多架构镜像 `ghcr.io/geekmus/subgate:latest`（支持 `linux/amd64`、`linux/arm64`、`linux/386`、`linux/arm/v7`）。
 
 > 初始管理密码：`password`（未设置 `ADMIN_PASSWORD` 时生效；首次登录后请立即修改）。
 > 忘记密码可执行 `subgate set-admin-password`（Docker 内：`docker exec -it subgate subgate set-admin-password`）。
@@ -14,6 +14,7 @@ docker compose up -d
 
 默认配置说明：
 - 公网入口：`0.0.0.0:27100`；管理后台：`127.0.0.1:27101`（仅回环，远程用 `ssh -L 27101:127.0.0.1:27101 user@server`）。
+- 私有回读：容器内 `0.0.0.0:27104`，不发布宿主机端口，不为回读新增网络。只让可信转换器访问该端口。
 - 持久化：`./data:/data` 保存 `subgate.db` 与加密密钥 `db.key`。
 - 托管转换器：默认读写挂载 `/var/run/docker.sock`，自动检测 Docker 与网络。首次启动后端池为空，请登录后台安装托管转换器或添加外部后端。
 
@@ -58,10 +59,14 @@ services:
 - **只反代公网端口（27100）**：前置 HTTPS；管理口（27101）禁止暴露到公网或被公网反代转发。
 - **真实客户端 IP**：在后台「安全 → 防护与日志」开启反代透传，并按精确 IP/CIDR 配置可信代理（默认 `127.0.0.1,::1`），同时在代理层清理客户端伪造的转发头。
 - **上游隔离**：外部 `subconverter`（25500）仅监听内网或本机。
-- **节点脱敏回调**：开启节点脱敏后，后端必须能访问 `NODE_MASK_PUBLIC_BASE_URL` 下的 `/__sg/f/<token>`（容器内网场景亦可用 `NODE_MASK_INTERNAL_BASE_URL` 覆盖内部回调基址）；反代需放行并禁用缓存/WAF/验证码。托管 Docker 容器不能访问 `127.0.0.1`，请填容器可达地址。
+- **私有回读**：`EXCHANGE_HOST` 在普通主机默认 `127.0.0.1`，检测到 `/.dockerenv` 时默认 `0.0.0.0`，`EXCHANGE_PORT` 默认 `27104`。这一路只监听 HTTP，不要添加端口映射或公网反代。使用 `host` 网络时必须按宿主机实际情况限制监听地址和来源。
+- **容器互通**：让网关和转换器复用已有可信 Docker 网络。通常留空回读基址，网关按到该后端的路由选取自己的实际私有 IP。多网卡需要指定时，在「转换 → 后端池 → 交换能力」填写 `callbackBase`（优先于全局 `NODE_MASK_INTERNAL_BASE_URL`），例如 `http://172.18.0.2:27104`，替换为实际网关地址。不要填 `0.0.0.0`、另一个容器内的 `127.0.0.1` 或公网展示地址。回读失败不会自动改用公网。
+- **原生转换**：若向其他网关提供服务，在公网入口以 HTTPS 接受 `GET /api/exchange/v1/capabilities` 与 `POST /api/exchange/v1/convert`，保留 `Authorization`，不缓存、不记录请求体或凭证。无需让对端访问 `27104`。不需要此服务时在后台单独关闭。
 - **密钥与备份**：`subgate.db` 必须与同目录 `db.key` 一并备份；如设置了 `SUBGATE_SECRET_KEY` 也须保持不变，否则已加密字段无法解密。
 
 ## 5. 升级与回滚
+
+首次升级前备份数据与密钥，确认私有监听端口可用。原订阅转换接口开启时，首次初始化原生服务默认为公开；只允许指定网关时，可先在反代限制 `/api/exchange/v1/`，升级后配置凭证模式再放行。在「安全 → 节点脱敏」清空旧版兼容回调地址并保存，检查后端交换能力；确认无旧版调用后移除原公网 `/__sg/f/` 放行规则。详见[迁移与排错](EXCHANGE.md)。
 
 ### 5.1 后台一键容器自更新
 

@@ -7,6 +7,7 @@
 | [../README.md](../README.md)（[English](../README_EN.md)） | Subgate 项目简介、核心能力全景与快速开始 | 所有用户、首次评估者 |
 | [DEPLOY.md](./DEPLOY.md) | 生产部署（Docker Compose / `docker run`）、反代边界、容器自更新与手动回滚 | 自托管部署者、运维 |
 | [GUIDE.md](./GUIDE.md) | 端口与端点、环境变量、后台功能、管理 API、监控指标与数据备份 | 管理员、日常运维 |
+| [EXCHANGE.md](./EXCHANGE.md)（[English](./EXCHANGE.md#english)） | 私有回读、原生转换 v1、凭证迁移、接口限制与故障排查 | 网关管理员、接口调用方 |
 | [RULE_ENGINE.md](./RULE_ENGINE.md) | 规则分层模型、静态删组与 Clash/Mihomo 动态策略后处理 | 规则编排者、进阶用户 |
 | [operations.md](./operations.md) | 日期版本（`YYYY.MM.DD[.N]`）、四架构镜像发布、托管转换器与 CI/CD 规则 | 发布维护者、运维 |
 | [SELF_UPDATE_DRILL.md](./SELF_UPDATE_DRILL.md) | 容器自更新真实 Docker 演练清单（更新、回滚、断连与拒绝矩阵） | 发布维护者、升级演练者 |

@@ -91,15 +91,6 @@ watch(
   },
   { immediate: true },
 );
-const canUseInternalFallback = computed(() =>
-  Boolean(status.value?.hasInternalBackend && status.value?.internalFallbackUrl),
-);
-const showingInternalFallbackNotice = computed(
-  () => edit.publicBaseUrl.trim().length === 0 && canUseInternalFallback.value,
-);
-const publicBaseMissing = computed(
-  () => edit.enabled && edit.publicBaseUrl.trim().length === 0 && !canUseInternalFallback.value,
-);
 const loadAlert = computed(() => {
   if (!statusError.value && !settingsError.value) return null;
   const messages: string[] = [];
@@ -289,7 +280,7 @@ function handleDetailOpen(open: boolean) {
 
 function validateBaseUrl(raw: string): string {
   const value = raw.trim();
-  if (!value) return t("nodeMask.enterBackendAccessUrlFirst");
+  if (!value) return "";
   if (value.length > 512) return t("nodeMask.backendAccessUrlCannotExceed512");
   try {
     const parsed = new URL(value);
@@ -347,13 +338,8 @@ async function reloadAll() {
 
 async function saveMaskSettings() {
   if (saving.value) return;
-  const hasPublicInput = edit.publicBaseUrl.trim().length > 0;
-  const urlError = hasPublicInput || !canUseInternalFallback.value ? validateBaseUrl(edit.publicBaseUrl) : "";
-  if (edit.enabled && urlError) {
-    saveError.value = urlError;
-    return;
-  }
-  if (!edit.enabled && edit.publicBaseUrl.trim() && urlError) {
+  const urlError = validateBaseUrl(edit.publicBaseUrl);
+  if (urlError) {
     saveError.value = urlError;
     return;
   }
@@ -447,8 +433,8 @@ onBeforeUnmount(() => {
             v-model="edit.publicBaseUrl"
             :aria-label="t('nodeMask.backendAccessUrl')"
             class="mono nm-config-input"
-            placeholder="https://sub.example.com"
-            :class="{ 'st-field-invalid': Boolean(saveError) || publicBaseMissing }"
+            :placeholder="t('nodeMask.legacyPlaceholder')"
+            :class="{ 'st-field-invalid': Boolean(saveError) }"
             :disabled="saving"
           >
             <template #prefix><Globe class="h-3.5 w-3.5" /></template>
@@ -465,15 +451,8 @@ onBeforeUnmount(() => {
             {{ t("admin.saveSettings") }}
           </UiButton>
         </div>
-        <p v-if="publicBaseMissing" class="nm-field-error">{{ t("nodeMask.enterBackendAccessUrlFirst") }}</p>
-        <p v-else-if="saveError" class="nm-field-error">{{ saveError }}</p>
-        <p v-else-if="showingInternalFallbackNotice" class="st-hint">
-          {{
-            t("nodeMask.noBackendAccessUrlSetFalling", {
-              url: status?.internalFallbackUrl ?? "",
-            })
-          }}
-        </p>
+        <p class="st-hint">{{ t("nodeMask.exchangeHint") }}</p>
+        <p v-if="saveError" class="nm-field-error" role="alert">{{ saveError }}</p>
         <p v-else-if="settingsError" class="nm-field-error">{{ t("nodeMask.failedLoadSettingsError", { error: settingsError }) }}</p>
       </div>
     </section>

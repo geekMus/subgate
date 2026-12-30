@@ -735,6 +735,41 @@ export interface ShortLinkUpdateInput {
   maxAccessCount?: number | null;
 }
 
+export interface ExchangeCredentialInput {
+  name: string;
+  expiresAt: number | null;
+  rpm: number;
+}
+
+export interface ExchangeCredential extends ExchangeCredentialInput {
+  id: number;
+  enabled: boolean;
+  lastUsedAt: number | null;
+  createdAt: number;
+}
+
+export interface ExchangeSettings {
+  mode: "public" | "credential" | "disabled";
+  credentials: ExchangeCredential[];
+}
+
+export interface BackendExchangeInput {
+  mode: "auto" | "private_pull" | "native_push" | "legacy";
+  callbackBase: string;
+  /** Omit to keep the existing outbound credential; an empty string clears it. */
+  credential?: string;
+}
+
+export interface BackendExchange extends Omit<BackendExchangeInput, "credential"> {
+  id: number;
+  hasCredential: boolean;
+  transport: "private_pull" | "native_push" | "legacy" | "unknown";
+  mask: boolean;
+  ruleSnapshot: boolean;
+  reason: string;
+  checkedAt: number | null;
+}
+
 export interface BackendStatus {
   online: boolean;
   upstreamUrl: string;

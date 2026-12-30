@@ -1,0 +1,501 @@
+use super::{Failure, native, transport};
+use crate::{
+    app::AppState,
+    db::{GuardDatabase, now_ms},
+    upstream::Backend,
+};
+use axum::{
+    Json, Router,
+    extract::{Path, State},
+    routing::{get, post, put},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    net::{IpAddr, SocketAddr},
+    sync::Mutex,
+    time::Duration,
+};
+use url::{Host, Url};
+
+const KEY: &str = "exchangeBackendSettings";
+const TTL: i64 = 300_000;
+#[derive(Default, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Mode {
+    #[default]
+    Auto,
+    PrivatePull,
+    NativePush,
+    Legacy,
+}
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct Config {
+    mode: Mode,
+    callback: String,
+    encrypted: String,
+    destination: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Update {
+    mode: Mode,
+    #[serde(default)]
+    callback_base: String,
+    credential: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum Transport {
+    PrivatePull,
+    NativePush,
+    Legacy,
+    Unknown,
+}
+#[derive(Clone)]
+struct Check {
+    key: String,
+    transport: Transport,
+    failure: Option<Failure>,
+    checked: i64,
+    rule: bool,
+}
+#[derive(Default)]
+struct Data {
+    configs: HashMap<i64, Config>,
+    checks: HashMap<i64, Check>,
+}
+pub(super) struct Registry {
+    inner: Mutex<Data>,
+    scan: [tokio::sync::Mutex<()>; 8],
+}
+impl Registry {
+    pub(super) fn new(db: &GuardDatabase) -> Self {
+        let configs = db
+            .get_app_setting(KEY)
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        Self {
+            inner: Mutex::new(Data {
+                configs,
+                ..Default::default()
+            }),
+            scan: Default::default(),
+        }
+    }
+    fn config(&self, b: &Backend) -> Config {
+        self.inner
+            .lock()
+            .unwrap()
+            .configs
+            .get(&b.id)
+            .cloned()
+            .unwrap_or_default()
+    }
+    fn check(&self, b: &Backend) -> Option<Check> {
+        self.inner
+            .lock()
+            .unwrap()
+            .checks
+            .get(&b.id)
+            .filter(|v| {
+                v.key == identity(b)
+                    && now_ms().saturating_sub(v.checked)
+                        < if v.failure.is_some_and(|e| e.retryable) {
+                            30_000
+                        } else {
+                            TTL
+                        }
+            })
+            .cloned()
+    }
+}
+fn identity(b: &Backend) -> String {
+    format!("{}:{}:{}:{}", b.id, b.updated_at, b.url, b.internal_url)
+}
+fn private_ip(ip: IpAddr) -> bool {
+    let ip = ip.to_canonical();
+    if ip.is_loopback() {
+        return true;
+    }
+    match ip {
+        IpAddr::V4(v) => {
+            v.is_private() || (v.octets()[0] == 100 && (64..128).contains(&v.octets()[1]))
+        }
+        IpAddr::V6(v) => v.is_unique_local(),
+    }
+}
+fn ip(url: &Url) -> Option<IpAddr> {
+    match url.host()? {
+        Host::Ipv4(v) => Some(v.into()),
+        Host::Ipv6(v) => Some(v.into()),
+        _ => None,
+    }
+}
+fn internal_name(url: &Url) -> bool {
+    ip(url).map(private_ip).unwrap_or_else(|| {
+        url.host_str()
+            .is_some_and(|s| !s.contains('.') || s.ends_with(".local") || s.ends_with(".internal"))
+    })
+}
+fn endpoint(b: &Backend) -> &str {
+    if !b.internal_url.is_empty() {
+        &b.internal_url
+    } else {
+        &b.url
+    }
+}
+fn preferred(b: &Backend, c: &Config) -> Transport {
+    match c.mode {
+        Mode::PrivatePull => Transport::PrivatePull,
+        Mode::NativePush => Transport::NativePush,
+        Mode::Legacy => Transport::Legacy,
+        Mode::Auto
+            if b.source == "managed"
+                || !b.internal_url.is_empty()
+                || Url::parse(&b.url).is_ok_and(|u| internal_name(&u)) =>
+        {
+            Transport::PrivatePull
+        }
+        Mode::Auto if b.url.starts_with("https://") => Transport::NativePush,
+        Mode::Auto => Transport::Legacy,
+    }
+}
+fn checked_base(raw: &str) -> Option<String> {
+    let u = crate::net_guard::validate_internal_url(raw).ok()?;
+    let parsed = Url::parse(&u).ok()?;
+    if !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+        || parsed.path() != "/"
+        || !internal_name(&parsed)
+    {
+        return None;
+    }
+    Some(u)
+}
+fn callback(state: &AppState, c: &Config, peer: IpAddr) -> Option<String> {
+    let listen = state.exchange.listen.get()?;
+    if !c.callback.is_empty() {
+        return Some(c.callback.clone());
+    }
+    if let Ok(explicit) = std::env::var("NODE_MASK_INTERNAL_BASE_URL")
+        && !explicit.trim().is_empty()
+    {
+        return checked_base(&explicit);
+    }
+    let bind = listen.ip();
+    let source = if !bind.is_unspecified() {
+        bind
+    } else if peer.is_loopback() {
+        peer
+    } else {
+        // Ask the kernel for the source address on the route to THIS backend. Sends no datagram.
+        let sock = std::net::UdpSocket::bind(if peer.is_ipv4() {
+            "0.0.0.0:0"
+        } else {
+            "[::]:0"
+        })
+        .ok()?;
+        sock.connect(SocketAddr::new(peer, 9)).ok()?;
+        sock.local_addr().ok()?.ip()
+    };
+    if !private_ip(source) || source.is_loopback() != peer.is_loopback() {
+        return None;
+    }
+    Some(format!("http://{}", SocketAddr::new(source, listen.port())))
+}
+pub fn private_base(state: &AppState, b: &Backend) -> Option<String> {
+    let cfg = state.exchange.backends.config(b);
+    if preferred(b, &cfg) != Transport::PrivatePull {
+        return None;
+    }
+    let url = Url::parse(endpoint(b)).ok()?;
+    if !cfg.callback.is_empty() {
+        return Some(cfg.callback);
+    }
+    let peer = ip(&url).or_else(|| {
+        (url.host_str() == Some("localhost")).then_some(IpAddr::from([127, 0, 0, 1]))
+    })?;
+    callback(state, &cfg, peer)
+}
+pub(super) struct PrivateEndpoint {
+    pub client: reqwest::Client,
+    pub origin: String,
+    pub base: String,
+    pub peer: IpAddr,
+}
+pub(super) async fn resolve(state: &AppState, b: &Backend) -> Result<PrivateEndpoint, Failure> {
+    let origin =
+        crate::net_guard::validate_internal_url(endpoint(b)).map_err(|_| Failure::UNREACHABLE)?;
+    let url = Url::parse(&origin).map_err(|_| Failure::UNREACHABLE)?;
+    let host = url.host_str().ok_or(Failure::UNREACHABLE)?;
+    let peer = if let Some(addr) = ip(&url) {
+        addr
+    } else {
+        let mut ips = tokio::net::lookup_host((host, url.port_or_known_default().unwrap_or(80)))
+            .await
+            .map_err(|_| Failure::UNREACHABLE)?
+            .map(|a| a.ip())
+            .collect::<Vec<_>>();
+        if !ips.iter().all(|v| private_ip(*v)) {
+            return Err(Failure::UNREACHABLE);
+        }
+        ips.sort_by_key(IpAddr::is_ipv6);
+        *ips.first().ok_or(Failure::UNREACHABLE)?
+    };
+    if !private_ip(peer) {
+        return Err(Failure::UNREACHABLE);
+    }
+    let cfg = state.exchange.backends.config(b);
+    let base = callback(state, &cfg, peer).ok_or(Failure::UNREACHABLE)?;
+    let client = if ip(&url).is_some() {
+        state.exchange.http.clone()
+    } else {
+        reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .resolve(host, SocketAddr::new(peer, 0))
+            .build()
+            .map_err(|_| Failure::UNREACHABLE)?
+    };
+    Ok(PrivateEndpoint {
+        client,
+        origin,
+        peer,
+        base,
+    })
+}
+
+pub(super) fn credential(state: &AppState, b: &Backend) -> Result<Option<String>, Failure> {
+    let c = state.exchange.backends.config(b);
+    if c.encrypted.is_empty() {
+        return Ok(None);
+    }
+    if c.destination != b.url {
+        return Err(Failure::AUTH);
+    }
+    let plain = state.decrypt_secret(&c.encrypted);
+    if plain.is_empty() {
+        return Err(Failure::AUTH);
+    }
+    Ok(Some(plain))
+}
+
+async fn inspect(state: &AppState, b: &Backend, deep: bool) -> Check {
+    let reg = &state.exchange.backends;
+    let cfg = reg.config(b);
+    let mut transport = preferred(b, &cfg);
+    let mut rule = false;
+    let result = tokio::time::timeout(Duration::from_secs(6), async {
+        match transport {
+            Transport::PrivatePull => {
+                if deep {
+                    transport::probe_private(state, b).await?;
+                }
+                rule = true;
+            }
+            Transport::NativePush => {
+                rule = native::discover(state, b).await?;
+            }
+            _ => return Err(Failure::UNSUPPORTED),
+        }
+        Ok(())
+    })
+    .await
+    .unwrap_or(Err(Failure::TIMEOUT));
+    if result == Err(Failure::UNSUPPORTED) {
+        transport = Transport::Legacy;
+    }
+    let check = Check {
+        key: identity(b),
+        transport,
+        rule,
+        failure: result.err(),
+        checked: now_ms(),
+    };
+    if deep || transport != Transport::PrivatePull {
+        reg.inner.lock().unwrap().checks.insert(b.id, check.clone());
+    }
+    check
+}
+
+pub(super) async fn capability(
+    state: &AppState,
+    b: &Backend,
+    rule: bool,
+) -> Result<Transport, Failure> {
+    let reg = &state.exchange.backends;
+    let cfg = reg.config(b);
+    let method = preferred(b, &cfg);
+    let check = if let Some(check) = reg.check(b) {
+        check
+    } else if method == Transport::NativePush {
+        let _lock = reg.scan[b.id as usize % reg.scan.len()].lock().await;
+        if let Some(check) = reg.check(b) {
+            check
+        } else {
+            inspect(state, b, false).await
+        }
+    } else {
+        inspect(state, b, false).await
+    };
+    if let Some(e) = check.failure {
+        return Err(if rule && e == Failure::UNSUPPORTED {
+            Failure::RULE
+        } else {
+            e
+        });
+    }
+    if rule && !check.rule {
+        return Err(Failure::RULE);
+    }
+    if check.transport != method {
+        return Err(Failure::UNSUPPORTED);
+    }
+    Ok(method)
+}
+
+pub async fn refresh(state: &AppState) {
+    for b in state.pool.backends() {
+        if !b.enabled || b.drain || state.exchange.backends.check(&b).is_some() {
+            continue;
+        }
+        let reg = &state.exchange.backends;
+        if let Ok(_lock) = reg.scan[b.id as usize % reg.scan.len()].try_lock() {
+            inspect(state, &b, true).await;
+        }
+    }
+}
+async fn list(State(s): State<AppState>) -> Json<Value> {
+    let r = &s.exchange.backends;
+    let items = s.pool.backends().iter().map(|b| {
+        let c = r.config(b);
+        let checked = r.check(b);
+        let transport = checked.as_ref().map(|v| v.transport).unwrap_or(Transport::Unknown);
+        let ok = checked.as_ref().is_some_and(|v| v.failure.is_none());
+        json!({
+            "id": b.id, "mode": c.mode, "callbackBase": c.callback,
+            "hasCredential": !c.encrypted.is_empty() && b.url == c.destination,
+            "transport": transport, "mask": ok,
+            "ruleSnapshot": ok && checked.as_ref().is_some_and(|v| v.rule),
+            "reason": checked.as_ref().and_then(|v| v.failure).map(|e| e.reason).unwrap_or_default(),
+            "checkedAt": checked.map(|v| v.checked)
+        })
+    }).collect::<Vec<_>>();
+    Json(json!({"items":items}))
+}
+async fn update(
+    State(s): State<AppState>,
+    Path(id): Path<i64>,
+    Json(body): Json<Update>,
+) -> Result<Json<Value>, Failure> {
+    let b = s.pool.backend_by_id(id).ok_or(Failure::INVALID)?;
+    let _scan = s.exchange.backends.scan[id as usize % 8].lock().await;
+    let mut data = s
+        .exchange
+        .backends
+        .inner
+        .lock()
+        .map_err(|_| Failure::BUSY)?;
+    let mut configs = data.configs.clone();
+    let c = configs.entry(id).or_default();
+    c.mode = body.mode;
+    c.callback = if body.callback_base.trim().is_empty() {
+        String::new()
+    } else {
+        checked_base(&body.callback_base).ok_or(Failure::INVALID)?
+    };
+    if let Some(key) = body.credential {
+        if key.len() > 512
+            || !key.bytes().all(|b| b.is_ascii_graphic())
+            || (!key.is_empty() && !b.url.starts_with("https://"))
+        {
+            return Err(Failure::INVALID);
+        }
+        c.destination = b.url.clone();
+        c.encrypted = if key.is_empty() {
+            String::new()
+        } else {
+            s.encrypt_secret(&key)
+        };
+    }
+    if !c.encrypted.is_empty() && c.destination != b.url {
+        c.encrypted.clear();
+        c.destination.clear();
+    }
+    if c.mode == Mode::NativePush && !b.url.starts_with("https://") {
+        return Err(Failure::INVALID);
+    }
+    s.db.set_app_setting(
+        KEY,
+        &serde_json::to_string(&configs).map_err(|_| Failure::INVALID)?,
+    )
+    .map_err(|_| Failure::UNAVAILABLE)?;
+    data.configs = configs;
+    data.checks.remove(&id);
+    drop(data);
+    s.cache.purge();
+    crate::admin::audit(
+        &s,
+        None,
+        "",
+        "exchange.backend.update",
+        &id.to_string(),
+        "transport policy updated",
+    );
+    Ok(Json(json!({"ok":true})))
+}
+async fn probe(State(s): State<AppState>, Path(id): Path<i64>) -> Result<Json<Value>, Failure> {
+    let b = s.pool.backend_by_id(id).ok_or(Failure::INVALID)?;
+    let _lock = s.exchange.backends.scan[id as usize % 8].lock().await;
+    inspect(&s, &b, true).await;
+    Ok(Json(json!({"ok":true})))
+}
+pub fn admin_routes() -> Router<AppState> {
+    Router::new()
+        .route("/api/admin/exchange/backends", get(list))
+        .route("/api/admin/exchange/backends/{id}", put(update))
+        .route("/api/admin/exchange/backends/{id}/probe", post(probe))
+}
+
+pub(super) fn can_execute(state: &AppState, b: &Backend) -> bool {
+    let reg = &state.exchange.backends;
+    preferred(b, &reg.config(b)) == Transport::PrivatePull
+        && reg.check(b).is_none_or(|v| v.failure.is_none())
+}
+pub(super) fn has_executor(state: &AppState) -> bool {
+    state
+        .pool
+        .backends()
+        .iter()
+        .any(|b| b.enabled && !b.drain && can_execute(state, b))
+}
+
+pub fn legacy_only(state: &AppState, pinned: Option<i64>) -> bool {
+    let reg = &state.exchange.backends;
+    let backends = state.pool.backends();
+    let mut enabled = backends
+        .iter()
+        .filter(|b| b.enabled && !b.drain && pinned.is_none_or(|id| b.id == id))
+        .peekable();
+    enabled.peek().is_some() && enabled.all(|b| reg.config(b).mode == Mode::Legacy)
+}
+
+#[cfg(test)]
+pub(crate) async fn opt_in_legacy(state: &AppState, id: i64) {
+    let _ = update(
+        State(state.clone()),
+        Path(id),
+        Json(Update {
+            mode: Mode::Legacy,
+            callback_base: String::new(),
+            credential: None,
+        }),
+    )
+    .await
+    .unwrap();
+}

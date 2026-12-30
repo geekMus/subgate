@@ -6,6 +6,12 @@ use serde_json::json;
 use tokio::net::TcpListener;
 
 async fn spawn_dual(state: AppState) -> (String, String) {
+    let private = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    state.exchange.listen.set(private.local_addr().unwrap()).unwrap();
+    let internal = crate::exchange::private_router(state.clone());
+    tokio::spawn(async move {
+        axum::serve(private, internal.into_make_service_with_connect_info::<SocketAddr>()).await.unwrap();
+    });
     let public_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let public_addr = public_listener.local_addr().unwrap();
     let admin_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -562,6 +568,7 @@ mod alerts;
 mod auth;
 mod converters;
 mod dev_proxy;
+mod exchange;
 mod gateway;
 mod public_services;
 mod publishing;

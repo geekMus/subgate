@@ -471,6 +471,24 @@ impl BackendPool {
         ctx: &SelectionContext,
         tried: &[i64],
     ) -> Option<AttemptLease> {
+        self.pick_filtered(ctx, tried, None)
+    }
+
+    pub fn pick_compatible(
+        self: &Arc<Self>,
+        ctx: &SelectionContext,
+        tried: &[i64],
+        eligible: &[i64],
+    ) -> Option<AttemptLease> {
+        self.pick_filtered(ctx, tried, Some(eligible))
+    }
+
+    fn pick_filtered(
+        self: &Arc<Self>,
+        ctx: &SelectionContext,
+        tried: &[i64],
+        eligible: Option<&[i64]>,
+    ) -> Option<AttemptLease> {
         let now = now_ms();
         let mut all_down_alert: Option<AlertEvent> = None;
 
@@ -484,7 +502,7 @@ impl BackendPool {
                 .backends
                 .iter()
                 .enumerate()
-                .filter(|(_, b)| b.enabled && !b.drain && !tried.contains(&b.id))
+                .filter(|(_, b)| b.enabled && !b.drain && !tried.contains(&b.id) && eligible.is_none_or(|ids| ids.contains(&b.id)))
                 .map(|(i, _)| i)
                 .collect();
             if candidate_indices.is_empty() {

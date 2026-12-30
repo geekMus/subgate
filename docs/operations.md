@@ -25,6 +25,12 @@
 - **自动更新**：按 `CONVERTER_AUTO_UPDATE_CHECK_SEC` 定时检查，也可在页面或 `POST /api/admin/converters/auto-update/run` 手动触发。
 - **托管后端**：`source=managed` 由实例接管，后端池禁止直接改地址/Token 或删除；卸载请在「托管转换器」页操作（不删除镜像），异常未绑定可调用 `POST /api/admin/converters/{id}/bind-backend`。
 
+### 4.1 私有回读与原生推送巡检
+
+1. 更新或切换网络后，在「后端池 → 交换能力」保存配置再点「检测能力」。私有回读会用测试节点和规则检查双向可达性；原生检测只读取能力声明并检查本地凭证配置，不能证明远端接受该凭证。普通健康检查通过也不代表支持交换。
+2. 用不含真实订阅信息的受控样本验证实际转换，再切换流量或撤销旧凭证。关注 `reason`、`retryable` 和 `requestId`，不要把凭证、订阅内容或临时回读地址写入排错记录。
+3. 回读异常先核对网关和后端的实际私网 IP、回读端口与来源地址；不要发布 `27104` 或改用公网回调。凭证迁移、容量限制与错误对照见 [EXCHANGE.md](EXCHANGE.md)。
+
 ## 5. 分支与 GitHub Actions 规则
 
 - 长期分支仅保留 `main`（受保护发布分支，仅 PR 合入）与 `dev`（开发主线）。合并 `main` 后由 `sync-main-to-dev.yml` 自动同步回 `dev`；PR 需通过 `main-inclusion.yml` 与 `quality-checks.yml`。

@@ -6,6 +6,7 @@
 
 - **公网端口**（默认 `0.0.0.0:27100`）：仅提供公开服务；`/admin`、`/api/admin/*`、`/metrics`、`/readconf` 等管理路径一律返回 404/403。
 - **管理端口**（默认 `127.0.0.1:27101`）：提供 `/admin/` 控制台、`/api/admin/*` 与 `/metrics`。
+- **私有回读端口**（默认 `27104`）：仅 `GET / HEAD /__sg/f/{id}` 读取请求级临时资源，绑定后端实际来源 IP，不发布、不反代到公网。
 
 | 公开路径 | 方法 | 说明 |
 | --- | --- | --- |
@@ -14,13 +15,15 @@
 | `/d/<code>` | GET / HEAD | 短链跳转（公开创建仅限 `/sub?...`，管理端同时支持 `/agg/<token>`） |
 | `/agg/<token>` | GET / HEAD | 私有聚合订阅（按 UA 自动识别格式，默认禁止浏览器访问，支持 `?target=`、`?format=`、`?config=` 与 `?raw=1`） |
 | `/__sg/rules/<id>.ini`、`/__sg/rules/<id>--dev.ini` | GET / HEAD | 已发布规则动态渲染（正式版 / 测试版；ETag / 304；仅在被公开配置或聚合分组引用时可访问） |
-| `/__sg/f/<token>` | GET / HEAD | 节点脱敏请求级假订阅回调（`no-store`，不写日志） |
+| `/api/exchange/v1/capabilities` | GET | 原生转换能力、访问模式及执行端就绪提示 |
+| `/api/exchange/v1/convert` | POST | 接收合规的脱敏快照，不接受订阅 URL；见 [EXCHANGE.md](EXCHANGE.md) |
+| `/__sg/f/<token>` | GET / HEAD | 仅供显式配置旧版回调的普通脱敏兼容，不读取私有监听中的资源 |
 | `/`、`/ui/*` | GET | 公开转换页（后台可关闭） |
 | `/api/public/config`、`/api/public/project-rules`、`/api/public/short-links`、`/api/public/preview` | GET / POST | 公开页配置、项目规则正式版清单、短链创建与订阅快检 |
 | `/api/public/rules/inspect/sources`、`/api/public/rules/inspect` | GET / POST | 公开页规则检验（每分钟限流 20 次） |
 | `/version`、`/healthz` | GET | 版本与健康检查 |
 
-后台「公开服务配置」可独立开关公开页、转换接口、短链与聚合订阅，关闭后对应入口返回 404，数据保留。
+后台「公开服务配置」可独立开关公开页、转换接口、短链与聚合订阅，关闭后对应入口返回 404，数据保留。已保存的「订阅转换接口」也是原生服务总开关；原生模式和凭证单独保存，不会给传统 `/sub` 加上凭证校验。
 
 所有非 HTML 的公开错误响应以及全部 `/api/public/*` 接口错误均统一返回英文结构化 JSON（`Content-Type: application/json; charset=utf-8`、`Cache-Control: no-store`）：
 
@@ -32,23 +35,26 @@
 }
 ```
 
+原生交换的业务错误还包含 `reason`、`retryable` 和 `requestId`（同 `X-Request-ID`），示例及处理方式见 [EXCHANGE.md](EXCHANGE.md)。
+
 浏览器通过 `Accept: text/html` 访问错误页面时默认返回英文页面（传入 `Accept-Language: zh-CN` 时返回中文）；公开前端会按稳定的 `code` 字段自动映射当前界面语言。
 
 ## 2. 环境变量
 
-后台保存的 SQLite 设置优先于环境变量；以下均为首次启动默认值（网络代理等仅在后台配置）。
+可在后台保存的 SQLite 设置优先于环境变量。监听地址与端口等进程参数每次启动时读取；网络代理等仅在后台配置。
 
 | 分组 | 变量 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | 基础 | `HOST` / `PORT` | `0.0.0.0` / `27100` | 公网监听地址与端口 |
 | | `ADMIN_HOST` / `ADMIN_PORT` | `127.0.0.1` / `27101` | 管理监听地址与端口（镜像内 `0.0.0.0`，建议回环映射） |
+| | `EXCHANGE_HOST` / `EXCHANGE_PORT` | `127.0.0.1` / `27104` | 回读监听，Docker 容器默认 `0.0.0.0`，不要发布端口 |
 | | `DATA_DIR` / `DB_PATH` | `data` / `<DATA_DIR>/subgate.db` | 数据目录与 SQLite 路径（支持 `:memory:`） |
 | | `ADMIN_PASSWORD` | 无 | 初始密码（未设时 release 为 `password`，debug 为 `pw`）；数据库密码优先 |
 | | `SESSION_TTL_HOURS` | `168` | 后台管理登录会话有效期（小时，控制 `sg_session`） |
 | | `UPSTREAM_TIMEOUT_MS` | `35000` | 上游总等待超时（毫秒，1000–120000） |
 | | `CLEANUP_INTERVAL_SEC` | `3600` | 日志清理巡检间隔（秒） |
 | | `REDIRECT_ROOT_TO_ADMIN` | `true` | 管理口 `/` 是否跳转 `/admin/` |
-| | `SUBGATE_SECRET_KEY` | 无 | 加密后端 Token 与 TOTP 密钥（未设时由 `db.key` 兜底；设置后勿更换） |
+| | `SUBGATE_SECRET_KEY` | 无 | 加密后端 Token、原生出站凭证与 TOTP 密钥（未设时由 `db.key` 兜底；设置后勿更换） |
 | | `TZ` | `Asia/Shanghai` | 时区 |
 | 防护 | `RATE_LIMIT_ENABLED` / `MAX` / `WINDOW_SEC` | `true` / `60` / `60` | 按 IP 限流 |
 | | `AUTO_BAN_ENABLED` / `THRESHOLD` / `DURATION_MIN` | `false` / `120` / `60` | 自动封禁 |
@@ -62,7 +68,8 @@
 | | `REMOTE_CONFIG_PRESET_RAW_BASE` | 仓库 RAW 基址 | 公开服务配置预设（`cm-acl-rule-configs.json`）的仓库 RAW 基址覆盖 |
 | | `BUILTIN_RULES_ENABLED` / `BUILTIN_FETCH_MODE` | `true` / `auto` | 内置规则开关与拉取模式（`auto`/`self_hosted`/`mirror`） |
 | 其它 | `PUBLIC_BASE_URL` / `VERSION_PROVIDER` | 空 | 对外展示/分享基址与页脚版权名 |
-| | `NODE_MASK_ENABLED` / `NODE_MASK_PUBLIC_BASE_URL` / `NODE_MASK_INTERNAL_BASE_URL` | `false` / 空 / 空 | 节点脱敏开关、公开回调基址与可选内网回调基址 |
+| | `NODE_MASK_ENABLED` / `NODE_MASK_PUBLIC_BASE_URL` | `false` / 空 | 节点脱敏初始开关、旧版兼容回调地址（建议清空，不用于聚合或内部规则） |
+| | `NODE_MASK_INTERNAL_BASE_URL` | 空 | 私有回读全局基址；后端 `callbackBase` 优先，两者均空则自动选择。`PUBLIC_BASE_URL` 不参与回读 |
 | | `ALERT_WEBHOOK_URL` / `ALERT_COOLDOWN_SEC` | 无 / `300` | 告警 Webhook 与冷却时间 |
 | | `SSRF_ALLOW_PRIVATE_NETWORKS` / `SUBGATE_ALLOW_FAKE_IP` | `false` / `true` | 允许服务端抓取回环/私网（元数据与链路本地始终禁止）；是否允许域名解析出 Fake-IP |
 | | `DOCKER_API_URL` / `DOCKER_HOST` / `DOCKER_NETWORK` | 空 | Docker 端点与容器网络（已挂载 socket 时优先；`docker-socket-proxy` 仅走内网，勿在 URL 中嵌入明文凭据） |
@@ -100,6 +107,7 @@
 | 监控日志 | `stats`、`events`（SSE）、`logs`、`logs/{id}`、`logs/storage`、`subscriptions`、`audit`、`storage`（`/cleanup`） |
 | 防护与设置 | `blacklist`、`short-links`、`settings`（`/remote-config-import`）、`network/proxy-check`、`node-mask/status`（`/tasks/{id}`） |
 | 后端与转换器 | `backends`（`/{id}/probe`、`/weight-suggestions`）、`backend/status`、`routing`、`cache`、`converters/*` |
+| 原生转换与交换能力 | `exchange`（GET / PUT）、`exchange/credentials`（POST）、`exchange/credentials/{id}`（PUT / DELETE）、`exchange/backends`（GET）、`exchange/backends/{id}`（PUT）、`exchange/backends/{id}/probe`（POST）；[请求与响应](EXCHANGE.md) |
 | 规则中心 | `rules`（`/{id}/publish`、`/{id}/public-config`、`/{id}/export`、`/{id}/revisions`、`/{id}/revisions/{rev_id}`、`/{id}/revisions/{rev_id}/restore`、`/import`、`/restore-preset`、`/sources`、`/parse`、`/validate`、`/preview`、`/inspect`、`/inspect/sources`）、`rule-postprocess/defaults`、`project-rules`（`/refresh`、`/apply`、`/remove`）、`remote-config-presets`（`/{id}`） |
 | 聚合订阅 | `aggregation/sources/*`、`aggregation/profiles/*`（含 `nodes`/`stats`/`logs`/`short-links`/`reset-token`） |
 | 运维 | `self-check`、`config/export`、`config/import`、`alerts/settings`、`alerts/test`、`version/check`、`version/self-update/*`（`capability`/`status`/`start`）、`ip-geo`、`region-diagnostics` |
@@ -111,12 +119,15 @@
 
 ## 6. 数据与备份
 
-所有数据保存在 `DB_PATH`（SQLite，含 `settings`、`request_logs`、`backends`、`blacklist`、`short_links`、`agg_sources`、`agg_refresh_logs`、`agg_profiles`、`agg_access_logs`、`converter_instances`、`rule_revisions`、`admin_audit`、`admin_remember_tokens`、`ip_geo`）。
+持久化数据保存在 `DB_PATH`（SQLite，含 `settings`、`exchange_credentials`、`request_logs`、`backends`、`blacklist`、`short_links`、`agg_sources`、`agg_refresh_logs`、`agg_profiles`、`agg_access_logs`、`converter_instances`、`rule_revisions`、`admin_audit`、`admin_remember_tokens`、`ip_geo`）。
+
+`settings` 的 `exchangeMode` 保存原生接收模式，`exchangeBackendSettings` 按后端保存传输方式、回读基址、目标地址与加密的出站凭证。`exchange_credentials` 保存入站凭证的 SHA-256 摘要和元数据，不保存原文。临时回读资源、能力检测结果和请求级还原映射在内存中。迁移请备份数据库，不要仅依赖后台配置导出。
 
 > 备份与迁移时**必须同时保留 `subgate.db` 与同目录的 `db.key`**（及已配置的 `SUBGATE_SECRET_KEY`），否则已加密的订阅地址与 Token 无法解密。
 
 ## 7. 已知限制
 
+- 原生 v1 仅限 HTTPS 单跳推送与可安全核验的 Clash / Mihomo / ClashR 快照子集；不会自动转为 `data:` URI，也不保证第三方兼容。见[安全规则与限制](EXCHANGE.md)。
 - 托管转换器仅支持 Docker，不再支持本地进程模式。
 - 规则检验为静态分析，不发真实代理请求；公开页仅可见已发布且被引用的规则。
 - 动态策略（地区分组、隐藏策略组、清理纯直连组、防 DNS 泄露）仅对 Clash / Mihomo 生效；其他客户端仅使用静态规则。

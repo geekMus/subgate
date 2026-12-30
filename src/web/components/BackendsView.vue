@@ -10,6 +10,7 @@ import type {
   RoutingSettings,
 } from "@shared/types";
 import {
+  ArrowLeftRight,
   ChevronDown,
   Eraser,
   Pencil,
@@ -25,6 +26,7 @@ import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from "vue";
 import { api } from "../api";
 import { useDraft } from "../composables/useDraft";
 import { formatLatencyMs, formatTime, routingStrategyLabel } from "../format";
+import BackendExchangeDialog from "./BackendExchangeDialog.vue";
 import ConfirmDialog from "./ui/ConfirmDialog.vue";
 import DraftSaveBar from "./ui/DraftSaveBar.vue";
 import EmptyState from "./ui/EmptyState.vue";
@@ -119,6 +121,8 @@ onBeforeUnmount(() => emit("dirtyChange", false, 0));
 
 const summary = computed(() => props.pool?.summary ?? null);
 const backends = computed(() => props.pool?.items ?? []);
+const exchangeId = ref<number | null>(null);
+const exchangeBackend = computed(() => backends.value.find((b) => b.id === exchangeId.value));
 
 const strategyLabel = computed(
   () => STRATEGY_OPTIONS.value.find((o) => o.value === routingForm.strategy)?.label ?? routingForm.strategy,
@@ -1353,10 +1357,23 @@ async function confirmDelete() {
             <Play class="h-3 w-3" />
             {{ probingId === b.id ? t("admin.checking") : t("backends.testConnection") }}
           </UiButton>
+          <UiButton size="sm" :aria-label="t('exchange.backendTitle', { name: b.name })" @click="exchangeId = b.id">
+            <ArrowLeftRight class="h-3.5 w-3.5" />{{ t("exchange.diagnostics") }}
+          </UiButton>
         </div>
       </div>
     </div>
     <div v-else class="st-card st-zone-card st-zone-card--amber"><EmptyState :icon="Server" :title="t('admin.noBackendsConfiguredYet')" /></div>
+
+    <BackendExchangeDialog
+      v-if="exchangeBackend"
+      :key="exchangeBackend.id"
+      :backend-id="exchangeBackend.id"
+      :name="exchangeBackend.name"
+      :https="exchangeBackend.url.startsWith('https://')"
+      @close="exchangeId = null"
+      @notify="(msg, tone) => emit('notify', msg, tone)"
+    />
 
     <!-- Add/Edit modal -->
     <UiDialog

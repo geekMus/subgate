@@ -28,6 +28,35 @@ describe("public error message mapping", () => {
     expect(resolvePublicApiError({}, 502, "Fallback")).toBe("Fallback");
   });
 
+  test("prefers safe localized conversion reasons to generic codes and raw diagnostics", async () => {
+    await initLocale(zh, () => import("../src/public/i18n/en"));
+    const reasons = [
+      "backend_capability_missing", "rule_snapshot_unsupported", "inline_limit_exceeded",
+      "rule_dependency_unsupported", "target_unsupported", "payload_too_large", "credential_required",
+      "access_denied", "rate_limited", "conversion_result_invalid", "mask_restore_failed",
+      "backend_unavailable", "backend_auth_required", "capacity_exhausted", "backend_timeout",
+      "service_disabled", "callback_unreachable", "rule_postprocess_failed", "invalid_payload",
+    ];
+    for (const locale of ["zh", "en"] as const) {
+      await setLocale(locale);
+      for (const reason of reasons) {
+        const message = resolvePublicApiError({
+          code: "internal_error", reason, retryable: false, requestId: "internal-id", error: "raw diagnostic",
+        }, 500);
+        expect(message).not.toBe(publicErrorMessageByCode("internal_error"));
+        expect(message).not.toMatch(/raw diagnostic|internal-id|publicErrors\./);
+        expect(/\p{Script=Han}/u.test(message)).toBe(locale === "zh");
+      }
+      const unknown = { reason: "future_reason", error: "raw diagnostic" };
+      expect(resolvePublicApiError({ ...unknown, code: "conversion_unsupported" }, 422)).toBe(
+        locale === "zh" ? "当前转换服务不支持这项请求" : "The current conversion service does not support this request.",
+      );
+      expect(resolvePublicApiError(unknown, 422, "Fallback")).toBe("Fallback");
+      expect(resolvePublicApiError({ code: "conversion_unsupported", reason: "rate_limited" }, 429))
+        .toBe(publicErrorMessageByCode("rate_limited"));
+    }
+  });
+
   test("localizes preview warnings by code and HTTP status", async () => {
     await initLocale(zh, () => import("../src/public/i18n/en"));
     await setLocale("zh");

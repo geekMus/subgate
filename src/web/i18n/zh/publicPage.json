@@ -14,7 +14,7 @@
   "clickDropImageReplaceTakesEffect": "点击或拖入图片替换，保存后生效",
   "compressedIconTooLarge": "压缩后图标仍然过大，请换一张更简单的图片",
   "controlsDShortLinkAccessPublic": "控制 /d/* 短链访问与公开短链创建接口；关闭后两者均返回 404，已生成的短链记录仍会保留但暂不可访问。",
-  "controlsPublicConversionEndpointsSuchSub": "控制 /sub、/convert 等公开转换接口；关闭后这些接口统一返回 404，并导致短链 /d/* 与公开创建接口一并不可用。",
+  "controlsPublicConversionEndpointsSuchSub": "控制 /sub、/convert 等公开转换接口及原生转换服务。关闭后，短链 /d/* 与公开短链创建接口也不可用。",
   "controlsPublicPageUiAssetsPublic": "控制公开页、/ui/* 资源、公开页配置接口与公开短链创建接口；关闭后这些入口统一返回 404，订阅转换接口与其他公开服务不受影响。",
   "conversionApiDisabledDShortLinks": "订阅转换接口已关闭：短链 /d/* 与公开创建接口均返回 404",
   "countNeedAttention": "{count} 项需处理",
@@ -51,7 +51,7 @@
   "footerVersion": "页脚与版本标识",
   "groupName": "分组 {name}",
   "groupsGroupsItemsItems": "{groups} 组 · {items} 项",
-  "healthChecksVersionNodeMaskingCallbacks": "健康检查、/version 与脱敏回调不受这些开关影响。",
+  "healthChecksVersionNodeMaskingCallbacks": "健康检查、/version 与内网私有回读不受这些开关影响。",
   "iconFileCannotExceed2Mb": "图标文件不能超过 2 MB",
   "iconNamePreview": "图标与名称预览",
   "iconProcessingFailedReason": "图标处理失败：{reason}",
@@ -111,7 +111,7 @@
   "tryAnotherKeywordClearSearchSee": "换一个关键词，或清空搜索查看全部分组。",
   "unsupportedImageFormat": "不支持的图片格式",
   "uploadSiteIcon": "上传站点图标",
-  "usedOnlyDisplayCopyExternalUrls": "仅用于拼接对外展示、复制、二维码与一键导入链接（如 https://sub.example.com，不要带路径）；规则转换与后端数据交互直接绑定当前服务，不依赖此项。",
+  "usedOnlyDisplayCopyExternalUrls": "仅用于展示和复制订阅链接、生成二维码及一键导入（如 https://sub.example.com，不含路径）。这不是回读地址，节点脱敏和规则快照无需配置公网域名。",
   "viewIssueGroup": "查看问题分组",
   "visitingDCodeUsesSiteSub": "访问 /d/<code> 会直接走本站 /sub 的转换、防护、缓存和日志流程，日志里会同时记录短码与完整链接。"
 }

@@ -3,6 +3,9 @@ import { t } from "../shared/i18n";
 export interface PublicApiErrorPayload {
   code?: unknown;
   error?: unknown;
+  reason?: unknown;
+  retryable?: unknown;
+  requestId?: unknown;
   status?: unknown;
 }
 
@@ -13,6 +16,40 @@ export interface PublicApiErrorPayload {
  */
 export function publicErrorMessageByCode(code: string): string | null {
   switch (code) {
+    case "conversion_unsupported":
+    case "backend_capability_missing":
+      return t("publicErrors.conversionUnsupported");
+    case "rule_snapshot_unsupported":
+      return t("publicErrors.ruleSnapshotUnsupported");
+    case "inline_limit_exceeded":
+      return t("publicErrors.inlineLimitExceeded");
+    case "rule_dependency_unsupported":
+      return t("publicErrors.ruleDependencyUnsupported");
+    case "target_unsupported":
+      return t("publicErrors.targetUnsupported");
+    case "credential_required":
+      return t("publicErrors.credentialRequired");
+    case "access_denied":
+      return t("publicErrors.forbidden");
+    case "conversion_result_invalid":
+      return t("publicErrors.conversionResultInvalid");
+    case "backend_unavailable":
+      return t("publicErrors.badGateway");
+    case "backend_auth_required":
+      return t("publicErrors.backendAuthRequired");
+    case "capacity_exhausted":
+      return t("publicErrors.capacityExhausted");
+    case "gateway_timeout":
+    case "backend_timeout":
+      return t("publicErrors.backendTimeout");
+    case "service_disabled":
+      return t("publicErrors.serviceDisabled");
+    case "callback_unreachable":
+      return t("publicErrors.callbackUnreachable");
+    case "rule_postprocess_failed":
+      return t("publicErrors.rulePostprocessFailed");
+    case "invalid_payload":
+      return t("publicErrors.invalidPayload");
     case "bad_request":
       return t("publicErrors.badRequest");
     case "forbidden":
@@ -91,9 +128,17 @@ export function resolvePublicApiError(
   status: number,
   fallback?: string,
 ): string {
+  if (typeof data?.reason === "string") {
+    const mapped = publicErrorMessageByCode(data.reason);
+    if (mapped) return mapped;
+  }
   if (typeof data?.code === "string") {
     const mapped = publicErrorMessageByCode(data.code);
     if (mapped) return mapped;
+  }
+  // Structured conversion failures must not expose raw diagnostics, even for future reasons.
+  if (data?.reason != null || data?.requestId != null || data?.retryable != null) {
+    return fallback ?? t("common.requestFailed", { status });
   }
   if (typeof data?.error === "string" && data.error.trim()) {
     return data.error.trim();

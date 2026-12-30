@@ -37,6 +37,10 @@ import type {
   ConverterTaskDetail,
   ConverterTaskListResponse,
   ConverterTaskStartResponse,
+  BackendExchange,
+  BackendExchangeInput,
+  ExchangeCredentialInput,
+  ExchangeSettings,
   DockerContainerConfig,
   ConverterTestResult,
   InstallConverterInput,
@@ -243,6 +247,33 @@ export const api = {
     }),
   deleteShortLink: (id: number) =>
     request<{ ok: boolean }>(`/api/admin/short-links/${id}`, { method: "DELETE" }),
+
+  exchange: () => request<ExchangeSettings>("/api/admin/exchange"),
+  setExchangeMode: (mode: ExchangeSettings["mode"]) =>
+    request<{ ok: true }>("/api/admin/exchange", {
+      method: "PUT",
+      body: JSON.stringify({ mode }),
+    }),
+  createExchangeCredential: (input: ExchangeCredentialInput) =>
+    request<{ token: string }>("/api/admin/exchange/credentials", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  setExchangeCredentialEnabled: (id: number, enabled: boolean) =>
+    request<{ ok: true }>(`/api/admin/exchange/credentials/${id}`, {
+      method: "PUT",
+      body: JSON.stringify({ enabled }),
+    }),
+  revokeExchangeCredential: (id: number) =>
+    request<{ ok: true }>(`/api/admin/exchange/credentials/${id}`, { method: "DELETE" }),
+  exchangeBackends: () => request<{ items: BackendExchange[] }>("/api/admin/exchange/backends"),
+  saveBackendExchange: (id: number, input: BackendExchangeInput) =>
+    request<{ ok: true }>(`/api/admin/exchange/backends/${id}`, {
+      method: "PUT",
+      body: JSON.stringify(input),
+    }),
+  probeBackendExchange: (id: number) =>
+    request<{ ok: true }>(`/api/admin/exchange/backends/${id}/probe`, { method: "POST" }),
 
   nodeMaskStatus: () => request<NodeMaskStatus>("/api/admin/node-mask/status"),
   nodeMaskTask: (id: number) => request<NodeMaskTask>(`/api/admin/node-mask/tasks/${id}`),

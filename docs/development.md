@@ -15,10 +15,11 @@ bun install --frozen-lockfile
 bun run dev
 ```
 
-`bun run dev` 启动四个端口：
+`bun run dev` 默认使用以下五个端口：
 - `http://127.0.0.1:27100`：公网入口（反代公开页 Vite）
 - `http://127.0.0.1:27101/admin/`：管理后台与 API（跳转管理端 Vite）
 - `http://127.0.0.1:27102` / `27103`：管理端 / 公开页 Vite 热更新
+- `127.0.0.1:27104`：Rust 私有回读监听（`EXCHANGE_HOST` / `EXCHANGE_PORT`），不接 Vite、不向公网发布。见 [EXCHANGE.md](EXCHANGE.md)。
 
 前端改动热更新，Rust 改动自动重编重启。将 `DEV_FRONTEND_URL` / `DEV_PUBLIC_URL` 设为空可验证内嵌产物；仅本机访问可设 `ADMIN_HOST=127.0.0.1`。
 
@@ -60,7 +61,7 @@ bun run check && bun run check:rust && bun run test
 
 | 目录 | 内容 |
 | --- | --- |
-| `server/` | Rust 后端（`app.rs`、`admin.rs`、`config.rs`、`db.rs`、`secure_store.rs`、`rule_center.rs`、`region_policy.rs`、`node_mask.rs`、`aggregation.rs`、`converters.rs`、`docker.rs`、`self_update.rs`、`net_guard.rs`、`net_proxy.rs` 等）及单元/集成测试 |
+| `server/` | Rust 后端（`app.rs`、`admin.rs`、`config.rs`、`db.rs`、`secure_store.rs`、`rule_center.rs`、`region_policy.rs`、`exchange/`、`node_mask.rs`、`aggregation.rs`、`converters.rs`、`docker.rs`、`self_update.rs`、`net_guard.rs`、`net_proxy.rs` 等）及单元/集成测试 |
 | `src/web/` | 管理后台 Vue 3 页面、组件与样式 |
 | `src/public/` | 公开转换页 Vue 3 独立应用 |
 | `src/shared/` | 前后端共享类型、i18n 与 Markdown 渲染 |
