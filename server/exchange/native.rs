@@ -19,7 +19,23 @@ const VERSION: u8 = 1;
 pub(super) const LIMIT: usize = 16 * 1024 * 1024;
 const CAP: &str = "/api/exchange/v1/capabilities";
 const SUBMIT: &str = "/api/exchange/v1/convert";
-const TARGETS: &[&str] = &["clash", "mihomo", "clashr"];
+pub(super) const TARGETS: &[&str] = &["clash", "mihomo", "clashr"];
+pub(super) const MAX_SOURCES: usize = 16;
+pub(super) const MAX_NODES: usize = 3000;
+pub(super) const MAX_SOURCE_BYTES: usize = 8 * 1024 * 1024;
+pub(super) const V2_PROTOCOLS: &[&str] = &[
+    "ss",
+    "ssr",
+    "vmess",
+    "vless",
+    "trojan",
+    "hysteria",
+    "hysteria2",
+    "tuic",
+    "anytls",
+    "socks5",
+    "http",
+];
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]

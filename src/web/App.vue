@@ -902,6 +902,7 @@ onBeforeUnmount(() => {
             @dirty-change="dirtyHandler('public')"
             @focus-consumed="publicFocusSection = ''"
             @fork-rule="handleForkRule"
+            @open-backends="selectTab('backends')"
           />
 
           <SettingsView

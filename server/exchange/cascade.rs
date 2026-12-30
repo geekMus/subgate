@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 pub(super) const FEATURE: &str = "cascade-v2";
 pub(super) const HEADER: &str = "x-subgate-cascade";
-const MAX_HOPS: usize = 4;
+pub(super) const MAX_HOPS: usize = 4;
 const MAX_WORK: u32 = 16;
 const MAX_MS: u64 = 30_000;
 const LOOP: Failure = Failure::new(422, "cascade_limit", false);

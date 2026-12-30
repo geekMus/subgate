@@ -41,6 +41,7 @@ import {
   RotateCcw,
   ScanSearch,
   Search,
+  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   Star,
@@ -82,6 +83,7 @@ const emit = defineEmits<{
   dirtyChange: [dirty: boolean, count: number];
   focusConsumed: [];
   forkRule: [payload: RuleForkPayload];
+  openBackends: [];
 }>();
 
 const inspectReport = ref<RuleInspection | null>(null);
@@ -179,6 +181,58 @@ const publicServiceStatusClass = computed(() => {
   if (enabled === 0) return "st-pill--danger";
   return "st-pill--warn";
 });
+const linkedCapabilities = computed(() => [
+  {
+    key: "preflight",
+    label: t("publicPage.capPreflightPreview"),
+    active: form.publicPageEnabled && form.publicConvertEnabled,
+  },
+  {
+    key: "shortCreate",
+    label: t("publicPage.capShortLinkCreate"),
+    active: form.publicPageEnabled && form.publicConvertEnabled && form.shortLinkEnabled,
+  },
+  {
+    key: "shortVisit",
+    label: t("publicPage.capShortLinkVisit"),
+    active: form.shortLinkEnabled && form.publicConvertEnabled,
+  },
+  {
+    key: "aggConvert",
+    label: t("publicPage.capAggConvert"),
+    active: form.publicAggregationEnabled && form.publicConvertEnabled,
+  },
+  {
+    key: "nativeInbound",
+    label: t("publicPage.capNativeInbound"),
+    active: form.publicConvertEnabled,
+  },
+]);
+const pageStatus = computed(() => {
+  if (!form.publicPageEnabled) return { label: t("admin.off"), cls: "" };
+  if (!form.publicConvertEnabled) return { label: t("publicPage.statusLimited"), cls: "st-pill--warn" };
+  return { label: t("admin.running"), cls: "st-pill--ok" };
+});
+const convertStatus = computed(() => {
+  if (!form.publicConvertEnabled) return { label: t("admin.off"), cls: "" };
+  return { label: t("publicPage.statusCore"), cls: "st-pill--ok" };
+});
+const shortLinkStatus = computed(() => {
+  if (!form.shortLinkEnabled) return { label: t("admin.off"), cls: "" };
+  if (!form.publicConvertEnabled) return { label: t("publicPage.statusBlocked"), cls: "st-pill--warn" };
+  if (!form.publicPageEnabled) return { label: t("publicPage.statusVisitOnly"), cls: "st-pill--accent" };
+  return { label: t("admin.running"), cls: "st-pill--ok" };
+});
+const aggStatus = computed(() => {
+  if (!form.publicAggregationEnabled) return { label: t("admin.off"), cls: "" };
+  if (!form.publicConvertEnabled) return { label: t("publicPage.statusLocalOnly"), cls: "st-pill--accent" };
+  return { label: t("admin.running"), cls: "st-pill--ok" };
+});
+const moreSettingsSummary = computed(() =>
+  form.shortLinkSlidingRenewal
+    ? t("publicPage.moreSettingsSummaryRenew", { days: form.shortLinkDefaultTtlDays })
+    : t("publicPage.moreSettingsSummary", { days: form.shortLinkDefaultTtlDays }),
+);
 let focusSectionTimer: number | null = null;
 const baseUrlSpotlight = ref(false);
 let spotlightTimer: number | null = null;
@@ -265,7 +319,8 @@ function focusRequestedSection() {
           ? "public-services"
           : "";
   if (targetId) {
-    moreSettingsOpen.value = true;
+    const needsExpand = requested === "shortlink" && !moreSettingsOpen.value;
+    if (needsExpand) moreSettingsOpen.value = true;
     emit("focusConsumed");
     void nextTick(() => {
       clearFocusSectionTimer();
@@ -281,7 +336,7 @@ function focusRequestedSection() {
             baseUrlSpotlight.value = false;
           }, 2400);
         }
-      }, revealDelayMs());
+      }, needsExpand ? revealDelayMs() : 40);
     });
     return;
   }
@@ -2218,18 +2273,15 @@ onMounted(() => {
           </div>
         </section>
 
-        <section
-          id="public-more-settings"
-          class="st-card st-settings-section st-public-section st-more-settings lg:col-span-2"
-        >
-          <header class="st-settings-section-head st-public-section-head st-more-settings-head">
-            <div class="st-settings-head-main st-more-settings-title">
+        <section id="public-services" class="st-card st-settings-section st-public-section lg:col-span-2">
+          <header class="st-settings-section-head st-public-section-head">
+            <div class="st-settings-head-main">
               <span class="st-head-icon st-head-icon--blue">
-                <SlidersHorizontal class="h-3.5 w-3.5" />
+                <Power class="h-3.5 w-3.5" />
               </span>
               <div class="st-public-section-heading">
                 <div class="st-public-section-title-row">
-                  <h3>{{ t("publicPage.moreSettings") }}</h3>
+                  <h3>{{ t("publicPage.publicServices") }}</h3>
                   <el-tag
                     class="st-pill st-pill--compact st-more-settings-status"
                     :class="publicServiceStatusClass"
@@ -2242,7 +2294,231 @@ onMounted(() => {
                     }}
                   </el-tag>
                 </div>
-                <p>{{ t("publicPage.publicServicesShortLinksFooterVersion") }}</p>
+                <p>{{ t("publicPage.publicServiceHint") }}</p>
+              </div>
+            </div>
+          </header>
+          <div class="st-public-section-body st-services-body">
+            <div
+              id="public-base-url-field"
+              class="st-public-base-field"
+              :class="{ 'is-spotlight': baseUrlSpotlight }"
+            >
+              <div class="st-public-base-copy">
+                <label class="st-label !mb-0" for="public-base-url-input">{{ t("admin.publicBaseUrl") }}</label>
+                <p v-if="fieldErrors.publicBaseUrl" class="st-field-error !mt-1" role="alert">
+                  {{ fieldErrors.publicBaseUrl }}
+                </p>
+                <p v-else class="st-hint !mt-1">
+                  {{ t("publicPage.usedOnlyDisplayCopyExternalUrls") }}
+                </p>
+              </div>
+              <div class="st-public-base-input">
+                <el-input
+                  id="public-base-url-input"
+                  v-model="form.publicBaseUrl"
+                  :aria-label="t('admin.publicBaseUrl')"
+                  class="mono"
+                  placeholder="https://sub.example.com"
+                  :class="{ 'st-field-invalid': Boolean(fieldErrors.publicBaseUrl) }"
+                  :aria-invalid="Boolean(fieldErrors.publicBaseUrl)"
+                />
+              </div>
+            </div>
+
+            <div class="st-more-switches">
+              <article class="st-service-card st-service-card--page" :class="{ 'is-off': !form.publicPageEnabled }">
+                <div class="st-service-card-top">
+                  <span class="st-service-card-icon" aria-hidden="true">
+                    <Globe class="h-4 w-4" />
+                  </span>
+                  <div class="st-service-card-head">
+                    <div class="st-service-card-title-row">
+                      <h5 class="st-service-card-title">{{ t("publicPage.publicPage") }}</h5>
+                      <span class="st-pill st-pill--compact" :class="pageStatus.cls">{{ pageStatus.label }}</span>
+                    </div>
+                  </div>
+                  <UiStateSwitch
+                    v-model="form.publicPageEnabled"
+                    class="st-service-card-switch"
+                    :label="t('publicPage.enablePublicPage')"
+                    :on-text="t('admin.switchedOn')"
+                    :off-text="t('admin.off')"
+                  />
+                </div>
+                <p class="st-service-card-desc">
+                  {{ t("publicPage.controlsPublicPageUiAssetsPublic") }}
+                </p>
+                <p v-if="form.publicPageEnabled && !form.publicConvertEnabled" class="st-service-card-note" role="status">
+                  {{ t("publicPage.pageWithoutConvertHint") }}
+                </p>
+                <div class="st-service-card-foot">
+                  <div class="st-service-chips" aria-hidden="true">
+                    <code class="st-service-chip">/</code>
+                    <code class="st-service-chip">/ui/*</code>
+                    <code class="st-service-chip">/api/public/config</code>
+                    <code class="st-service-chip">/api/public/rules/inspect</code>
+                  </div>
+                </div>
+              </article>
+
+              <article class="st-service-card st-service-card--convert" :class="{ 'is-off': !form.publicConvertEnabled }">
+                <div class="st-service-card-top">
+                  <span class="st-service-card-icon" aria-hidden="true">
+                    <ArrowLeftRight class="h-4 w-4" />
+                  </span>
+                  <div class="st-service-card-head">
+                    <div class="st-service-card-title-row">
+                      <h5 class="st-service-card-title">{{ t("publicPage.subscriptionConversionApis") }}</h5>
+                      <span class="st-pill st-pill--compact" :class="convertStatus.cls">{{ convertStatus.label }}</span>
+                    </div>
+                  </div>
+                  <UiStateSwitch
+                    v-model="form.publicConvertEnabled"
+                    class="st-service-card-switch"
+                    :label="t('publicPage.enableSubscriptionConversionApis')"
+                    :on-text="t('admin.switchedOn')"
+                    :off-text="t('admin.off')"
+                  />
+                </div>
+                <p class="st-service-card-desc">
+                  {{ t("publicPage.controlsPublicConversionEndpointsSuchSub") }}
+                </p>
+                <div class="st-service-card-foot">
+                  <div class="st-service-chips" aria-hidden="true">
+                    <code class="st-service-chip">/sub</code>
+                    <code class="st-service-chip">/convert</code>
+                    <code class="st-service-chip">/api/exchange/v2/*</code>
+                    <code class="st-service-chip">/api/public/preflight</code>
+                    <code class="st-service-chip">/api/public/preview</code>
+                  </div>
+                </div>
+              </article>
+
+              <article
+                class="st-service-card st-service-card--short"
+                :class="{ 'is-off': !form.shortLinkEnabled, 'has-warning': form.shortLinkEnabled && !form.publicConvertEnabled }"
+              >
+                <div class="st-service-card-top">
+                  <span class="st-service-card-icon" aria-hidden="true">
+                    <Link2 class="h-4 w-4" />
+                  </span>
+                  <div class="st-service-card-head">
+                    <div class="st-service-card-title-row">
+                      <h5 class="st-service-card-title">{{ t("publicPage.shortLinkService") }}</h5>
+                      <span class="st-pill st-pill--compact" :class="shortLinkStatus.cls">{{ shortLinkStatus.label }}</span>
+                    </div>
+                  </div>
+                  <UiStateSwitch
+                    v-model="form.shortLinkEnabled"
+                    class="st-service-card-switch"
+                    :label="t('publicPage.enableShortLinkService')"
+                    :on-text="t('admin.switchedOn')"
+                    :off-text="t('admin.off')"
+                  />
+                </div>
+                <p class="st-service-card-desc">
+                  {{ t("publicPage.controlsDShortLinkAccessPublic") }}
+                </p>
+                <p v-if="form.shortLinkEnabled && !form.publicConvertEnabled" class="st-service-card-warn" role="status">
+                  {{ t("publicPage.conversionApiDisabledDShortLinks") }}
+                </p>
+                <p
+                  v-else-if="form.shortLinkEnabled && form.publicConvertEnabled && !form.publicPageEnabled"
+                  class="st-service-card-note"
+                  role="status"
+                >
+                  {{ t("admin.publicPageDisabledPublicCreationApi") }}
+                </p>
+                <div class="st-service-card-foot">
+                  <div class="st-service-chips" aria-hidden="true">
+                    <code class="st-service-chip">/d/*</code>
+                    <code class="st-service-chip">/api/public/short-links</code>
+                  </div>
+                </div>
+              </article>
+
+              <article class="st-service-card st-service-card--agg" :class="{ 'is-off': !form.publicAggregationEnabled }">
+                <div class="st-service-card-top">
+                  <span class="st-service-card-icon" aria-hidden="true">
+                    <Layers class="h-4 w-4" />
+                  </span>
+                  <div class="st-service-card-head">
+                    <div class="st-service-card-title-row">
+                      <h5 class="st-service-card-title">{{ t("publicPage.aggregationSubscriptions") }}</h5>
+                      <span class="st-pill st-pill--compact" :class="aggStatus.cls">{{ aggStatus.label }}</span>
+                    </div>
+                  </div>
+                  <UiStateSwitch
+                    v-model="form.publicAggregationEnabled"
+                    class="st-service-card-switch"
+                    :label="t('publicPage.enableAggregationSubscriptions')"
+                    :on-text="t('admin.switchedOn')"
+                    :off-text="t('admin.off')"
+                  />
+                </div>
+                <p class="st-service-card-desc">
+                  {{ t("publicPage.aggregationHint") }}
+                </p>
+                <p v-if="form.publicAggregationEnabled && !form.publicConvertEnabled" class="st-service-card-note" role="status">
+                  {{ t("publicPage.aggLocalOnlyHint") }}
+                </p>
+                <div class="st-service-card-foot">
+                  <div class="st-service-chips" aria-hidden="true">
+                    <code class="st-service-chip">/agg/*</code>
+                  </div>
+                </div>
+              </article>
+            </div>
+
+            <div class="st-service-matrix">
+              <div class="st-service-matrix-row">
+                <span class="st-service-matrix-label">{{ t("publicPage.linkedCapabilities") }}</span>
+                <div class="st-service-matrix-list">
+                  <span
+                    v-for="cap in linkedCapabilities"
+                    :key="cap.key"
+                    class="st-cap-pill"
+                    :class="cap.active ? 'is-on' : 'is-off'"
+                  >
+                    <span class="st-cap-dot" aria-hidden="true"></span>
+                    {{ cap.label }}
+                  </span>
+                </div>
+              </div>
+              <div class="st-service-matrix-row st-service-matrix-row--boundary">
+                <span class="st-service-matrix-label">
+                  <ShieldCheck class="h-3.5 w-3.5" aria-hidden="true" />
+                  {{ t("publicPage.alwaysIndependent") }}
+                </span>
+                <div class="st-service-matrix-list">
+                  <code class="st-boundary-chip">/healthz</code>
+                  <code class="st-boundary-chip">/version</code>
+                  <code class="st-boundary-chip">/__sg/f/*</code>
+                  <span class="st-boundary-note">{{ t("publicPage.healthChecksVersionNodeMaskingCallbacks") }}</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section
+          id="public-more-settings"
+          class="st-card st-settings-section st-public-section st-more-settings lg:col-span-2"
+        >
+          <header class="st-settings-section-head st-public-section-head st-more-settings-head">
+            <div class="st-settings-head-main st-more-settings-title">
+              <span class="st-head-icon st-head-icon--cyan">
+                <SlidersHorizontal class="h-3.5 w-3.5" />
+              </span>
+              <div class="st-public-section-heading">
+                <div class="st-public-section-title-row">
+                  <h3>{{ t("publicPage.moreSettings") }}</h3>
+                  <el-tag class="st-pill st-pill--compact st-more-settings-status">
+                    {{ moreSettingsSummary }}
+                  </el-tag>
+                </div>
+                <p>{{ t("publicPage.moreSettingsDesc") }}</p>
               </div>
             </div>
             <UiButton
@@ -2271,156 +2547,6 @@ onMounted(() => {
           >
             <div class="st-reveal__inner">
               <div class="st-reveal__content st-more-settings-body">
-                <section id="public-services" class="st-more-block">
-                  <header class="st-more-block-head">
-                    <span class="st-head-icon st-head-icon--blue">
-                      <Power class="h-3.5 w-3.5" />
-                    </span>
-                    <div class="min-w-0">
-                      <h4>{{ t("publicPage.publicServices") }}</h4>
-                      <p class="st-more-block-desc">
-                        {{ t("publicPage.publicServiceHint") }}
-                        {{ t("publicPage.healthChecksVersionNodeMaskingCallbacks") }}
-                      </p>
-                    </div>
-                  </header>
-                  <p class="st-service-relation-note">
-                    {{ t("publicPage.dependenciesHint") }}
-                  </p>
-                  <div
-                    id="public-base-url-field"
-                    class="st-public-base-field"
-                    :class="{ 'is-spotlight': baseUrlSpotlight }"
-                  >
-                    <label class="st-label">{{ t("admin.publicBaseUrl") }}</label>
-                    <el-input
-                      v-model="form.publicBaseUrl"
-                      :aria-label="t('admin.publicBaseUrl')"
-                      class="mono"
-                      placeholder="https://sub.example.com"
-                      :class="{ 'st-field-invalid': Boolean(fieldErrors.publicBaseUrl) }"
-                      :aria-invalid="Boolean(fieldErrors.publicBaseUrl)"
-                    />
-                    <p v-if="fieldErrors.publicBaseUrl" class="st-field-error" role="alert">
-                      {{ fieldErrors.publicBaseUrl }}
-                    </p>
-                    <p v-else class="st-hint">
-                      {{ t("publicPage.usedOnlyDisplayCopyExternalUrls") }}
-                    </p>
-                  </div>
-                  <div class="st-more-switches">
-                    <article class="st-service-card st-service-card--page" :class="{ 'is-off': !form.publicPageEnabled }">
-                      <div class="st-service-card-main">
-                        <span class="st-service-card-icon" aria-hidden="true">
-                          <Globe class="h-4 w-4" />
-                        </span>
-                        <div class="min-w-0">
-                          <h5 class="st-service-card-title">{{ t("publicPage.publicPage") }}</h5>
-                          <p class="st-service-card-desc">
-                            {{ t("publicPage.controlsPublicPageUiAssetsPublic") }}
-                          </p>
-                        </div>
-                      </div>
-                      <div class="st-service-card-foot">
-                        <div class="st-service-chips" aria-hidden="true">
-                          <code class="st-service-chip">/</code>
-                          <code class="st-service-chip">/ui/*</code>
-                          <code class="st-service-chip">/api/public/*</code>
-                        </div>
-                        <UiStateSwitch
-                          v-model="form.publicPageEnabled"
-                          :label="t('publicPage.enablePublicPage')"
-                          :on-text="t('admin.switchedOn')"
-                          :off-text="t('admin.off')"
-                        />
-                      </div>
-                    </article>
-                    <article class="st-service-card st-service-card--convert" :class="{ 'is-off': !form.publicConvertEnabled }">
-                      <div class="st-service-card-main">
-                        <span class="st-service-card-icon" aria-hidden="true">
-                          <ArrowLeftRight class="h-4 w-4" />
-                        </span>
-                        <div class="min-w-0">
-                          <h5 class="st-service-card-title">{{ t("publicPage.subscriptionConversionApis") }}</h5>
-                          <p class="st-service-card-desc">
-                            {{ t("publicPage.controlsPublicConversionEndpointsSuchSub") }}
-                          </p>
-                        </div>
-                      </div>
-                      <div class="st-service-card-foot">
-                        <div class="st-service-chips" aria-hidden="true">
-                          <code class="st-service-chip">/sub</code>
-                          <code class="st-service-chip">/convert</code>
-                        </div>
-                        <UiStateSwitch
-                          v-model="form.publicConvertEnabled"
-                          :label="t('publicPage.enableSubscriptionConversionApis')"
-                          :on-text="t('admin.switchedOn')"
-                          :off-text="t('admin.off')"
-                        />
-                      </div>
-                    </article>
-                    <article class="st-service-card st-service-card--short" :class="{ 'is-off': !form.shortLinkEnabled, 'has-warning': form.shortLinkEnabled && !form.publicConvertEnabled }">
-                      <div class="st-service-card-main">
-                        <span class="st-service-card-icon" aria-hidden="true">
-                          <Link2 class="h-4 w-4" />
-                        </span>
-                        <div class="min-w-0">
-                          <h5 class="st-service-card-title">{{ t("publicPage.shortLinkService") }}</h5>
-                          <p class="st-service-card-desc">
-                            {{ t("publicPage.controlsDShortLinkAccessPublic") }}
-                          </p>
-                          <p v-if="form.shortLinkEnabled && !form.publicConvertEnabled" class="st-service-card-warn" role="status">
-                            {{ t("publicPage.conversionApiDisabledDShortLinks") }}
-                          </p>
-                          <p
-                            v-else-if="form.shortLinkEnabled && form.publicConvertEnabled && !form.publicPageEnabled"
-                            class="st-service-card-note"
-                            role="status"
-                          >
-                            {{ t("admin.publicPageDisabledPublicCreationApi") }}
-                          </p>
-                        </div>
-                      </div>
-                      <div class="st-service-card-foot">
-                        <div class="st-service-chips" aria-hidden="true">
-                          <code class="st-service-chip">/d/*</code>
-                        </div>
-                        <UiStateSwitch
-                          v-model="form.shortLinkEnabled"
-                          :label="t('publicPage.enableShortLinkService')"
-                          :on-text="t('admin.switchedOn')"
-                          :off-text="t('admin.off')"
-                        />
-                      </div>
-                    </article>
-                    <article class="st-service-card st-service-card--agg" :class="{ 'is-off': !form.publicAggregationEnabled }">
-                      <div class="st-service-card-main">
-                        <span class="st-service-card-icon" aria-hidden="true">
-                          <Layers class="h-4 w-4" />
-                        </span>
-                        <div class="min-w-0">
-                          <h5 class="st-service-card-title">{{ t("publicPage.aggregationSubscriptions") }}</h5>
-                          <p class="st-service-card-desc">
-                            {{ t("publicPage.aggregationHint") }}
-                          </p>
-                        </div>
-                      </div>
-                      <div class="st-service-card-foot">
-                        <div class="st-service-chips" aria-hidden="true">
-                          <code class="st-service-chip">/agg/*</code>
-                        </div>
-                        <UiStateSwitch
-                          v-model="form.publicAggregationEnabled"
-                          :label="t('publicPage.enableAggregationSubscriptions')"
-                          :on-text="t('admin.switchedOn')"
-                          :off-text="t('admin.off')"
-                        />
-                      </div>
-                    </article>
-                  </div>
-                </section>
-
                 <section id="public-shortlink" class="st-more-block">
                   <header class="st-more-block-head">
                     <span class="st-head-icon st-head-icon--blue">
@@ -2527,20 +2653,12 @@ onMounted(() => {
         </section>
       </form>
 
-      <section id="native-exchange" class="st-card st-settings-section st-public-section">
-        <header class="st-settings-section-head st-public-section-head">
-          <div class="st-settings-head-main">
-            <span class="st-head-icon st-head-icon--teal"><ArrowLeftRight class="h-3.5 w-3.5" /></span>
-            <div class="st-public-section-heading">
-              <h3>{{ t("exchange.nativeService") }}</h3>
-              <p>{{ t("exchange.serviceHint") }}</p>
-            </div>
-          </div>
-        </header>
-        <div class="st-public-section-body">
-          <ExchangePanel :conversion-enabled="savedConvertEnabled" @notify="(msg, tone) => emit('notify', msg, tone)" />
-        </div>
-      </section>
+      <ExchangePanel
+        :conversion-enabled="savedConvertEnabled"
+        :draft-conversion-enabled="form.publicConvertEnabled"
+        @notify="(msg, tone) => emit('notify', msg, tone)"
+        @open-backends="emit('openBackends')"
+      />
     </template>
 
     <UiDialog

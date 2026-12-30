@@ -5,6 +5,10 @@
   .st-public-section > .st-public-section-body {
     padding: 12px 14px;
   }
+  .st-public-base-field {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
   .st-brand-editor {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -109,6 +113,11 @@
     overflow-wrap: anywhere;
   }
 }
+@media (max-width: 719px) {
+  .st-more-switches {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 @media (max-width: 639px) {
   .st-public-section > .st-public-section-head {
     gap: 10px;
@@ -147,6 +156,18 @@
   }
   .st-service-card {
     padding: 12px;
+    gap: 8px;
+  }
+  .st-service-matrix {
+    padding: 10px 11px;
+  }
+  .st-service-matrix-row {
+    align-items: flex-start;
+    gap: 6px;
+  }
+  .st-service-matrix-label {
+    min-width: 0;
+    flex: 1 1 100%;
   }
   .st-inline-switch-row {
     gap: 12px;

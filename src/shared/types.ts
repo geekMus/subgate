@@ -748,9 +748,31 @@ export interface ExchangeCredential extends ExchangeCredentialInput {
   createdAt: number;
 }
 
+export interface ExchangeRuntimeInfo {
+  privateExecutors: number;
+  v2RelaysReady: number;
+  v2RelayCandidates: number;
+  v1Ready: boolean;
+  v2Ready: boolean;
+  privateListen: string | null;
+  insertLoaded: boolean;
+  maxHops: number;
+  maxBytes: number;
+  maxSourceBytes: number;
+  maxSources: number;
+  maxNodes: number;
+  anonymousRpm: number;
+  concurrencyPerLane: number;
+  v2Targets: string[];
+  v1Targets: string[];
+  protocols: string[];
+  features: string[];
+}
+
 export interface ExchangeSettings {
   mode: "public" | "credential" | "disabled";
   credentials: ExchangeCredential[];
+  runtime?: ExchangeRuntimeInfo;
 }
 
 export interface BackendExchangeInput {

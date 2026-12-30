@@ -537,6 +537,43 @@ pub(super) fn can_execute(state: &AppState, b: &Backend) -> bool {
     preferred(b, &reg.config(b)) == Transport::PrivatePull
         && reg.check(b).is_none_or(|v| v.failure.is_none())
 }
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct RuntimeSummary {
+    pub private_executors: usize,
+    pub v2_relays_ready: usize,
+    pub v2_relay_candidates: usize,
+    pub v1_ready: bool,
+    pub v2_ready: bool,
+}
+
+pub(super) fn runtime_summary(state: &AppState) -> RuntimeSummary {
+    let mut private_executors = 0usize;
+    let mut v2_relays_ready = 0usize;
+    let mut v2_relay_candidates = 0usize;
+    for b in state.pool.backends() {
+        if !b.enabled || b.drain {
+            continue;
+        }
+        if can_execute(state, &b) {
+            private_executors += 1;
+        }
+        if native_candidate(state, &b) {
+            v2_relay_candidates += 1;
+            if negotiated(state, &b).is_some_and(|c| c.version == 2 && c.ready) {
+                v2_relays_ready += 1;
+            }
+        }
+    }
+    RuntimeSummary {
+        private_executors,
+        v2_relays_ready,
+        v2_relay_candidates,
+        v1_ready: private_executors > 0,
+        v2_ready: private_executors > 0 || v2_relays_ready > 0,
+    }
+}
+
 pub(super) fn has_executor(state: &AppState) -> bool {
     state
         .pool
