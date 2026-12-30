@@ -113,6 +113,7 @@
   { "zh": "项目预设标识无效", "en": "Invalid project preset ID" },
   { "zh": "远程规则", "en": "Remote rules" },
   { "zh": "导入规则", "en": "Imported rule" },
-  { "zh": "该规则没有可重置的预设或远程来源", "en": "This rule has no preset or remote source to reset from" },
+  { "zh": "仅仓库预设规则支持重置预设", "en": "Only repository preset rules can be reset" },
+  { "zh": "规则库中已存在该预设规则", "en": "This preset rule already exists in the rule library" },
   { "zh": "{}（测试版）", "en": "{} (Test)" }
 ]

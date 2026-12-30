@@ -714,6 +714,14 @@ fn embedded_content(file: &str) -> Option<&'static str> {
     }
 }
 
+/// 按项目规则 ID 读取编译期内嵌规则正文（不受 `project_rules_enabled` 开关影响，用于离线比对与重置预设）。
+pub fn embedded_item_content(id: &str) -> Option<&'static str> {
+    let trimmed = id.trim();
+    let catalog = embedded_catalog();
+    let item = catalog.items.iter().find(|item| item.id == trimmed)?;
+    embedded_content(&item.file)
+}
+
 /// 路由是否属于项目规则（用于规则配置的地址合法性校验，离线也可用）。
 pub fn is_known_route(path: &str) -> bool {
     let trimmed = path.trim();

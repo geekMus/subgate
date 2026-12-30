@@ -240,8 +240,8 @@ const savedSnapshot = ref<RuleDraftSnapshot | null>(null);
 const savedSignature = ref("");
 const publicGroups = ref<string[]>([]);
 const publicUrl = ref("");
-const currentCanReset = ref(false);
-const currentResetKind = ref<"preset" | "remote" | "">("");
+const currentIsPreset = ref(false);
+const currentPresetModifiedFlag = ref(false);
 const errorsName = ref("");
 const savingDraft = ref(false);
 
@@ -395,8 +395,8 @@ function setDetail(detail: RuleDetail) {
   draft.value = detailToDraft(detail);
   publicGroups.value = [...(detail.publicGroups ?? [])];
   publicUrl.value = detail.publicUrl ?? "";
-  currentCanReset.value = Boolean(detail.canReset);
-  currentResetKind.value = detail.resetKind ?? "";
+  currentIsPreset.value = Boolean(detail.isPreset || detail.id === PRESET_RULE_ID);
+  currentPresetModifiedFlag.value = Boolean(detail.presetModified);
   applyBaseline();
 }
 
@@ -1340,30 +1340,34 @@ function closeConfirm() {
 
 const PRESET_RULE_ID = "subgate-default";
 const restoringPreset = ref(false);
-const hasDefaultPresetRule = computed(() =>
-  rules.value.some((rule) => rule.id === PRESET_RULE_ID),
+const currentPresetModified = computed(() =>
+  Boolean(currentPresetModifiedFlag.value || workspaceDirty.value),
 );
-const currentPresetModified = computed(() => {
-  const match = rules.value.find((rule) => rule.id === currentRuleId.value);
-  return Boolean(match?.presetModified || workspaceDirty.value);
-});
 
-function ruleResetActionLabel(resetKind: "preset" | "remote" | "" | undefined, isDefault: boolean): string {
-  if (isDefault) return t("admin.resetPreset");
-  if (resetKind === "preset") return t("rules.resetFromPreset");
-  return t("rules.resetFromSource");
-}
-
-function requestRestoreDefaultPreset() {
-  if (restoringPreset.value) return;
+function requestResetRule(target: {
+  id: string;
+  name: string;
+  sourceUrl?: string;
+}) {
+  if (restoringPreset.value || !target.id) return;
   askConfirm(
-    t("rules.restoreDefaultPreset"),
-    t("rules.confirmRestoreDefaultPreset"),
-    t("rules.restoreDefaultPreset"),
+    t("rules.resetPresetRule"),
+    t("rules.confirmResetPresetRule", {
+      name: target.name,
+      url: target.sourceUrl || target.id,
+    }),
+    t("admin.resetPreset"),
     async () => {
       restoringPreset.value = true;
       try {
-        await api.restorePresetRule();
+        const detail = await api.resetRule(target.id);
+        if (view.value === "workspace" && currentRuleId.value === target.id) {
+          setDetail(detail);
+          validation.value = null;
+          preview.value = null;
+          errorsName.value = "";
+          void runValidate();
+        }
         emit("notify", t("rules.presetRuleRestored"), "ok");
         await loadRules();
       } catch (err) {
@@ -1376,76 +1380,19 @@ function requestRestoreDefaultPreset() {
   );
 }
 
-function requestResetRule(target: {
-  id: string;
-  name: string;
-  sourceUrl?: string;
-  resetKind?: "preset" | "remote" | "";
-}) {
-  if (restoringPreset.value || !target.id) return;
-  const isDefault = target.id === PRESET_RULE_ID;
-  const title = isDefault
-    ? t("rules.resetPresetRule")
-    : target.resetKind === "preset"
-      ? t("rules.resetFromPreset")
-      : t("rules.resetFromSource");
-  const message = isDefault
-    ? t("rules.confirmResetPreset")
-    : target.resetKind === "preset"
-      ? t("rules.confirmResetPresetWithUrl", {
-          name: target.name,
-          url: target.sourceUrl || "",
-        })
-      : t("rules.confirmResetFromSource", {
-          name: target.name,
-          url: target.sourceUrl || "",
-        });
-  const confirmLabel = ruleResetActionLabel(target.resetKind, isDefault);
-  askConfirm(
-    title,
-    message,
-    confirmLabel,
-    async () => {
-      restoringPreset.value = true;
-      try {
-        const detail = await api.resetRule(target.id);
-        if (view.value === "workspace" && currentRuleId.value === target.id) {
-          setDetail(detail);
-          validation.value = null;
-          preview.value = null;
-          errorsName.value = "";
-          void runValidate();
-        }
-        emit(
-          "notify",
-          isDefault ? t("rules.presetRuleRestored") : t("rules.ruleResetDone", { name: detail.name }),
-          "ok",
-        );
-        await loadRules();
-      } catch (err) {
-        emit("notify", err instanceof Error ? err.message : t("common.unknownError"), "err");
-      } finally {
-        restoringPreset.value = false;
-      }
-    },
-    "primary",
-  );
-}
-
 function requestResetCurrent() {
-  if (!currentRuleId.value || !currentCanReset.value) return;
+  if (!currentRuleId.value || !currentIsPreset.value) return;
   requestResetRule({
     id: currentRuleId.value,
     name: draft.value.name,
     sourceUrl: draft.value.source.url,
-    resetKind: currentResetKind.value,
   });
 }
 
 function requestDeleteRule(rule: RuleSummary) {
   askConfirm(
     t("rules.deleteRule"),
-    rule.id === PRESET_RULE_ID
+    rule.isPreset || rule.id === PRESET_RULE_ID
       ? t("rules.deletingNameAlsoRemovesItsLinked", {
           name: rule.name,
         })
@@ -1486,6 +1433,7 @@ function requestDeleteCurrent() {
     publishedAt: draft.value.publishedAt,
     publicGroups: publicGroups.value,
     publicUrl: publicUrl.value,
+    isPreset: currentIsPreset.value,
   });
 }
 
@@ -1539,7 +1487,6 @@ function handleRuleCommand(command: string | number | object, rule: RuleSummary)
         id: rule.id,
         name: rule.name,
         sourceUrl: rule.source.url,
-        resetKind: rule.resetKind,
       });
       break;
     case "delete":
@@ -1657,17 +1604,6 @@ onBeforeUnmount(() => {
           </div>
         </div>
         <div class="st-page-intro-actions">
-          <UiButton
-            v-if="rulesLoaded && !hasDefaultPresetRule"
-            type="button"
-            variant="quiet"
-            size="sm"
-            :disabled="restoringPreset"
-            @click="requestRestoreDefaultPreset"
-          >
-            <RotateCcw class="h-3.5 w-3.5" />
-            {{ t("rules.restoreDefaultPreset") }}
-          </UiButton>
           <UiButton type="button" variant="quiet" size="sm" @click="importDialogOpen = true">
             <Upload class="h-3.5 w-3.5" />
             {{ t("admin.importRule") }}
@@ -1815,7 +1751,7 @@ onBeforeUnmount(() => {
                   >
                     {{ ruleStatusLabel(rule.status) }}
                   </el-tag>
-                  <el-tag v-if="rule.id === PRESET_RULE_ID" class="st-pill st-pill--accent">
+                  <el-tag v-if="rule.isPreset || rule.id === PRESET_RULE_ID" class="st-pill st-pill--accent">
                     {{ t("common.preset") }}
                   </el-tag>
                 </div>
@@ -1926,13 +1862,13 @@ onBeforeUnmount(() => {
                         <span class="sg-rule-menu-item"><Download class="h-3.5 w-3.5" />{{ t("rules.exportRule") }}</span>
                       </el-dropdown-item>
                       <el-dropdown-item
-                        v-if="rule.canReset || rule.id === PRESET_RULE_ID"
+                        v-if="rule.isPreset || rule.id === PRESET_RULE_ID"
                         command="reset"
-                        :disabled="restoringPreset || (rule.id === PRESET_RULE_ID && !rule.presetModified)"
+                        :disabled="restoringPreset || !rule.presetModified"
                       >
                         <span class="sg-rule-menu-item">
                           <RotateCcw class="h-3.5 w-3.5" />
-                          {{ ruleResetActionLabel(rule.resetKind, rule.id === PRESET_RULE_ID) }}
+                          {{ t("admin.resetPreset") }}
                         </span>
                       </el-dropdown-item>
 
@@ -2125,13 +2061,13 @@ onBeforeUnmount(() => {
                       <span class="sg-rule-menu-item"><Upload class="h-3.5 w-3.5" />{{ t("admin.importRule") }}</span>
                     </el-dropdown-item>
                     <el-dropdown-item
-                      v-if="currentRuleId && currentCanReset"
+                      v-if="currentRuleId && currentIsPreset"
                       command="reset"
-                      :disabled="restoringPreset || (currentRuleId === PRESET_RULE_ID && !currentPresetModified)"
+                      :disabled="restoringPreset || !currentPresetModified"
                     >
                       <span class="sg-rule-menu-item">
                         <RotateCcw class="h-3.5 w-3.5" />
-                        {{ ruleResetActionLabel(currentResetKind, currentRuleId === PRESET_RULE_ID) }}
+                        {{ t("admin.resetPreset") }}
                       </span>
                     </el-dropdown-item>
 

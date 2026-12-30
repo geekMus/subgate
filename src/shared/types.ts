@@ -349,8 +349,8 @@ export interface RulePreview {
 export interface RuleDetail extends DynamicRule {
   publicGroups: string[];
   publicUrl: string;
-  canReset?: boolean;
-  resetKind?: "preset" | "remote" | "";
+  isPreset?: boolean;
+  presetModified?: boolean;
 }
 
 export interface RuleRevisionMeta {
@@ -380,9 +380,8 @@ export interface RuleSummary {
   publishedAt?: number | null;
   publicGroups: string[];
   publicUrl: string;
+  isPreset?: boolean;
   presetModified?: boolean;
-  canReset?: boolean;
-  resetKind?: "preset" | "remote" | "";
 }
 
 export interface RuleSourceOption {
