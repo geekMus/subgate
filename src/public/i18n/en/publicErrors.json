@@ -1,4 +1,8 @@
 {
+  "gatewayLoop": "A conversion gateway loop was blocked. Contact the site administrator.",
+  "gatewayDepth": "The conversion gateway hop limit was exceeded. Contact the site administrator.",
+  "executorUnavailable": "No conversion executor is ready. Try again later.",
+  "exchangeUnavailable": "Native conversion support could not be verified. Contact the site administrator.",
   "nodeNotRepresentable": "Some nodes cannot be represented in this format. Choose another output format or adjust the node filters.",
   "insertUnavailable": "The local gateway has no default nodes configured for insertion. Turn off insertion or contact the administrator.",
   "backendCapabilityMissing": "No conversion backend supports this request. Choose another format or options.",

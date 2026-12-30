@@ -14,7 +14,7 @@ import {
 import { computed, onMounted, shallowRef } from "vue";
 import { api } from "../api";
 import { backendExchangeInput, formatTargetName, parseSurgeVersions, validCallbackBase } from "../backendExchange";
-import { exchangeReasonLabel } from "../exchangeReason";
+import { exchangeFailureTitle, exchangeReasonLabel } from "../exchangeReason";
 import { formatBytes, formatTime } from "../format";
 import UiButton from "./ui/UiButton.vue";
 import UiDialog from "./ui/UiDialog.vue";
@@ -33,7 +33,9 @@ const clear = shallowRef(false);
 
 const autoTransport = computed(() => current.value?.autoTransport ?? "legacy");
 
+const failureTitle = computed(() => exchangeFailureTitle(current.value));
 const transport = computed(() => {
+  if (failureTitle.value) return failureTitle.value;
   const tr = current.value?.transport;
   if (tr === "legacy") return t("exchange.legacy");
   if (tr === "private_pull") return t("exchange.privatePull");
@@ -47,7 +49,8 @@ const autoTransportLabel = computed(() => {
   return t("exchange.legacy");
 });
 
-const canEditSettings = computed(() => autoTransport.value !== "legacy");
+const selfReference = computed(() => current.value?.reason === "backend_self_reference");
+const canEditSettings = computed(() => autoTransport.value !== "legacy" && !selfReference.value);
 
 const dirty = computed(() => {
   const cur = current.value;
@@ -91,7 +94,7 @@ const showLegacyToggle = computed(() => {
 
 const isVerifiedNative = computed(() => {
   const cur = current.value;
-  return Boolean(cur && cur.autoTransport === "native_push" && !cur.canAllowLegacy && !cur.allowLegacy);
+  return Boolean(cur && !cur.reason && cur.version != null && cur.autoTransport === "native_push" && !cur.canAllowLegacy && !cur.allowLegacy);
 });
 
 function capabilityLabel(supported: boolean) {
@@ -249,7 +252,7 @@ onMounted(() => run("load"));
           </span>
         </div>
 
-        <div class="st-exd-kpis">
+        <div v-if="!failureTitle" class="st-exd-kpis">
           <div class="st-exd-kpi">
             <div class="st-exd-kpi-label">
               <span>{{ t("nodeMask.mask") }}</span>
@@ -351,7 +354,7 @@ onMounted(() => run("load"));
       </section>
 
       <!-- Section 2: Context-aware transport settings (no manual mode selector) -->
-      <section class="st-exd-section">
+      <section v-if="!selfReference" class="st-exd-section">
         <template v-if="autoTransport === 'private_pull'">
           <div class="st-exd-lock-notice">
             <Lock class="mt-0.5 h-3.5 w-3.5 shrink-0 text-teal" aria-hidden="true" />

@@ -122,6 +122,22 @@ export function summarizeTargets(
 
 export function exchangeReasonKey(reason?: string): string {
   switch (reason) {
+    case "backend_self_reference":
+      return "exchange.checkSelfReference";
+    case "cascade_loop":
+      return "exchange.checkCascadeLoop";
+    case "cascade_depth_exceeded":
+      return "exchange.checkCascadeDepth";
+    case "backend_no_executor":
+      return "exchange.checkNoExecutor";
+    case "backend_capability_invalid":
+      return "exchange.checkCapabilityResponse";
+    case "native_protocol_missing":
+      return "exchange.checkNativeProtocol";
+    case "capacity_exhausted":
+      return "exchange.checkCapacity";
+    case "target_unsupported":
+      return "exchange.checkTargets";
     case "credential_required":
     case "backend_auth_required":
     case "access_denied":

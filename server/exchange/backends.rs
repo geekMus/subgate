@@ -176,7 +176,14 @@ fn auto_transport(b: &Backend) -> Transport {
 fn can_allow_legacy(b: &Backend, checked: Option<&Check>) -> bool {
     !is_private_backend(b)
         && b.url.starts_with("https://")
-        && !checked.is_some_and(|v| v.transport == Transport::NativePush && v.failure.is_none())
+        && !checked.is_some_and(|v| {
+            v.transport == Transport::NativePush
+                && v.failure.is_none_or(|e| {
+                    e.relay_cause().is_some()
+                        || e.reason == Failure::NO_EXECUTOR.reason
+                        || e.reason == Failure::DISABLED.reason
+                })
+        })
 }
 
 fn preferred(b: &Backend, c: &Config) -> Transport {
@@ -322,7 +329,7 @@ pub(super) fn credential(state: &AppState, b: &Backend) -> Result<Option<String>
 async fn inspect(state: &AppState, b: &Backend, deep: bool) -> Check {
     let reg = &state.exchange.backends;
     let cfg = reg.config(b);
-    let mut transport = preferred(b, &cfg);
+    let transport = preferred(b, &cfg);
     let mut rule = false;
     let mut caps = None;
     let result = tokio::time::timeout(Duration::from_secs(6), async {
@@ -344,9 +351,6 @@ async fn inspect(state: &AppState, b: &Backend, deep: bool) -> Check {
     })
     .await
     .unwrap_or(Err(Failure::TIMEOUT));
-    if result == Err(Failure::UNSUPPORTED) {
-        transport = Transport::Legacy;
-    }
     let check = Check {
         key: identity(b),
         transport,
@@ -372,30 +376,33 @@ pub(super) async fn probe_v2(
     state: &AppState,
     b: &Backend,
     path: super::cascade::Trace,
-) -> Option<native::Capabilities> {
+) -> Result<native::Capabilities, Failure> {
     let reg = &state.exchange.backends;
     let _gate = tokio::time::timeout(
         Duration::from_millis(250),
         reg.scan[b.id as usize % reg.scan.len()].lock(),
     )
     .await
-    .ok()?;
+    .map_err(|_| Failure::TIMEOUT)?;
     if !native_candidate(state, b) {
-        return None;
+        return Err(Failure::UNAVAILABLE);
     }
     if let Some(c) = reg.check(b) {
-        return c.caps.filter(|c| c.version == 2);
+        return c
+            .caps
+            .filter(|c| c.version == 2)
+            .ok_or(c.failure.unwrap_or(Failure::PROTOCOL));
     }
     {
-        let mut data = reg.inner.lock().ok()?;
+        let mut data = reg.inner.lock().map_err(|_| Failure::BUSY)?;
         let now = now_ms();
         if data.relay_after.get(&b.id).is_some_and(|&t| t > now) {
-            return None;
+            return Err(Failure::UNAVAILABLE);
         }
         data.relay_after.retain(|_, t| *t > now);
         data.relay_after.insert(b.id, now + 2000);
     }
-    let caps = native::discover(state, b, Some(path)).await.ok()?;
+    let caps = native::discover(state, b, Some(path)).await?;
     let check = Check {
         key: identity(b),
         transport: Transport::NativePush,
@@ -404,8 +411,12 @@ pub(super) async fn probe_v2(
         rule: caps.rule_snapshot,
         caps: Some(caps.clone()),
     };
-    reg.inner.lock().ok()?.checks.insert(b.id, check);
-    Some(caps)
+    reg.inner
+        .lock()
+        .map_err(|_| Failure::BUSY)?
+        .checks
+        .insert(b.id, check);
+    Ok(caps)
 }
 
 pub(super) fn invalidate_native(state: &AppState, b: &Backend) {
@@ -474,7 +485,10 @@ async fn list(State(s): State<AppState>) -> Json<Value> {
         let transport = checked.as_ref().map(|v| v.transport).unwrap_or(Transport::Unknown);
         let auto_tr = auto_transport(b);
         let allow_legacy = !is_private_backend(b) && b.url.starts_with("https://") && c.mode == Mode::Legacy;
-        let can_legacy = can_allow_legacy(b, checked.as_ref());
+        let can_legacy = {
+            let guard = r.inner.lock().unwrap();
+            can_allow_legacy(b, guard.checks.get(&b.id).filter(|v| v.key == identity(b)))
+        };
         let effective_mode = if allow_legacy { Mode::Legacy } else { Mode::Auto };
         let caps=checked.as_ref().and_then(|v|v.caps.as_ref());
         let ok = checked.as_ref().is_some_and(|v| v.failure.is_none());
@@ -507,9 +521,7 @@ async fn update(
     {
         return Err(Failure::INVALID);
     }
-    let want_legacy = body
-        .allow_legacy
-        .unwrap_or(body.mode == Some(Mode::Legacy));
+    let want_legacy = body.allow_legacy.unwrap_or(body.mode == Some(Mode::Legacy));
     let private_backend = is_private_backend(&b);
     let _scan = s.exchange.backends.scan[id as usize % 8].lock().await;
     let mut data = s

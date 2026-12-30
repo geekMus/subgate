@@ -26,7 +26,7 @@ import {
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { api } from "../api";
 import { parseSurgeVersions, summarizeTargets } from "../backendExchange";
-import { exchangeReasonLabel } from "../exchangeReason";
+import { exchangeFailureTitle, exchangeReasonLabel } from "../exchangeReason";
 import { useDraft } from "../composables/useDraft";
 import { formatBytes, formatLatencyMs, formatTime, routingStrategyLabel } from "../format";
 import BackendExchangeDialog from "./BackendExchangeDialog.vue";
@@ -158,6 +158,8 @@ function exchangeFor(id: number): BackendExchange | null {
 
 function exchangeBadge(id: number): { label: string; cls: string } {
   const ex = exchangeFor(id);
+  const failure = exchangeFailureTitle(ex);
+  if (failure) return { label: failure, cls: "st-ex-badge--warn" };
   if (!ex || ex.transport === "unknown") {
     return { label: t("exchange.badgeUnchecked"), cls: "st-ex-badge--muted" };
   }
@@ -182,6 +184,8 @@ function exchangeModeLabel(ex: BackendExchange): string {
 }
 
 function exchangeTransportTitle(ex: BackendExchange): string {
+  const failure = exchangeFailureTitle(ex);
+  if (failure) return failure;
   if (ex.transport === "native_push") {
     return ex.version != null
       ? `${t("exchange.nativePush")} · v${ex.version}`
@@ -1512,7 +1516,7 @@ async function confirmDelete() {
           <p v-else-if="exchangeFor(b.id)!.transport === 'legacy'" class="st-ex-hint">
             {{ t("exchange.legacyHint") }}
           </p>
-          <p v-else class="st-ex-hint">
+          <p v-else-if="!exchangeFor(b.id)!.reason" class="st-ex-hint">
             {{ t("exchange.uncheckedHint") }}
           </p>
           <p v-if="exchangeReasonText(exchangeFor(b.id)!)" class="st-ex-warn" role="status">
@@ -1922,6 +1926,7 @@ async function confirmDelete() {
   background: color-mix(in srgb, var(--st-teal) 12%, var(--st-bg));
   color: var(--st-teal);
 }
+.st-ex-badge--warn,
 .st-ex-badge--v1 {
   border-color: color-mix(in srgb, var(--st-warn) 38%, transparent);
   background: color-mix(in srgb, var(--st-warn) 12%, var(--st-bg));

@@ -101,6 +101,14 @@ describe("backend exchange settings", () => {
     expect(exchangeReasonKey("credential_required")).toBe("exchange.checkCredential");
     expect(exchangeReasonKey("callback_unreachable")).toBe("exchange.checkCallback");
     expect(exchangeReasonKey("service_disabled")).toBe("exchange.remoteDisabled");
+    expect(exchangeReasonKey("backend_self_reference")).toBe("exchange.checkSelfReference");
+    expect(exchangeReasonKey("cascade_loop")).toBe("exchange.checkCascadeLoop");
+    expect(exchangeReasonKey("cascade_depth_exceeded")).toBe("exchange.checkCascadeDepth");
+    expect(exchangeReasonKey("backend_no_executor")).toBe("exchange.checkNoExecutor");
+    expect(exchangeReasonKey("backend_capability_invalid")).toBe("exchange.checkCapabilityResponse");
+    expect(exchangeReasonKey("native_protocol_missing")).toBe("exchange.checkNativeProtocol");
+    expect(exchangeReasonKey("capacity_exhausted")).toBe("exchange.checkCapacity");
+    expect(exchangeReasonKey("target_unsupported")).toBe("exchange.checkTargets");
     expect(exchangeReasonKey("something_unknown")).toBe("exchange.checkSettings");
   });
 });

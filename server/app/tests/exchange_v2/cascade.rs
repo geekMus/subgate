@@ -18,6 +18,10 @@ enum ModeOverride {
     Small,
     BadReceipt,
     Slow,
+    Html,
+    Missing,
+    OldLoop,
+    UnknownReason,
 }
 #[derive(Default)]
 struct Audit {
@@ -65,6 +69,31 @@ async fn inspect(audit: Share<Audit>, req: Request, next: Next) -> Response {
     }
     let mode = audit.lock().unwrap().mode;
     let cap = parts.uri.path() == CAP;
+    if mode == ModeOverride::Missing {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if cap {
+        match mode {
+            ModeOverride::Html => {
+                return axum::response::Html("<html>private fixture detail</html>").into_response();
+            }
+            ModeOverride::OldLoop => {
+                return (
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    Json(json!({"reason":"cascade_limit","status":422})),
+                )
+                    .into_response();
+            }
+            ModeOverride::UnknownReason => {
+                return (
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    Json(json!({"reason":"private fixture detail","status":422})),
+                )
+                    .into_response();
+            }
+            _ => {}
+        }
+    }
     if mode == ModeOverride::V1Only && cap {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -316,6 +345,12 @@ async fn closed_loop_does_not_recurse_or_fall_back_to_plaintext() {
     .await
     .unwrap();
     assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(res.json::<Value>().await.unwrap()["reason"], "cascade_loop");
+    let item = c
+        .diagnostic(0, c.sites[0].state.pool.backends()[0].id, false)
+        .await;
+    assert_eq!(item["reason"], "cascade_loop");
+    assert_eq!(item["canAllowLegacy"], false);
     for site in &c.sites {
         let log = site.audit.lock().unwrap();
         assert_eq!(log.probes, 1);
@@ -344,6 +379,10 @@ async fn four_hops_succeed_and_a_fifth_is_refused_before_submission() {
             c.assert_hits(4, 1);
         } else {
             assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(
+                res.json::<Value>().await.unwrap()["reason"],
+                "cascade_depth_exceeded"
+            );
             assert!(
                 c.sites
                     .iter()
@@ -482,7 +521,7 @@ async fn intermediate_gateway_rejects_bad_receipt_and_reentry_even_with_cached_d
     assert_eq!(reject.status(), StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(
         reject.json::<Value>().await.unwrap()["reason"],
-        "cascade_limit"
+        "cascade_loop"
     );
     assert_eq!(c.sites[2].audit.lock().unwrap().posts.len(), 1);
     c.assert_hits(2, 1);
@@ -615,4 +654,106 @@ async fn revoked_downstream_credential_never_falls_back_to_anonymous_or_v1() {
     let log = dest.audit.lock().unwrap();
     assert_eq!(log.posts.len(), 2);
     assert_eq!(log.unexpected, 0);
+}
+
+impl Chain {
+    async fn diagnostic(&self, from: usize, id: i64, refresh: bool) -> Value {
+        let site = &self.sites[from];
+        let root = format!("{}/api/admin/exchange/backends", site.admin);
+        if refresh {
+            let result = ok_json(admin(
+                &site.state,
+                self.http.post(format!("{root}/{id}/probe")),
+            ))
+            .await;
+            assert_eq!(result["ok"], true);
+        }
+        let listing = ok_json(admin(&site.state, self.http.get(root))).await;
+        listing["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["id"] == id)
+            .unwrap()
+            .clone()
+    }
+}
+
+#[tokio::test]
+async fn admin_probe_detects_own_https_alias_even_with_healthy_private_executor() {
+    let c = Chain::new(1).await;
+    c.terminal(0).await;
+    let site = &c.sites[0];
+    let id = seed_test_backend(&site.state, "public alias", &site.https, "");
+    assert_eq!(c.caps(0).await["ready"], true);
+    let item = c.diagnostic(0, id, true).await;
+    assert_eq!(item["reason"], "backend_self_reference");
+    assert_eq!(item["transport"], "native_push");
+    assert_eq!(item["canAllowLegacy"], false);
+    assert_eq!(item["mask"], false);
+    let res = send(
+        admin(
+            &site.state,
+            c.http
+                .put(format!("{}/api/admin/exchange/backends/{id}", site.admin)),
+        )
+        .json(&json!({"allowLegacy":true})),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    let log = site.audit.lock().unwrap();
+    assert_eq!(log.probes, 1);
+    assert_eq!(log.unexpected, 0);
+    assert!(log.posts.is_empty());
+}
+
+#[tokio::test]
+async fn admin_probe_distinguishes_no_executor_invalid_response_missing_routes_and_older_loops() {
+    let c = Chain::new(2).await;
+    let leaf = &c.sites[1];
+    let id = seed_test_backend(&c.sites[0].state, "gateway", &leaf.https, "");
+    for (mode, reason) in [
+        (ModeOverride::Normal, "backend_no_executor"),
+        (ModeOverride::Html, "backend_capability_invalid"),
+        (ModeOverride::Missing, "native_protocol_missing"),
+        (ModeOverride::OldLoop, "backend_self_reference"),
+        (ModeOverride::UnknownReason, "backend_capability_invalid"),
+    ] {
+        leaf.audit.lock().unwrap().mode = mode;
+        let item = c.diagnostic(0, id, true).await;
+        assert_eq!(item["reason"], reason);
+        assert!(!item.to_string().contains("private fixture detail"));
+        assert_eq!(item["transport"], "native_push");
+    }
+    leaf.audit.lock().unwrap().mode = ModeOverride::Normal;
+    c.terminal(1).await;
+    let mut settings = (*leaf.state.get_settings()).clone();
+    settings.public_convert_enabled = false;
+    leaf.state.set_settings(settings.clone());
+    let disabled = c.diagnostic(0, id, true).await;
+    assert_eq!(disabled["reason"], "service_disabled");
+    assert_eq!(disabled["canAllowLegacy"], false);
+    settings.public_convert_enabled = true;
+    leaf.state.set_settings(settings);
+    let ok = c.diagnostic(0, id, true).await;
+    assert_eq!(ok["version"], 2);
+    assert_eq!(ok["reason"], "");
+    assert_eq!(ok["mask"], true);
+}
+
+#[tokio::test]
+async fn admin_probe_uses_healthy_peer_even_if_another_route_loops() {
+    let c = Chain::new(3).await;
+    c.connect(0, 1, false).await;
+    c.connect(1, 0, false).await;
+    c.connect(1, 2, false).await;
+    c.terminal(2).await;
+    let item = c
+        .diagnostic(0, c.sites[0].state.pool.backends()[0].id, true)
+        .await;
+    assert_eq!(item["reason"], "");
+    assert_eq!(item["version"], 2);
+    assert_eq!(item["canAllowLegacy"], false);
+    assert_eq!(c.sites[0].audit.lock().unwrap().probes, 1);
+    assert_eq!(c.sites[2].audit.lock().unwrap().probes, 1);
 }

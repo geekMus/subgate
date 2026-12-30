@@ -1,4 +1,8 @@
 {
+  "gatewayLoop": "转换网关存在循环配置，请联系站点管理员。",
+  "gatewayDepth": "转换网关级联层数超限，请联系站点管理员。",
+  "executorUnavailable": "转换网关暂无可用执行端，请稍后重试。",
+  "exchangeUnavailable": "无法确认转换网关的原生能力，请联系站点管理员。",
   "nodeNotRepresentable": "所选格式无法表示部分节点，请更换输出格式或调整节点筛选条件",
   "insertUnavailable": "本地网关未配置可插入的默认节点，请关闭插入选项或联系管理员",
   "backendCapabilityMissing": "当前没有支持此请求的转换后端，请更换格式或选项",

@@ -44,11 +44,16 @@ pub(super) async fn execute(
         let lease = if let Some(lease) = state.pool.pick_compatible(&ctx, &tried, &eligible) {
             lease
         } else {
-            if peers.is_some() || !path.can_forward() {
+            if peers.is_some() {
                 break;
             }
             let until = deadline.min(Instant::now() + Duration::from_millis(5500));
-            let remote = cascade::candidates(state, &path, until).await;
+            let remote = match cascade::candidates(state, &path, until).await {
+                Ok(ready) => ready,
+                // An absent relay does not change the failure of a private attempt.
+                Err(Failure::NO_EXECUTOR) if !tried.is_empty() => break,
+                Err(e) => return Err(e),
+            };
             eligible.clear();
             for (backend, caps) in &remote {
                 match job.fits(caps) {

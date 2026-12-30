@@ -179,6 +179,8 @@ pub(super) struct Capabilities {
     pub targets: Vec<String>,
     pub max_bytes: usize,
     pub ready: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub features: Vec<String>,
     #[serde(default)]
@@ -238,6 +240,7 @@ async fn capabilities(
         .map(|s| s.to_string())
         .collect(),
         ready: backends::has_executor(&state),
+        reason: None,
     };
     if v2 {
         let path = cascade::Trace::probe(&state, &headers)?;
@@ -352,6 +355,31 @@ fn endpoint(b: &Backend, path: &str) -> Result<String, Failure> {
     }
     Ok(format!("{}{path}", b.url.trim_end_matches('/')))
 }
+
+// Never relay peer-provided text, URLs or arbitrary reason strings to operators.
+async fn response_reason(res: reqwest::Response) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Reason {
+        reason: String,
+        status: u16,
+    }
+    let status = res.status().as_u16();
+    let bytes = read_response_bytes_limited(res, 8192).await.ok()?;
+    let error: Reason = serde_json::from_slice(&bytes).ok()?;
+    (error.status == status).then_some(error.reason)
+}
+
+fn cascade_failure(reason: Option<&str>, direct: bool) -> Option<Failure> {
+    match reason? {
+        // Older receivers used cascade_limit for any repeated marker. On the
+        // first probe the only marker is ours; a relay cannot make that claim.
+        "backend_self_reference" | "cascade_limit" if direct => Some(Failure::SELF),
+        "backend_self_reference" | "cascade_limit" | "cascade_loop" => Some(Failure::CYCLE),
+        "cascade_depth_exceeded" => Some(Failure::DEPTH),
+        _ => None,
+    }
+}
+
 pub(super) async fn discover(
     s: &AppState,
     b: &Backend,
@@ -361,7 +389,7 @@ pub(super) async fn discover(
     // transport, schema or capacity failure as permission to send a less protected request.
     for (version, path) in [(2, super::v2::CAP), (1, CAP)] {
         if version == 1 && transit.is_some() {
-            return Err(Failure::UNSUPPORTED);
+            return Err(Failure::PROTOCOL);
         }
         let mut request = s.exchange.http.get(endpoint(b, path)?);
         if version == 2 {
@@ -374,34 +402,48 @@ pub(super) async fn discover(
             );
         }
         let res = request.send().await.map_err(|_| Failure::UNAVAILABLE)?;
-        if version == 2 && matches!(res.status().as_u16(), 404 | 405) {
+        let status = res.status().as_u16();
+        if matches!(status, 404 | 405) {
+            if status == 404
+                && response_reason(res).await.as_deref() == Some(Failure::DISABLED.reason)
+            {
+                return Err(Failure::new(503, Failure::DISABLED.reason, false));
+            }
             continue;
         }
         if !res.status().is_success() {
-            return Err(match res.status().as_u16() {
+            return Err(match status {
                 401 | 403 => Failure::AUTH,
-                429 | 500..=599 => Failure::UNAVAILABLE,
-                _ => Failure::UNSUPPORTED,
+                422 if version == 2 => {
+                    cascade_failure(response_reason(res).await.as_deref(), transit.is_none())
+                        .unwrap_or(Failure::BAD_CAPS)
+                }
+                429 => Failure::BUSY,
+                500..=599 => Failure::UNAVAILABLE,
+                _ => Failure::BAD_CAPS,
             });
         }
         let bytes = read_response_bytes_limited(res, 8192)
             .await
-            .map_err(|_| Failure::UNSUPPORTED)?;
+            .map_err(|_| Failure::BAD_CAPS)?;
         let mut caps: Capabilities =
-            serde_json::from_slice(&bytes).map_err(|_| Failure::UNSUPPORTED)?;
+            serde_json::from_slice(&bytes).map_err(|_| Failure::BAD_CAPS)?;
         if caps.protocol != "subgate"
             || caps.version != version
             || caps.max_bytes == 0
             || !matches!(caps.access.as_str(), "public" | "credential")
             || version == 2 && !caps.features.iter().any(|f| f == super::v2::IDENTITY)
         {
-            return Err(Failure::UNSUPPORTED);
+            return Err(Failure::BAD_CAPS);
         }
         if caps.access == "credential" && backends::credential(s, b)?.is_none() {
             return Err(Failure::AUTH);
         }
         if !caps.ready {
-            return Err(Failure::UNAVAILABLE);
+            let reason =
+                cascade_failure(caps.reason.as_deref(), false).unwrap_or(Failure::NO_EXECUTOR);
+            // Preserve the existing unavailable status for a valid but unready remote.
+            return Err(Failure::new(503, reason.reason, reason.retryable));
         }
         caps.targets.retain(|t| {
             if version == 1 {
@@ -422,11 +464,11 @@ pub(super) async fn discover(
                 || caps.max_sources == 0
                 || caps.protocols.is_empty())
         {
-            return Err(Failure::UNSUPPORTED);
+            return Err(Failure::BAD_CAPS);
         }
         return Ok(caps);
     }
-    Err(Failure::UNSUPPORTED)
+    Err(Failure::PROTOCOL)
 }
 pub(super) async fn push(
     s: &AppState,
@@ -464,6 +506,17 @@ pub(super) async fn submit(
             404 | 405 => Failure::UNSUPPORTED,
             413 => Failure::LARGE,
             502 if path == super::v2::SUBMIT => Failure::OUTPUT,
+            status @ (422 | 503) if path == super::v2::SUBMIT => {
+                let reason = response_reason(res).await;
+                match cascade_failure(reason.as_deref(), false) {
+                    Some(cause) => cause,
+                    None if status == 422 => Failure::UNSUPPORTED,
+                    None if reason.as_deref() == Some(Failure::NO_EXECUTOR.reason) => {
+                        Failure::NO_EXECUTOR
+                    }
+                    None => Failure::UNAVAILABLE,
+                }
+            }
             422 if has_rule => Failure::RULE,
             422 => Failure::UNSUPPORTED,
             429 => Failure::BUSY,

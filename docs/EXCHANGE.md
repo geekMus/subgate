@@ -60,7 +60,7 @@
 
 ## v2 协商与数据边界
 
-- A 先请求 `GET /api/exchange/v2/capabilities`，**仅此端点返回 404 或 405** 才探测 v1。鉴权失败、超时、容量不足、声明无效、目标不匹配或提交失败都不是降版条件。V2 要求 `protocol=subgate`、`version=2`、`features` 含 `canonical-nodes`；还会检查 `access`、`ready`、`targets`、`maxBytes`，以及适用的 `local-rules` 和 `surge:2,3,4,5,6`。`ready` 仅表示有候选执行端；检测不等于试转或凭证验证。v2 的 `ruleSnapshot` 表示可配合规则任务，不表示接收端接受规则正文。
+- A 先请求 `GET /api/exchange/v2/capabilities`，**仅此端点返回 404 或 405** 才探测 v1；明确的 `service_disabled` 不再探测 v1。鉴权失败、超时、容量不足、声明无效、目标不匹配或提交失败都不是降版条件。V2 要求 `protocol=subgate`、`version=2`、`features` 含 `canonical-nodes`；还会检查 `access`、`ready`、`targets`、`maxBytes`，以及适用的 `local-rules` 和 `surge:2,3,4,5,6`。`ready` 仅表示有候选执行端；检测不等于试转或凭证验证。v2 的 `ruleSnapshot` 表示可配合规则任务，不表示接收端接受规则正文。
 - A 在本地解析支持的 Clash YAML、Sing-box JSON、节点 URI 或 Base64 订阅，按目标筛选协议，在本地处理来源标签、`include` / `exclude`、`rename`、排序和名称冲突。线上只允许经校验的规范化（canonical）脱敏节点。原始订阅地址、真实节点地址与凭据、原名、来源标签、过滤表达式、规则与还原映射不发给 B。不能安全传输的扩展字段只在 A 处理；无法形成安全快照时拒绝，不放宽白名单或重发原文。B 仍能看到目标、脱敏节点数量与协议等结构信息。
 - A 以 HTTPS `POST /api/exchange/v2/convert` 发送不压缩的 `application/json`，不带查询串。正文包含 `version: 2`、`requestId`（32 位十六进制）、`target`、可选 `targetVersion`（仅 Surge 的字符串版本）、`sources`（只含 `proxies` 的脱敏 YAML 字符串数组）和按特性协商的 `cascade`，不接受 v1 的 `rule`、`options` 或额外字段。凭证只放在一个 `Authorization: Bearer <凭证>` 头中。
 - 末端网关用固定的 Clash 节点列表参数调用自己的私有执行端。任何一级都不接受客户端文件路径、脚本、任意下载地址或指定下一跳。核验节点身份后仅返回 `200 application/json`、`Cache-Control: no-store` 和 `{version, requestId, target, order}`。`order` 是本次匿名节点 ID 的完整排列，不是订阅。每级最多读取 512 KiB 回执；版本、请求 ID、目标不匹配，或 ID 缺失、重复、未知均拒绝。A 只用本地节点生成结果；显式 `sort` 时保留本地排序。
@@ -121,9 +121,15 @@ A 按请求选择本地已发布规则，或下载受保护的公网 HTTPS `conf
 | `PUT /api/admin/exchange` | 例如 `{"mode":"credential"}`，只更新原生模式。 |
 | `POST /api/admin/exchange/credentials` | `{name, rpm, expiresAt}`；名称去空白后 1–64 字符，无控制字符；过期时间须在未来，省略或 `null` 表示永不过期。只在创建时返回 `{token}`。 |
 | `PUT /api/admin/exchange/credentials/{id}` / `DELETE /api/admin/exchange/credentials/{id}` | PUT 传 `{"enabled":false}` 或 `{"enabled":true}` 切换状态；DELETE 永久撤销。 |
-| `GET /api/admin/exchange/backends` | `items` 含 `id`、`mode`（`auto` / `legacy`）、`autoTransport`（`private_pull` / `native_push` / `legacy`）、`allowLegacy`、`canAllowLegacy`、`callbackBase`、`hasCredential`、`transport`、`mask`、`ruleSnapshot`、`reason`、`checkedAt`，以及协商的 `version`、`targets`、`features`、`protocols`、`maxBytes`。无版本或大小时为 `null`，未声明列表为空。结果通常缓存 5 分钟，可重试失败约 30 秒；`unknown` 表示尚无有效结果。 |
-| `PUT /api/admin/exchange/backends/{id}` | `{allowLegacy, callbackBase, credential}`（兼容可选 `mode`: `auto` / `legacy`，拒绝 `private_pull` / `native_push` 手动覆盖）。仅托管/内网后端可设置 `callbackBase`；仅未通过原生探测的公网 HTTPS 后端可设置 `allowLegacy: true`（与非空 `credential` 互斥）；省略 `credential` 保留，空字符串清除，非空须为最多 512 个不含空格的可见 ASCII 字符。 |
+| `GET /api/admin/exchange/backends` | `items` 含 `id`、`mode`（`auto` / `legacy`）、`autoTransport`（`private_pull` / `native_push` / `legacy`）、`allowLegacy`、`canAllowLegacy`、`callbackBase`、`hasCredential`、`transport`、`mask`、`ruleSnapshot`、`reason`、`checkedAt`，以及协商的 `version`、`targets`、`features`、`protocols`、`maxBytes`。无版本或大小时为 `null`，未声明列表为空。原生探测结果和可重试失败缓存约 30 秒，其他检测结果通常缓存 5 分钟；`unknown` 表示尚无有效结果。 |
+| `PUT /api/admin/exchange/backends/{id}` | `{allowLegacy, callbackBase, credential}`（兼容可选 `mode`: `auto` / `legacy`，拒绝 `private_pull` / `native_push` 手动覆盖）。仅托管/内网后端可设置 `callbackBase`；仅可兼容的公网 HTTPS 后端可设置 `allowLegacy: true`；已验证的原生后端、自身回环、级联环路、超深、已关闭或未就绪的原生服务均禁止此项（与非空 `credential` 互斥）；省略 `credential` 保留，空字符串清除，非空须为最多 512 个不含空格的可见 ASCII 字符。 |
 | `POST /api/admin/exchange/backends/{id}/probe` | 强制检测。`{"ok":true}` 仅表示检测完成，重新读取后端列表查看能力与原因。 |
+
+## 后端池诊断
+
+常规连接成功只代表后端在线。若网关将自己的公网域名当作后端，浏览器直接查看能力仍可能得到 `ready: true`；网关探测携带 `X-Subgate-Cascade`，同一进程会认出自己的本次标记并阻止回环。请保留该请求头、响应状态及 JSON 正文，不缓存能力响应。不要仅按域名相同或版本相同判断自指。
+
+后端列表的 `transport` 表示实际选择的传输方式，探测失败不会把 `native_push` 标成 `legacy`。检查 `reason` 和 `checkedAt` 判断是否就绪；修正地址后重新「检测能力」。若所有路径均不可用，v2 能力响应在 `ready: false` 时可带可选 `reason`（`cascade_loop` 或 `cascade_depth_exceeded`）。上游只接受已知原因，不透传下游地址和错误正文。旧接收端对首次单标记探测返回的 422 `cascade_limit` 兼容为自身回环；经中继报告时只标记级联循环。
 
 ## 错误排查
 
@@ -145,6 +151,12 @@ A 按请求选择本地已发布规则，或下载受保护的公网 HTTPS `conf
 | 400 `invalid_payload` / `invalid_filter`、413 `payload_too_large` | 检查内容类型、规范快照、筛选或重命名表达式、字段与大小；减少源、节点或依赖。 |
 | 401 `credential_required` / 403 `access_denied` | 检查唯一 Bearer 头、有效期、启用状态和 IP / UA 防护。 |
 | 404 `service_disabled` | 检查已保存的总开关及原生模式。 |
+| 422 `backend_self_reference` | 后端地址指回当前实例。移除该条目或改用另一台独立网关，不能通过明文兼容绕过。 |
+| 422 / 503 `cascade_loop` | 上下游存在重复实例；逐级检查回指的地址或反代。 |
+| 422 / 503 `cascade_depth_exceeded` | 原生级联超过 4 跳；缩短链路或改用更近的私有执行端。 |
+| 503 `backend_no_executor` | 远端返回了原生声明但未就绪，检查其私有转换器或下游。 |
+| 422 `native_protocol_missing` | v2、v1 能力路径均不存在或方法不支持，检查协议版本与反代路径。 |
+| 422 `backend_capability_invalid` | 收到重定向、网页或无效能力声明，检查基址、反代路由和响应格式。 |
 | 422 `target_unsupported` / `backend_capability_missing` / `rule_snapshot_unsupported` / `rule_dependency_unsupported` | 检查目标、后端能力、规则与依赖；精简为安全子集或使用兼容的可信私有后端。 |
 | 422 `unsupported_options` / `rule_not_representable` / `node_not_representable` | 移除不兼容选项，检查是否把规则用于纯节点目标，或选择能完整表达节点、策略和 DNS 的格式。 |
 | 422 `insert_unavailable` | 关闭插入选项，或由 A 管理员检查默认节点文件并重启；不能通过请求指定文件。 |
@@ -154,6 +166,8 @@ A 按请求选择本地已发布规则，或下载受保护的公网 HTTPS `conf
 | 502 `conversion_result_invalid` / `mask_restore_failed` / `rule_postprocess_failed` | 输出、还原或规则后处理未通过核验。用最小测试样本检查转换器是否改写节点、组或规则，不要切换到明文重发。 |
 
 ## English
+
+**Backend diagnostics.** A direct browser check can succeed even if a gateway points back to itself. Preserve the `X-Subgate-Cascade` header and JSON error status at the reverse proxy. A failed native probe is not a legacy converter. Remove a self-reference or use another instance. A v2 `ready: false` response can include `reason` for a cascade loop or a hop-limit failure. No downstream addresses or free-form messages are forwarded.
 
 **Network capability summary.** A client may reach its local Subgate A over LAN or VPN. A renders unruled Clash/Mihomo, Sing-box, Base64, URI and single-protocol subscriptions locally. Extended clients still need conversion even with `raw=1` (skip rules). An auto HTTPS candidate never grants permission to forward source URLs on failed discovery; explicitly select `legacy` for traditional HTTPS converters. For masking and local rules, A can use a trusted private converter or submit supported snapshots to an HTTPS Subgate B. B can execute locally or relay to a configured HTTPS Subgate C. Only A restores and postprocesses. A plain Internet-facing Subconverter cannot pull snapshots from an unreachable A. If clients use B directly, B handles their original URLs and its own private converter follows the private-pull model. Only reverse proxy B's user listener; never publish all exposed ports with `-P`.
 

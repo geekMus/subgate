@@ -18,6 +18,16 @@ export function publicErrorMessageByCode(code: string): string | null {
   switch (code) {
     case "conversion_unsupported":
       return t("publicErrors.conversionUnsupported");
+    case "backend_self_reference":
+    case "cascade_loop":
+      return t("publicErrors.gatewayLoop");
+    case "cascade_depth_exceeded":
+      return t("publicErrors.gatewayDepth");
+    case "backend_no_executor":
+      return t("publicErrors.executorUnavailable");
+    case "native_protocol_missing":
+    case "backend_capability_invalid":
+      return t("publicErrors.exchangeUnavailable");
     case "backend_capability_missing":
       return t("publicErrors.backendCapabilityMissing");
     case "node_not_representable":
