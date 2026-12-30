@@ -150,6 +150,7 @@
   "sourcePrefix": "源名前缀",
   "sourcesSourcesVisitsCountLimit": "{sources} 个订阅源 · 访问 {count} / {limit}",
   "sourcesSourcesVisitsCountUnlimited": "{sources} 个订阅源 · 访问 {count} / 不限",
+  "stats": "统计",
   "statsLogs": "统计与日志",
   "subscriptionIdMayOnlyContainLetters": "订阅 ID 仅支持字母、数字、短横线（-）与下划线（_）",
   "subscriptionIdMust464Characters": "订阅 ID 长度需在 4–64 个字符之间",

@@ -399,6 +399,7 @@ watch(failedOnly, () => {
                       >
                         <Check v-if="isCopied(`agg-log-url:${row.id}`)" class="h-3.5 w-3.5" />
                         <Copy v-else class="h-3.5 w-3.5" />
+                        <span>{{ isCopied(`agg-log-url:${row.id}`) ? t("common.copied") : t("common.copy") }}</span>
                       </button>
                     </div>
                   </div>
@@ -844,12 +845,16 @@ watch(failedOnly, () => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 26px;
+  gap: 4px;
   height: 26px;
+  padding: 0 8px;
   border: 1px solid var(--st-line);
   border-radius: 7px;
   background: var(--st-bg);
   color: var(--st-ink-2);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
   cursor: pointer;
   transition: border-color var(--st-t-fast) var(--st-ease), background-color var(--st-t-fast) var(--st-ease), color var(--st-t-fast) var(--st-ease);
 }
@@ -1068,7 +1073,7 @@ watch(failedOnly, () => {
   }
 
   .st-trace-head:has(.st-trace-icon-btn) .st-trace-title-group {
-    padding-right: 42px;
+    padding-right: 76px;
   }
 
   .st-trace-meta-right {
@@ -1082,8 +1087,10 @@ watch(failedOnly, () => {
     top: 0;
     right: 0;
     margin-left: 0;
-    width: 34px;
-    height: 34px;
+    width: auto;
+    height: 32px;
+    padding: 0 9px;
+    font-size: 11.5px;
   }
 
   .st-trace-summary {

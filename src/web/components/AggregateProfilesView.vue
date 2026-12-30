@@ -1008,44 +1008,49 @@ onMounted(() => {
               <Share2 class="h-3.5 w-3.5" />
               {{ t("profiles.export") }}
             </UiButton>
-            <div class="flex items-center gap-0.5">
-              <el-button
-                text
-                class="st-el-icon-btn"
+            <div class="flex flex-wrap items-center gap-0.5">
+              <UiButton
+                variant="ghost"
+                size="sm"
                 :title="t('profiles.statsLogs')"
                 :aria-label="t('profiles.statsLogs')"
                 @click="openStats(profile)"
               >
                 <BarChart3 class="h-3.5 w-3.5" />
-              </el-button>
-              <el-button
-                text
-                class="st-el-icon-btn"
+                <span>{{ t("profiles.stats") }}</span>
+              </UiButton>
+              <UiButton
+                variant="ghost"
+                size="sm"
                 :disabled="refreshingProfileIds.has(profile.id) || profile.sourceIds.length === 0"
                 :title="t('profiles.refreshLinkedSources')"
                 :aria-label="t('profiles.refreshLinkedSources')"
                 @click="refreshProfileSources(profile)"
               >
                 <RefreshCw class="h-3.5 w-3.5" :class="{ 'animate-spin': refreshingProfileIds.has(profile.id) }" />
-              </el-button>
-              <el-button
-                text
-                class="st-el-icon-btn"
+                <span>{{ t("admin.refresh") }}</span>
+              </UiButton>
+              <UiButton
+                variant="ghost"
+                size="sm"
                 :title="t('admin.edit')"
                 :aria-label="t('admin.edit')"
                 @click="openEdit(profile)"
               >
                 <Pencil class="h-3.5 w-3.5" />
-              </el-button>
-              <el-button
-                text
-                class="st-el-icon-btn text-danger hover:text-danger"
+                <span>{{ t("admin.edit") }}</span>
+              </UiButton>
+              <UiButton
+                variant="ghost"
+                size="sm"
+                class="text-danger hover:text-danger"
                 :title="t('admin.delete')"
                 :aria-label="t('admin.delete')"
                 @click="pendingDelete = profile"
               >
                 <Trash2 class="h-3.5 w-3.5" />
-              </el-button>
+                <span>{{ t("admin.delete") }}</span>
+              </UiButton>
             </div>
           </footer>
         </article>
@@ -1554,6 +1559,7 @@ onMounted(() => {
 }
 .st-agg-card__foot {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 6px;

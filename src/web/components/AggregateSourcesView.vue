@@ -968,25 +968,28 @@ onMounted(() => {
                 {{ t("admin.logs") }}
               </UiButton>
             </div>
-            <div class="flex items-center gap-1">
-              <el-button
-                text
-                class="st-el-icon-btn"
+            <div class="flex flex-wrap items-center gap-1">
+              <UiButton
+                variant="ghost"
+                size="sm"
                 :title="t('admin.edit')"
                 :aria-label="t('admin.edit')"
                 @click="openEdit(item)"
               >
                 <Pencil class="h-3.5 w-3.5" />
-              </el-button>
-              <el-button
-                text
-                class="st-el-icon-btn text-danger hover:text-danger"
+                <span>{{ t("admin.edit") }}</span>
+              </UiButton>
+              <UiButton
+                variant="ghost"
+                size="sm"
+                class="text-danger hover:text-danger"
                 :title="t('admin.delete')"
                 :aria-label="t('admin.delete')"
                 @click="pendingDelete = item"
               >
                 <Trash2 class="h-3.5 w-3.5" />
-              </el-button>
+                <span>{{ t("admin.delete") }}</span>
+              </UiButton>
             </div>
           </footer>
         </article>
@@ -1231,9 +1234,10 @@ onMounted(() => {
 }
 .st-agg-card__foot {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px 8px;
   padding: 9px 12px 9px 14px;
   border-top: 1px solid var(--st-line);
   background: color-mix(in srgb, var(--st-bg-soft) 68%, var(--st-bg));

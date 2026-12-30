@@ -52,6 +52,7 @@ const emit = defineEmits<{
     >
       <Check v-if="copied" class="h-3.5 w-3.5" />
       <Copy v-else class="h-3.5 w-3.5" />
+      <span>{{ copied ? t("common.copied") : t("common.copy") }}</span>
     </button>
   </div>
 </template>
@@ -100,12 +101,16 @@ const emit = defineEmits<{
   flex: none;
   align-items: center;
   justify-content: center;
-  width: 28px;
+  gap: 4px;
   height: 28px;
+  padding: 0 8px;
   border: 1px solid var(--st-line);
   border-radius: 6px;
   background: var(--st-bg);
   color: var(--st-ink-2);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
   cursor: pointer;
   transition:
     border-color var(--st-t-fast) var(--st-ease),
@@ -129,8 +134,9 @@ const emit = defineEmits<{
 }
 @media (max-width: 639px) {
   .st-agg-url-bar__copy {
-    width: 34px;
-    height: 34px;
+    width: auto;
+    min-height: 34px;
+    padding: 0 10px;
   }
   .st-agg-url-bar:not(.is-single-line) {
     flex-wrap: wrap;

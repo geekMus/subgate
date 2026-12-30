@@ -447,6 +447,7 @@ function openIniDialog() {
                 @click="openIniDialog"
               >
                 <Maximize2 class="h-3.5 w-3.5" />
+                <span>{{ t("ruleHistory.expand") }}</span>
               </button>
               <button
                 type="button"
@@ -457,6 +458,7 @@ function openIniDialog() {
                 @click="emit('refreshPreview')"
               >
                 <RefreshCw class="h-3.5 w-3.5" :class="{ 'animate-spin': previewLoading }" />
+                <span>{{ t("admin.refresh") }}</span>
               </button>
             </template>
             <template v-if="preview?.dynamicGroupsHint?.length" #subhead>
@@ -493,6 +495,7 @@ function openIniDialog() {
       >
         <Minimize2 v-if="iniFullscreen" class="h-4 w-4" />
         <Maximize2 v-else class="h-4 w-4" />
+        <span>{{ iniFullscreen ? t("ruleHistory.restoreWindow") : t("ruleHistory.fullScreen") }}</span>
       </el-button>
     </template>
     <CodeViewer
@@ -1090,13 +1093,16 @@ function openIniDialog() {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
+  gap: 4px;
   height: 24px;
-  padding: 0;
+  padding: 0 7px;
   border: 1px solid var(--st-line);
   border-radius: 6px;
   background: var(--st-bg);
   color: var(--st-ink-2);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
   cursor: pointer;
   transition: border-color var(--st-t-fast) var(--st-ease), color var(--st-t-fast) var(--st-ease), background-color var(--st-t-fast) var(--st-ease);
 }
@@ -1134,12 +1140,15 @@ function openIniDialog() {
 }
 
 .sg-ini-expand-btn.el-button {
-  width: 34px;
+  width: auto;
   height: 34px;
   margin: 0;
+  padding: 0 10px;
+  gap: 5px;
   border: 1px solid transparent;
   border-radius: 9px;
   color: var(--st-ink-2);
+  font-size: 12px;
 }
 
 .sg-ini-expand-btn.el-button:hover {
@@ -1150,8 +1159,9 @@ function openIniDialog() {
 
 @media (max-width: 639px) {
   .sg-ini-icon-btn {
-    width: 30px;
+    width: auto;
     height: 30px;
+    padding: 0 9px;
   }
 }
 </style>

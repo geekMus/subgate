@@ -288,10 +288,10 @@ onBeforeUnmount(() => {
           :loading="busy"
           :title="t('admin.refresh')"
           :aria-label="t('admin.refresh')"
-          icon-only
           @click="refresh"
         >
-          <RefreshCw class="h-4 w-4" />
+          <RefreshCw class="h-3.5 w-3.5" />
+          <span>{{ t("admin.refresh") }}</span>
         </UiButton>
         <UiButton type="button" variant="quiet" size="sm" @click="emit('openBackends')">
           {{ t("admin.backendPool") }}

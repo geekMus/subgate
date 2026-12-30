@@ -101,6 +101,7 @@ onMounted(() => {
                   >
                     <EyeOff v-if="webhookRevealed" class="h-3.5 w-3.5" />
                     <Eye v-else class="h-3.5 w-3.5" />
+                    <span>{{ webhookRevealed ? t("alerts.hide") : t("alerts.show") }}</span>
                   </UiButton>
                 </dd>
               </div>

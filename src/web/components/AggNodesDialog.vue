@@ -293,8 +293,8 @@ const nodeColumns = computed<DataTableColumn<AggNodeItem>[]>(() => [
     key: "actions",
     label: t("admin.actions"),
     align: "right",
-    width: 56,
-    maxWidth: 64,
+    width: 88,
+    maxWidth: 100,
     grow: 0,
     tdClass: "whitespace-nowrap",
   },
@@ -583,16 +583,18 @@ onBeforeUnmount(() => {
               <span class="block truncate" :title="row.sourceName">{{ row.sourceName }}</span>
             </template>
             <template #cell-actions="{ row }">
-              <el-button
-                text
-                class="st-el-icon-btn st-el-icon-btn--sm"
+              <UiButton
+                variant="ghost"
+                size="sm"
+                class="st-nodes-copy-btn"
                 :title="isCopied(`agg-node:${row.index}`) ? t('common.copied') : t('profiles.copyNodeInfo')"
                 :aria-label="isCopied(`agg-node:${row.index}`) ? t('common.copied') : t('profiles.copyNodeInfo')"
                 @click="copyNode(row)"
               >
                 <Check v-if="isCopied(`agg-node:${row.index}`)" class="h-3.5 w-3.5 text-ok" />
                 <Copy v-else class="h-3.5 w-3.5" />
-              </el-button>
+                <span>{{ isCopied(`agg-node:${row.index}`) ? t("common.copied") : t("common.copy") }}</span>
+              </UiButton>
             </template>
             <template #mobile="{ row }">
               <div
@@ -602,16 +604,18 @@ onBeforeUnmount(() => {
                 <div class="st-nodes-mobile-head">
                   <p class="min-w-0 flex-1 truncate text-[13px] font-medium leading-snug text-ink" :title="row.name">{{ row.name }}</p>
                   <span class="mono shrink-0 text-[11px] text-ink-3">#{{ row.index }}</span>
-                  <el-button
-                    text
-                    class="st-el-icon-btn st-nodes-mobile-copy shrink-0"
+                  <UiButton
+                    variant="ghost"
+                    size="sm"
+                    class="st-nodes-mobile-copy shrink-0"
                     :title="isCopied(`agg-node:${row.index}`) ? t('common.copied') : t('profiles.copyNodeInfo')"
                     :aria-label="isCopied(`agg-node:${row.index}`) ? t('common.copied') : t('profiles.copyNodeInfo')"
                     @click="copyNode(row)"
                   >
-                    <Check v-if="isCopied(`agg-node:${row.index}`)" class="h-4 w-4 text-ok" />
-                    <Copy v-else class="h-4 w-4" />
-                  </el-button>
+                    <Check v-if="isCopied(`agg-node:${row.index}`)" class="h-3.5 w-3.5 text-ok" />
+                    <Copy v-else class="h-3.5 w-3.5" />
+                    <span>{{ isCopied(`agg-node:${row.index}`) ? t("common.copied") : t("common.copy") }}</span>
+                  </UiButton>
                 </div>
                 <p class="st-nodes-mobile-endpoint mono truncate" :title="endpointText(row)">{{ endpointText(row) }}</p>
                 <div class="st-nodes-mobile-meta">
@@ -829,10 +833,15 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 6px;
 }
+.st-nodes-copy-btn.el-button {
+  min-height: 28px;
+  padding: 0 8px;
+  font-size: 11.5px;
+}
 .st-nodes-mobile-copy.el-button {
-  width: 32px;
-  height: 32px;
-  padding: 0;
+  min-height: 32px;
+  padding: 0 9px;
+  font-size: 11.5px;
 }
 .st-nodes-pagination {
   flex: none;

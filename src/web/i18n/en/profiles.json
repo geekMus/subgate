@@ -150,6 +150,7 @@
   "sourcePrefix": "Source prefix",
   "sourcesSourcesVisitsCountLimit": "{sources} sources · Visits {count} / {limit}",
   "sourcesSourcesVisitsCountUnlimited": "{sources} sources · Visits {count} / Unlimited",
+  "stats": "Stats",
   "statsLogs": "Stats & logs",
   "subscriptionIdMayOnlyContainLetters": "Subscription ID may only contain letters, digits, hyphens (-), and underscores (_)",
   "subscriptionIdMust464Characters": "Subscription ID must be 4–64 characters",

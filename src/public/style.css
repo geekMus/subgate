@@ -4284,12 +4284,16 @@ html.dark .pub-safety-item {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 30px;
+  gap: 4px;
   height: 30px;
+  padding: 0 10px;
   border: 1px solid var(--pub-line);
   border-radius: 8px;
   background: transparent;
   color: var(--pub-muted);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
   cursor: pointer;
 }
 

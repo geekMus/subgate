@@ -2163,6 +2163,7 @@ onMounted(async () => {
                         @click="deleteRecentRecord(item.id)"
                       >
                         <Trash2 aria-hidden="true" />
+                        <span>{{ t("converter.deleteRecord") }}</span>
                       </button>
                     </div>
                   </li>
