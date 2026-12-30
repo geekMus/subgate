@@ -10,8 +10,10 @@ import {
   ExternalLink,
   Globe,
   KeyRound,
+  Link2,
   QrCode,
   RotateCcw,
+  Share2,
   Smartphone,
   Sparkles,
 } from "lucide-vue-next";
@@ -19,6 +21,7 @@ import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { api } from "../api";
 import { copyToClipboard } from "../clipboard";
 import { useCopyFeedback } from "../composables/useCopyFeedback";
+import { splitAggSubscriptionUrl } from "../utils/aggUrl";
 import { generateQrSvg } from "@shared/qrcode";
 import ConfirmDialog from "./ui/ConfirmDialog.vue";
 import UiButton from "./ui/UiButton.vue";
@@ -141,6 +144,7 @@ const activeUrl = computed(() =>
 );
 
 const displayUrl = computed(() => activeUrl.value);
+const displayUrlParts = computed(() => splitAggSubscriptionUrl(displayUrl.value));
 
 const outputBadgeLabel = computed(() => {
   if (hasRule.value) return t("规则转换");
@@ -275,8 +279,14 @@ function goConfigureBaseUrl() {
     size="lg"
     @update:open="emit('update:open', $event)"
   >
+    <template #icon>
+      <span class="st-head-icon st-head-icon--blue" aria-hidden="true">
+        <Share2 class="h-4 w-4" />
+      </span>
+    </template>
+
     <div v-if="profile" class="st-exp-body">
-      <div class="st-exp-token-bar">
+      <div v-if="!hasPublicBase" class="st-exp-token-bar">
         <div class="st-exp-token-meta">
           <span class="st-exp-token-label">
             <KeyRound class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -378,28 +388,36 @@ function goConfigureBaseUrl() {
           </p>
         </div>
 
-        <!-- Prominent output box -->
+        <!-- Unified hero subscription endpoint & ID card -->
         <div class="st-exp-output">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <div class="flex items-center gap-2">
+          <div class="st-exp-output-head">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="st-head-icon st-head-icon--blue st-exp-output-icon" aria-hidden="true">
+                <Link2 class="h-3.5 w-3.5" />
+              </span>
               <span class="text-xs font-semibold text-ink">{{ t("订阅链接") }}</span>
               <span class="st-exp-badge">{{ outputBadgeLabel }}</span>
             </div>
-            <span v-if="displayUrl" class="inline-flex items-center gap-1.5 text-[11px] text-ok">
-              <span class="h-1.5 w-1.5 rounded-full bg-ok" aria-hidden="true" />
+            <span
+              v-if="displayUrl"
+              class="st-pill st-pill--ok st-pill--dot st-pill--compact"
+            >
               {{ t("已就绪 · 可直接导入") }}
             </span>
-            <span v-else class="inline-flex items-center gap-1.5 text-[11px] text-warn">
-              <span class="h-1.5 w-1.5 rounded-full bg-warn" aria-hidden="true" />
+            <span
+              v-else
+              class="st-pill st-pill--warn st-pill--dot st-pill--compact"
+            >
               {{ t("待完善分流规则") }}
             </span>
           </div>
           <div class="st-exp-output-row">
-            <output class="mono st-exp-output-value">{{ displayUrl || "—" }}</output>
+            <output v-if="displayUrlParts" class="mono st-exp-output-value"><span v-if="displayUrlParts.origin" class="st-agg-url-origin">{{ displayUrlParts.origin }}</span><span class="st-agg-url-prefix">{{ displayUrlParts.prefix }}</span><span class="st-agg-url-token">{{ displayUrlParts.token }}</span><span v-if="displayUrlParts.query" class="st-agg-url-query">{{ displayUrlParts.query }}</span></output>
+            <output v-else class="mono st-exp-output-value">{{ displayUrl || "—" }}</output>
             <UiButton
               variant="primary"
               size="sm"
-              class="shrink-0"
+              class="st-exp-output-copy shrink-0"
               :disabled="!displayUrl"
               @click="copyText(displayUrl, 'exp:active', t('已复制订阅链接'))"
             >
@@ -407,6 +425,34 @@ function goConfigureBaseUrl() {
               <Copy v-else class="h-3.5 w-3.5" />
               {{ isCopied("exp:active") ? t("已复制") : t("复制链接") }}
             </UiButton>
+          </div>
+          <div class="st-exp-id-strip">
+            <div class="st-exp-id-meta">
+              <span class="st-exp-token-label">
+                <KeyRound class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                {{ t("订阅 ID") }}
+              </span>
+              <code class="mono st-exp-token-value">{{ profile.token }}</code>
+            </div>
+            <div class="st-exp-token-actions">
+              <UiButton
+                variant="quiet"
+                size="sm"
+                @click="copyText(profile.token, 'exp:token', t('已复制订阅 ID'))"
+              >
+                <Check v-if="isCopied('exp:token')" class="h-3.5 w-3.5 text-ok" />
+                <Copy v-else class="h-3.5 w-3.5" />
+                {{ isCopied("exp:token") ? t("已复制") : t("复制 ID") }}
+              </UiButton>
+              <UiButton
+                variant="danger-quiet"
+                size="sm"
+                @click="resetTokenOpen = true"
+              >
+                <RotateCcw class="h-3.5 w-3.5" />
+                {{ t("重置 ID") }}
+              </UiButton>
+            </div>
           </div>
         </div>
 
@@ -473,23 +519,30 @@ function goConfigureBaseUrl() {
           </div>
 
           <div v-if="qrData" class="st-exp-qr-box">
-            <svg
-              :viewBox="`0 0 ${qrData.size} ${qrData.size}`"
-              class="st-exp-qr-svg"
-              shape-rendering="crispEdges"
-              role="img"
-              :aria-label="t('订阅链接二维码')"
-            >
-              <rect width="100%" height="100%" fill="#ffffff" />
-              <path :d="qrData.path" fill="#0b1220" />
-            </svg>
-            <span class="text-[11px] text-ink-3">{{ t("扫码订阅") }}</span>
+            <div class="st-exp-qr-frame">
+              <svg
+                :viewBox="`0 0 ${qrData.size} ${qrData.size}`"
+                class="st-exp-qr-svg"
+                shape-rendering="crispEdges"
+                role="img"
+                :aria-label="t('订阅链接二维码')"
+              >
+                <rect width="100%" height="100%" fill="#ffffff" />
+                <path :d="qrData.path" fill="#0b1220" />
+              </svg>
+            </div>
+            <div class="st-exp-qr-caption">
+              <span class="text-xs font-semibold text-ink">{{ t("扫码订阅") }}</span>
+              <span class="st-exp-qr-sub">{{ t("使用客户端扫一扫即可导入") }}</span>
+            </div>
           </div>
           <div v-else class="st-exp-qr-box is-placeholder" aria-hidden="true">
             <div class="st-exp-qr-placeholder">
               <QrCode class="h-7 w-7 text-ink-3" />
             </div>
-            <span class="text-[11px] text-ink-3">{{ t("待完善分流规则") }}</span>
+            <div class="st-exp-qr-caption">
+              <span class="text-xs font-semibold text-ink-2">{{ t("待完善分流规则") }}</span>
+            </div>
           </div>
         </div>
       </template>
@@ -603,41 +656,93 @@ function goConfigureBaseUrl() {
   font-weight: 600;
   line-height: 1;
 }
-.st-exp-switch-link {
-  border: 0;
-  padding: 0;
-  background: transparent;
-  color: var(--st-brand-text);
-  font-size: 11.5px;
-  font-weight: 500;
-  cursor: pointer;
-}
 .st-exp-output {
+  position: relative;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 12px 14px;
+  gap: 10px;
+  padding: 13px 14px;
+  overflow: hidden;
   border: 1px solid var(--st-brand-line);
   border-radius: 12px;
-  background: color-mix(in srgb, var(--st-brand-soft) 32%, var(--st-bg));
+  background: color-mix(in srgb, var(--st-brand-soft) 28%, var(--st-bg));
+  box-shadow: var(--st-shadow-1);
+}
+.st-exp-output::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(
+    220px 100px at 98% 0%,
+    color-mix(in srgb, var(--st-brand) 14%, transparent),
+    transparent 74%
+  );
+}
+.st-exp-output > * {
+  position: relative;
+  z-index: 1;
+}
+.st-exp-output-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+}
+.st-exp-output-icon {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
 }
 .st-exp-output-row {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 7px 8px 7px 11px;
+  padding: 8px 8px 8px 12px;
   border: 1px solid var(--st-line);
+  border-left: 3px solid var(--st-brand);
   border-radius: 9px;
   background: var(--st-bg);
 }
 .st-exp-output-value {
   min-width: 0;
-  flex: 1;
+  flex: 1 1 auto;
   overflow-wrap: anywhere;
   color: var(--st-ink);
   font-size: 12px;
-  line-height: 1.5;
+  line-height: 1.55;
   user-select: all;
+}
+.st-agg-url-origin {
+  color: var(--st-ink-3);
+}
+.st-agg-url-prefix {
+  color: var(--st-ink-2);
+}
+.st-agg-url-token {
+  color: var(--st-brand-text);
+  font-weight: 700;
+}
+.st-agg-url-query {
+  color: var(--st-ink-2);
+}
+.st-exp-id-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding-top: 9px;
+  border-top: 1px dashed color-mix(in srgb, var(--st-brand-line) 70%, var(--st-line));
+}
+.st-exp-id-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
+  flex: 1 1 auto;
 }
 .st-exp-quick {
   display: flex;
@@ -692,24 +797,44 @@ function goConfigureBaseUrl() {
   padding: 8px;
   border: 1px solid var(--st-line);
   border-radius: 10px;
-  background: #ffffff;
+  background: var(--st-bg);
 }
 .st-exp-qr-box.is-placeholder {
-  background: var(--st-bg);
   border-style: dashed;
 }
+.st-exp-qr-frame {
+  padding: 5px;
+  border-radius: 8px;
+  background: #ffffff;
+  box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.08);
+}
 .st-exp-qr-svg {
-  width: 112px;
-  height: 112px;
+  width: 104px;
+  height: 104px;
   display: block;
+}
+.st-exp-qr-caption {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  max-width: 120px;
+  line-height: 1.4;
+  text-align: center;
+}
+.st-exp-qr-sub {
+  display: none;
+  color: var(--st-ink-3);
+  font-size: 11px;
+  line-height: 1.4;
 }
 .st-exp-qr-placeholder {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 112px;
-  height: 112px;
-  border-radius: 6px;
+  width: 104px;
+  height: 104px;
+  border-radius: 8px;
   background: var(--st-bg-soft);
 }
 .st-exp-token-bar {
@@ -720,16 +845,17 @@ function goConfigureBaseUrl() {
   gap: 8px 12px;
   padding: 9px 12px;
   border: 1px solid var(--st-line);
+  border-left: 3px solid color-mix(in srgb, var(--st-violet) 65%, transparent);
   border-radius: 10px;
-  background: var(--st-bg-soft);
+  background: color-mix(in srgb, var(--st-bg-soft) 78%, var(--st-bg));
 }
 .st-exp-token-meta {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px 10px;
+  gap: 6px 8px;
   min-width: 0;
-  flex: 1 1 200px;
+  flex: 1 1 auto;
 }
 .st-exp-token-label {
   display: inline-flex;
@@ -741,11 +867,19 @@ function goConfigureBaseUrl() {
   color: var(--st-ink-2);
 }
 .st-exp-token-value {
+  display: inline-block;
   min-width: 0;
+  max-width: 100%;
+  padding: 2px 8px;
+  border: 1px solid var(--st-line);
+  border-radius: 6px;
+  background: var(--st-bg);
   font-size: 12px;
   font-weight: 600;
+  line-height: 1.45;
   color: var(--st-ink);
   word-break: break-all;
+  user-select: all;
 }
 .st-exp-token-actions {
   display: inline-flex;
@@ -754,23 +888,72 @@ function goConfigureBaseUrl() {
   gap: 6px;
   flex: none;
 }
+.st-exp-token-actions :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
 @media (max-width: 639px) {
-  .st-exp-token-bar {
+  .st-exp-token-bar,
+  .st-exp-id-strip {
     flex-direction: column;
     align-items: stretch;
+    gap: 8px;
+  }
+  .st-exp-token-meta,
+  .st-exp-id-meta {
+    flex: none;
+    width: 100%;
   }
   .st-exp-token-actions {
+    width: 100%;
     justify-content: flex-end;
+  }
+  .st-exp-token-actions :deep(.el-button) {
+    min-height: 34px;
   }
   .st-exp-formats {
     grid-template-columns: minmax(0, 1fr);
   }
+  .st-exp-output {
+    padding: 11px 12px;
+    gap: 9px;
+  }
   .st-exp-output-row {
     flex-direction: column;
     align-items: stretch;
+    padding: 9px 10px 9px 12px;
+  }
+  .st-exp-output-value {
+    flex: none;
+    width: 100%;
+  }
+  .st-exp-output-copy {
+    width: 100%;
+    min-height: 36px;
   }
   .st-exp-qr-box {
+    flex-direction: row;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 12px;
     width: 100%;
+    padding: 10px 12px;
+  }
+  .st-exp-qr-svg {
+    width: 74px;
+    height: 74px;
+  }
+  .st-exp-qr-placeholder {
+    width: 84px;
+    height: 84px;
+    flex: none;
+  }
+  .st-exp-qr-caption {
+    align-items: flex-start;
+    max-width: none;
+    text-align: left;
+  }
+  .st-exp-qr-sub {
+    display: block;
   }
 }
 </style>

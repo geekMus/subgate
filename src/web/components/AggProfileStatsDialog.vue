@@ -33,6 +33,7 @@ import { copyToClipboard } from "../clipboard";
 import { ensureIpGeo, ipGeoText } from "../ipGeo";
 import { useCopyFeedback } from "../composables/useCopyFeedback";
 import { formatFullTime, formatTime } from "../format";
+import { splitAggSubscriptionUrl } from "../utils/aggUrl";
 import ConfirmDialog from "./ui/ConfirmDialog.vue";
 import EmptyState from "./ui/EmptyState.vue";
 import { httpStatusTone } from "./ui/logCodeHighlight";
@@ -144,6 +145,7 @@ const directFullUrl = computed(() => {
   if (!path) return "";
   return buildAbsolutePublicUrl(path, normalizedBaseUrl.value);
 });
+const directUrlParts = computed(() => splitAggSubscriptionUrl(directFullUrl.value));
 
 const currentToken = computed(() => {
   const direct = stats.value?.directLink ?? "";
@@ -631,45 +633,50 @@ function exportLogs(): void {
               </UiButton>
             </div>
           </div>
-          <div v-if="currentToken" class="st-agg-stats-token-row">
-            <span class="st-agg-stats-token-label">
-              <KeyRound class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              {{ t("订阅 ID") }}
-            </span>
-            <code class="mono min-w-0 flex-1 break-all text-xs font-semibold text-ink">{{ currentToken }}</code>
-            <UiButton
-              variant="quiet"
-              size="sm"
-              class="shrink-0"
-              @click="copyText(currentToken, 'stats:token', t('已复制订阅 ID'))"
-            >
-              <Check v-if="isCopied('stats:token')" class="h-3.5 w-3.5 text-ok" />
-              <Copy v-else class="h-3.5 w-3.5" />
-              {{ isCopied("stats:token") ? t("已复制") : t("复制 ID") }}
-            </UiButton>
-          </div>
-          <div v-if="hasPublicBase" class="st-agg-stats-link-row">
-            <code class="mono min-w-0 flex-1 break-all text-xs text-ink">{{ directFullUrl }}</code>
-            <UiButton
-              variant="quiet"
-              size="sm"
-              class="shrink-0"
-              @click="copyText(directFullUrl, 'stats:direct', t('已复制订阅链接'))"
-            >
-              <Check v-if="isCopied('stats:direct')" class="h-3.5 w-3.5 text-ok" />
-              <Copy v-else class="h-3.5 w-3.5" />
-              {{ isCopied("stats:direct") ? t("已复制") : t("复制") }}
-            </UiButton>
-          </div>
-          <div v-else class="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-2">
-            <span>{{ t("配置公开访问地址后可复制完整订阅链接。") }}</span>
-            <UiButton
-              variant="quiet"
-              size="sm"
-              @click="emit('update:open', false); emit('openPublicSettings', 'base-url')"
-            >
-              {{ t("去配置") }}
-            </UiButton>
+          <div class="st-agg-endpoint-box">
+            <div v-if="hasPublicBase" class="st-agg-endpoint-url">
+              <code v-if="directUrlParts" class="mono st-agg-endpoint-code"><span v-if="directUrlParts.origin" class="st-agg-url-origin">{{ directUrlParts.origin }}</span><span class="st-agg-url-prefix">{{ directUrlParts.prefix }}</span><span class="st-agg-url-token">{{ directUrlParts.token }}</span><span v-if="directUrlParts.query" class="st-agg-url-query">{{ directUrlParts.query }}</span></code>
+              <code v-else class="mono st-agg-endpoint-code">{{ directFullUrl }}</code>
+              <UiButton
+                variant="soft"
+                size="sm"
+                class="st-agg-endpoint-copy shrink-0"
+                @click="copyText(directFullUrl, 'stats:direct', t('已复制订阅链接'))"
+              >
+                <Check v-if="isCopied('stats:direct')" class="h-3.5 w-3.5 text-ok" />
+                <Copy v-else class="h-3.5 w-3.5" />
+                {{ isCopied("stats:direct") ? t("已复制") : t("复制链接") }}
+              </UiButton>
+            </div>
+            <div v-else class="st-agg-endpoint-empty">
+              <span class="text-xs text-ink-2">{{ t("配置公开访问地址后可复制完整订阅链接。") }}</span>
+              <UiButton
+                variant="quiet"
+                size="sm"
+                @click="emit('update:open', false); emit('openPublicSettings', 'base-url')"
+              >
+                {{ t("去配置") }}
+              </UiButton>
+            </div>
+            <div v-if="currentToken" class="st-agg-endpoint-id">
+              <div class="st-agg-endpoint-id-meta">
+                <span class="st-agg-stats-token-label">
+                  <KeyRound class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  {{ t("订阅 ID") }}
+                </span>
+                <code class="mono st-agg-token-pill">{{ currentToken }}</code>
+              </div>
+              <UiButton
+                variant="quiet"
+                size="sm"
+                class="st-agg-endpoint-id-copy shrink-0"
+                @click="copyText(currentToken, 'stats:token', t('已复制订阅 ID'))"
+              >
+                <Check v-if="isCopied('stats:token')" class="h-3.5 w-3.5 text-ok" />
+                <Copy v-else class="h-3.5 w-3.5" />
+                {{ isCopied("stats:token") ? t("已复制") : t("复制 ID") }}
+              </UiButton>
+            </div>
           </div>
         </section>
 
@@ -850,7 +857,7 @@ function exportLogs(): void {
               <KeyRound class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               {{ t("订阅 ID") }}
             </span>
-            <code class="mono min-w-0 break-all text-xs font-semibold text-ink">{{ currentToken }}</code>
+            <code class="mono st-agg-token-pill">{{ currentToken }}</code>
           </div>
           <div class="st-agg-logs-token-actions">
             <UiButton
@@ -1163,15 +1170,121 @@ function exportLogs(): void {
   gap: 8px;
   margin-bottom: 10px;
 }
-.st-agg-stats-link-row {
+.st-agg-endpoint-box {
+  overflow: hidden;
+  border: 1px solid var(--st-line);
+  border-radius: 10px;
+  background: var(--st-bg);
+}
+.st-agg-endpoint-url {
   display: flex;
   align-items: center;
+  gap: 10px;
+  padding: 10px 11px 10px 14px;
+  box-shadow: inset 3px 0 0 color-mix(in srgb, var(--st-brand) 74%, transparent);
+}
+.st-agg-endpoint-code {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow-wrap: anywhere;
+  color: var(--st-ink);
+  font-size: 12px;
+  line-height: 1.55;
+  user-select: all;
+}
+.st-agg-url-origin {
+  color: var(--st-ink-3);
+}
+.st-agg-url-prefix {
+  color: var(--st-ink-2);
+}
+.st-agg-url-token {
+  color: var(--st-brand-text);
+  font-weight: 700;
+}
+.st-agg-url-query {
+  color: var(--st-ink-2);
+}
+.st-agg-endpoint-empty {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
   gap: 8px;
-  padding: 8px 9px 8px 12px;
+  padding: 10px 12px 10px 14px;
+  box-shadow: inset 3px 0 0 color-mix(in srgb, var(--st-warn) 65%, transparent);
+}
+.st-agg-endpoint-id {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 8px 11px 8px 14px;
+  border-top: 1px dashed var(--st-line);
+  background: color-mix(in srgb, var(--st-bg-soft) 78%, var(--st-bg));
+}
+.st-agg-endpoint-id-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.st-agg-token-pill {
+  display: inline-block;
+  min-width: 0;
+  max-width: 100%;
+  padding: 2px 8px;
   border: 1px solid var(--st-line);
-  border-left: 3px solid color-mix(in srgb, var(--st-brand) 60%, transparent);
-  border-radius: 9px;
-  background: color-mix(in srgb, var(--st-bg-soft) 72%, var(--st-bg));
+  border-radius: 6px;
+  background: var(--st-bg);
+  color: var(--st-ink);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.45;
+  word-break: break-all;
+  user-select: all;
+}
+.st-agg-stats-token-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--st-ink-2);
+}
+.st-agg-logs-token-bar {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--st-line);
+  border-left: 3px solid color-mix(in srgb, var(--st-violet) 68%, transparent);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--st-bg-soft) 78%, var(--st-bg));
+}
+.st-agg-logs-token-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.st-agg-logs-token-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+.st-agg-logs-token-actions :deep(.el-button + .el-button) {
+  margin-left: 0;
 }
 .st-agg-loading-box {
   display: flex;
@@ -1768,13 +1881,50 @@ function exportLogs(): void {
   .st-ledger-rule-pill {
     max-width: 100%;
   }
-  .st-agg-stats-token-row,
+  .st-agg-endpoint-url {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    padding: 10px 11px 10px 13px;
+  }
+  .st-agg-endpoint-code {
+    flex: none;
+    width: 100%;
+  }
+  .st-agg-endpoint-copy {
+    width: 100%;
+    min-height: 36px;
+  }
+  .st-agg-endpoint-id {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    padding: 9px 11px 9px 13px;
+  }
+  .st-agg-endpoint-id-meta {
+    flex: none;
+    width: 100%;
+  }
+  .st-agg-endpoint-id-copy {
+    align-self: flex-end;
+    min-height: 34px;
+  }
   .st-agg-logs-token-bar {
     flex-direction: column;
     align-items: stretch;
+    gap: 8px;
+    padding: 9px 11px 9px 13px;
+  }
+  .st-agg-logs-token-meta {
+    flex: none;
+    width: 100%;
   }
   .st-agg-logs-token-actions {
+    width: 100%;
     justify-content: flex-end;
+  }
+  .st-agg-logs-token-actions :deep(.el-button) {
+    min-height: 34px;
   }
 }
 @media (max-width: 767px) {
@@ -1789,57 +1939,6 @@ function exportLogs(): void {
   }
   .st-agg-trend-bar {
     transition: none;
-  }
-}
-.st-agg-stats-token-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 7px 10px;
-  border: 1px solid var(--st-line);
-  border-radius: 8px;
-  background: var(--st-bg-soft);
-}
-.st-agg-stats-token-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  flex: none;
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--st-ink-2);
-}
-.st-agg-logs-token-bar {
-  display: flex;
-  flex: none;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px 10px;
-  padding: 8px 10px;
-  border: 1px solid var(--st-line);
-  border-radius: 8px;
-  background: var(--st-bg-soft);
-}
-.st-agg-logs-token-meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 8px;
-  min-width: 0;
-  flex: 1 1 180px;
-}
-.st-agg-logs-token-actions {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  flex: none;
-}
-@media (max-width: 639px) {
-  .st-agg-stats-link-row {
-    flex-direction: column;
-    align-items: stretch;
   }
 }
 </style>

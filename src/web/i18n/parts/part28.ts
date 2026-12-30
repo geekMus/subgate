@@ -866,4 +866,10 @@ export const part28: Record<string, string> = {
   "随机生成": "Randomize",
   "支持 4-64 位字母、数字、短横线（-）或下划线（_），自动转为小写；修改或重置后旧订阅链接会立即失效。": "4–64 letters, digits, hyphens (-), or underscores (_), normalized to lowercase. Changing or resetting invalidates old links immediately.",
   "支持 4-64 位字母、数字、短横线（-）或下划线（_），自动转为小写；留空将自动生成高强度随机 ID。": "4–64 letters, digits, hyphens (-), or underscores (_), normalized to lowercase. Leave blank to auto-generate a strong random ID.",
+  "地址预览": "URL preview",
+  "自动生成": "Auto",
+  "自动随机生成": "Auto-generated",
+  "自定义 ID": "Custom ID",
+  "保存后生效": "Pending save",
+  "使用客户端扫一扫即可导入": "Scan with your client to import",
 };

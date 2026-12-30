@@ -1118,22 +1118,33 @@ onMounted(() => {
               <el-input v-model="form.description" maxlength="200" :placeholder="t('记录用途或包含的机场')" />
             </div>
           </div>
-          <div class="st-agg-token-field">
-            <label class="st-label inline-flex items-center gap-1.5">
-              <KeyRound class="h-3.5 w-3.5 text-ink-3" aria-hidden="true" />
-              {{ t("订阅 ID") }}
-              <span v-if="!editing" class="font-normal text-ink-3">{{ t("（可选，留空自动随机生成）") }}</span>
-            </label>
-            <div class="st-agg-token-row">
-              <el-input
-                v-model="form.token"
-                class="mono st-agg-token-input"
-                maxlength="64"
-                :placeholder="editing ? t('4-64 位字母、数字、- 或 _') : t('留空自动生成随机 ID，或自定义 4-64 位字符')"
-              >
-                <template #prepend>/agg/</template>
-              </el-input>
-              <div class="st-agg-token-actions">
+          <div class="st-agg-id-card">
+            <div class="st-agg-id-card__head">
+              <div class="st-agg-id-card__title-wrap">
+                <span class="st-head-icon st-head-icon--violet st-agg-id-icon" aria-hidden="true">
+                  <KeyRound class="h-3.5 w-3.5" />
+                </span>
+                <label class="st-agg-id-card__label">{{ t("订阅 ID") }}</label>
+                <span
+                  v-if="!editing && !form.token.trim()"
+                  class="st-pill st-pill--compact st-agg-id-pill"
+                >
+                  {{ t("自动生成") }}
+                </span>
+                <span
+                  v-else-if="editing && form.token.trim().toLowerCase() !== editing.token.toLowerCase()"
+                  class="st-pill st-pill--warn st-pill--compact st-agg-id-pill"
+                >
+                  {{ t("保存后生效") }}
+                </span>
+                <span
+                  v-else-if="!editing && form.token.trim()"
+                  class="st-pill st-pill--compact st-agg-id-pill is-brand"
+                >
+                  {{ t("自定义 ID") }}
+                </span>
+              </div>
+              <div class="st-agg-id-card__actions" :class="{ 'is-editing': Boolean(editing) }">
                 <UiButton
                   type="button"
                   variant="quiet"
@@ -1166,7 +1177,19 @@ onMounted(() => {
                 </UiButton>
               </div>
             </div>
-            <p class="mt-1 text-[11px] leading-[1.5] text-ink-3">
+            <el-input
+              v-model="form.token"
+              class="mono st-agg-id-card__input"
+              maxlength="64"
+              :placeholder="editing ? t('4-64 位字母、数字、- 或 _') : t('留空自动生成随机 ID，或自定义 4-64 位字符')"
+            >
+              <template #prepend>/agg/</template>
+            </el-input>
+            <div class="st-agg-id-preview">
+              <span class="st-agg-id-preview__label">{{ t("地址预览") }}</span>
+              <code class="mono st-agg-id-preview__url"><span v-if="normalizedBaseUrl" class="st-agg-url-origin">{{ normalizedBaseUrl }}</span><span class="st-agg-url-prefix">/agg/</span><span v-if="form.token.trim()" class="st-agg-url-token">{{ form.token.trim().toLowerCase() }}</span><span v-else class="st-agg-url-placeholder">&lt;{{ t("自动随机生成") }}&gt;</span></code>
+            </div>
+            <p class="st-agg-id-card__hint">
               {{
                 editing
                   ? t("支持 4-64 位字母、数字、短横线（-）或下划线（_），自动转为小写；修改或重置后旧订阅链接会立即失效。")
@@ -1803,33 +1826,154 @@ onMounted(() => {
 .st-agg-rename-preview__fallback {
   color: var(--st-ink-3);
 }
-.st-agg-token-field {
+.st-agg-id-card {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  min-width: 0;
   margin-top: 2px;
+  padding: 11px 12px;
+  border: 1px solid var(--st-line);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--st-bg-soft) 72%, var(--st-bg));
 }
-.st-agg-token-row {
+.st-agg-id-card__head {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-}
-.st-agg-token-input {
-  flex: 1 1 240px;
+  justify-content: space-between;
+  gap: 8px 10px;
   min-width: 0;
 }
-.st-agg-token-actions {
+.st-agg-id-card__title-wrap {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.st-agg-id-icon {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+}
+.st-agg-id-card__label {
+  color: var(--st-ink);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+.st-agg-id-pill {
+  font-size: 10.5px;
+}
+.st-agg-id-pill.is-brand {
+  border-color: var(--st-brand-line);
+  background: var(--st-brand-soft);
+  color: var(--st-brand-text);
+}
+.st-agg-id-card__actions {
   display: inline-flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   flex: none;
 }
+.st-agg-id-card__actions :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
+.st-agg-id-card__input {
+  width: 100%;
+  min-width: 0;
+}
+.st-agg-id-card__input :deep(.el-input-group__prepend) {
+  padding: 0 10px;
+  font-family: var(--st-font-mono);
+  font-size: 12px;
+  color: var(--st-ink-2);
+}
+.st-agg-id-preview {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  padding: 7px 10px;
+  border: 1px solid var(--st-line);
+  border-left: 3px solid color-mix(in srgb, var(--st-brand) 65%, transparent);
+  border-radius: 8px;
+  background: var(--st-bg);
+}
+.st-agg-id-preview__label {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--st-bg-soft);
+  color: var(--st-ink-3);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+.st-agg-id-preview__url {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow-wrap: anywhere;
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+.st-agg-url-origin {
+  color: var(--st-ink-3);
+}
+.st-agg-url-prefix {
+  color: var(--st-ink-2);
+}
+.st-agg-url-token {
+  color: var(--st-brand-text);
+  font-weight: 650;
+}
+.st-agg-url-placeholder {
+  color: var(--st-ink-3);
+  font-style: italic;
+}
+.st-agg-id-card__hint {
+  margin: 0;
+  color: var(--st-ink-3);
+  font-size: 11px;
+  line-height: 1.5;
+}
 @media (max-width: 639px) {
-  .st-agg-token-row {
-    flex-direction: column;
-    align-items: stretch;
+  .st-agg-id-card {
+    gap: 8px;
+    padding: 10px 11px;
   }
-  .st-agg-token-actions {
-    justify-content: flex-end;
+  .st-agg-id-card__actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+    gap: 6px;
+  }
+  .st-agg-id-card__actions.is-editing {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .st-agg-id-card__actions :deep(.el-button) {
+    width: 100%;
+    min-width: 0;
+    min-height: 34px;
+    padding: 0 6px;
+    font-size: 11.5px;
+    white-space: nowrap;
+  }
+  .st-agg-id-card__actions :deep(.el-button > span) {
+    gap: 4px;
+  }
+  .st-agg-id-preview {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+    padding: 7px 9px;
+  }
+  .st-agg-id-preview__url {
+    flex: none;
+    width: 100%;
   }
   .st-agg-form {
     gap: 10px;
