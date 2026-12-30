@@ -290,7 +290,7 @@ mod tests {
         settings.webhook_url = "http://127.0.0.1:9000/hook".into();
         assert_eq!(
             settings.validate_with_policy(OutboundPolicy::PublicOnly).unwrap_err(),
-            "目标地址指向本地、内网或其他受保护网络"
+            "Target URL points to a local, private, or protected network."
         );
         assert!(
             settings
@@ -302,7 +302,7 @@ mod tests {
             settings
                 .validate_with_policy(OutboundPolicy::AllowPrivate)
                 .unwrap_err(),
-            "目标地址指向受保护的元数据服务"
+            "Target URL points to a protected metadata service."
         );
 
         settings.webhook_url = "ftp://example.com/hook".into();

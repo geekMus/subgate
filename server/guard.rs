@@ -23,17 +23,17 @@ pub struct GuardDecision {
 pub fn validate_blacklist_pattern(rule_type: BlacklistType, pattern: &str) -> Option<&'static str> {
     let trimmed = pattern.trim();
     if trimmed.is_empty() {
-        return Some("规则内容不能为空");
+        return Some("Rule pattern cannot be empty.");
     }
     match rule_type {
-        BlacklistType::Ip => (!is_valid_ip(trimmed)).then_some("IP 地址格式不正确"),
+        BlacklistType::Ip => (!is_valid_ip(trimmed)).then_some("Invalid IP address format."),
         BlacklistType::Cidr => {
-            (!is_valid_cidr(trimmed)).then_some("CIDR 网段格式不正确（例如 1.2.3.0/24）")
+            (!is_valid_cidr(trimmed)).then_some("Invalid CIDR format (e.g. 1.2.3.0/24).")
         }
         BlacklistType::Domain => (trimmed.contains('/') || trimmed.contains(' '))
-            .then_some("域名不应包含协议或路径"),
+            .then_some("Domain must not contain a scheme or path."),
         BlacklistType::Url | BlacklistType::SubId | BlacklistType::Ua => {
-            (trimmed.chars().count() > 512).then_some("规则长度不能超过 512 个字符")
+            (trimmed.chars().count() > 512).then_some("Rule pattern cannot exceed 512 characters.")
         }
     }
 }
@@ -384,7 +384,7 @@ impl GuardEngine {
                 rule_type: BlacklistType::Ip,
                 pattern: norm_ip.to_string(),
                 reason: Some(format!(
-                    "触发自动封禁（连续 {} 次触发频率限制）",
+                    "Auto-banned after {} consecutive rate-limit triggers",
                     settings.auto_ban_threshold
                 )),
                 enabled: Some(true),

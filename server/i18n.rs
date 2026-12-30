@@ -34,6 +34,7 @@ struct PatternEntry {
 
 struct Catalog {
     exact: HashMap<String, String>,
+    en_to_zh: HashMap<String, String>,
     patterns: Vec<PatternEntry>,
 }
 
@@ -69,10 +70,14 @@ fn build_catalog() -> Catalog {
     let raw: Vec<RawEntry> =
         serde_json::from_str(include_str!("i18n_messages.json")).unwrap_or_default();
     let mut exact = HashMap::new();
+    let mut en_to_zh = HashMap::new();
     let mut patterns = Vec::new();
     for entry in raw {
         let (literals, placeholder_count) = parse_template(&entry.zh);
         if placeholder_count == 0 {
+            en_to_zh
+                .entry(entry.en.clone())
+                .or_insert_with(|| entry.zh.clone());
             exact.insert(entry.zh, entry.en);
         } else {
             let specificity: usize = literals.iter().map(|segment| segment.chars().count()).sum();
@@ -85,7 +90,7 @@ fn build_catalog() -> Catalog {
         }
     }
     patterns.sort_by_key(|pattern| std::cmp::Reverse(pattern.specificity));
-    Catalog { exact, patterns }
+    Catalog { exact, en_to_zh, patterns }
 }
 
 fn catalog() -> &'static Catalog {
@@ -109,6 +114,25 @@ pub fn locale_from_headers(headers: &HeaderMap) -> Locale {
         }
     }
     Locale::Zh
+}
+
+pub fn public_locale_from_headers(headers: &HeaderMap) -> Locale {
+    let Some(value) = headers
+        .get(header::ACCEPT_LANGUAGE)
+        .and_then(|value| value.to_str().ok())
+    else {
+        return Locale::En;
+    };
+    for part in value.split(',') {
+        let tag = part.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+        if tag == "zh" || tag.starts_with("zh-") {
+            return Locale::Zh;
+        }
+        if tag == "en" || tag.starts_with("en-") {
+            return Locale::En;
+        }
+    }
+    Locale::En
 }
 
 pub fn current_locale() -> Locale {
@@ -145,7 +169,7 @@ fn match_pattern<'a>(pattern: &PatternEntry, text: &'a str) -> Option<Vec<&'a st
     Some(captures)
 }
 
-fn render_english(template: &str, captures: &[&str], depth: usize) -> String {
+fn render_english(template: &str, captures: &[&str], depth: usize, force_en: bool) -> String {
     let mut output = String::new();
     let mut rest = template;
     let mut capture_index = 0usize;
@@ -156,7 +180,7 @@ fn render_english(template: &str, captures: &[&str], depth: usize) -> String {
         let end = start + 1 + rel_end;
         output.push_str(&rest[..start]);
         if let Some(capture) = captures.get(capture_index) {
-            output.push_str(&localize_depth(capture, depth + 1));
+            output.push_str(&localize_with_locale(capture, depth + 1, force_en));
         }
         capture_index += 1;
         rest = &rest[end + 1..];
@@ -169,8 +193,8 @@ fn contains_han(text: &str) -> bool {
     text.chars().any(|ch| ('\u{4e00}'..='\u{9fff}').contains(&ch))
 }
 
-fn localize_depth(text: &str, depth: usize) -> String {
-    if current_locale() != Locale::En || depth > 4 || !contains_han(text) {
+fn localize_with_locale(text: &str, depth: usize, force_en: bool) -> String {
+    if (!force_en && current_locale() != Locale::En) || depth > 4 || !contains_han(text) {
         return text.to_string();
     }
     let catalog = catalog();
@@ -179,14 +203,27 @@ fn localize_depth(text: &str, depth: usize) -> String {
     }
     for pattern in &catalog.patterns {
         if let Some(captures) = match_pattern(pattern, text) {
-            return render_english(&pattern.en, &captures, depth);
+            return render_english(&pattern.en, &captures, depth, force_en);
         }
     }
     text.to_string()
 }
 
 pub fn localize(text: &str) -> String {
-    localize_depth(text, 0)
+    localize_with_locale(text, 0, false)
+}
+
+pub fn to_english(text: &str) -> String {
+    localize_with_locale(text, 0, true)
+}
+
+pub fn localize_en(en_text: &str, locale: Locale) -> String {
+    if locale == Locale::Zh
+        && let Some(zh) = catalog().en_to_zh.get(en_text)
+    {
+        return zh.clone();
+    }
+    en_text.to_string()
 }
 
 const MESSAGE_KEYS: &[&str] = &[
@@ -452,7 +489,9 @@ mod tests {
         let en_public_body = en_public_res.text().await.unwrap();
         assert_eq!(en_public_status, reqwest::StatusCode::BAD_REQUEST, "body: {en_public_body}");
         let en_public: serde_json::Value = serde_json::from_str(&en_public_body).unwrap();
+        assert_eq!(en_public["code"], "invalid_short_link_target");
         assert_eq!(en_public["error"], "Conversion link has no query parameters");
+        assert_eq!(en_public["status"], 400);
         let zh_public: serde_json::Value = client
             .post(format!("http://{public_addr}/api/public/short-links"))
             .header("accept-language", "zh-CN,zh;q=0.9")
@@ -463,7 +502,10 @@ mod tests {
             .json()
             .await
             .unwrap();
-        assert_eq!(zh_public["error"], "转换链接里没有查询参数");
+        // Public JSON API errors stay structured English regardless of Accept-Language.
+        assert_eq!(zh_public["code"], "invalid_short_link_target");
+        assert_eq!(zh_public["error"], "Conversion link has no query parameters");
+        assert_eq!(zh_public["status"], 400);
 
         let en_login: serde_json::Value = client
             .post(format!("http://{admin_addr}/api/admin/login"))

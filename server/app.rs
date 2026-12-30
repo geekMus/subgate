@@ -649,15 +649,15 @@ async fn dev_public_proxy_response(
     let upstream = match upstream {
         Ok(resp) => resp,
         Err(err) => {
-            return Response::builder()
-                .status(StatusCode::BAD_GATEWAY)
-                .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
-                .header(header::CACHE_CONTROL, "no-store")
-                .body(Body::from(format!(
+            return crate::public_error::public_json_error_with_head(
+                StatusCode::BAD_GATEWAY,
+                crate::public_error::PublicErrorCode::BadGateway,
+                Some(&format!(
                     "Public dev server unavailable: {}",
                     err.without_url()
-                )))
-                .unwrap();
+                )),
+                *method == Method::HEAD,
+            );
         }
     };
     let status =
@@ -686,11 +686,11 @@ async fn dev_public_proxy_response(
 }
 
 fn not_found() -> Response {
-    Response::builder()
-        .status(StatusCode::NOT_FOUND)
-        .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
-        .body(Body::from("Not Found"))
-        .unwrap()
+    crate::public_error::public_json_error(
+        StatusCode::NOT_FOUND,
+        crate::public_error::PublicErrorCode::NotFound,
+        None,
+    )
 }
 
 /// Render the gateway's own /version payload (never proxied to an upstream backend).
@@ -714,7 +714,7 @@ const PUBLIC_PAGE_TEMPLATE: &str = r##"<!doctype html>
   Source: https://github.com/geekMus/subgate
   __PROJECT_DESCRIPTION__
 -->
-<html lang="zh-CN" data-theme="auto">
+<html lang="__HTML_LANG__" data-theme="auto">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -1240,16 +1240,16 @@ const PUBLIC_PAGE_TEMPLATE: &str = r##"<!doctype html>
 >
 <div class="shell">
   <header class="top">
-    <a class="home" href="/" title="回到首页" aria-label="Subgate 首页">
+    <a class="home" href="/" title="__HOME_TITLE__" aria-label="__HOME_ARIA_LABEL__">
       <span class="mark" aria-hidden="true"><img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNTYgMjU2Ij4KICA8ZGVmcz4KICAgIDxsaW5lYXJHcmFkaWVudCBpZD0iYnJhbmRHcmFkaWVudCIgeDE9IjI4IiB5MT0iMTQiIHgyPSIyMjgiIHkyPSIyNDIiIGdyYWRpZW50VW5pdHM9InVzZXJTcGFjZU9uVXNlIj4KICAgICAgPHN0b3Agb2Zmc2V0PSIwIiBzdG9wLWNvbG9yPSIjMUFBNzlCIi8+CiAgICAgIDxzdG9wIG9mZnNldD0iMC41MiIgc3RvcC1jb2xvcj0iIzBCN0M3NiIvPgogICAgICA8c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiMwNzUxNUMiLz4KICAgIDwvbGluZWFyR3JhZGllbnQ+CiAgPC9kZWZzPgogIDxyZWN0IHg9IjQiIHk9IjQiIHdpZHRoPSIyNDgiIGhlaWdodD0iMjQ4IiByeD0iNjIiIGZpbGw9InVybCgjYnJhbmRHcmFkaWVudCkiLz4KICA8cGF0aCBkPSJNODQgNzZIMTQyYTMyIDMyIDAgMCAxIDMyIDMydjMyIiBmaWxsPSJub25lIiBzdHJva2U9IiNGRkZGRkYiIHN0cm9rZS13aWR0aD0iMjciIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPgogIDxwYXRoIGQ9Ik0xNzIgMTgwSDExNGEzMiAzMiAwIDAgMS0zMi0zMlYxMTYiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI0ZGRkZGRiIgc3Ryb2tlLXdpZHRoPSIyNyIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+Cjwvc3ZnPgo=" alt="" width="30" height="30" draggable="false" /></span>
       <span class="brand">Subgate</span>
     </a>
     <span class="top-sp"></span>
-    <button id="theme" type="button" aria-label="切换主题（跟随系统 / 亮色 / 暗色）" title="切换主题">
+    <button id="theme" type="button" aria-label="__THEME_ARIA_LABEL__" title="__THEME_TITLE__">
       <span class="ti ti-auto" aria-hidden="true"><svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="1.5" y="2.5" width="13" height="9" rx="1"/><path d="M5.5 13.5h5M8 11.5v2" stroke-linecap="round"/></svg></span>
       <span class="ti ti-light" aria-hidden="true"><svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="3"/><path d="M8 1v1.5M8 13.5V15M1 8h1.5M13.5 8H15M2.9 2.9l1.1 1.1M12 12l1.1 1.1M13.1 2.9L12 4M4 12l-1.1 1.1" stroke-linecap="round"/></svg></span>
       <span class="ti ti-dark" aria-hidden="true"><svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M13 9.8A5.6 5.6 0 0 1 6.2 3a5.6 5.6 0 1 0 6.8 6.8Z" stroke-linejoin="round"/></svg></span>
-      <span class="tl tl-auto">跟随系统</span><span class="tl tl-light">亮色</span><span class="tl tl-dark">暗色</span>
+      <span class="tl tl-auto">__THEME_AUTO__</span><span class="tl tl-light">__THEME_LIGHT__</span><span class="tl tl-dark">__THEME_DARK__</span>
     </button>
   </header>
   __PAGE_BODY__
@@ -1265,66 +1265,9 @@ const PUBLIC_PAGE_TEMPLATE: &str = r##"<!doctype html>
         return (t === "light" || t === "dark") ? t : "auto";
       }
       btn.addEventListener("click", function () {
-        // 与后台主题偏好保持一致：localStorage 使用 system / light / dark。
         var next = { auto: "light", light: "dark", dark: "system" }[cur()];
         root.setAttribute("data-theme", next === "system" ? "auto" : next);
         try { localStorage.setItem(K, next); } catch (e) {}
-      });
-    }
-    function bindCopy(button, source, labelId, idleLabel) {
-      if (!button || !source) return;
-      var label = labelId ? document.getElementById(labelId) : null;
-      if (!label) label = button;
-      var timer = null;
-      function setLabel(text) {
-        if (label === button) button.textContent = text;
-        else label.textContent = text;
-      }
-      function reset() {
-        setLabel(idleLabel);
-        button.classList.remove("done");
-      }
-      function done(text, ms) {
-        setLabel(text);
-        button.classList.add("done");
-        if (timer) clearTimeout(timer);
-        timer = setTimeout(reset, ms);
-      }
-      button.addEventListener("click", function () {
-        var text = source.textContent || "";
-        function fallback() {
-          try {
-            var ta = document.createElement("textarea");
-            ta.value = text;
-            ta.setAttribute("readonly", "");
-            ta.style.position = "fixed";
-            ta.style.top = "-1000px";
-            ta.style.opacity = "0";
-            document.body.appendChild(ta);
-            ta.select();
-            var ok = document.execCommand("copy");
-            document.body.removeChild(ta);
-            if (ok) {
-              done("已复制", 1600);
-              return;
-            }
-          } catch (e) {}
-          try {
-            var range = document.createRange();
-            range.selectNodeContents(source);
-            var sel = window.getSelection();
-            sel.removeAllRanges();
-            sel.addRange(range);
-          } catch (e) {}
-          done("请手动复制", 2000);
-        }
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-          navigator.clipboard.writeText(text).then(function () {
-            done("已复制", 1600);
-          }).catch(fallback);
-        } else {
-          fallback();
-        }
       });
     }
     var back = document.getElementById("error-back");
@@ -1333,17 +1276,6 @@ const PUBLIC_PAGE_TEMPLATE: &str = r##"<!doctype html>
         if (window.history.length > 1) window.history.back();
         else window.location.href = "/";
       });
-    }
-    var base = location.origin + "/sub";
-    var entry = document.getElementById("entry-url");
-    if (entry) {
-      entry.textContent = base;
-      bindCopy(document.getElementById("copy"), entry, "copy-label", "复制地址");
-    }
-    var example = document.getElementById("example-url");
-    if (example) {
-      example.textContent = base + "?target=clash&url=" + encodeURIComponent("https://example.com/sub");
-      bindCopy(document.getElementById("copy-example"), example, "copy-example-label", "复制示例");
     }
   })();
 </script>
@@ -1373,8 +1305,8 @@ const PUBLIC_PAGE_TEMPLATE: &str = r##"<!doctype html>
       var value = "color:#0961e8;text-decoration:underline";
       var versionLabel = /^\d/.test(info.version) ? "v" + info.version : info.version;
       console.log("%c" + info.title + "%c " + versionLabel + " · " + info.copyright + " · " + info.description, badge, plain);
-      console.log("%c" + "源码仓库" + "%c " + info.repository + " · " + "文档" + " " + info.docs, label, value);
-      console.log("%c" + "问题反馈" + "%c " + info.issues + " · " + "控制台输入 __SUBGATE_ATTRIBUTION__ 查看结构化项目信息。", label, value);
+      console.log("%c__ATTR_REPO__%c " + info.repository + " · __ATTR_DOCS__ " + info.docs, label, value);
+      console.log("%c__ATTR_ISSUES__%c " + info.issues + " · __ATTR_HINT__", label, value);
     }
   })();
 </script>
@@ -1426,15 +1358,13 @@ fn replace_html_attr(html: &str, marker: &str, value: &str) -> String {
     format!("{}{}{}", &html[..value_start], value, &html[end..])
 }
 
-fn apply_public_brand(html: &str, brand_name: &str, brand_icon: &str) -> String {
+fn apply_public_brand(html: &str, brand_name: &str, brand_icon: &str, locale: crate::i18n::Locale) -> String {
     let name = brand_name.trim();
     let name = if name.is_empty() { "Subgate" } else { name };
     let escaped = escape_html_text(name);
+    let home_word = crate::i18n::localize_en("Home", locale);
     let mut out = html
-        .replace(
-            "aria-label=\"Subgate 首页\"",
-            &crate::i18n::localize(&format!("aria-label=\"{} 首页\"", escaped)),
-        )
+        .replace("__HOME_ARIA_LABEL__", &format!("{escaped} {home_word}"))
         .replace(
             "<span class=\"brand\">Subgate</span>",
             &format!("<span class=\"brand\">{}</span>", escaped),
@@ -1455,7 +1385,7 @@ const PROJECT_SOURCE: &str = "https://github.com/geekMus/subgate";
 const PROJECT_DOCS: &str = "https://github.com/geekMus/subgate/blob/main/docs/GUIDE.md";
 const PROJECT_RELEASES: &str = "https://github.com/geekMus/subgate/releases";
 const PROJECT_ISSUES: &str = "https://github.com/geekMus/subgate/issues";
-const PROJECT_DESCRIPTION: &str = "Subgate 是一个独立设计实现的订阅转换防护网关与运维控制台。";
+const PROJECT_DESCRIPTION: &str = "Subgate is an independently designed subscription conversion protection gateway and operations console.";
 
 fn project_copyright_text() -> String {
     format!("Copyright (c) {} geekMus", chrono::Local::now().format("%Y"))
@@ -1501,17 +1431,24 @@ fn render_public_page(
     body: &str,
     brand_name: &str,
     brand_icon: &str,
+    locale: crate::i18n::Locale,
 ) -> String {
     let version = env!("SUBGATE_VERSION");
     let copyright = project_copyright_text();
-    let description = crate::i18n::localize(PROJECT_DESCRIPTION);
+    let description = crate::i18n::localize_en(PROJECT_DESCRIPTION, locale);
     let escaped_description = escape_html_text(&description);
     let jsonld = serde_json::to_string_pretty(&project_jsonld(version, &description))
         .unwrap_or_else(|_| "{}".to_string());
     let version_info =
         serde_json::to_string(&project_attribution_info(&copyright, version, &description))
             .unwrap_or_else(|_| "{}".to_string());
+    let html_lang = if locale == crate::i18n::Locale::Zh {
+        "zh-CN"
+    } else {
+        "en"
+    };
     let html = PUBLIC_PAGE_TEMPLATE
+        .replace("__HTML_LANG__", html_lang)
         .replace("__ROBOTS__", robots)
         .replace("__PAGE_TITLE__", title)
         .replace("__COPYRIGHT__", &copyright)
@@ -1519,48 +1456,68 @@ fn render_public_page(
         .replace("__VERSION__", version)
         .replace("__PROJECT_JSONLD__", &jsonld)
         .replace("__VERSION_INFO__", &version_info)
+        .replace("__HOME_TITLE__", &crate::i18n::localize_en("Home", locale))
+        .replace(
+            "__THEME_ARIA_LABEL__",
+            &crate::i18n::localize_en("Switch theme (System / Light / Dark)", locale),
+        )
+        .replace("__THEME_TITLE__", &crate::i18n::localize_en("Switch theme", locale))
+        .replace("__THEME_AUTO__", &crate::i18n::localize_en("System", locale))
+        .replace("__THEME_LIGHT__", &crate::i18n::localize_en("Light", locale))
+        .replace("__THEME_DARK__", &crate::i18n::localize_en("Dark", locale))
+        .replace("__ATTR_REPO__", &crate::i18n::localize_en("Repository", locale))
+        .replace("__ATTR_DOCS__", &crate::i18n::localize_en("Docs", locale))
+        .replace("__ATTR_ISSUES__", &crate::i18n::localize_en("Issues", locale))
+        .replace(
+            "__ATTR_HINT__",
+            &crate::i18n::localize_en(
+                "Run __SUBGATE_ATTRIBUTION__ in the console for structured project metadata.",
+                locale,
+            ),
+        )
         .replace("__PAGE_BODY__", body);
-    apply_public_brand(&html, brand_name, brand_icon)
+    apply_public_brand(&html, brand_name, brand_icon, locale)
 }
 
 fn render_public_error_page_with_brand(
     status: StatusCode,
     brand_name: &str,
     brand_icon: &str,
+    locale: crate::i18n::Locale,
 ) -> String {
     let (heading, label, description) = match status {
         StatusCode::FORBIDDEN => (
-            "禁止访问",
             "Forbidden",
-            "你没有权限访问此页面，如需访问请联系站点管理员。",
+            "Forbidden",
+            "You don't have permission to view this page. Contact the site administrator if you need access.",
         ),
         StatusCode::NOT_FOUND => (
-            "页面不存在",
+            "Page Not Found",
             "Not Found",
-            "你访问的地址不存在，可能已被移除、更名，或链接本身有误。",
+            "The page you're looking for doesn't exist. It may have been moved, removed, or the link is incorrect.",
         ),
         StatusCode::GONE => (
-            "链接已达访问上限",
+            "Link access limit reached",
             "Gone",
-            "该链接已达到最大访问次数限制，无法继续访问。",
+            "This link has reached its maximum access count and is no longer available.",
         ),
         StatusCode::METHOD_NOT_ALLOWED => (
-            "请求不受支持",
+            "Unsupported Request",
             "Method Not Allowed",
-            "当前请求方式不受支持，请直接通过页面入口访问。",
+            "This request method isn't supported. Please use the page entry directly.",
         ),
         _ => (
-            "请求失败",
             "Request Failed",
-            "服务器暂时无法完成该请求，请稍后重试。",
+            "Request Failed",
+            "The server couldn't complete this request. Please try again later.",
         ),
     };
     let code = status.as_u16();
-    let heading = crate::i18n::localize(heading);
+    let heading = crate::i18n::localize_en(heading, locale);
     let label = label.to_ascii_uppercase();
-    let description = crate::i18n::localize(description);
-    let home_label = crate::i18n::localize("返回首页");
-    let back_label = crate::i18n::localize("返回上一页");
+    let description = crate::i18n::localize_en(description, locale);
+    let home_label = crate::i18n::localize_en("Back to Home", locale);
+    let back_label = crate::i18n::localize_en("Go Back", locale);
     let body = format!(
         r##"<main class="stage error-stage">
   <div class="error-bg" aria-hidden="true">
@@ -1601,12 +1558,12 @@ fn render_public_error_page_with_brand(
     let name = brand_name.trim();
     let name = if name.is_empty() { "Subgate" } else { name };
     let title = format!("{code} · {}", escape_html_text(name));
-    render_public_page("noindex,nofollow", &title, &body, brand_name, brand_icon)
+    render_public_page("noindex,nofollow", &title, &body, brand_name, brand_icon, locale)
 }
 
 #[cfg(test)]
 fn render_public_error_page(status: StatusCode) -> String {
-    render_public_error_page_with_brand(status, "Subgate", "")
+    render_public_error_page_with_brand(status, "Subgate", "", crate::i18n::Locale::En)
 }
 
 fn wants_html(method: &Method, headers: &HeaderMap) -> bool {
@@ -1636,10 +1593,12 @@ fn public_error_response(
     let head_only = *method == Method::HEAD;
     if wants_html(method, headers) {
         let settings = state.get_settings();
+        let locale = crate::i18n::public_locale_from_headers(headers);
         let body = render_public_error_page_with_brand(
             status,
             &settings.brand_name,
             &settings.brand_icon,
+            locale,
         );
         return body_response(
             status,
@@ -1649,19 +1608,11 @@ fn public_error_response(
             "no-store",
         );
     }
-    let text = match status {
-        StatusCode::FORBIDDEN => "Forbidden",
-        StatusCode::NOT_FOUND => "Not Found",
-        StatusCode::GONE => "Gone",
-        StatusCode::METHOD_NOT_ALLOWED => "Method Not Allowed",
-        _ => "Request Failed",
-    };
-    body_response(
+    crate::public_error::public_json_error_with_head(
         status,
-        "text/plain; charset=utf-8",
-        text.to_string(),
+        crate::public_error::code_for_status(status),
+        None,
         head_only,
-        "no-store",
     )
 }
 
@@ -1759,14 +1710,6 @@ fn accepts_gzip(headers: &HeaderMap) -> bool {
                 .windows(4)
                 .any(|window| window.eq_ignore_ascii_case(b"gzip"))
         })
-}
-
-fn json_error_response(status: StatusCode, msg: &str) -> Response {
-    let msg = crate::i18n::localize(msg);
-    let mut res = (status, Json(serde_json::json!({ "error": msg }))).into_response();
-    res.headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    res
 }
 
 fn public_remote_config_value(
@@ -1879,7 +1822,11 @@ async fn create_public_short_link(
     let settings = state.get_settings();
     if !settings.public_page_enabled || !settings.short_link_enabled || !settings.public_convert_enabled
     {
-        return public_error_response(&Method::POST, &headers, StatusCode::NOT_FOUND, &state);
+        return crate::public_error::public_json_error(
+            StatusCode::NOT_FOUND,
+            crate::public_error::PublicErrorCode::NotFound,
+            None,
+        );
     }
     if let Ok(normalized) = normalize_short_link_target(&input.target_path) {
         let peer_trusted_proxy =
@@ -1892,7 +1839,11 @@ async fn create_public_short_link(
             Some(state.config.port),
         );
         if let Some(message) = find_source_cycle_for_target(&normalized, &own, &state.db) {
-            return json_error_response(StatusCode::BAD_REQUEST, message);
+            return crate::public_error::public_json_error(
+                StatusCode::BAD_REQUEST,
+                crate::public_error::PublicErrorCode::SourceCycleDetected,
+                Some(message),
+            );
         }
     }
     let client_ip = public_client_ip(&state, &settings, &headers, addr);
@@ -1900,7 +1851,11 @@ async fn create_public_short_link(
         .guard
         .allow_short_link_create(&client_ip, &settings)
     {
-        return json_error_response(StatusCode::TOO_MANY_REQUESTS, "短链创建过于频繁，请稍后再试");
+        return crate::public_error::public_json_error(
+            StatusCode::TOO_MANY_REQUESTS,
+            crate::public_error::PublicErrorCode::RateLimited,
+            Some("Too many short-link creation requests. Please try again later."),
+        );
     }
     let now = now_ms();
     match create_or_reuse_public_short_link(
@@ -1930,11 +1885,17 @@ async fn create_public_short_link(
             res
         }
         Err(CreateShortLinkError::Invalid(msg)) | Err(CreateShortLinkError::Conflict(msg)) => {
-            json_error_response(StatusCode::BAD_REQUEST, &msg)
+            crate::public_error::public_json_error(
+                StatusCode::BAD_REQUEST,
+                crate::public_error::PublicErrorCode::InvalidShortLinkTarget,
+                Some(&msg),
+            )
         }
-        Err(CreateShortLinkError::Database(_)) => {
-            json_error_response(StatusCode::INTERNAL_SERVER_ERROR, "短链创建失败，请稍后重试")
-        }
+        Err(CreateShortLinkError::Database(_)) => crate::public_error::public_json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            crate::public_error::PublicErrorCode::ShortLinkCreateFailed,
+            None,
+        ),
     }
 }
 
@@ -1958,25 +1919,47 @@ async fn public_preview_handler(
 ) -> Response {
     let settings = state.get_settings();
     if !settings.public_page_enabled || !settings.public_convert_enabled {
-        return public_error_response(&Method::POST, &headers, StatusCode::NOT_FOUND, &state);
+        return crate::public_error::public_json_error(
+            StatusCode::NOT_FOUND,
+            crate::public_error::PublicErrorCode::NotFound,
+            None,
+        );
     }
     let path = match crate::proxy::validate_public_preview_path(&input.path) {
         Ok(path) => path,
-        Err(message) => return json_error_response(StatusCode::BAD_REQUEST, message),
+        Err(message) => {
+            return crate::public_error::public_json_error(
+                StatusCode::BAD_REQUEST,
+                crate::public_error::PublicErrorCode::InvalidPreviewPath,
+                Some(message),
+            );
+        }
     };
     let query = input.query.trim().trim_start_matches('?');
     if query.is_empty() {
-        return json_error_response(StatusCode::BAD_REQUEST, "缺少转换查询参数");
+        return crate::public_error::public_json_error(
+            StatusCode::BAD_REQUEST,
+            crate::public_error::PublicErrorCode::MissingQuery,
+            None,
+        );
     }
     if query.len() > MAX_PUBLIC_PREVIEW_QUERY_BYTES
         || query.bytes().any(|b| b.is_ascii_control())
     {
-        return json_error_response(StatusCode::BAD_REQUEST, "转换查询参数无效或过长");
+        return crate::public_error::public_json_error(
+            StatusCode::BAD_REQUEST,
+            crate::public_error::PublicErrorCode::InvalidQuery,
+            None,
+        );
     }
 
     let client_ip = public_client_ip(&state, &settings, &headers, addr);
     if !state.guard.allow_public_preview(&client_ip) {
-        return json_error_response(StatusCode::TOO_MANY_REQUESTS, "预览检查过于频繁，请稍后再试");
+        return crate::public_error::public_json_error(
+            StatusCode::TOO_MANY_REQUESTS,
+            crate::public_error::PublicErrorCode::RateLimited,
+            Some("Too many preview requests. Please try again later."),
+        );
     }
     let peer_trusted_proxy =
         settings.trust_proxy && state.get_trusted_proxies().contains(addr.ip());
@@ -1997,7 +1980,11 @@ async fn public_preview_handler(
                 .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
             res
         }
-        Err(err) => json_error_response(err.status, &err.message),
+        Err(err) => crate::public_error::public_json_error(
+            err.status,
+            err.code,
+            Some(&err.message),
+        ),
     }
 }
 
@@ -2553,6 +2540,14 @@ async fn public_service_gate(
         public_service_disabled(path, &settings)
     };
     if disabled {
+        let path = req.uri().path().trim().to_string();
+        if path.starts_with("/api/public/") {
+            return crate::public_error::public_json_error(
+                StatusCode::NOT_FOUND,
+                crate::public_error::PublicErrorCode::NotFound,
+                None,
+            );
+        }
         let method = req.method().clone();
         let headers = req.headers().clone();
         return public_error_response(&method, &headers, StatusCode::NOT_FOUND, &state);
@@ -2702,12 +2697,11 @@ async fn handle_agg_public_request(
         match crate::aggregation::sanitize_rule_config_url(Some(&cfg)) {
             Ok(url) => url,
             Err(err) => {
-                return body_response(
+                return crate::public_error::public_json_error_with_head(
                     StatusCode::BAD_REQUEST,
-                    "text/plain; charset=utf-8",
-                    crate::i18n::localize(&err),
+                    crate::public_error::PublicErrorCode::InvalidConfigUrl,
+                    Some(&err),
                     method == Method::HEAD,
-                    "no-store",
                 );
             }
         }
@@ -2741,13 +2735,22 @@ async fn handle_agg_public_request(
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
         }
-        return Response::builder()
-            .status(StatusCode::from_u16(decision.status_code).unwrap_or(StatusCode::FORBIDDEN))
-            .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
-            .header(header::CACHE_CONTROL, "no-store")
-            .header("x-subgate-action", decision.action.as_str())
-            .body(Body::from(decision.message))
-            .unwrap();
+        let status = StatusCode::from_u16(decision.status_code).unwrap_or(StatusCode::FORBIDDEN);
+        let code = if decision.action == crate::models::RequestAction::Ratelimit {
+            crate::public_error::PublicErrorCode::RateLimited
+        } else {
+            crate::public_error::PublicErrorCode::Forbidden
+        };
+        let mut res = crate::public_error::public_json_error_with_head(
+            status,
+            code,
+            Some(decision.message),
+            method == Method::HEAD,
+        );
+        if let Ok(value) = HeaderValue::from_str(decision.action.as_str()) {
+            res.headers_mut().insert("x-subgate-action", value);
+        }
+        return res;
     }
 
     if !effective_rule.is_empty() && settings.public_convert_enabled {
@@ -3408,7 +3411,7 @@ mod tests {
         assert_eq!(info_page.headers().get("x-frame-options").unwrap(), "DENY");
         assert!(info_page.headers().get("content-security-policy").is_some());
         let info_html = info_page.text().await.unwrap();
-        assert!(info_html.contains("<title>Subgate · 订阅转换</title>"));
+        assert!(info_html.contains("<title>Subgate · Subscription Converter</title>"));
         assert!(info_html.contains("<div id=\"app\">"));
         assert!(info_html.contains("/ui/assets/"));
         assert!(info_html.contains("name=\"copyright\" content=\"Copyright (c)"));
@@ -3471,7 +3474,7 @@ mod tests {
         );
         let not_found_html = browser_404.text().await.unwrap();
         assert!(not_found_html.contains("404 · Subgate"));
-        assert!(not_found_html.contains("页面不存在"));
+        assert!(not_found_html.contains("Page Not Found"));
         assert!(not_found_html.contains("noindex,nofollow"));
         assert!(not_found_html.contains("name=\"copyright\" content=\"Copyright (c)"));
         assert!(not_found_html.contains("name=\"source\" content=\"https://github.com/geekMus/subgate\""));
@@ -3497,7 +3500,7 @@ mod tests {
         );
         let forbidden_html = browser_403.text().await.unwrap();
         assert!(forbidden_html.contains("403 · Subgate"));
-        assert!(forbidden_html.contains("禁止访问"));
+        assert!(forbidden_html.contains("Forbidden"));
         assert!(forbidden_html.contains("name=\"copyright\" content=\"Copyright (c)"));
         assert!(forbidden_html.contains("id=\"project-jsonld\""));
         assert!(forbidden_html.contains("data-copyright=\"Copyright (c)"));
@@ -3510,9 +3513,23 @@ mod tests {
         assert_eq!(plain_404.status(), StatusCode::NOT_FOUND);
         assert_eq!(
             plain_404.headers().get(header::CONTENT_TYPE).unwrap(),
-            "text/plain; charset=utf-8"
+            "application/json; charset=utf-8"
         );
-        assert_eq!(plain_404.text().await.unwrap(), "Not Found");
+        let plain_404_json: serde_json::Value = plain_404.json().await.unwrap();
+        assert_eq!(plain_404_json["code"], "not_found");
+        assert_eq!(plain_404_json["error"], "Resource not found.");
+        assert_eq!(plain_404_json["status"], 404);
+        let zh_html_404 = client
+            .get(format!("{public_base}/missing-page"))
+            .header(header::ACCEPT, "text/html")
+            .header(header::ACCEPT_LANGUAGE, "zh-CN,zh;q=0.9")
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(zh_html_404.contains("页面不存在"));
         let head_page = client
             .head(format!("{public_base}/"))
             .header(header::ACCEPT, "text/html")
@@ -4628,7 +4645,7 @@ mod tests {
             .unwrap();
         assert_eq!(public_info.status(), StatusCode::OK);
         let public_html = public_info.text().await.unwrap();
-        assert!(public_html.contains("<title>Subgate · 订阅转换</title>"));
+        assert!(public_html.contains("<title>Subgate · Subscription Converter</title>"));
         assert!(public_html.contains("/ui/assets/"));
         assert!(public_html.contains("name=\"copyright\" content=\"Copyright (c)"));
         assert!(public_html.contains("name=\"source\" content=\"https://github.com/geekMus/subgate\""));
@@ -4689,8 +4706,15 @@ mod tests {
             sub.status()
         );
         assert_eq!(sub.status(), StatusCode::BAD_GATEWAY);
+        assert_eq!(
+            sub.headers().get(header::CONTENT_TYPE).unwrap(),
+            "application/json; charset=utf-8"
+        );
         let sub_body = sub.text().await.unwrap();
-        assert_eq!(sub_body, "Bad Gateway");
+        let sub_json: serde_json::Value = serde_json::from_str(&sub_body).unwrap();
+        assert_eq!(sub_json["code"], "bad_gateway");
+        assert_eq!(sub_json["error"], "Upstream conversion service is unavailable.");
+        assert_eq!(sub_json["status"], 502);
         assert!(!sub_body.contains("127.0.0.1"));
         assert!(!sub_body.contains("25500"));
 
@@ -4911,15 +4935,24 @@ mod tests {
         );
         let not_found_page = render_public_error_page(StatusCode::NOT_FOUND);
         assert!(not_found_page.contains("404 · Subgate"));
-        assert!(not_found_page.contains("页面不存在"));
+        assert!(not_found_page.contains("Page Not Found"));
         assert!(not_found_page.contains("noindex,nofollow"));
         assert!(not_found_page.contains("error-hero"));
         assert!(not_found_page.contains("id=\"error-back\""));
-        assert!(not_found_page.contains("返回首页"));
-        assert!(not_found_page.contains("返回上一页"));
+        assert!(not_found_page.contains("Back to Home"));
+        assert!(not_found_page.contains("Go Back"));
         assert!(!not_found_page.contains("内部管理端口"));
         let forbidden_page = render_public_error_page(StatusCode::FORBIDDEN);
-        assert!(forbidden_page.contains("禁止访问"));
+        assert!(forbidden_page.contains("Forbidden"));
+        let zh_page = render_public_error_page_with_brand(
+            StatusCode::NOT_FOUND,
+            "Subgate",
+            "",
+            crate::i18n::Locale::Zh,
+        );
+        assert!(zh_page.contains("页面不存在"));
+        assert!(zh_page.contains("返回首页"));
+        assert!(zh_page.contains("返回上一页"));
         // Version follows <YYYY.MM.DD>[.N][+dev].
         assert!(!v.contains('-'), "version must be date-only");
         let date = v.trim_end_matches("+dev");
@@ -6154,7 +6187,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(too_deep.status(), StatusCode::BAD_REQUEST);
-        assert!(too_deep.text().await.unwrap().contains("嵌套层级过深"));
+        let too_deep_json: serde_json::Value = too_deep.json().await.unwrap();
+        assert_eq!(too_deep_json["code"], "forward_depth_exceeded");
+        assert!(too_deep_json["error"].as_str().unwrap().contains("forwarding depth"));
 
         // Finite nesting through this site's own short link remains allowed.
         let now = crate::db::now_ms();
@@ -6204,19 +6239,21 @@ mod tests {
                 now,
             )
             .unwrap();
-        for (url, expected) in [
-            (format!("{public_a}/d/loop1234"), "循环嵌套"),
+        for (url, expected_code) in [
+            (format!("{public_a}/d/loop1234"), "source_cycle_detected"),
             (
                 format!(
                     "{public_a}/sub?{}",
                     encode(&[("target", "clash"), ("url", &loop_url)])
                 ),
-                "循环嵌套",
+                "source_cycle_detected",
             ),
         ] {
             let cyclic = client.get(url).send().await.unwrap();
             assert_eq!(cyclic.status(), StatusCode::BAD_REQUEST);
-            assert!(cyclic.text().await.unwrap().contains(expected));
+            let body: serde_json::Value = cyclic.json().await.unwrap();
+            assert_eq!(body["code"], expected_code);
+            assert!(body["error"].as_str().unwrap().contains("Circular nesting"));
         }
         let create_cycle = client
             .post(format!("{public_a}/api/public/short-links"))
@@ -6227,7 +6264,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(create_cycle.status(), StatusCode::BAD_REQUEST);
-        assert!(create_cycle.text().await.unwrap().contains("循环嵌套"));
+        let cycle_json: serde_json::Value = create_cycle.json().await.unwrap();
+        assert_eq!(cycle_json["code"], "source_cycle_detected");
+        assert!(cycle_json["error"].as_str().unwrap().contains("Circular nesting"));
         // Rejected cyclic requests must not have reached any backend.
         assert_eq!(calls.load(Ordering::SeqCst), 3);
     }
@@ -10867,10 +10906,22 @@ custom_proxy_group=Proxy`select`.*
         let encode = |url: &str| {
             url::form_urlencoded::byte_serialize(url.as_bytes()).collect::<String>()
         };
-        for (target, expected) in [
-            ("http://127.0.0.1:9/sub", "目标地址指向本地、内网或其他受保护网络"),
-            ("http://169.254.169.254/latest/meta-data", "目标地址指向受保护的元数据服务"),
-            ("http://localhost/sub", "目标地址指向本地、内网或其他受保护网络"),
+        for (target, expected_code, expected_msg) in [
+            (
+                "http://127.0.0.1:9/sub",
+                "ssrf_private_blocked",
+                "Target URL points to a local, private, or protected network.",
+            ),
+            (
+                "http://169.254.169.254/latest/meta-data",
+                "ssrf_metadata_blocked",
+                "Target URL points to a protected metadata service.",
+            ),
+            (
+                "http://localhost/sub",
+                "ssrf_private_blocked",
+                "Target URL points to a local, private, or protected network.",
+            ),
         ] {
             let res = client
                 .get(format!("{public_base}/sub?target=clash&url={}", encode(target)))
@@ -10878,8 +10929,10 @@ custom_proxy_group=Proxy`select`.*
                 .await
                 .unwrap();
             assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{target}");
-            let text = res.text().await.unwrap();
-            assert!(text.contains(expected), "{target}: {text}");
+            let body: serde_json::Value = res.json().await.unwrap();
+            assert_eq!(body["code"], expected_code, "{target}: {body}");
+            assert_eq!(body["error"], expected_msg, "{target}: {body}");
+            assert_eq!(body["status"], 400, "{target}: {body}");
         }
     }
 
@@ -11003,7 +11056,10 @@ custom_proxy_group=Proxy`select`.*
             .await
             .unwrap();
         assert_eq!(hit2.status(), StatusCode::GONE);
-        assert_eq!(hit2.text().await.unwrap(), "Gone");
+        let hit2_json: serde_json::Value = hit2.json().await.unwrap();
+        assert_eq!(hit2_json["code"], "gone");
+        assert_eq!(hit2_json["status"], 410);
+        assert!(hit2_json["error"].as_str().unwrap().contains("maximum access limit"));
 
         // HTML browser accept header gets friendly 410 page
         let hit2_html = client

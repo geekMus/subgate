@@ -812,7 +812,11 @@ pub async fn admin_refresh_handler(State(state): State<AppState>, headers: Heade
 pub async fn public_catalog_handler(State(state): State<AppState>) -> Response {
     let settings = state.get_settings();
     if !settings.project_rules_enabled || !settings.public_page_enabled {
-        return err(StatusCode::NOT_FOUND, "项目规则目录未启用");
+        return crate::public_error::public_json_error(
+            StatusCode::NOT_FOUND,
+            crate::public_error::PublicErrorCode::ProjectRulesDisabled,
+            None,
+        );
     }
     let channels = report(&settings);
     let same = test_matches_stable();
@@ -828,7 +832,7 @@ pub async fn public_catalog_handler(State(state): State<AppState>) -> Response {
                 "label": item.label,
                 "description": item.description,
                 "chapter": channel.channel,
-                "channelLabel": if channel.channel == "test" { "测试版" } else { "正式版" },
+                "channelLabel": if channel.channel == "test" { "Test" } else { "Stable" },
                 "url": format!("/__sg/rules/{}.ini", route_id(&item.id, if channel.channel == "test" { Channel::Test } else { Channel::Stable })),
                 "tags": item.tags,
             }));

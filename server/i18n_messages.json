@@ -5018,5 +5018,45 @@
   {
     "zh": "查询聚合日志失败",
     "en": "Failed to query aggregate logs"
+  },
+  {
+    "zh": "回到首页",
+    "en": "Home"
+  },
+  {
+    "zh": "切换主题（跟随系统 / 亮色 / 暗色）",
+    "en": "Switch theme (System / Light / Dark)"
+  },
+  {
+    "zh": "切换主题",
+    "en": "Switch theme"
+  },
+  {
+    "zh": "跟随系统",
+    "en": "System"
+  },
+  {
+    "zh": "亮色",
+    "en": "Light"
+  },
+  {
+    "zh": "暗色",
+    "en": "Dark"
+  },
+  {
+    "zh": "源码仓库",
+    "en": "Repository"
+  },
+  {
+    "zh": "文档",
+    "en": "Docs"
+  },
+  {
+    "zh": "问题反馈",
+    "en": "Issues"
+  },
+  {
+    "zh": "控制台输入 __SUBGATE_ATTRIBUTION__ 查看结构化项目信息。",
+    "en": "Run __SUBGATE_ATTRIBUTION__ in the console for structured project metadata."
   }
 ]

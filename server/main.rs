@@ -27,6 +27,7 @@ mod nodes;
 mod parser;
 mod project_rules;
 mod proxy;
+mod public_error;
 mod region_groups;
 mod region_policy;
 mod regions;

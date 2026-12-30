@@ -6867,9 +6867,9 @@ Connection: close
         src.internal_url = int_url;
         let outbound = OutboundClient::new(OutboundPolicy::AllowPrivate, None).unwrap();
         let err = fetch_source_remote(&src, &outbound).await.unwrap_err();
-        assert!(err.contains("内网地址不可达"), "unexpected err: {err}");
-        assert!(err.contains("公网备选地址也失败"), "unexpected err: {err}");
-        assert!(err.contains("配置可达的公网地址"), "unexpected err: {err}");
+        assert!(err.contains("Internal endpoint unreachable"), "unexpected err: {err}");
+        assert!(err.contains("public fallback also failed"), "unexpected err: {err}");
+        assert!(err.contains("configure a reachable public URL"), "unexpected err: {err}");
     }
 
     #[tokio::test]

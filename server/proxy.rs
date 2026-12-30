@@ -41,7 +41,7 @@ pub fn is_guarded_path(path: &str) -> bool {
 pub fn validate_public_preview_path(raw: &str) -> Result<&str, &'static str> {
     let path = raw.trim();
     if path.is_empty() {
-        return Err("缺少转换路径");
+        return Err("Conversion path is required.");
     }
     if path.contains("://")
         || path.starts_with("//")
@@ -50,10 +50,10 @@ pub fn validate_public_preview_path(raw: &str) -> Result<&str, &'static str> {
         || path.contains('\\')
         || path.bytes().any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
     {
-        return Err("仅支持本站公开转换路径，不允许绝对 URL 或非法字符");
+        return Err("Only relative public conversion paths on this gateway are allowed.");
     }
     if !is_guarded_path(path) {
-        return Err("不支持的预览转换路径");
+        return Err("Unsupported preview conversion path.");
     }
     Ok(path)
 }
@@ -732,18 +732,6 @@ struct DispatchResult {
     error_detail: Option<String>,
 }
 
-/// Public response body for failed gateway requests. Internal connection errors,
-/// upstream addresses and error strings stay in admin-only logs.
-const BAD_GATEWAY_BODY: &str = "Bad Gateway";
-
-fn text_response(status: u16, body: String) -> CachedResponse {
-    CachedResponse {
-        status,
-        headers: vec![("content-type".into(), "text/plain; charset=utf-8".into())],
-        body: Bytes::from(body.into_bytes()),
-    }
-}
-
 fn is_retryable_status(status: u16) -> bool {
     status == 429 || status >= 500
 }
@@ -1117,7 +1105,11 @@ async fn dispatch_upstream(
             None
         };
         let (from_upstream, upstream_status) = if original_status >= 500 {
-            response = text_response(502, BAD_GATEWAY_BODY.into());
+            response = crate::public_error::public_cached_json_error(
+                502,
+                crate::public_error::PublicErrorCode::BadGateway,
+                None,
+            );
             (false, Some(original_status))
         } else {
             (true, Some(original_status))
@@ -1136,7 +1128,11 @@ async fn dispatch_upstream(
     let detail = last_error.unwrap_or_else(|| "upstream request failed".into());
     let last_attempt = attempts.last();
     DispatchResult {
-        response: text_response(502, BAD_GATEWAY_BODY.into()),
+        response: crate::public_error::public_cached_json_error(
+            502,
+            crate::public_error::PublicErrorCode::BadGateway,
+            None,
+        ),
         backend_id: last_attempt.map(|a| a.backend_id),
         backend_name: last_attempt.map(|a| a.backend_name.clone()),
         attempts,
@@ -1312,9 +1308,11 @@ async fn mask_block_response(
     state: &AppState,
     meta: &RequestMeta<'_>,
     status: StatusCode,
+    code: crate::public_error::PublicErrorCode,
     message: &str,
 ) -> Response {
     let status_code = status.as_u16();
+    let payload_len = crate::public_error::public_error_body_bytes(status, code, Some(message)).len() as u64;
     state.metrics.blocked_total.fetch_add(1, Ordering::Relaxed);
     write_log(
         state,
@@ -1322,7 +1320,7 @@ async fn mask_block_response(
         LogDetails {
             status_code,
             upstream_status: None,
-            response_bytes: message.len() as u64,
+            response_bytes: payload_len,
             action: RequestAction::Block,
             error_message: Some(message.to_string()),
             userinfo: None,
@@ -1338,12 +1336,10 @@ async fn mask_block_response(
         },
     )
     .await;
-    Response::builder()
-        .status(status)
-        .header("content-type", "text/plain; charset=utf-8")
-        .header("x-subgate-action", "block")
-        .body(Body::from(message.to_string()))
-        .unwrap()
+    let mut res = crate::public_error::public_json_error(status, code, Some(message));
+    res.headers_mut()
+        .insert("x-subgate-action", HeaderValue::from_static("block"));
+    res
 }
 
 fn query_target_lower(query_raw: &str) -> String {
@@ -1435,9 +1431,10 @@ fn scrub_upstream_client_error(state: &AppState, response: CachedResponse) -> (C
         return (response, false);
     }
     (
-        text_response(
+        crate::public_error::public_cached_json_error(
             response.status,
-            crate::i18n::localize("上游转换服务处理请求失败"),
+            crate::public_error::PublicErrorCode::UpstreamClientError,
+            None,
         ),
         true,
     )
@@ -1814,7 +1811,11 @@ async fn dispatch_with_optional_mask(
             Ok(masked) => masked,
             Err(err) => {
                 return DispatchResult {
-                    response: text_response(err.status, err.message.clone()),
+                    response: crate::public_error::public_cached_json_error(
+                        err.status,
+                        crate::public_error::PublicErrorCode::MaskPrepareFailed,
+                        Some(&err.message),
+                    ),
                     attempts: Vec::new(),
                     backend_id: None,
                     backend_name: None,
@@ -1843,8 +1844,12 @@ async fn dispatch_with_optional_mask(
         }
         if result.from_upstream && (200..300).contains(&result.response.status) {
             if let Err(message) = masked.restore_response(&mut result.response) {
-                let detail = format!("节点脱敏响应还原失败：{message}");
-                result.response = text_response(502, "节点脱敏响应还原失败".into());
+                let detail = format!("mask restore failed: {message}");
+                result.response = crate::public_error::public_cached_json_error(
+                    502,
+                    crate::public_error::PublicErrorCode::MaskRestoreFailed,
+                    None,
+                );
                 result.from_upstream = false;
                 result.error_detail = Some(detail.clone());
                 masked.finish_failure(&detail);
@@ -1932,12 +1937,13 @@ pub struct PublicPreviewResponse {
 #[derive(Debug, Clone)]
 pub struct PublicPreviewError {
     pub status: StatusCode,
+    pub code: crate::public_error::PublicErrorCode,
     pub message: String,
 }
 
 enum GuardedReject {
     Guard(Box<crate::guard::GuardDecision>),
-    Block(StatusCode, String),
+    Block(StatusCode, crate::public_error::PublicErrorCode, String),
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2014,7 +2020,10 @@ fn validate_guarded_execution(
     if has_multiple_config_params(query_raw) {
         return Err(GuardedReject::Block(
             StatusCode::BAD_REQUEST,
-            "不支持同时传入多个不同的 config 参数".into(),
+            crate::public_error::PublicErrorCode::MultipleConfigParams,
+            crate::public_error::PublicErrorCode::MultipleConfigParams
+                .default_message()
+                .into(),
         ));
     }
 
@@ -2035,17 +2044,18 @@ fn validate_guarded_execution(
         config_for_validation,
         state.outbound.policy(),
     ) {
-        return Err(GuardedReject::Block(
-            StatusCode::BAD_REQUEST,
-            err.message().to_string(),
-        ));
+        let (status, code, msg) = crate::public_error::from_outbound_error(err);
+        return Err(GuardedReject::Block(status, code, msg.to_string()));
     }
 
     let forward_depth = crate::short_links::request_forward_depth(headers);
     if forward_depth > crate::short_links::MAX_SUBGATE_FORWARD_DEPTH {
         return Err(GuardedReject::Block(
             StatusCode::BAD_REQUEST,
-            "转换请求嵌套层级过深，请检查后端配置是否形成循环".into(),
+            crate::public_error::PublicErrorCode::ForwardDepthExceeded,
+            crate::public_error::PublicErrorCode::ForwardDepthExceeded
+                .default_message()
+                .into(),
         ));
     }
     if let Some(message) = crate::short_links::find_source_cycle_request(
@@ -2060,6 +2070,7 @@ fn validate_guarded_execution(
     ) {
         return Err(GuardedReject::Block(
             StatusCode::BAD_REQUEST,
+            crate::public_error::PublicErrorCode::SourceCycleDetected,
             message.to_string(),
         ));
     }
@@ -2068,13 +2079,20 @@ fn validate_guarded_execution(
         if crate::node_mask::is_unsupported_path_in_mask_mode(path) {
             return Err(GuardedReject::Block(
                 StatusCode::FORBIDDEN,
-                "节点脱敏模式开启时暂不支持该接口".into(),
+                crate::public_error::PublicErrorCode::MaskUnsupportedPath,
+                crate::public_error::PublicErrorCode::MaskUnsupportedPath
+                    .default_message()
+                    .into(),
             ));
         }
         if path == crate::node_mask::MASK_SUPPORTED_PATH
             && let Err(message) = crate::node_mask::validate_mask_request_query(query_raw)
         {
-            return Err(GuardedReject::Block(StatusCode::BAD_REQUEST, message));
+            return Err(GuardedReject::Block(
+                StatusCode::BAD_REQUEST,
+                crate::public_error::PublicErrorCode::MaskInvalidRequest,
+                message,
+            ));
         }
     }
 
@@ -2138,14 +2156,25 @@ pub async fn handle_guarded_preview(
     ) {
         Ok(ctx) => ctx,
         Err(GuardedReject::Guard(decision)) => {
+            let status = StatusCode::from_u16(decision.status_code)
+                .unwrap_or(StatusCode::FORBIDDEN);
+            let code = if decision.action == RequestAction::Ratelimit {
+                crate::public_error::PublicErrorCode::RateLimited
+            } else {
+                crate::public_error::PublicErrorCode::Forbidden
+            };
             return Err(PublicPreviewError {
-                status: StatusCode::from_u16(decision.status_code)
-                    .unwrap_or(StatusCode::FORBIDDEN),
+                status,
+                code,
                 message: decision.message.to_string(),
             });
         }
-        Err(GuardedReject::Block(status, message)) => {
-            return Err(PublicPreviewError { status, message });
+        Err(GuardedReject::Block(status, code, message)) => {
+            return Err(PublicPreviewError {
+                status,
+                code,
+                message,
+            });
         }
     };
 
@@ -2187,7 +2216,7 @@ pub async fn handle_guarded_preview(
 fn preview_warning(code: &str, message: &str) -> PreviewWarning {
     PreviewWarning {
         code: code.to_string(),
-        message: crate::i18n::localize(message),
+        message: message.to_string(),
     }
 }
 
@@ -2210,7 +2239,7 @@ fn sanitize_preview_node_name(raw: &str) -> String {
         .take(120)
         .collect();
     if cleaned.is_empty() {
-        crate::i18n::localize("未命名节点")
+        "Unnamed node".to_string()
     } else {
         cleaned
     }
@@ -2298,7 +2327,7 @@ fn parse_clash_yaml_preview(trimmed: &str) -> Option<ParsedClashPreview> {
                 )
             } else {
                 (
-                    crate::i18n::localize("未命名节点"),
+                    "Unnamed node".to_string(),
                     "unknown".to_string(),
                 )
             };
@@ -2400,7 +2429,7 @@ fn extract_uri_node_name(scheme: &str, rest: &str) -> String {
             return sanitize_preview_node_name(&decoded);
         }
     }
-    crate::i18n::localize("未命名节点")
+    "Unnamed node".to_string()
 }
 
 struct ParsedUriPreview {
@@ -2464,16 +2493,16 @@ pub(crate) fn analyze_preview_response(
             rule_count: None,
             warnings: vec![preview_warning(
                 "upstream_unreachable",
-                "上游订阅或转换后端不可达，请检查订阅链接是否有效或稍后重试",
+                "Upstream subscription or conversion backend is unreachable. Verify the URL or try again later.",
             )],
         };
     }
 
     if effective_status >= 400 {
         let msg = if effective_status >= 500 {
-            "上游服务返回 5xx 错误，请稍后重试或检查订阅源状态"
+            "Upstream service returned a 5xx error. Please try again later or check the subscription source."
         } else {
-            "上游返回 4xx 错误，请检查订阅链接、参数或访问权限"
+            "Upstream service returned a 4xx error. Check the subscription URL, parameters, or access permissions."
         };
         return PublicPreviewResponse {
             ok: false,
@@ -2504,7 +2533,7 @@ pub(crate) fn analyze_preview_response(
             rule_count: None,
             warnings: vec![preview_warning(
                 "response_too_large",
-                "转换结果超过 4 MB 预览上限，已跳过正文解析",
+                "Converted output exceeds the 4 MB preview limit; body parsing was skipped.",
             )],
         };
     }
@@ -2526,7 +2555,7 @@ pub(crate) fn analyze_preview_response(
             rule_count: None,
             warnings: vec![preview_warning(
                 "html_response",
-                "上游返回了 HTML 网页而非订阅配置，订阅链接可能已失效、需要登录或被拦截",
+                "Upstream returned an HTML page instead of a subscription configuration. The link may be expired, require login, or be blocked.",
             )],
         };
     }
@@ -2545,7 +2574,7 @@ pub(crate) fn analyze_preview_response(
             rule_count: None,
             warnings: vec![preview_warning(
                 "empty_nodes",
-                "转换结果为空，未解析到可用节点，请检查原订阅或过滤条件",
+                "Converted output is empty with no usable nodes. Check the source subscription or filters.",
             )],
         };
     }
@@ -2557,7 +2586,7 @@ pub(crate) fn analyze_preview_response(
         let ok = if clash.node_count == 0 {
             warnings.push(preview_warning(
                 "empty_nodes",
-                "转换结果中未包含任何节点，请检查原订阅是否有效或过滤条件是否过严",
+                "No nodes were found in the converted output. Check the source subscription or filter rules.",
             ));
             false
         } else {
@@ -2610,7 +2639,7 @@ pub(crate) fn analyze_preview_response(
                 rule_count: None,
                 warnings: vec![preview_warning(
                     "empty_nodes",
-                    "转换结果中未包含任何节点，请检查原订阅是否有效或过滤条件是否过严",
+                    "No nodes were found in the converted output. Check the source subscription or filter rules.",
                 )],
             };
         }
@@ -2648,7 +2677,7 @@ pub(crate) fn analyze_preview_response(
         rule_count: None,
         warnings: vec![preview_warning(
             "unsupported_format",
-            "当前目标格式暂不支持解析节点明细，仅返回响应状态与大小",
+            "Node detail parsing is not supported for this target format; showing status and size only.",
         )],
     }
 }
@@ -2816,15 +2845,20 @@ async fn handle_guarded_request(
                 },
             )
             .await;
-            return Response::builder()
-                .status(StatusCode::from_u16(decision.status_code).unwrap_or(StatusCode::FORBIDDEN))
-                .header("content-type", "text/plain; charset=utf-8")
-                .header("x-subgate-action", decision.action.as_str())
-                .body(Body::from(decision.message))
-                .unwrap();
+            let status = StatusCode::from_u16(decision.status_code).unwrap_or(StatusCode::FORBIDDEN);
+            let code = if decision.action == RequestAction::Ratelimit {
+                crate::public_error::PublicErrorCode::RateLimited
+            } else {
+                crate::public_error::PublicErrorCode::Forbidden
+            };
+            let mut res = crate::public_error::public_json_error(status, code, Some(decision.message));
+            if let Ok(value) = HeaderValue::from_str(decision.action.as_str()) {
+                res.headers_mut().insert("x-subgate-action", value);
+            }
+            return res;
         }
-        Err(GuardedReject::Block(status, message)) => {
-            return mask_block_response(state, &meta, status, &message).await;
+        Err(GuardedReject::Block(status, code, message)) => {
+            return mask_block_response(state, &meta, status, code, &message).await;
         }
     };
 
@@ -3149,24 +3183,19 @@ pub async fn handle_agg_rule_conversion(
         });
     if builtin_config_rule.is_none() && dynamic_config_rule.is_none() {
         if effective_rule_url.starts_with('/') {
-            return Response::builder()
-                .status(StatusCode::BAD_REQUEST)
-                .header("content-type", "text/plain; charset=utf-8")
-                .header("cache-control", "no-store")
-                .body(Body::from(crate::i18n::localize("规则链接格式无效")))
-                .unwrap();
+            return crate::public_error::public_json_error(
+                StatusCode::BAD_REQUEST,
+                crate::public_error::PublicErrorCode::InvalidConfigUrl,
+                None,
+            );
         }
         if let Err(err) = crate::net_guard::validate_forward_targets(
             &[],
             effective_rule_url,
             state.outbound.policy(),
         ) {
-            return Response::builder()
-                .status(StatusCode::BAD_REQUEST)
-                .header("content-type", "text/plain; charset=utf-8")
-                .header("cache-control", "no-store")
-                .body(Body::from(crate::i18n::localize(err.message())))
-                .unwrap();
+            let (status, code, msg) = crate::public_error::from_outbound_error(err);
+            return crate::public_error::public_json_error(status, code, Some(msg));
         }
     }
 
@@ -3176,12 +3205,11 @@ pub async fn handle_agg_rule_conversion(
     {
         Ok(token) => token,
         Err(err) => {
-            return Response::builder()
-                .status(StatusCode::INTERNAL_SERVER_ERROR)
-                .header("content-type", "text/plain; charset=utf-8")
-                .header("cache-control", "no-store")
-                .body(Body::from(crate::i18n::localize(&err)))
-                .unwrap();
+            return crate::public_error::public_json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                crate::public_error::PublicErrorCode::InternalError,
+                Some(&err),
+            );
         }
     };
     let _callback_guard = EphemeralCallbackGuard {

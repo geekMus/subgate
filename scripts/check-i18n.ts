@@ -425,9 +425,32 @@ for (const file of rustFiles) {
     const normalized = unescapeRustLiteral(tokens[i].value);
     if (!HAN.test(normalized)) continue;
     rustLiteralCount++;
+    if (
+      rel(file) === "server/public_error.rs" ||
+      rel(file) === "server/net_guard.rs" ||
+      rel(file) === "server/guard.rs"
+    ) {
+      problems.push("hardcoded Chinese is forbidden in " + rel(file) + ":" + tokens[i].line + ": " + JSON.stringify(normalized));
+      continue;
+    }
     if (!backendMap.has(normalized)) {
       rustMissing++;
       problems.push("missing backend translation for " + JSON.stringify(normalized) + " (" + rel(file) + ":" + tokens[i].line + ")");
+    }
+  }
+}
+
+// Verify every PublicErrorCode string in server/public_error.rs is mapped in src/public/errorMessages.ts.
+const publicErrorRs = fs.readFileSync(path.join(root, "server", "public_error.rs"), "utf8");
+const publicErrorTs = fs.readFileSync(path.join(root, "src", "public", "errorMessages.ts"), "utf8");
+const asStrBlock = publicErrorRs.match(/pub fn as_str\(self\) -> &'static str \{([\s\S]*?)\n    \}/);
+if (!asStrBlock) {
+  problems.push("cannot locate PublicErrorCode::as_str in server/public_error.rs");
+} else {
+  const codeMatches = [...asStrBlock[1].matchAll(/=> "([a-z0-9_]+)"/g)].map((m) => m[1]);
+  for (const code of codeMatches) {
+    if (!publicErrorTs.includes(`case "${code}":`)) {
+      problems.push(`missing frontend public error mapping for code "${code}" in src/public/errorMessages.ts`);
     }
   }
 }

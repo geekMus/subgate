@@ -4624,7 +4624,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(nested.status(), StatusCode::BAD_REQUEST);
-        assert!(nested.text().await.unwrap().contains("循环嵌套"));
+        let nested_json: serde_json::Value = nested.json().await.unwrap();
+        assert_eq!(nested_json["code"], "source_cycle_detected");
+        assert!(nested_json["error"].as_str().unwrap().contains("Circular nesting"));
 
         let legacy_hop = client
             .get(format!("http://{public_addr}/sub?{query}"))

@@ -68,6 +68,7 @@ import { getRequestedThemePreference, setThemePreference, themePreference } from
 import PubHelp from "./PubHelp.vue";
 import PubImportGuide from "./PubImportGuide.vue";
 import PubTextarea from "./PubTextarea.vue";
+import { resolvePreviewWarning, resolvePublicApiError } from "./errorMessages";
 import {
   buildSubPath,
   createDefaultForm,
@@ -628,13 +629,12 @@ async function inspectSelectedRemote() {
       },
       body: JSON.stringify({ url, name: selectedRemoteLabel.value || undefined }),
     });
-    const data = (await res.json().catch(() => ({}))) as RuleInspection & { error?: unknown };
+    const data = (await res.json().catch(() => ({}))) as RuleInspection & {
+      code?: unknown;
+      error?: unknown;
+    };
     if (!res.ok) {
-      throw new Error(
-        typeof data.error === "string"
-          ? data.error
-          : t("请求失败（状态码 {status}）", { status: res.status }),
-      );
+      throw new Error(resolvePublicApiError(data, res.status));
     }
     if (typeof data.targetKind !== "string") {
       throw new Error(t("未知错误"));
@@ -784,14 +784,11 @@ async function runPreview() {
       signal: controller.signal,
     });
     const data = (await res.json().catch(() => ({}))) as Partial<PublicPreviewResponse> & {
+      code?: unknown;
       error?: unknown;
     };
     if (!res.ok) {
-      throw new Error(
-        typeof data.error === "string"
-          ? data.error
-          : t("请求失败（状态码 {status}）", { status: res.status }),
-      );
+      throw new Error(resolvePublicApiError(data, res.status));
     }
     if (typeof data.ok !== "boolean" || typeof data.status !== "number") {
       throw new Error(t("预览响应格式异常，请稍后重试"));
@@ -947,9 +944,7 @@ async function createShortLink(fallbackToLong: boolean) {
     };
     if (!res.ok) {
       throw new Error(
-        typeof data.error === "string"
-          ? data.error
-          : t("短链生成失败（{status}）", { status: res.status }),
+        resolvePublicApiError(data, res.status, t("短链生成失败（{status}）", { status: res.status })),
       );
     }
     if (typeof data.path !== "string" || !data.path.startsWith("/d/")) {
@@ -2203,7 +2198,7 @@ onMounted(async () => {
                         :class="{ 'is-error': !previewResult.ok }"
                       >
                         <TriangleAlert class="pub-preview-warning-item__icon" aria-hidden="true" />
-                        <span>{{ warn.message }}</span>
+                        <span>{{ resolvePreviewWarning(warn, previewResult.status) }}</span>
                       </div>
                     </div>
 

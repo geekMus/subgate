@@ -22,6 +22,18 @@
 
 后台「公开服务配置」可独立开关公开页、转换接口、短链与聚合订阅，关闭后对应入口返回 404，数据保留。
 
+所有非 HTML 的公开错误响应以及全部 `/api/public/*` 接口错误均统一返回英文结构化 JSON（`Content-Type: application/json; charset=utf-8`、`Cache-Control: no-store`）：
+
+```json
+{
+  "code": "not_found",
+  "error": "Resource not found.",
+  "status": 404
+}
+```
+
+浏览器通过 `Accept: text/html` 访问错误页面时默认返回英文页面（传入 `Accept-Language: zh-CN` 时返回中文）；公开前端会按稳定的 `code` 字段自动映射当前界面语言。
+
 ## 2. 环境变量
 
 后台保存的 SQLite 设置优先于环境变量；以下均为首次启动默认值（网络代理等仅在后台配置）。

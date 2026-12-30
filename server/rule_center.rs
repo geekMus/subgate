@@ -5102,9 +5102,10 @@ pub async fn inspect_public_rule_handler(
             if guard.len() >= 2048 {
                 guard.retain(|_, (min, _)| *min == now_min);
                 if guard.len() >= 2048 && !guard.contains_key(&key) {
-                    return err_response(
+                    return crate::public_error::public_json_error(
                         StatusCode::TOO_MANY_REQUESTS,
-                        "规则检验过于频繁，请稍后再试",
+                        crate::public_error::PublicErrorCode::RateLimited,
+                        Some("Too many rule inspection requests. Please try again later."),
                     );
                 }
             }
@@ -5114,9 +5115,10 @@ pub async fn inspect_public_rule_handler(
             }
             entry.1 = entry.1.saturating_add(1);
             if entry.1 > 20 {
-                return err_response(
+                return crate::public_error::public_json_error(
                     StatusCode::TOO_MANY_REQUESTS,
-                    "规则检验过于频繁，请稍后再试",
+                    crate::public_error::PublicErrorCode::RateLimited,
+                    Some("Too many rule inspection requests. Please try again later."),
                 );
             }
         }
@@ -5133,14 +5135,22 @@ pub async fn inspect_public_rule_handler(
             .iter()
             .find(|item| item.dynamic_rule_id.as_deref() == Some(rule_id))
         else {
-            return err_response(StatusCode::NOT_FOUND, "规则不存在");
+            return crate::public_error::public_json_error(
+                StatusCode::NOT_FOUND,
+                crate::public_error::PublicErrorCode::RuleNotFound,
+                None,
+            );
         };
         let Some(rule) = settings
             .dynamic_rules
             .iter()
             .find(|rule| rule.id == rule_id && rule.status == "published")
         else {
-            return err_response(StatusCode::NOT_FOUND, "规则不存在");
+            return crate::public_error::public_json_error(
+                StatusCode::NOT_FOUND,
+                crate::public_error::PublicErrorCode::RuleNotFound,
+                None,
+            );
         };
         let mut report = inspect_dynamic_rule(rule);
         if !item.label.trim().is_empty() {
@@ -5156,10 +5166,19 @@ pub async fn inspect_public_rule_handler(
     {
         let settings = state.get_settings();
         if let Some(response) = inspect_local_rule_url(&settings, url, body.name.as_deref(), true) {
-            return response;
+            return crate::public_error::normalize_public_json_error(
+                response,
+                crate::public_error::PublicErrorCode::RuleInspectFailed,
+            )
+            .await;
         }
     }
-    inspect_external_request(&state, body).await
+    let response = inspect_external_request(&state, body).await;
+    crate::public_error::normalize_public_json_error(
+        response,
+        crate::public_error::PublicErrorCode::RuleInspectFailed,
+    )
+    .await
 }
 
 /// Build a SHA-256 fingerprint for cache keys of conversions that use a

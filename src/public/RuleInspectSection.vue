@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { acceptLanguage, t } from "@shared/i18n";
+import { resolvePublicApiError } from "./errorMessages";
 import { tagStyle } from "@shared/remoteConfig";
 import type { RuleInspectTarget, RuleInspection } from "@shared/types";
 import {
@@ -157,14 +158,13 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (init?.body != null) headers["Content-Type"] = "application/json";
   const res = await fetch(path, { ...init, headers: { ...headers, ...(init?.headers ?? {}) } });
   if (!res.ok) {
-    let message = t("请求失败（状态码 {status}）", { status: res.status });
+    let data: { code?: unknown; error?: unknown } | null = null;
     try {
-      const data = (await res.json()) as { error?: string };
-      if (data.error) message = data.error;
+      data = (await res.json()) as { code?: unknown; error?: unknown };
     } catch {
       // keep status fallback
     }
-    throw new Error(message);
+    throw new Error(resolvePublicApiError(data, res.status));
   }
   return (await res.json()) as T;
 }
