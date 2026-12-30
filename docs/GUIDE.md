@@ -65,7 +65,8 @@
 | | `SUB_ID_RATE_LIMIT_ENABLED` / `MAX` / `WINDOW_SEC` | `false` / `120` / `60` | 按订阅 ID 限流 |
 | | `LOG_RETENTION_DAYS` / `LOG_MAX_ROWS` | `30` / `200000` | 日志保留天数与行数上限 |
 | 规则与地区 | `GEO_MODE` / `GEO_LOCAL_DB_PATH` | `online` / 空 | 归属地模式（`online`/`local`/`auto`/`off`）与 MMDB 路径 |
-| | `REGION_POLICY_GEO_FALLBACK` / `CONFLICT` | `true` / `name_first` | 地区识别服务器 IP 补位与冲突策略（`name_first`/`geo_first`） |
+| | `REGION_POLICY_GEO_FALLBACK` | `true` | 是否查询服务器 IP 归属地。动态分组关闭查询或 `GEO_MODE=off` 时不按名称推断，按兜底设置处理 |
+| | `REGION_POLICY_CONFLICT` | `name_first` | 兼容旧配置，仅保留读写；`name_first`、`geo_first` 不再改变动态地区归类 |
 | | `REGION_PRIORITY` | 空 | 动态地区组 ISO2 优先级列表 |
 | | `PROJECT_RULES_ENABLED` / `SOURCE` / `CUSTOM_BASE_URL` | `true` / `auto` / 空 | 项目规则目录开关、来源（`auto`/`custom`；兼容旧值 `mirror`/`self_hosted` 归一为 `auto`）与自定义基址 |
 | | `PROJECT_RULES_INCLUDE_TEST` / `TTL_SECS` | `true` / `1800` | 是否拉取 `dev` 测试通道与清单缓存 TTL（秒，60–86400） |

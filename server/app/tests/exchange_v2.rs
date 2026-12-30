@@ -640,13 +640,11 @@ async fn verified_native_https_backend_cannot_be_downgraded_to_legacy() {
     app.preflight(&query, 2).await;
 
     let remote_id = app.a.pool.backends()[0].id;
-    let items = ok_json(
-        admin(
-            &app.a,
-            app.http
-                .get(format!("{}/api/admin/exchange/backends", app.admin)),
-        ),
-    )
+    let items = ok_json(admin(
+        &app.a,
+        app.http
+            .get(format!("{}/api/admin/exchange/backends", app.admin)),
+    ))
     .await["items"]
         .as_array()
         .unwrap()
@@ -670,4 +668,55 @@ async fn verified_native_https_backend_cannot_be_downgraded_to_legacy() {
     )
     .await;
     assert_eq!(downgrade.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn dynamic_rule_uses_restored_server_geo_not_name_flag_or_legacy_alias() {
+    let app = Gateways::new(Mode::V2("clash"), true).await;
+    let mut settings = (*app.a.get_settings()).clone();
+    settings.geo_mode = "local".into();
+    settings.geo_local_db_path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/server/tests/fixtures/GeoIP2-City-Test.mmdb"
+    )
+    .into();
+    settings.region_policy_geo_fallback = true;
+    settings.region_policy_conflict = "name_first".into();
+    let rule = settings
+        .dynamic_rules
+        .iter_mut()
+        .find(|rule| rule.id == "dyn-offline")
+        .unwrap();
+    rule.profile.region_aliases = vec![crate::region_policy::RegionAliasRule {
+        token: "Vault".into(),
+        iso2: "US".into(),
+    }];
+    app.a.set_settings(settings);
+    let feed = serve(Router::new().route("/private-feed", axum_get(|| async {
+        "proxies:\n- {name: '🇯🇵 日本', type: socks5, server: 81.2.69.142, port: 1080}\n- {name: Vault-B, type: socks5, server: 81.2.69.142, port: 1081}\n- {name: '🇩🇪 德国', type: socks5, server: 127.0.0.1, port: 1080}\n"
+    }))).await;
+    let doc = app
+        .get(&format!(
+            "/sub?target=clash&url={feed}/private-feed&config={CONFIG}"
+        ))
+        .await;
+    let groups = doc["proxy-groups"].as_array().unwrap();
+    let members = |name: &str| {
+        groups
+            .iter()
+            .find(|g| g["name"] == name)
+            .map(|g| &g["proxies"])
+    };
+    assert_eq!(members("🇬🇧 英国节点"), Some(&json!(["Vault-B", "🇯🇵 日本"])));
+    assert_eq!(members("🌐 其他节点"), Some(&json!(["🇩🇪 德国"])));
+    assert!(members("🇯🇵 日本节点").is_none() && members("🇩🇪 德国节点").is_none());
+    assert_eq!(
+        app.a
+            .metrics
+            .region_geo_lookups_total
+            .load(Ordering::Relaxed),
+        2
+    );
+    app.assert_callbacks(1);
+    assert!(!app.seen.lock().unwrap()[0].contains("81.2.69.142"));
 }

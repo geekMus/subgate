@@ -37,7 +37,7 @@ Subgate sits between clients and `subconverter` as a single-process, three-liste
 - **Managed Converters (Docker Only)**: Install, blue-green update, roll back, auto-update, and configure managed `subconverter` containers via Docker Engine API.
 - **Operations & Security**: Argon2 passwords, optional TOTP 2FA (blocks password Bearer auth when enabled), Prometheus `/metrics`, config import/export, storage cleanup, one-click system self-check, and GHCR version checks.
 - **Project Rule Catalog (Remote Rules)**: Preset rules live in repository `rules/` (`catalog.json` + `presets/*.ini`) and sync across `main` (stable) / `dev` (test) channels with LF-normalized sha256 verification, content-fingerprint deduplication, TTL/ETag caching, and compile-time embedded offline fallback—rule updates take effect on `main` without a binary release.
-- **Granular Region Groups**: Hong Kong, Taiwan, and Macau form dedicated groups while Mainland China maps to China; HK/TW/MO matches by node name or IP geo take precedence.
+- **Granular Region Groups**: Dynamic policies use only high-confidence server IP locations, never node names, flags or legacy aliases. Hong Kong, Taiwan and Macau remain separate. Unresolved nodes follow the fallback settings. A relay server may not be the actual exit.
 - **Container Self-Update**: One-click upgrades for official `ghcr.io/geekmus/subgate` containers from the console Version dialog—with online SQLite backup, tag-to-digest verification, `HostConfig.Binds` container recreation, dual-port health checks, staged progress (automatically resumed across page refreshes while active, cleared after terminal states), and automatic rollback on failure; falls back to manual upgrade commands when Docker access is unavailable.
 
 ## Screenshots

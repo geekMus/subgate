@@ -719,13 +719,13 @@ pub struct RuntimeSettings {
     pub project_rules_include_test: bool,
     /// 项目规则目录缓存有效期（秒）
     pub project_rules_ttl_secs: u64,
-    /// 节点名称无法判断地区时是否使用服务器 IP 归属地补位
+    /// 是否查询节点服务器 IP 归属地。动态分组关闭查询时不按名称推断。
     pub region_policy_geo_fallback: bool,
-    /// 名称信号与服务器归属地冲突时的处理策略：name_first / geo_first
+    /// 兼容旧配置的保留字段；动态地区分组不再使用节点名判断归属地。
     pub region_policy_conflict: String,
     /// 动态地区分组输出优先级（ISO2 代码列表，空表示使用内置顺序）
     pub region_priority: Vec<String>,
-    /// 项目级规则后处理方案（基座来源、命名、选择器策略、自定义识别词、追加规则等）
+    /// 项目级规则后处理方案（基座来源、命名、选择器策略、追加规则等）
     pub rule_postprocess: crate::region_policy::RulePostprocessProfile,
     /// 规则管理中创建与发布的规则
     pub dynamic_rules: Vec<crate::rule_center::DynamicRule>,

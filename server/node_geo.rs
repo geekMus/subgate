@@ -61,6 +61,7 @@ pub struct GeoEnrichment {
     pub lookups: u32,
     pub cache_hits: u32,
     pub degraded: bool,
+    pub timed_out: bool,
 }
 
 pub struct NodeGeoResolver {
@@ -92,6 +93,8 @@ impl NodeGeoResolver {
         {
             return GeoEnrichment::default();
         }
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(ENRICH_TIMEOUT_MS);
+        let mut seen = HashSet::new();
         let now = Instant::now();
         let mut decisions: HashMap<String, GeoDecision> = HashMap::new();
         let mut missing: Vec<String> = Vec::new();
@@ -104,32 +107,45 @@ impl NodeGeoResolver {
             cache.retain(|_, entry| entry.expires_at > now);
             for server in candidate_servers {
                 let key = normalize_host_key(server);
-                if key.is_empty() {
+                if key.is_empty() || !seen.insert(key.clone()) {
                     continue;
                 }
                 if let Some(entry) = cache.get(&key) {
                     decisions.insert(key, entry.decision.clone());
                     cache_hits += 1;
-                } else if !missing.contains(&key) {
+                } else {
                     missing.push(key);
                 }
             }
         }
-        if missing.is_empty() {
-            return GeoEnrichment {
-                decisions,
-                lookups: 0,
-                cache_hits,
-                degraded: false,
-            };
+        let local = settings.geo_mode.trim().eq_ignore_ascii_case("local");
+        let max_hosts = if local { LOCAL_MAX_HOSTS_PER_REQUEST } else { ONLINE_MAX_HOSTS_PER_REQUEST };
+        // Literal IPs in local mode require neither DNS nor an external service.
+        // Keep the DNS/online caps, but don't discard large local IP subscriptions.
+        let mut remaining = max_hosts;
+        let mut result = GeoEnrichment { decisions, cache_hits, ..Default::default() };
+        let mut batch = Vec::new();
+        for host in missing {
+            if !local || host.trim_matches(['[', ']']).parse::<IpAddr>().is_err() {
+                if remaining == 0 {
+                    result.degraded = true;
+                    continue;
+                }
+                remaining -= 1;
+            }
+            batch.push(host);
         }
-        let max_hosts = if settings.geo_mode.trim().eq_ignore_ascii_case("local") {
-            LOCAL_MAX_HOSTS_PER_REQUEST
-        } else {
-            ONLINE_MAX_HOSTS_PER_REQUEST
-        };
-        let batch: Vec<String> = missing.into_iter().take(max_hosts).collect();
-        let resolved = resolve_hosts_batch(&batch).await;
+        if batch.is_empty() {
+            return result;
+        }
+        result.lookups = batch.len() as u32;
+        // Stop slow DNS without discarding literal IPs or completed resolutions.
+        let mut resolved = HashMap::new();
+        let dns_deadline = deadline.min(tokio::time::Instant::now() + DNS_TIMEOUT);
+        if tokio::time::timeout_at(dns_deadline, resolve_hosts_batch(&batch, &mut resolved)).await.is_err() {
+            result.timed_out = true;
+            result.degraded = true;
+        }
 
         let mut unique_ips: Vec<String> = Vec::new();
         let mut seen_ips: HashSet<String> = HashSet::new();
@@ -143,47 +159,52 @@ impl NodeGeoResolver {
                 }
             }
         }
-        let geo_by_ip: HashMap<String, IpGeoInfo> = if unique_ips.is_empty() {
-            HashMap::new()
-        } else {
-            geo.resolve_many(
-                &unique_ips,
-                &settings.geo_mode,
-                &settings.geo_local_db_path,
-            )
-            .await
-            .into_iter()
-            .map(|info| (normalize_ip_key(&info.ip), info))
-            .collect()
-        };
+        // Preserve cache hits and completed batches if a later lookup times out.
+        let mut geo_by_ip = HashMap::new();
+        let mut geo_timed_out = false;
+        let batch_size = if local { LOCAL_MAX_HOSTS_PER_REQUEST } else { 3 };
+        for ips in unique_ips.chunks(batch_size) {
+            let lookup = geo.resolve_many(ips, &settings.geo_mode, &settings.geo_local_db_path);
+            let Ok(rows) = tokio::time::timeout_at(deadline, lookup).await else {
+                result.degraded = true;
+                result.timed_out = true;
+                geo_timed_out = true;
+                break;
+            };
+            for info in rows {
+                geo_by_ip.insert(normalize_ip_key(&info.ip), info);
+            }
+        }
 
         let mut cache = match self.cache.lock() {
             Ok(guard) => guard,
             Err(_) => {
                 return GeoEnrichment {
-                    decisions,
-                    lookups: batch.len() as u32,
-                    cache_hits,
                     degraded: true,
+                    ..result
                 };
             }
         };
-        if cache.len() > HOST_CACHE_MAX {
-            cache.clear();
-        }
         for host in &batch {
-            let ips = resolved.get(host).cloned().unwrap_or_default();
+            let Some(ips) = resolved.get(host) else { continue };
             let infos: Vec<&IpGeoInfo> = ips
                 .iter()
                 .filter_map(|ip| geo_by_ip.get(&normalize_ip_key(&ip.to_string())))
                 .collect();
-            let decision = decision_from_infos(&ips, &infos);
+            if geo_timed_out && infos.len() != ips.len() {
+                // Do not negative-cache an unattempted or interrupted lookup.
+                continue;
+            }
+            let decision = decision_from_infos(ips, &infos);
             let expired = matches!(decision.confidence, GeoConfidence::Unknown);
             let ttl = if expired {
                 HOST_NEGATIVE_CACHE_TTL
             } else {
                 HOST_CACHE_TTL
             };
+            if cache.len() >= HOST_CACHE_MAX {
+                cache.clear();
+            }
             cache.insert(
                 host.clone(),
                 CacheEntry {
@@ -191,14 +212,9 @@ impl NodeGeoResolver {
                     expires_at: Instant::now() + ttl,
                 },
             );
-            decisions.insert(host.clone(), decision);
+            result.decisions.insert(host.clone(), decision);
         }
-        GeoEnrichment {
-            decisions,
-            lookups: batch.len() as u32,
-            cache_hits,
-            degraded: false,
-        }
+        result
     }
 }
 
@@ -215,8 +231,7 @@ fn normalize_ip_key(raw: &str) -> String {
 
 /// Resolve hosts in small concurrent chunks with a per-host timeout. Literal
 /// IPs bypass DNS and are filtered by public-address checks.
-async fn resolve_hosts_batch(hosts: &[String]) -> HashMap<String, Vec<IpAddr>> {
-    let mut out: HashMap<String, Vec<IpAddr>> = HashMap::new();
+async fn resolve_hosts_batch(hosts: &[String], out: &mut HashMap<String, Vec<IpAddr>>) {
     let mut dns_hosts: Vec<String> = Vec::new();
     for host in hosts {
         if let Ok(ip) = IpAddr::from_str(host.trim_matches(['[', ']'])) {
@@ -243,7 +258,6 @@ async fn resolve_hosts_batch(hosts: &[String]) -> HashMap<String, Vec<IpAddr>> {
             }
         }
     }
-    out
 }
 
 async fn resolve_one_host(host: &str) -> Vec<IpAddr> {
@@ -495,8 +509,25 @@ mod tests {
         assert!(disabled.decisions.is_empty());
     }
 
+    #[tokio::test]
+    async fn local_ips_after_the_dns_batch_limit_are_still_classified() {
+        let db = Arc::new(crate::db::GuardDatabase::open(":memory:").unwrap());
+        let geo = IpGeoResolver::new(db, reqwest::Client::new());
+        let settings = RuntimeSettings {
+            geo_mode: "local".into(),
+            geo_local_db_path: concat!(env!("CARGO_MANIFEST_DIR"), "/server/tests/fixtures/GeoIP2-City-Test.mmdb").into(),
+            ..Default::default()
+        };
+        let mut servers: Vec<_> = (1..=LOCAL_MAX_HOSTS_PER_REQUEST).map(|i| format!("10.0.0.{i}")).collect();
+        servers.extend(["81.2.69.142".into(), "81.2.69.142".into()]);
+        let batch = NodeGeoResolver::new().enrich(&servers, &geo, &settings).await;
+        assert_eq!(batch.lookups as usize, LOCAL_MAX_HOSTS_PER_REQUEST + 1);
+        assert_eq!(batch.decisions["81.2.69.142"].iso2.as_deref(), Some("GB"));
+        assert!(!batch.degraded);
+    }
+
     #[test]
-    fn geo_candidates_prioritize_unnamed_nodes_and_dedupe_servers() {
+    fn geo_candidates_ignore_names_and_dedupe_servers_in_subscription_order() {
         let yaml = r#"
 proxies:
   - name: "🇩🇪 德国 01"
@@ -521,9 +552,9 @@ proxy-groups:
         assert_eq!(
             candidates,
             vec![
+                "de.example.com".to_string(),
                 "unknown.example.com".to_string(),
-                "in.example.com".to_string(),
-                "de.example.com".to_string()
+                "in.example.com".to_string()
             ]
         );
         assert!(crate::region_policy::collect_geo_candidates(b"not: [valid", &cfg).is_empty());

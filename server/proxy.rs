@@ -1645,16 +1645,14 @@ async fn apply_region_policy_with_profile(
     if !is_clash_family_target(target) { return true; }
     if response.body.is_empty() { return false; }
     let config = crate::region_policy::RegionPolicyConfig {
-        conflict: crate::region_policy::ConflictPolicy::parse(&settings.region_policy_conflict),
         priority: settings.region_priority.clone(),
-        geo_fallback: settings.region_policy_geo_fallback,
+        geo_enabled: settings.region_policy_geo_fallback && !settings.geo_mode.trim().eq_ignore_ascii_case("off"),
         naming_format: profile.region_naming_format.clone(),
         fallback_name: profile.region_fallback_name.clone(),
         fallback_enabled: profile.region_fallback_enabled,
         prune_unused: profile.region_prune_unused,
         group_template: Some(profile.region_group_template.clone()),
         selectors: Some(profile.region_selectors.clone()),
-        aliases: profile.region_aliases.clone(),
         extra_rules: profile.extra_rules.clone(),
         removed_groups: profile.removed_groups.clone(),
         drop_direct_only_groups: profile.drop_direct_only_groups,
@@ -1663,26 +1661,13 @@ async fn apply_region_policy_with_profile(
     let prepared = crate::region_policy::parse_clash_document(&response.body);
     let mut enrichment = crate::node_geo::GeoEnrichment::default();
     if let Ok(doc) = &prepared
-        && settings.region_policy_geo_fallback
-        && !settings.geo_mode.trim().eq_ignore_ascii_case("off")
+        && config.geo_enabled
     {
         let candidates = crate::region_policy::collect_geo_candidates_from_document(doc, &config);
         if !candidates.is_empty() {
-            let budget = std::time::Duration::from_millis(crate::node_geo::ENRICH_TIMEOUT_MS);
-            match tokio::time::timeout(
-                budget,
-                state.node_geo.enrich(&candidates, &state.geo, settings),
-            )
-            .await
-            {
-                Ok(result) => enrichment = result,
-                Err(_) => {
-                    enrichment.degraded = true;
-                    state
-                        .metrics
-                        .region_geo_timeouts_total
-                        .fetch_add(1, Ordering::Relaxed);
-                }
+            enrichment = state.node_geo.enrich(&candidates, &state.geo, settings).await;
+            if enrichment.timed_out {
+                state.metrics.region_geo_timeouts_total.fetch_add(1, Ordering::Relaxed);
             }
         }
     }

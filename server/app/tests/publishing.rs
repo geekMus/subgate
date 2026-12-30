@@ -7,15 +7,15 @@ async fn dynamic_rule_authoring_publish_public_route_and_conversion_flow() {
     let fixture = r#"proxies:
   - name: "🇩🇪 德国 01"
     type: vless
-    server: de.example.com
+    server: 81.2.69.142
     port: 443
   - name: "TR Istanbul"
     type: vless
-    server: tr.example.com
+    server: 81.2.69.141
     port: 443
   - name: "node-in-01"
     type: vless
-    server: in.example.com
+    server: 127.0.0.1
     port: 443
 proxy-groups:
   - name: "🚀 节点选择"
@@ -64,6 +64,16 @@ rules:
 
     let (state, public_base, admin_base, client) = test_admin_state().await;
     let mut seeded = (*state.get_settings()).clone();
+    seeded.geo_mode = "local".into();
+    seeded.geo_local_db_path = concat!(env!("CARGO_MANIFEST_DIR"), "/server/tests/fixtures/GeoIP2-City-Test.mmdb").into();
+    seeded.region_policy_geo_fallback = true;
+    let cached = crate::models::IpGeoInfo {
+        ip: "81.2.69.141".into(),
+        country_code: Some("DE".into()),
+        source: Some("consensus:test".into()),
+        ..Default::default()
+    };
+    state.db.save_ip_geo(&cached.ip, &cached, crate::db::now_ms()).unwrap();
     seeded.remote_configs.push(crate::models::RemoteConfigItem {
         group: "静态".into(),
         label: "静态 ACL".into(),
@@ -305,6 +315,17 @@ rules:
     assert_eq!(res.status(), StatusCode::OK);
     let body = res.text().await.unwrap();
     assert!(body.contains("🇩🇪 德国节点"), "{body}");
+    let doc: serde_yaml::Value = serde_yaml::from_str(&body).unwrap();
+    let groups = doc["proxy-groups"].as_sequence().unwrap();
+    for (name, node) in [
+        ("🇬🇧 英国节点", "🇩🇪 德国 01"),
+        ("🇩🇪 德国节点", "TR Istanbul"),
+        ("🌐 其他节点", "node-in-01"),
+    ] {
+        let group = groups.iter().find(|group| group["name"] == name).unwrap();
+        assert_eq!(group["proxies"].as_sequence().unwrap().len(), 1);
+        assert_eq!(group["proxies"][0], node);
+    }
     assert!(body.contains("DOMAIN-SUFFIX,extra-test.example,DIRECT"), "{body}");
     let seen = seen_config.lock().unwrap().clone();
     assert_eq!(seen.len(), 1);

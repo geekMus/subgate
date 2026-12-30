@@ -3165,9 +3165,6 @@ fn analyze_data(
             if !profile.extra_rules.is_empty() {
                 dynamic_features.push("extraRules".into());
             }
-            if !profile.region_aliases.is_empty() {
-                dynamic_features.push("aliases".into());
-            }
         }
     }
 
@@ -6145,7 +6142,7 @@ rules:
             .summary
             .dynamic_features
             .contains(&"extraRules".to_string()));
-        assert!(report
+        assert!(!report
             .summary
             .dynamic_features
             .contains(&"aliases".to_string()));
