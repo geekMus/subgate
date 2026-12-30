@@ -64,14 +64,14 @@ async function onCopy(): Promise<void> {
         type="button"
         class="st-snippet-copy"
         :class="{ 'is-copied': isCopied(COPY_KEY) }"
-        :title="isCopied(COPY_KEY) ? t('已复制') : (copyLabel || t('复制'))"
-        :aria-label="isCopied(COPY_KEY) ? t('已复制') : (copyLabel || t('复制'))"
+        :title="isCopied(COPY_KEY) ? t('common.copied') : (copyLabel || t('common.copy'))"
+        :aria-label="isCopied(COPY_KEY) ? t('common.copied') : (copyLabel || t('common.copy'))"
         :disabled="!value"
         @click="onCopy"
       >
         <Check v-if="isCopied(COPY_KEY)" class="h-3.5 w-3.5" aria-hidden="true" />
         <Copy v-else class="h-3.5 w-3.5" aria-hidden="true" />
-        <span>{{ isCopied(COPY_KEY) ? t("已复制") : (copyLabel || t("复制")) }}</span>
+        <span>{{ isCopied(COPY_KEY) ? t("common.copied") : (copyLabel || t("common.copy")) }}</span>
       </button>
     </div>
   </div>

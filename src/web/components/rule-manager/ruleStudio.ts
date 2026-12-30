@@ -156,15 +156,15 @@ export const RULE_TEMPLATE_PACKS: RuleTemplatePack[] = [
 export function templatePackLabel(pack: RuleTemplatePack): string {
   switch (pack.id) {
     case "ai":
-      return t("AI 服务");
+      return t("common.aiServices");
     case "telegram":
-      return t("Telegram 即时通讯");
+      return t("ruleEditor.telegramMessaging");
     case "streaming":
-      return t("常用流媒体");
+      return t("ruleEditor.streamingMedia");
     case "lan":
-      return t("局域网与保留地址直连");
+      return t("ruleEditor.lanPrivateDirect");
     case "adblock":
-      return t("常见广告拦截");
+      return t("ruleEditor.commonAdblock");
     default:
       return pack.id;
   }
@@ -173,15 +173,15 @@ export function templatePackLabel(pack: RuleTemplatePack): string {
 export function templatePackDesc(pack: RuleTemplatePack): string {
   switch (pack.id) {
     case "ai":
-      return t("OpenAI、Claude、Gemini、Perplexity 等常用 AI 域名");
+      return t("ruleEditor.commonAiDomainsIncludingOpenAi");
     case "telegram":
-      return t("Telegram 官方域名与常用 IP 段");
+      return t("ruleEditor.officialTelegramDomainsCommonCidrRanges");
     case "streaming":
-      return t("YouTube、Netflix、Spotify、Disney+ 核心域名");
+      return t("ruleEditor.coreDomainsTubeNetflixSpotifyDisney");
     case "lan":
-      return t("常见内网网段与本地域名直连");
+      return t("ruleEditor.directRoutingLocalDomainsPrivateIp");
     case "adblock":
-      return t("常见广告追踪域名拦截示例");
+      return t("ruleEditor.sampleCommonAdTrackerDomains");
     default:
       return "";
   }
@@ -386,13 +386,13 @@ export function suggestTemplateTarget(
 ): string {
   const names = groups.map((g) => g.name.trim()).filter(Boolean);
   if (hint === "direct") {
-    return names.find((n) => /direct/i.test(n) || n.includes(t("直连"))) || "DIRECT";
+    return names.find((n) => /direct/i.test(n) || n.includes(t("common.direct"))) || "DIRECT";
   }
   if (hint === "reject") {
-    return names.find((n) => /reject|adblock/i.test(n) || n.includes(t("广告")) || n.includes(t("拦截"))) || "REJECT";
+    return names.find((n) => /reject|adblock/i.test(n) || n.includes(t("ruleEditor.ads")) || n.includes(t("common.blocked"))) || "REJECT";
   }
   return (
-    names.find((n) => /proxy/i.test(n) || n.includes(t("代理")) || n.includes(t("节点选择"))) ||
+    names.find((n) => /proxy/i.test(n) || n.includes(t("inspection.proxy")) || n.includes(t("ruleEditor.proxy"))) ||
     names[0] ||
     "DIRECT"
   );
@@ -404,10 +404,10 @@ export function formatRegionPreview(
   fallbackEnabled: boolean,
 ): string[] {
   const samples = [
-    { flag: "🇭🇰", name: t("香港"), name_en: "Hong Kong", iso: "HK" },
-    { flag: "🇯🇵", name: t("日本"), name_en: "Japan", iso: "JP" },
-    { flag: "🇸🇬", name: t("新加坡"), name_en: "Singapore", iso: "SG" },
-    { flag: "🇺🇸", name: t("美国"), name_en: "United States", iso: "US" },
+    { flag: "🇭🇰", name: t("ruleEditor.hongKong"), name_en: "Hong Kong", iso: "HK" },
+    { flag: "🇯🇵", name: t("ruleEditor.japan"), name_en: "Japan", iso: "JP" },
+    { flag: "🇸🇬", name: t("ruleEditor.singapore"), name_en: "Singapore", iso: "SG" },
+    { flag: "🇺🇸", name: t("ruleEditor.unitedStates"), name_en: "United States", iso: "US" },
   ];
   const template = format.trim() || "{flag} {name}";
   const list = samples.map((item) =>
@@ -419,7 +419,7 @@ export function formatRegionPreview(
       .trim(),
   ).filter(Boolean);
   if (fallbackEnabled) {
-    list.push(fallbackName.trim() || t("其他节点"));
+    list.push(fallbackName.trim() || t("ruleEditor.otherNodes"));
   }
   return list;
 }
@@ -475,7 +475,7 @@ export function computeRuleDiff(
     items.push({
       kind: "modified",
       section: "policy",
-      label: t("规则名称"),
+      label: t("inspection.ruleName"),
       detail: `${base.name || "-"} → ${current.name || "-"}`,
       revertTarget: { type: "name" },
     });
@@ -490,7 +490,7 @@ export function computeRuleDiff(
       items.push({
         kind: "added",
         section: "entry",
-        label: entry.value || t("空规则"),
+        label: entry.value || t("ruleEditor.emptyRule"),
         detail: `→ ${entry.target}`,
         revertTarget: { type: "entry", entryId: entry.id },
       });
@@ -503,8 +503,8 @@ export function computeRuleDiff(
       items.push({
         kind: "modified",
         section: "entry",
-        label: entry.value || prev.value || t("空规则"),
-        detail: `${prev.target} → ${entry.target}${prev.enabled !== entry.enabled ? (entry.enabled ? ` (${t("启用")})` : ` (${t("停用")})`) : ""}`,
+        label: entry.value || prev.value || t("ruleEditor.emptyRule"),
+        detail: `${prev.target} → ${entry.target}${prev.enabled !== entry.enabled ? (entry.enabled ? ` (${t("admin.enable")})` : ` (${t("admin.disable")})`) : ""}`,
         revertTarget: { type: "entry", entryId: entry.id },
       });
     }
@@ -514,7 +514,7 @@ export function computeRuleDiff(
       items.push({
         kind: "removed",
         section: "entry",
-        label: prev.value || t("空规则"),
+        label: prev.value || t("ruleEditor.emptyRule"),
         detail: `→ ${prev.target}`,
         revertTarget: { type: "entry", entryId: prev.id },
       });
@@ -527,8 +527,8 @@ export function computeRuleDiff(
     items.push({
       kind: "modified",
       section: "entry",
-      label: t("规则顺序"),
-      detail: t("已调整规则条目顺序"),
+      label: t("ruleEditor.ruleOrder"),
+      detail: t("ruleEditor.ruleEntryOrderChanged"),
       revertTarget: { type: "entryOrder" },
     });
   }
@@ -574,8 +574,8 @@ export function computeRuleDiff(
     items.push({
       kind: "modified",
       section: "group",
-      label: t("策略组顺序"),
-      detail: t("已调整策略组顺序"),
+      label: t("ruleEditor.policyGroupOrder"),
+      detail: t("ruleEditor.policyGroupOrderChanged"),
       revertTarget: { type: "groupOrder" },
     });
   }
@@ -586,7 +586,7 @@ export function computeRuleDiff(
     items.push({
       kind: "modified",
       section: "policy",
-      label: t("动态追加规则"),
+      label: t("inspection.dynamicExtraRules"),
       detail: `${baseExtra} → ${currExtra}`,
       revertTarget: { type: "extraRules" },
     });
@@ -598,8 +598,8 @@ export function computeRuleDiff(
     items.push({
       kind: "modified",
       section: "policy",
-      label: t("动态策略"),
-      detail: t("已调整动态策略配置"),
+      label: t("inspection.dynamicPolicy"),
+      detail: t("ruleEditor.dynamicPolicyUpdated"),
       revertTarget: { type: "profile" },
     });
   }

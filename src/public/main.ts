@@ -26,7 +26,8 @@ import "element-plus/theme-chalk/dark/css-vars.css";
 import en from "element-plus/es/locale/lang/en";
 import zhCn from "element-plus/es/locale/lang/zh-cn";
 import { createApp, h } from "vue";
-import { ensureLocaleMessages, initLocale, locale, registerLocaleLoader } from "@shared/i18n";
+import { initLocale, locale } from "@shared/i18n";
+import * as zh from "./i18n/zh";
 import App from "./App.vue";
 import { installInputBlurScrollReset } from "../web/inputScroll";
 import { installTouchInputGuard } from "../web/touchInputGuard";
@@ -34,27 +35,11 @@ import "../web/popupOffset";
 import { initializeTheme } from "../web/theme";
 import "./style.css";
 
-async function loadEnglishMessages(): Promise<Record<string, string>> {
-  const [{ sharedEnglishMessages }, { publicEnglishMessages }] = await Promise.all([
-    import("@shared/i18n.en"),
-    import("./i18n/messages"),
-  ]);
-  return { ...sharedEnglishMessages, ...publicEnglishMessages };
-}
-
 async function bootstrap() {
   initializeTheme();
   installInputBlurScrollReset();
   installTouchInputGuard();
-  registerLocaleLoader("en", loadEnglishMessages);
-  initLocale({});
-  if (locale.value === "en") {
-    try {
-      await ensureLocaleMessages("en");
-    } catch {
-      // Keep the Chinese fallback keys if the English chunk cannot be loaded.
-    }
-  }
+  await initLocale(zh, () => import("./i18n/en"));
 
   const app = createApp({
     render: () =>

@@ -65,11 +65,11 @@ const EMPTY_FILTERS = {
 };
 
 const RANGE_OPTIONS = computed(() => [
-  { value: "", label: t("全部时间") },
-  { value: "1h", label: t("近 1 小时") },
-  { value: "24h", label: t("近 24 小时") },
-  { value: "7d", label: t("近 7 天") },
-  { value: "30d", label: t("近 30 天") },
+  { value: "", label: t("logs.allTime") },
+  { value: "1h", label: t("logs.lastHour") },
+  { value: "24h", label: t("admin.last24Hours") },
+  { value: "7d", label: t("admin.last7Days") },
+  { value: "30d", label: t("admin.last30Days") },
 ]);
 type LogFilterKey = keyof typeof EMPTY_FILTERS;
 
@@ -91,10 +91,10 @@ function normalizedFilters(source: typeof filters): typeof EMPTY_FILTERS {
 }
 
 const backendOptions = computed(() => [
-  { value: "", label: t("全部后端") },
+  { value: "", label: t("logs.allBackends") },
   ...(props.backends ?? []).map((backend) => ({
     value: String(backend.id),
-    label: backend.name || t("后端 #{id}", { id: backend.id }),
+    label: backend.name || t("logs.backendId", { id: backend.id }),
   })),
 ]);
 
@@ -124,7 +124,7 @@ const hasUnappliedFilters = computed(() => {
 const logColumnsAll = computed<DataTableColumn<RequestLogRecord>[]>(() => [
   {
     key: "time",
-    label: t("时间"),
+    label: t("admin.time"),
     fixed: "left",
     width: 136,
     tabletWidth: 136,
@@ -134,7 +134,7 @@ const logColumnsAll = computed<DataTableColumn<RequestLogRecord>[]>(() => [
   },
   {
     key: "requestUrl",
-    label: t("请求地址"),
+    label: t("logs.requestUrl"),
     minWidth: 180,
     tabletMinWidth: 120,
     grow: 3.2,
@@ -142,7 +142,7 @@ const logColumnsAll = computed<DataTableColumn<RequestLogRecord>[]>(() => [
   },
   {
     key: "status",
-    label: t("处理结果"),
+    label: t("logs.result"),
     width: 176,
     tabletWidth: 150,
     maxWidth: 188,
@@ -151,7 +151,7 @@ const logColumnsAll = computed<DataTableColumn<RequestLogRecord>[]>(() => [
   },
   {
     key: "ip",
-    label: t("客户端 IP"),
+    label: t("admin.clientIp"),
     minWidth: 118,
     tabletMinWidth: 100,
     maxWidth: 142,
@@ -160,7 +160,7 @@ const logColumnsAll = computed<DataTableColumn<RequestLogRecord>[]>(() => [
   },
   {
     key: "latency",
-    label: t("耗时"),
+    label: t("common.latency"),
     align: "right",
     width: 86,
     tabletWidth: 76,
@@ -170,7 +170,7 @@ const logColumnsAll = computed<DataTableColumn<RequestLogRecord>[]>(() => [
   },
   {
     key: "subUrl",
-    label: t("上游订阅"),
+    label: t("logs.upstreamSubscription"),
     minWidth: 200,
     tabletMinWidth: 150,
     maxWidth: 420,
@@ -180,7 +180,7 @@ const logColumnsAll = computed<DataTableColumn<RequestLogRecord>[]>(() => [
   },
   {
     key: "subIds",
-    label: t("订阅 ID"),
+    label: t("admin.subscriptionId"),
     minWidth: 150,
     tabletMinWidth: 130,
     maxWidth: 196,
@@ -190,7 +190,7 @@ const logColumnsAll = computed<DataTableColumn<RequestLogRecord>[]>(() => [
   },
   {
     key: "target",
-    label: t("格式"),
+    label: t("logs.format"),
     width: 82,
     tabletWidth: 78,
     maxWidth: 90,
@@ -200,7 +200,7 @@ const logColumnsAll = computed<DataTableColumn<RequestLogRecord>[]>(() => [
   },
   {
     key: "actions",
-    label: t("操作"),
+    label: t("admin.actions"),
     align: "right",
     fixed: "right",
     width: 172,
@@ -220,11 +220,11 @@ const {
 } = useTableColumns("logs", logColumnsAll);
 
 const actionOptions = computed(() => [
-  { value: "", label: t("全部结果") },
-  { value: "allow", label: t("放行") },
-  { value: "block", label: t("黑名单拦截") },
-  { value: "ratelimit", label: t("限流") },
-  { value: "error", label: t("后端异常") },
+  { value: "", label: t("logs.allResults") },
+  { value: "allow", label: t("admin.allowed") },
+  { value: "block", label: t("admin.blockedBlacklist") },
+  { value: "ratelimit", label: t("admin.rateLimited") },
+  { value: "error", label: t("admin.backendError") },
 ]);
 
 const items = ref<RequestLogRecord[]>([]);
@@ -242,9 +242,9 @@ const showAdvanced = ref(false);
 let eventSource: EventSource | null = null;
 
 function cacheMeta(status: string | null): { label: string; className: string } | null {
-  if (status === "hit") return { label: t("缓存命中"), className: "st-pill--ok" };
-  if (status === "coalesced") return { label: t("请求合并"), className: "st-pill--accent" };
-  if (status === "stale") return { label: t("过期缓存兜底"), className: "st-pill--warn" };
+  if (status === "hit") return { label: t("admin.cacheHit"), className: "st-pill--ok" };
+  if (status === "coalesced") return { label: t("admin.requestCoalesced"), className: "st-pill--accent" };
+  if (status === "stale") return { label: t("admin.staleCacheFallback"), className: "st-pill--warn" };
   return null;
 }
 
@@ -269,13 +269,13 @@ const liveDotClass = computed(() => {
 });
 
 const liveLabel = computed(() => {
-  if (!liveEnabled.value) return t("已暂停实时更新");
-  return sseConnected.value ? t("实时更新中") : t("连接中...");
+  if (!liveEnabled.value) return t("logs.liveUpdatesPaused");
+  return sseConnected.value ? t("logs.liveUpdates") : t("logs.connecting");
 });
 
 const liveShortLabel = computed(() => {
-  if (!liveEnabled.value) return t("已暂停");
-  return sseConnected.value ? t("更新中") : t("连接中");
+  if (!liveEnabled.value) return t("logs.paused");
+  return sseConnected.value ? t("admin.updating") : t("logs.connectingStatus");
 });
 
 async function loadStorage() {
@@ -306,8 +306,8 @@ async function fetchLogs(targetPage = page.value) {
     if (seq !== fetchSeq) return;
     emit(
       "notify",
-      t("加载日志失败：{reason}", {
-        reason: err instanceof Error ? err.message : t("未知错误"),
+      t("logs.failedLoadLogsReason", {
+        reason: err instanceof Error ? err.message : t("common.unknownError"),
       }),
       "err",
     );
@@ -463,15 +463,15 @@ async function confirmClearLogs() {
   clearing.value = true;
   try {
     const res = await api.pruneLogs();
-    emit("notify", t("已清空 {count} 条日志", { count: res.deleted }), "ok");
+    emit("notify", t("logs.clearedCountLogEntry", { count: res.deleted }), "ok");
     confirmClearOpen.value = false;
     fetchLogs(1);
     loadStorage();
   } catch (err) {
     emit(
       "notify",
-      t("清空失败：{reason}", {
-        reason: err instanceof Error ? err.message : t("未知错误"),
+      t("logs.clearFailedReason", {
+        reason: err instanceof Error ? err.message : t("common.unknownError"),
       }),
       "err",
     );
@@ -498,7 +498,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="st-page st-page--fill st-page--list">
-    <UiPageLoading v-if="!ready" :label="t('正在加载请求日志...')" />
+    <UiPageLoading v-if="!ready" :label="t('logs.loadingRequestLogs')" />
     <template v-else>
     <!-- Toolbar: filters + log actions -->
     <form class="st-card st-toolbar-card" @submit.prevent="applyFilters">
@@ -506,10 +506,10 @@ onBeforeUnmount(() => {
         <div class="st-logs-filter-top">
           <div class="flex w-full items-end gap-2 sm:contents">
             <label class="st-filter-field min-w-0 flex-1 sm:min-w-[240px]">
-              <span class="st-filter-label">{{ t("关键词") }}</span>
+              <span class="st-filter-label">{{ t("admin.keywords") }}</span>
               <el-input
                 v-model="filters.q"
-                :placeholder="t('IP、URL、订阅 ID、短码或错误信息')"
+                :placeholder="t('logs.ipUrlSubscriptionIdShortCode')"
                 clearable
               >
                 <template #prefix>
@@ -526,7 +526,7 @@ onBeforeUnmount(() => {
               class="st-logs-adv-toggle shrink-0 px-3 sm:hidden"
             >
               <SlidersHorizontal class="h-3.5 w-3.5" />
-              {{ showAdvanced ? t("收起") : t("更多筛选") }}
+              {{ showAdvanced ? t("common.collapse") : t("logs.moreFilters") }}
               <span
                 v-if="extraFilterCount > 0"
                 class="rounded-full bg-brand-soft px-1.5 py-0.5 font-mono text-[11px] font-semibold text-brand-text"
@@ -543,28 +543,28 @@ onBeforeUnmount(() => {
             <div class="st-mobile-reveal__inner">
               <div class="st-mobile-reveal__content">
                 <label class="st-filter-field w-[calc(50%-0.25rem)] sm:w-[142px]">
-                  <span class="st-filter-label">{{ t("客户端 IP") }}</span>
-                  <el-input v-model="filters.ip" :placeholder="t('例如 1.1.1.1')" class="mono" />
+                  <span class="st-filter-label">{{ t("admin.clientIp") }}</span>
+                  <el-input v-model="filters.ip" :placeholder="t('admin.ipPlaceholder')" class="mono" />
                 </label>
                 <label class="st-filter-field w-[calc(50%-0.25rem)] sm:w-[142px]">
-                  <span class="st-filter-label">{{ t("订阅 ID") }}</span>
-                  <el-input v-model="filters.subId" :placeholder="t('订阅 ID')" class="mono" />
+                  <span class="st-filter-label">{{ t("admin.subscriptionId") }}</span>
+                  <el-input v-model="filters.subId" :placeholder="t('admin.subscriptionId')" class="mono" />
                 </label>
                 <label class="st-filter-field w-[calc(50%-0.25rem)] sm:w-[152px]">
-                  <span class="st-filter-label">{{ t("订阅域名") }}</span>
+                  <span class="st-filter-label">{{ t("logs.subscriptionDomain") }}</span>
                   <el-input v-model="filters.domain" placeholder="sub.example.com" class="mono" />
                 </label>
                 <label class="st-filter-field w-[calc(50%-0.25rem)] sm:w-[118px]">
-                  <span class="st-filter-label">{{ t("目标格式") }}</span>
+                  <span class="st-filter-label">{{ t("logs.targetFormat") }}</span>
                   <el-input v-model="filters.target" placeholder="clash" class="mono" />
                 </label>
                 <div class="st-filter-field w-[calc(50%-0.25rem)] sm:w-[142px]">
-                  <span class="st-filter-label">{{ t("后端") }}</span>
-                  <UiSelect v-model="filters.backendId" :options="backendOptions" :aria-label="t('按后端筛选')" />
+                  <span class="st-filter-label">{{ t("admin.backends") }}</span>
+                  <UiSelect v-model="filters.backendId" :options="backendOptions" :aria-label="t('logs.filterBackend')" />
                 </div>
                 <div class="st-filter-field w-[calc(50%-0.25rem)] sm:w-[128px]">
-                  <span class="st-filter-label">{{ t("时间范围") }}</span>
-                  <UiSelect v-model="filters.range" :options="RANGE_OPTIONS" :aria-label="t('按时间范围筛选')" />
+                  <span class="st-filter-label">{{ t("admin.timeRange") }}</span>
+                  <UiSelect v-model="filters.range" :options="RANGE_OPTIONS" :aria-label="t('logs.filterTimeRange')" />
                 </div>
               </div>
             </div>
@@ -572,26 +572,26 @@ onBeforeUnmount(() => {
         </div>
         <div class="flex w-full items-end gap-2 sm:contents">
           <div class="st-filter-field min-w-0 flex-1 sm:w-[136px] sm:flex-none">
-            <span class="st-filter-label">{{ t("处理结果") }}</span>
-            <UiSelect v-model="filters.action" :options="actionOptions" :aria-label="t('按请求结果筛选')" />
+            <span class="st-filter-label">{{ t("logs.result") }}</span>
+            <UiSelect v-model="filters.action" :options="actionOptions" :aria-label="t('logs.filterResult')" />
           </div>
           <div class="flex shrink-0 items-center gap-1.5 sm:gap-2">
-            <UiButton type="submit" :title="hasUnappliedFilters ? t('筛选条件已修改，点击筛选生效') : t('应用筛选条件')" variant="primary" size="sm" class="px-3">
+            <UiButton type="submit" :title="hasUnappliedFilters ? t('logs.filtersChangedClickFilterApply') : t('logs.applyFilters')" variant="primary" size="sm" class="px-3">
               <span
                 v-if="hasUnappliedFilters"
                 class="h-1.5 w-1.5 rounded-full bg-warn"
                 aria-hidden="true"
               />
-              {{ t("筛选") }}
+              {{ t("admin.filter") }}
             </UiButton>
             <UiButton @click="resetFilters" variant="ghost" size="sm" class="px-2.5">
-              {{ t("重置") }}
+              {{ t("common.reset") }}
             </UiButton>
           </div>
         </div>
         <div class="st-toolbar-actions st-log-actions flex w-full flex-wrap items-center gap-2 sm:ml-auto sm:w-auto sm:self-stretch">
           <UiButton
-            :title="liveEnabled ? t('点击暂停实时更新') : t('点击恢复实时更新')"
+            :title="liveEnabled ? t('logs.clickPauseLiveUpdates') : t('logs.clickResumeLiveUpdates')"
             :class="{ 'st-live-btn--on': liveEnabled }"
             @click="liveEnabled = !liveEnabled"
             variant="quiet"
@@ -610,19 +610,19 @@ onBeforeUnmount(() => {
             @reset="resetLogColumns"
           />
           <UiButton
-            :title="t('清空全部请求日志')"
-            :aria-label="t('清空日志')"
+            :title="t('logs.clearAllRequestLogs')"
+            :aria-label="t('admin.clearLogs')"
             @click="requestClearLogs"
             variant="danger-quiet"
             size="sm"
             class="st-log-action st-log-action--icon px-2.5 sm:px-3"
           >
             <Trash2 class="h-3.5 w-3.5" />
-            <span class="hidden sm:inline">{{ t("清空") }}</span>
+            <span class="hidden sm:inline">{{ t("common.clear") }}</span>
           </UiButton>
           <UiButton
-            :title="t('刷新日志')"
-            :aria-label="t('刷新日志')"
+            :title="t('logs.refreshLogs')"
+            :aria-label="t('logs.refreshLogs')"
             :disabled="loading"
             @click="fetchLogs(page)"
             variant="quiet"
@@ -630,7 +630,7 @@ onBeforeUnmount(() => {
             class="st-log-action st-log-action--icon px-2.5 sm:px-3"
           >
             <RefreshCw class="h-3.5 w-3.5" :class="{ 'animate-spin': loading }" />
-            <span class="hidden sm:inline">{{ t("刷新") }}</span>
+            <span class="hidden sm:inline">{{ t("admin.refresh") }}</span>
           </UiButton>
         </div>
       </div>
@@ -642,31 +642,31 @@ onBeforeUnmount(() => {
       class="st-log-meta flex flex-wrap items-center gap-x-4 gap-y-1 text-[11.5px] text-ink-2"
     >
       <span>
-        {{ t("请求日志") }}
-        <strong class="mono font-semibold text-ink">{{ storage.totalLogs.toLocaleString() }}</strong> {{ t("条") }}
+        {{ t("admin.requestLogs") }}
+        <strong class="mono font-semibold text-ink">{{ storage.totalLogs.toLocaleString() }}</strong> {{ t("admin.entries") }}
       </span>
       <span>
-        {{ t("保留策略") }}
-        <strong class="mono font-semibold text-ink">{{ storage.retentionDays }}</strong> {{ t("天 · 最多") }}
-        <strong class="mono font-semibold text-ink">{{ storage.maxRows.toLocaleString() }}</strong> {{ t("条") }}
+        {{ t("logs.retentionPolicy") }}
+        <strong class="mono font-semibold text-ink">{{ storage.retentionDays }}</strong> {{ t("admin.uptimeDays") }}
+        <strong class="mono font-semibold text-ink">{{ storage.maxRows.toLocaleString() }}</strong> {{ t("admin.entries") }}
       </span>
-      <span>{{ t("自动清理：每 {interval}", { interval: formatInterval(storage.cleanupIntervalSec) }) }}</span>
+      <span>{{ t("logs.autoCleanupEveryInterval", { interval: formatInterval(storage.cleanupIntervalSec) }) }}</span>
       <span>
-        {{ t("最早记录") }}
+        {{ t("logs.oldestRecord") }}
         <span class="mono text-ink-2">{{ storage.oldestTs ? formatTime(storage.oldestTs) : "—" }}</span>
       </span>
       <span>
-        {{ t("最新记录") }}
+        {{ t("logs.newestRecord") }}
         <span class="mono text-ink-2">{{ storage.newestTs ? formatTime(storage.newestTs) : "—" }}</span>
       </span>
       <span>
-        {{ t("数据库占用") }} <span class="mono text-ink-2">{{ formatBytes(storage.databaseBytes) }}</span>
+        {{ t("admin.databaseSize") }} <span class="mono text-ink-2">{{ formatBytes(storage.databaseBytes) }}</span>
       </span>
       <span v-if="storage.expiredLogs > 0" class="font-medium text-warn">
-        {{ t("超过保留期待清理 {count} 条", { count: storage.expiredLogs.toLocaleString() }) }}
+        {{ t("logs.countEntryPastRetention", { count: storage.expiredLogs.toLocaleString() }) }}
       </span>
       <span v-if="storage.overLimitLogs > 0" class="font-medium text-warn">
-        {{ t("超出条数上限待清理 {count} 条", { count: storage.overLimitLogs.toLocaleString() }) }}
+        {{ t("logs.countEntryExceedsRowLimit", { count: storage.overLimitLogs.toLocaleString() }) }}
       </span>
     </div>
 
@@ -676,7 +676,7 @@ onBeforeUnmount(() => {
         :columns="logColumns"
         :rows="items"
         :row-key="(row, index) => row.id ?? index"
-        :label="t('请求日志')"
+        :label="t('admin.requestLogs')"
         :loading="loading && items.length === 0"
         :skeleton-rows="6"
         :empty="!loading && items.length === 0"
@@ -712,8 +712,8 @@ onBeforeUnmount(() => {
               <span class="mono font-normal opacity-70">{{ row.statusCode }}</span>
             </el-tag>
             <span v-if="row.failover || cacheMeta(row.cacheStatus)" class="st-table-status__sub">
-              <span v-if="row.failover" :title="t('自动切换：共尝试了 {count} 个后端', { count: row.attemptCount })">
-                {{ t("切换×{count}", { count: row.attemptCount }) }}
+              <span v-if="row.failover" :title="t('logs.failoverTriedCountBackend', { count: row.attemptCount })">
+                {{ t("logs.failoverCount", { count: row.attemptCount }) }}
               </span>
               <span v-if="cacheMeta(row.cacheStatus)" :class="cacheTone(row.cacheStatus)">
                 {{ cacheMeta(row.cacheStatus)!.label }}
@@ -725,7 +725,7 @@ onBeforeUnmount(() => {
           <div class="min-w-0">
             <div class="flex min-w-0 items-center gap-1.5">
               <span class="mono shrink-0 text-[11px] text-ink-3">{{ row.method }}</span>
-              <el-tag v-if="row.shortCode" class="st-pill st-pill--accent st-pill--compact shrink-0">{{ t("短链") }}</el-tag>
+              <el-tag v-if="row.shortCode" class="st-pill st-pill--accent st-pill--compact shrink-0">{{ t("admin.shortLinks") }}</el-tag>
               <span class="mono truncate text-ink" :title="sanitizeLogUrl(row.resolvedUrl || '') || requestUrlOf(row)">{{ requestUrlOf(row) }}</span>
             </div>
             <div
@@ -751,7 +751,7 @@ onBeforeUnmount(() => {
             <div class="truncate">
               <span class="mono text-ink">{{ row.subDomains[0] || row.subUrls[0] }}</span>
               <span v-if="row.subUrls.length > 1" class="ml-1 text-[11px] text-ink-3">
-                {{ t("等 {count} 条", { count: row.subUrls.length }) }}
+                {{ t("logs.countMore", { count: row.subUrls.length }) }}
               </span>
             </div>
             <div class="mono truncate text-[11px] text-ink-3">{{ row.subUrls[0] }}</div>
@@ -765,22 +765,22 @@ onBeforeUnmount(() => {
             <UiButton
               variant="ghost"
               size="sm"
-              :title="t('查看详情')"
-              :aria-label="t('查看详情')"
+              :title="t('admin.viewDetails')"
+              :aria-label="t('admin.viewDetails')"
               @click.stop="emit('openDetail', row)"
             >
               <Eye class="h-3.5 w-3.5" />
-              {{ t("详情") }}
+              {{ t("admin.details") }}
             </UiButton>
             <UiButton
               variant="danger-quiet"
               size="sm"
-              :title="t('将该 IP 加入黑名单')"
-              :aria-label="t('将该 IP 加入黑名单')"
-              @click.stop="emit('quickBan', { type: 'ip', pattern: row.clientIp, reason: t('来自日志 #{id}', { id: row.id }) })"
+              :title="t('logs.addIpBlacklist')"
+              :aria-label="t('logs.addIpBlacklist')"
+              @click.stop="emit('quickBan', { type: 'ip', pattern: row.clientIp, reason: t('logs.logId', { id: row.id }) })"
             >
               <ShieldBan class="h-3.5 w-3.5" />
-              {{ t("拉黑") }}
+              {{ t("admin.block") }}
             </UiButton>
           </div>
         </template>
@@ -788,7 +788,7 @@ onBeforeUnmount(() => {
           <MobileCard
             clickable
             :active="activeLogId === row.id"
-            :aria-label="t('查看请求详情')"
+            :aria-label="t('logs.viewRequestDetails')"
             @click="emit('openDetail', row)"
           >
             <template #title>
@@ -797,7 +797,7 @@ onBeforeUnmount(() => {
                 <span class="mono font-normal opacity-70">{{ row.statusCode }}</span>
               </el-tag>
               <el-tag v-if="row.shortCode" class="st-pill st-pill--accent st-pill--compact">
-                {{ t("短链 {code}", { code: row.shortCode }) }}
+                {{ t("admin.shortLinkCode", { code: row.shortCode }) }}
               </el-tag>
             </template>
             <template #aside>
@@ -811,7 +811,7 @@ onBeforeUnmount(() => {
                   <MapPin class="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
                   <span>{{ ipGeoText(row.clientIp) }}</span>
                 </span>
-                <span v-if="row.failover" class="font-medium text-warn">· {{ t("切换×{count}", { count: row.attemptCount }) }}</span>
+                <span v-if="row.failover" class="font-medium text-warn">· {{ t("logs.failoverCount", { count: row.attemptCount }) }}</span>
                 <span v-if="cacheMeta(row.cacheStatus)">· {{ cacheMeta(row.cacheStatus)!.label }}</span>
               </span>
             </template>
@@ -822,30 +822,30 @@ onBeforeUnmount(() => {
               </span>
             </div>
             <div class="st-mcard-facts">
-              <span class="st-mcard-facts__item">{{ t("格式") }} <span class="mono">{{ row.target || "—" }}</span></span>
-              <span class="st-mcard-facts__item">{{ t("耗时") }} <span class="mono">{{ formatLatencyMs(row.latencyMs) }}</span></span>
+              <span class="st-mcard-facts__item">{{ t("logs.format") }} <span class="mono">{{ row.target || "—" }}</span></span>
+              <span class="st-mcard-facts__item">{{ t("common.latency") }} <span class="mono">{{ formatLatencyMs(row.latencyMs) }}</span></span>
               <span class="st-mcard-facts__item">
-                {{ t("订阅") }} <span class="mono">{{ row.subDomains[0] || row.subIds[0] || "—" }}</span>
+                {{ t("admin.subscriptions") }} <span class="mono">{{ row.subDomains[0] || row.subIds[0] || "—" }}</span>
               </span>
             </div>
             <template #footer>
               <UiButton variant="quiet" size="sm" @click="emit('openDetail', row)">
                 <Eye class="h-3.5 w-3.5" />
-                {{ t("查看详情") }}
+                {{ t("admin.viewDetails") }}
               </UiButton>
               <UiButton
                 variant="danger-quiet"
                 size="sm"
-                @click="emit('quickBan', { type: 'ip', pattern: row.clientIp, reason: t('来自日志 #{id}', { id: row.id }) })"
+                @click="emit('quickBan', { type: 'ip', pattern: row.clientIp, reason: t('logs.logId', { id: row.id }) })"
               >
                 <ShieldBan class="h-3.5 w-3.5" />
-                {{ t("加入黑名单") }}
+                {{ t("admin.addBlacklist") }}
               </UiButton>
             </template>
           </MobileCard>
         </template>
         <template #empty>
-          <EmptyState :icon="Inbox" :title="t('暂无匹配的请求日志')" :description="t('调整筛选条件，或等待新请求')" />
+          <EmptyState :icon="Inbox" :title="t('logs.noMatchingRequestLogs')" :description="t('logs.adjustFiltersWaitNewRequests')" />
         </template>
       </DataTable>
 
@@ -854,7 +854,7 @@ onBeforeUnmount(() => {
         :total="total"
         :page="page"
         :page-size="pageSize"
-        :unit="t('条记录')"
+        :unit="t('admin.records')"
         :disabled="loading"
         @update:page="onPageChange"
         @update:page-size="onPageSizeChange"
@@ -864,9 +864,9 @@ onBeforeUnmount(() => {
 
     <ConfirmDialog
       :open="confirmClearOpen"
-      :title="t('清空全部请求日志')"
-      :message="t('确认清空全部请求日志？日志删除后无法恢复，黑名单、后端和系统设置不受影响。')"
-      :confirm-label="t('清空请求日志')"
+      :title="t('logs.clearAllRequestLogs')"
+      :message="t('logs.clearAllRequestLogsDeletedLogs')"
+      :confirm-label="t('admin.clearRequestLogs')"
       :loading="clearing"
       @update:open="confirmClearOpen = $event"
       @confirm="confirmClearLogs"

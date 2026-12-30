@@ -57,7 +57,7 @@ let detailSeq = 0;
 let resolveSeq = 0;
 
 function displayTitle(item: SubscriptionInsight): string {
-  return item.subId || item.subUrls[0] || item.domains[0] || t("未知订阅");
+  return item.subId || item.subUrls[0] || item.domains[0] || t("subscriptions.unknownSubscription");
 }
 
 function trafficInfo(item: SubscriptionInsight) {
@@ -69,13 +69,13 @@ function trafficInfo(item: SubscriptionInsight) {
 }
 
 function expiryMeta(expire: number | null): { label: string; className: string } {
-  if (!expire || expire <= 0) return { label: t("未知"), className: "" };
+  if (!expire || expire <= 0) return { label: t("common.unknown"), className: "" };
   const diff = expire * 1000 - Date.now();
-  if (diff <= 0) return { label: t("已过期"), className: "st-pill--danger" };
-  if (diff < 86_400_000) return { label: t("不足 1 天"), className: "st-pill--warn" };
+  if (diff <= 0) return { label: t("admin.expired"), className: "st-pill--danger" };
+  if (diff < 86_400_000) return { label: t("admin.lessThan1Day"), className: "st-pill--warn" };
   if (diff <= 7 * 86_400_000) {
     return {
-      label: t("{count} 天后到期", { count: Math.ceil(diff / 86_400_000) }),
+      label: t("admin.expiresCountDay", { count: Math.ceil(diff / 86_400_000) }),
       className: "st-pill--warn",
     };
   }
@@ -94,7 +94,7 @@ function banPayloadFor(item: SubscriptionInsight): { type: BlacklistType; patter
 
 function banInsight(
   item: SubscriptionInsight,
-  reason = t("来自订阅统计 {id}", { id: displayTitle(item) }),
+  reason = t("subscriptions.subscriptionInsightsId", { id: displayTitle(item) }),
 ) {
   const payload = banPayloadFor(item);
   if (!payload) return;
@@ -106,7 +106,7 @@ function banDetailUrl(url: string) {
   banFromDetail({
     type: "url",
     pattern: url,
-    reason: t("来自订阅统计 {id}", { id: displayTitle(detailItem.value) }),
+    reason: t("subscriptions.subscriptionInsightsId", { id: displayTitle(detailItem.value) }),
   });
 }
 
@@ -122,9 +122,9 @@ async function copyText(text: string, key = "") {
   try {
     await copyToClipboard(text);
     if (key) markCopied(key);
-    emit("notify", t("已复制到剪贴板"), "ok");
+    emit("notify", t("admin.copiedClipboard"), "ok");
   } catch {
-    emit("notify", t("复制失败，请手动复制"), "err");
+    emit("notify", t("common.copyFailed"), "err");
   }
 }
 
@@ -137,7 +137,7 @@ function selectDetailLog(log: RequestLogRecord) {
 const recentLogColumnsAll = computed<DataTableColumn<RequestLogRecord>[]>(() => [
   {
     key: "time",
-    label: t("时间"),
+    label: t("admin.time"),
     width: 184,
     tdClass: "mono text-[11px] whitespace-nowrap text-ink-2",
     mobileMinWidth: 84,
@@ -145,7 +145,7 @@ const recentLogColumnsAll = computed<DataTableColumn<RequestLogRecord>[]>(() => 
   },
   {
     key: "result",
-    label: t("结果"),
+    label: t("subscriptions.result"),
     width: 176,
     tdClass: "whitespace-nowrap",
     mobileWidth: 108,
@@ -153,7 +153,7 @@ const recentLogColumnsAll = computed<DataTableColumn<RequestLogRecord>[]>(() => 
   },
   {
     key: "nodes",
-    label: t("节点"),
+    label: t("admin.nodes"),
     align: "right",
     width: 76,
     maxWidth: 92,
@@ -163,7 +163,7 @@ const recentLogColumnsAll = computed<DataTableColumn<RequestLogRecord>[]>(() => 
   },
   {
     key: "traffic",
-    label: t("流量"),
+    label: t("subscriptions.traffic"),
     align: "right",
     minWidth: 150,
     grow: 0.35,
@@ -172,7 +172,7 @@ const recentLogColumnsAll = computed<DataTableColumn<RequestLogRecord>[]>(() => 
   },
   {
     key: "latency",
-    label: t("耗时"),
+    label: t("common.latency"),
     align: "right",
     width: 90,
     maxWidth: 120,
@@ -283,7 +283,7 @@ function loadDetail(item: SubscriptionInsight) {
   if (!item.latestLogId) {
     detailLoading.value = false;
     detailLogsLoading.value = false;
-    detailError.value = t("没有可用的请求日志");
+    detailError.value = t("subscriptions.noAvailableRequestLogs");
     return;
   }
   api
@@ -294,7 +294,7 @@ function loadDetail(item: SubscriptionInsight) {
     })
     .catch((err) => {
       if (seq !== detailSeq) return;
-      detailError.value = err instanceof Error ? err.message : t("未知错误");
+      detailError.value = err instanceof Error ? err.message : t("common.unknownError");
     })
     .finally(() => {
       if (seq === detailSeq) detailLoading.value = false;
@@ -315,7 +315,7 @@ function loadDetail(item: SubscriptionInsight) {
     })
     .catch((err) => {
       if (seq !== detailSeq) return;
-      detailLogsError.value = err instanceof Error ? err.message : t("未知错误");
+      detailLogsError.value = err instanceof Error ? err.message : t("common.unknownError");
     })
     .finally(() => {
       if (seq === detailSeq) detailLogsLoading.value = false;
@@ -360,8 +360,8 @@ async function resolveAndLoad() {
       target = list.find((entry) => matchesSubscription(entry, key)) ?? null;
     } catch (err) {
       if (seq !== resolveSeq) return;
-      resolveError.value = t("加载订阅统计失败：{reason}", {
-        reason: err instanceof Error ? err.message : t("未知错误"),
+      resolveError.value = t("subscriptions.failedLoadSubscriptionInsightsReason", {
+        reason: err instanceof Error ? err.message : t("common.unknownError"),
       });
       resolving.value = false;
       return;
@@ -369,7 +369,7 @@ async function resolveAndLoad() {
     if (seq !== resolveSeq) return;
     resolving.value = false;
     if (!target) {
-      resolveError.value = t("未找到对应的订阅记录");
+      resolveError.value = t("subscriptions.matchingSubscriptionRecordNotFound");
       return;
     }
   }
@@ -404,8 +404,8 @@ function onClosed() {
 <template>
   <UiDialog
     :open="open"
-    :title="t('订阅详情')"
-    :description="detailItem ? t('订阅：{id} · 最近请求 {time}', { id: displayTitle(detailItem), time: formatFullTime(detailItem.lastSeen) }) : undefined"
+    :title="t('subscriptions.subscriptionDetails')"
+    :description="detailItem ? t('subscriptions.subscriptionIdLastRequestTime', { id: displayTitle(detailItem), time: formatFullTime(detailItem.lastSeen) }) : undefined"
     size="xl"
     @update:open="emit('update:open', $event)"
     @closed="onClosed"
@@ -416,7 +416,7 @@ function onClosed() {
       </span>
     </template>
 
-    <div v-if="resolving" class="py-8 text-center text-sm text-ink-3">{{ t("正在加载订阅统计...") }}</div>
+    <div v-if="resolving" class="py-8 text-center text-sm text-ink-3">{{ t("subscriptions.loadingSubscriptionInsights") }}</div>
     <div v-else-if="resolveError" class="rounded-field border border-line bg-soft px-3 py-2 text-sm text-danger">{{ resolveError }}</div>
     <div v-else-if="detailItem" class="space-y-5 text-xs">
       <!-- Atmospheric Hero -->
@@ -425,7 +425,7 @@ function onClosed() {
         <div class="st-sub-hero-top">
           <div class="min-w-0 flex-1">
             <div class="flex flex-wrap items-center gap-2">
-              <span class="st-pill st-pill--dot st-pill--ok st-pill--compact">{{ t("订阅响应") }}</span>
+              <span class="st-pill st-pill--dot st-pill--ok st-pill--compact">{{ t("admin.subscriptionResponse") }}</span>
               <span v-if="detailItem.domains[0]" class="st-sub-domain mono">{{ detailItem.domains[0] }}</span>
             </div>
             <h3 class="st-sub-hero-title mono" :title="displayTitle(detailItem)">
@@ -433,25 +433,25 @@ function onClosed() {
             </h3>
           </div>
           <span class="st-pill shrink-0" :class="expiryMeta(detailItem.expire).className">
-            {{ t("到期 {label}", { label: expiryMeta(detailItem.expire).label }) }}
+            {{ t("subscriptions.expiresLabel", { label: expiryMeta(detailItem.expire).label }) }}
           </span>
         </div>
 
         <div class="st-sub-metrics">
           <div class="st-sub-metric is-blue">
             <div class="st-sub-metric-head">
-              <span>{{ t("累计请求") }}</span>
+              <span>{{ t("subscriptions.totalRequests") }}</span>
               <span class="st-head-icon st-head-icon--blue st-sub-mini-icon" aria-hidden="true">
                 <Activity class="h-3 w-3" />
               </span>
             </div>
             <strong class="st-sub-metric-val mono">{{ detailItem.requests.toLocaleString() }}</strong>
-            <span class="st-sub-metric-sub">{{ t("次") }}</span>
+            <span class="st-sub-metric-sub">{{ t("subscriptions.times") }}</span>
           </div>
 
           <div class="st-sub-metric is-violet">
             <div class="st-sub-metric-head">
-              <span>{{ t("最新节点数") }}</span>
+              <span>{{ t("subscriptions.latestNodes") }}</span>
               <span class="st-head-icon st-head-icon--violet st-sub-mini-icon" aria-hidden="true">
                 <Layers class="h-3 w-3" />
               </span>
@@ -459,14 +459,14 @@ function onClosed() {
             <strong class="st-sub-metric-val mono">
               {{ detailItem.nodeCount != null ? detailItem.nodeCount : "—" }}
             </strong>
-            <span class="st-sub-metric-sub" :title="t('最近一次可识别的订阅响应节点数量；旧日志或未知格式为空')">
-              {{ t("节点数") }}
+            <span class="st-sub-metric-sub" :title="t('subscriptions.latestNodeCountHint')">
+              {{ t("common.nodes") }}
             </span>
           </div>
 
           <div class="st-sub-metric is-teal">
             <div class="st-sub-metric-head">
-              <span>{{ t("流量使用") }}</span>
+              <span>{{ t("subscriptions.trafficUsage") }}</span>
               <span class="st-head-icon st-head-icon--teal st-sub-mini-icon" aria-hidden="true">
                 <Gauge class="h-3 w-3" />
               </span>
@@ -483,18 +483,18 @@ function onClosed() {
                 />
               </div>
               <span class="st-sub-metric-sub mono">
-                {{ t("已用 {percent}%", { percent: trafficInfo(detailItem)!.percent }) }}
+                {{ t("subscriptions.percentUsed", { percent: trafficInfo(detailItem)!.percent }) }}
               </span>
             </template>
             <template v-else>
               <strong class="st-sub-metric-val mono">—</strong>
-              <span class="st-sub-metric-sub">{{ t("流量") }}</span>
+              <span class="st-sub-metric-sub">{{ t("subscriptions.traffic") }}</span>
             </template>
           </div>
 
           <div class="st-sub-metric is-amber">
             <div class="st-sub-metric-head">
-              <span>{{ t("活跃周期") }}</span>
+              <span>{{ t("subscriptions.activeWindow") }}</span>
               <span class="st-head-icon st-head-icon--amber st-sub-mini-icon" aria-hidden="true">
                 <Clock class="h-3 w-3" />
               </span>
@@ -503,7 +503,7 @@ function onClosed() {
               {{ formatTime(detailItem.lastSeen) }}
             </strong>
             <span class="st-sub-metric-sub">
-              {{ t("首次") }} {{ formatTime(detailItem.firstSeen) }}
+              {{ t("subscriptions.firstSeen") }} {{ formatTime(detailItem.firstSeen) }}
             </span>
           </div>
         </div>
@@ -516,12 +516,12 @@ function onClosed() {
               <span class="st-head-icon st-head-icon--blue st-sub-mini-icon" aria-hidden="true">
                 <Layers class="h-3.5 w-3.5" />
               </span>
-              {{ t("节点数趋势") }}
+              {{ t("subscriptions.nodeCountTrend") }}
             </span>
             <span v-if="nodeTrend.points.length" class="st-sub-trend-meta mono">
-              {{ t("最新 {latest} · 最低 {min} / 最高 {max}", { latest: nodeTrend.latest, min: nodeTrend.min, max: nodeTrend.max }) }}
+              {{ t("subscriptions.valueRange", { latest: nodeTrend.latest, min: nodeTrend.min, max: nodeTrend.max }) }}
             </span>
-            <span v-else class="text-[11px] text-ink-3">{{ t("暂无数据") }}</span>
+            <span v-else class="text-[11px] text-ink-3">{{ t("admin.noData") }}</span>
           </div>
           <svg
             v-if="nodeTrend.points.length"
@@ -529,7 +529,7 @@ function onClosed() {
             preserveAspectRatio="none"
             class="mt-2.5 h-16 w-full text-brand-text"
             role="img"
-            :aria-label="t('节点数趋势')"
+            :aria-label="t('subscriptions.nodeCountTrend')"
           >
             <defs>
               <linearGradient :id="nodeGradId" x1="0" y1="0" x2="0" y2="1">
@@ -562,7 +562,7 @@ function onClosed() {
               fill="currentColor"
             />
           </svg>
-          <p v-else class="mt-2 text-[11px] text-ink-3">{{ t("旧日志或无法识别的格式不记录节点数") }}</p>
+          <p v-else class="mt-2 text-[11px] text-ink-3">{{ t("subscriptions.nodeCountsNotRecordedOldLogs") }}</p>
         </div>
 
         <div class="st-sub-trend-card st-sub-trend-card--teal">
@@ -571,12 +571,12 @@ function onClosed() {
               <span class="st-head-icon st-head-icon--teal st-sub-mini-icon" aria-hidden="true">
                 <Gauge class="h-3.5 w-3.5" />
               </span>
-              {{ t("流量使用趋势") }}
+              {{ t("subscriptions.trafficUsageTrend") }}
             </span>
             <span v-if="trafficTrend.points.length" class="st-sub-trend-meta mono">
-              {{ t("最新 {latest}% · 最低 {min}% / 最高 {max}%", { latest: trafficTrend.latest, min: trafficTrend.min, max: trafficTrend.max }) }}
+              {{ t("subscriptions.percentageRange", { latest: trafficTrend.latest, min: trafficTrend.min, max: trafficTrend.max }) }}
             </span>
-            <span v-else class="text-[11px] text-ink-3">{{ t("暂无数据") }}</span>
+            <span v-else class="text-[11px] text-ink-3">{{ t("admin.noData") }}</span>
           </div>
           <svg
             v-if="trafficTrend.points.length"
@@ -584,7 +584,7 @@ function onClosed() {
             preserveAspectRatio="none"
             class="mt-2.5 h-16 w-full st-sub-teal-svg"
             role="img"
-            :aria-label="t('流量使用趋势')"
+            :aria-label="t('subscriptions.trafficUsageTrend')"
           >
             <defs>
               <linearGradient :id="trafficGradId" x1="0" y1="0" x2="0" y2="1">
@@ -617,7 +617,7 @@ function onClosed() {
               fill="currentColor"
             />
           </svg>
-          <p v-else class="mt-2 text-[11px] text-ink-3">{{ t("上游返回 Subscription-UserInfo 后才记录流量") }}</p>
+          <p v-else class="mt-2 text-[11px] text-ink-3">{{ t("subscriptions.trafficRecordedOnlyAfterUpstreamReturns") }}</p>
         </div>
       </div>
 
@@ -627,9 +627,9 @@ function onClosed() {
             <span class="st-head-icon st-head-icon--cyan st-sub-mini-icon" aria-hidden="true">
               <Link2 class="h-3.5 w-3.5" />
             </span>
-            <span>{{ t("订阅链接（{count}）", { count: detailItem.subUrls.length }) }}</span>
+            <span>{{ t("subscriptions.subscriptionUrlsCount", { count: detailItem.subUrls.length }) }}</span>
           </p>
-          <span class="text-[11px] text-ink-3">{{ t("用于区分不同订阅") }}</span>
+          <span class="text-[11px] text-ink-3">{{ t("subscriptions.usedDistinguishSubscriptions") }}</span>
         </div>
         <div v-if="detailItem.subUrls.length > 0" class="space-y-2">
           <div
@@ -647,7 +647,7 @@ function onClosed() {
               >
                 <Check v-if="isCopied(`detail-url:${u}`)" class="h-3 w-3" />
                 <Copy v-else class="h-3 w-3" />
-                {{ isCopied(`detail-url:${u}`) ? t("已复制") : t("复制地址") }}
+                {{ isCopied(`detail-url:${u}`) ? t("common.copied") : t("admin.copyUrl") }}
               </UiButton>
               <UiButton
                 @click="banDetailUrl(u)"
@@ -655,12 +655,12 @@ function onClosed() {
                 size="sm"
                 class="h-7 px-2 text-[0.72rem] hover:text-danger"
               >
-                <ShieldBan class="h-3 w-3" /> {{ t("加入黑名单") }}
+                <ShieldBan class="h-3 w-3" /> {{ t("admin.addBlacklist") }}
               </UiButton>
             </div>
           </div>
         </div>
-        <p v-else class="text-ink-3">{{ t("未记录订阅链接") }}</p>
+        <p v-else class="text-ink-3">{{ t("subscriptions.noSubscriptionUrlRecorded") }}</p>
       </section>
 
       <section class="space-y-2.5">
@@ -669,10 +669,10 @@ function onClosed() {
             <span class="st-head-icon st-head-icon--blue st-sub-mini-icon" aria-hidden="true">
               <Clock class="h-3.5 w-3.5" />
             </span>
-            <span>{{ t("最近请求（{count}）", { count: detailLogs.length }) }}</span>
+            <span>{{ t("subscriptions.recentRequestsCount", { count: detailLogs.length }) }}</span>
           </p>
           <div class="flex flex-wrap items-center justify-end gap-2">
-            <span class="text-[11px] text-ink-3">{{ t("点击切换下方详情，最多显示最近 50 条") }}</span>
+            <span class="text-[11px] text-ink-3">{{ t("subscriptions.selectDetailsHint") }}</span>
             <TableColumnFilter
               :columns="recentLogColumnsAll"
               :hidden="recentLogHiddenColumns"
@@ -682,16 +682,16 @@ function onClosed() {
             />
           </div>
         </div>
-        <p v-if="detailLogsLoading && detailLogs.length === 0" class="text-ink-3">{{ t("正在加载最近请求...") }}</p>
-        <p v-else-if="detailLogsError" class="text-danger">{{ t("加载最近请求失败：{error}", { error: detailLogsError }) }}</p>
-        <p v-else-if="detailLogs.length === 0" class="text-ink-3">{{ t("暂无更多历史请求") }}</p>
+        <p v-if="detailLogsLoading && detailLogs.length === 0" class="text-ink-3">{{ t("subscriptions.loadingRecentRequests") }}</p>
+        <p v-else-if="detailLogsError" class="text-danger">{{ t("subscriptions.failedLoadRecentRequestsError", { error: detailLogsError }) }}</p>
+        <p v-else-if="detailLogs.length === 0" class="text-ink-3">{{ t("subscriptions.noMoreHistoricalRequests") }}</p>
         <DataTable
           v-else
           class="st-table-frame rounded-card border border-line"
           :columns="recentLogColumns"
           :rows="detailLogs"
           :row-key="(row) => row.id"
-          :label="t('最近请求')"
+          :label="t('subscriptions.recentRequests')"
           clickable-rows
           :active-row-key="detailActiveId"
           @row-click="selectDetailLog"
@@ -713,7 +713,7 @@ function onClosed() {
                 v-if="detailActiveId === row.id"
                 class="rounded-full bg-brand-soft px-1.5 py-0.5 text-[10px] font-semibold leading-none text-brand-text"
               >
-                {{ t("查看中") }}
+                {{ t("subscriptions.viewing") }}
               </span>
             </span>
           </template>
@@ -734,7 +734,7 @@ function onClosed() {
               compact
               clickable
               :active="detailActiveId === row.id"
-              :aria-label="t('查看请求日志 {id}', { id: row.id })"
+              :aria-label="t('admin.viewRequestLogId', { id: row.id })"
               @click="selectDetailLog(row)"
             >
               <template #title>
@@ -745,13 +745,13 @@ function onClosed() {
                 </el-tag>
               </template>
               <template #aside>
-                <span v-if="detailActiveId === row.id" class="text-[11px] font-medium text-brand-text">{{ t("查看中") }}</span>
+                <span v-if="detailActiveId === row.id" class="text-[11px] font-medium text-brand-text">{{ t("subscriptions.viewing") }}</span>
                 <ChevronRight class="h-4 w-4 shrink-0" aria-hidden="true" />
               </template>
               <div class="st-mcard-facts">
-                <span class="st-mcard-facts__item">{{ t("节点") }} <span class="mono">{{ row.nodeCount != null ? row.nodeCount : "—" }}</span></span>
-                <span class="st-mcard-facts__item">{{ t("流量") }} <span class="mono">{{ logTrafficSummary(row, true) }}</span></span>
-                <span class="st-mcard-facts__item">{{ t("耗时") }} <span class="mono">{{ formatLatencyMs(row.latencyMs) }}</span></span>
+                <span class="st-mcard-facts__item">{{ t("admin.nodes") }} <span class="mono">{{ row.nodeCount != null ? row.nodeCount : "—" }}</span></span>
+                <span class="st-mcard-facts__item">{{ t("subscriptions.traffic") }} <span class="mono">{{ logTrafficSummary(row, true) }}</span></span>
+                <span class="st-mcard-facts__item">{{ t("common.latency") }} <span class="mono">{{ formatLatencyMs(row.latencyMs) }}</span></span>
               </div>
             </MobileCard>
           </template>
@@ -764,18 +764,18 @@ function onClosed() {
             <span class="st-head-icon st-head-icon--violet st-sub-mini-icon" aria-hidden="true">
               <FileText class="h-3.5 w-3.5" />
             </span>
-            <span>{{ t("请求详情") }}</span>
+            <span>{{ t("admin.requestDetails") }}</span>
           </p>
           <span v-if="detailLog" class="mono text-[11px] text-ink-3">
-            {{ t("日志 #{id} · {time}", { id: detailLog.id, time: formatFullTime(detailLog.ts) }) }}
+            {{ t("subscriptions.logIdTime", { id: detailLog.id, time: formatFullTime(detailLog.ts) }) }}
           </span>
         </div>
-        <p v-if="detailLoading" class="text-ink-3">{{ t("正在加载请求详情...") }}</p>
+        <p v-if="detailLoading" class="text-ink-3">{{ t("admin.loadingRequestDetails") }}</p>
         <div
           v-else-if="detailError"
           class="rounded-field border border-line bg-soft px-3 py-2 text-danger"
         >
-          {{ t("加载请求详情失败：{error}", { error: detailError }) }}
+          {{ t("admin.failedLoadRequestDetailsError", { error: detailError }) }}
         </div>
         <RequestLogDetail
           v-else-if="detailLog"
@@ -790,18 +790,18 @@ function onClosed() {
         v-if="detailItem && banPayloadFor(detailItem)"
         variant="danger-quiet"
         size="sm"
-        :title="t('将该订阅加入黑名单')"
+        :title="t('subscriptions.addSubscriptionBlacklist')"
         @click="banInsight(detailItem)"
       >
         <ShieldBan class="h-3.5 w-3.5" />
-        {{ t("加入黑名单") }}
+        {{ t("admin.addBlacklist") }}
       </UiButton>
       <span
         v-if="detailItem && banPayloadFor(detailItem)"
         class="st-dialog-foot-divider"
         aria-hidden="true"
       ></span>
-      <UiButton variant="quiet" size="sm" @click="emit('update:open', false)">{{ t("关闭") }}</UiButton>
+      <UiButton variant="quiet" size="sm" @click="emit('update:open', false)">{{ t("common.close") }}</UiButton>
     </template>
   </UiDialog>
 </template>

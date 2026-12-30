@@ -71,7 +71,7 @@ watch(
           <slot name="header-actions" />
           <el-button
             class="st-el-icon-btn st-dialog-close"
-            :aria-label="t('关闭')"
+            :aria-label="t('common.close')"
             @click="emit('update:open', false)"
           >
             <X class="h-4 w-4" />

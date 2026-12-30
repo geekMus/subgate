@@ -107,7 +107,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   });
 
   if (!res.ok) {
-    let message = t("请求失败（状态码 {status}）", { status: res.status });
+    let message = t("common.requestFailed", { status: res.status });
     let totpRequired = false;
     try {
       const data = (await res.json()) as { error?: string; totpRequired?: boolean };

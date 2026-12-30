@@ -105,19 +105,19 @@ const hasLegacyShortLinks = computed(
 const tabOptions = computed(() => [
   {
     value: "links",
-    label: t("统计概览"),
+    label: t("statistics.overview"),
   },
   {
     value: "logs",
-    label: t("订阅日志 ({count})", { count: logsData.value.total }),
+    label: t("statistics.accessLogsCount", { count: logsData.value.total }),
   },
 ]);
 
 const viaOptions = computed(() => [
-  { value: "", label: t("全部方式") },
-  { value: "direct", label: t("直接订阅") },
-  { value: "convert", label: t("规则转换") },
-  ...(hasLegacyShortLinks.value ? [{ value: "short_link", label: t("历史短链") }] : []),
+  { value: "", label: t("statistics.allChannels") },
+  { value: "direct", label: t("statistics.direct") },
+  { value: "convert", label: t("admin.ruleConvert") },
+  ...(hasLegacyShortLinks.value ? [{ value: "short_link", label: t("statistics.legacyShortLinks") }] : []),
 ]);
 
 const maxDailyCount = computed(() => {
@@ -163,11 +163,11 @@ function percentOf(count: number, total: number): number {
 function viaLabel(via: string): string {
   switch (via) {
     case "short_link":
-      return t("历史短链");
+      return t("statistics.legacyShortLinks");
     case "convert":
-      return t("规则转换");
+      return t("admin.ruleConvert");
     default:
-      return t("直接订阅");
+      return t("statistics.direct");
   }
 }
 
@@ -220,13 +220,13 @@ function formatDisplayName(format: string): string {
 }
 
 function shortLinkStatus(link: ShortLinkRecord): { label: string; className: string } {
-  if (!link.enabled) return { label: t("已停用"), className: "" };
-  if (link.expiresAt <= Date.now()) return { label: t("已过期"), className: "st-pill--warn" };
-  return { label: t("有效"), className: "st-pill--ok" };
+  if (!link.enabled) return { label: t("common.disabled"), className: "" };
+  if (link.expiresAt <= Date.now()) return { label: t("admin.expired"), className: "st-pill--warn" };
+  return { label: t("admin.active"), className: "st-pill--ok" };
 }
 
 function shortLinkTypeLabel(link: ShortLinkRecord): string {
-  return link.targetPath.startsWith("/agg/") ? t("直接聚合") : t("规则转换");
+  return link.targetPath.startsWith("/agg/") ? t("statistics.directAggregate") : t("admin.ruleConvert");
 }
 
 function shortLinkFullUrl(link: ShortLinkRecord): string {
@@ -256,7 +256,7 @@ async function loadStats() {
     stats.value = res;
   } catch (err) {
     if (seq !== statsSeq) return;
-    statsError.value = err instanceof Error ? err.message : t("加载订阅统计失败");
+    statsError.value = err instanceof Error ? err.message : t("statistics.failedLoadSubscriptionStats");
   } finally {
     if (seq === statsSeq) statsLoading.value = false;
   }
@@ -280,7 +280,7 @@ async function loadLogs() {
     void ensureIpGeo(res.items.map((item) => item.clientIp).filter(Boolean));
   } catch (err) {
     if (seq !== logsSeq) return;
-    logsError.value = err instanceof Error ? err.message : t("加载订阅日志失败");
+    logsError.value = err instanceof Error ? err.message : t("statistics.failedLoadAccessLogs");
   } finally {
     if (seq === logsSeq) logsLoading.value = false;
   }
@@ -333,7 +333,7 @@ async function copyText(text: string, key: string, msg: string) {
     markCopied(key);
     emit("notify", msg, "ok");
   } catch {
-    emit("notify", t("复制失败，请手动复制"), "err");
+    emit("notify", t("common.copyFailed"), "err");
   }
 }
 
@@ -344,14 +344,14 @@ async function toggleDirectEnabled(enabled: boolean) {
   try {
     await api.updateAggProfile(id, { enabled });
     const name = props.profile?.name ?? "";
-    emit("notify", enabled ? t("已启用分组「{name}」", { name }) : t("已停用分组「{name}」", { name }), "ok");
+    emit("notify", enabled ? t("admin.enabledGroupName", { name }) : t("admin.disabledGroupName", { name }), "ok");
     await loadStats();
     emit("changed");
   } catch (err) {
     emit(
       "notify",
-      t("更新分组状态失败：{reason}", {
-        reason: err instanceof Error ? err.message : t("未知错误"),
+      t("admin.failedUpdateGroupStatusReason", {
+        reason: err instanceof Error ? err.message : t("common.unknownError"),
       }),
       "err",
     );
@@ -368,14 +368,14 @@ async function confirmResetToken() {
     const updated = await api.resetAggProfileToken(profile.id);
     resetTokenOpen.value = false;
     emit("updated", updated);
-    emit("notify", t("已重置订阅 ID，旧订阅链接已失效"), "ok");
+    emit("notify", t("admin.idReset"), "ok");
     await loadStats();
     emit("changed");
   } catch (err) {
     emit(
       "notify",
-      t("重置链接失败：{reason}", {
-        reason: err instanceof Error ? err.message : t("未知错误"),
+      t("statistics.failedResetLinkReason", {
+        reason: err instanceof Error ? err.message : t("common.unknownError"),
       }),
       "err",
     );
@@ -389,14 +389,14 @@ async function toggleShortLink(link: ShortLinkRecord, enabled: boolean) {
   togglingLinkIds.add(link.id);
   try {
     await api.updateShortLink(link.id, { enabled });
-    emit("notify", enabled ? t("已启用短链") : t("已禁用短链"), "ok");
+    emit("notify", enabled ? t("statistics.shortLinkEnabled") : t("statistics.shortLinkDisabled"), "ok");
     await loadStats();
     emit("changed");
   } catch (err) {
     emit(
       "notify",
-      t("更新短链状态失败：{reason}", {
-        reason: err instanceof Error ? err.message : t("未知错误"),
+      t("statistics.failedUpdateShortLinkStatusReason", {
+        reason: err instanceof Error ? err.message : t("common.unknownError"),
       }),
       "err",
     );
@@ -412,14 +412,14 @@ async function confirmDeleteShortLink() {
   try {
     await api.deleteShortLink(target.id);
     pendingDeleteLink.value = null;
-    emit("notify", t("已删除短链 /d/{code}", { code: target.code }), "ok");
+    emit("notify", t("statistics.deletedShortLinkDCode", { code: target.code }), "ok");
     await loadStats();
     emit("changed");
   } catch (err) {
     emit(
       "notify",
-      t("删除短链失败：{reason}", {
-        reason: err instanceof Error ? err.message : t("未知错误"),
+      t("statistics.failedDeleteShortLinkReason", {
+        reason: err instanceof Error ? err.message : t("common.unknownError"),
       }),
       "err",
     );
@@ -435,14 +435,14 @@ async function confirmClearShortLinks() {
   try {
     await api.clearAggProfileShortLinks(id);
     clearShortLinksOpen.value = false;
-    emit("notify", t("已撤销全部短链"), "ok");
+    emit("notify", t("statistics.allShortLinksRevoked"), "ok");
     await loadStats();
     emit("changed");
   } catch (err) {
     emit(
       "notify",
-      t("撤销短链失败：{reason}", {
-        reason: err instanceof Error ? err.message : t("未知错误"),
+      t("statistics.failedRevokeShortLinksReason", {
+        reason: err instanceof Error ? err.message : t("common.unknownError"),
       }),
       "err",
     );
@@ -459,13 +459,13 @@ async function confirmClearLogs() {
     await api.clearAggProfileLogs(id);
     clearLogsOpen.value = false;
     logsPage.value = 1;
-    emit("notify", t("已清空订阅日志"), "ok");
+    emit("notify", t("statistics.accessLogsCleared"), "ok");
     await Promise.all([loadStats(), loadLogs()]);
   } catch (err) {
     emit(
       "notify",
-      t("清空日志失败：{reason}", {
-        reason: err instanceof Error ? err.message : t("未知错误"),
+      t("statistics.failedClearAccessLogsReason", {
+        reason: err instanceof Error ? err.message : t("common.unknownError"),
       }),
       "err",
     );
@@ -496,15 +496,15 @@ function exportLogs(): void {
   link.download = `subgate-agg-logs-${props.profile.id}-p${logsPage.value}.json`;
   link.click();
   URL.revokeObjectURL(url);
-  emit("notify", t("已导出当前页日志"), "ok");
+  emit("notify", t("statistics.exportedCurrentPageLogs"), "ok");
 }
 </script>
 
 <template>
   <UiDialog
     :open="open"
-    :title="profile ? t('订阅统计与日志 · {name}', { name: profile.name }) : t('订阅统计与日志')"
-    :description="t('查看匿名订阅链接状态、拉取趋势与每次订阅的具体时间')"
+    :title="profile ? t('statistics.statsLogsName', { name: profile.name }) : t('statistics.statsLogs')"
+    :description="t('statistics.reviewAnonymousLinkStatusFetchTrends')"
     size="xl"
     @update:open="emit('update:open', $event)"
   >
@@ -519,7 +519,7 @@ function exportLogs(): void {
       <div class="st-agg-stats-kpis">
         <div class="st-agg-stats-kpi" :class="directEnabled ? 'is-green' : ''">
           <div class="st-agg-kpi-head">
-            <span class="st-agg-stats-kpi-label">{{ t("订阅状态") }}</span>
+            <span class="st-agg-stats-kpi-label">{{ t("statistics.linkStatus") }}</span>
             <span
               class="st-head-icon st-agg-kpi-icon"
               :class="directEnabled ? 'st-head-icon--green' : ''"
@@ -530,15 +530,15 @@ function exportLogs(): void {
           </div>
           <strong class="inline-flex items-center gap-1.5 text-[1.05rem] font-bold leading-tight text-ink">
             <span v-if="directEnabled" class="st-agg-live-dot" aria-hidden="true" />
-            {{ directEnabled ? t("启用中") : t("已停用") }}
+            {{ directEnabled ? t("admin.enabling") : t("common.disabled") }}
           </strong>
           <span class="text-[11px] text-ink-3">
-            {{ profile.ruleConfigUrl ? t("已启用默认规则") : t("直接聚合输出") }}
+            {{ profile.ruleConfigUrl ? t("statistics.defaultRuleEnabled") : t("statistics.directAggregateOutput") }}
           </span>
         </div>
         <div class="st-agg-stats-kpi is-blue">
           <div class="st-agg-kpi-head">
-            <span class="st-agg-stats-kpi-label">{{ t("累计拉取") }}</span>
+            <span class="st-agg-stats-kpi-label">{{ t("admin.totalFetches") }}</span>
             <span class="st-head-icon st-head-icon--blue st-agg-kpi-icon" aria-hidden="true">
               <TrendingUp class="h-3.5 w-3.5" />
             </span>
@@ -547,12 +547,12 @@ function exportLogs(): void {
             {{ stats?.totalAccessCount ?? profile.accessCount }}
           </strong>
           <span class="text-[11px] text-ink-3">
-            {{ t("近 24 小时 {day} · 近 7 天 {week}", { day: stats?.access24h ?? 0, week: stats?.access7d ?? 0 }) }}
+            {{ t("statistics.recentTotals", { day: stats?.access24h ?? 0, week: stats?.access7d ?? 0 }) }}
           </span>
         </div>
         <div class="st-agg-stats-kpi is-violet">
           <div class="st-agg-kpi-head">
-            <span class="st-agg-stats-kpi-label">{{ t("独立访问 IP") }}</span>
+            <span class="st-agg-stats-kpi-label">{{ t("statistics.uniqueIps") }}</span>
             <span class="st-head-icon st-head-icon--violet st-agg-kpi-icon" aria-hidden="true">
               <Globe class="h-3.5 w-3.5" />
             </span>
@@ -561,18 +561,18 @@ function exportLogs(): void {
             {{ stats?.uniqueIps7d ?? 0 }}
           </strong>
           <span class="text-[11px] text-ink-3">
-            {{ t("累计 {total} 个", { total: stats?.uniqueIpsTotal ?? 0 }) }}
+            {{ t("statistics.totalTotal", { total: stats?.uniqueIpsTotal ?? 0 }) }}
           </span>
         </div>
         <div class="st-agg-stats-kpi is-amber">
           <div class="st-agg-kpi-head">
-            <span class="st-agg-stats-kpi-label">{{ t("最近订阅时间") }}</span>
+            <span class="st-agg-stats-kpi-label">{{ t("statistics.lastFetched") }}</span>
             <span class="st-head-icon st-head-icon--amber st-agg-kpi-icon" aria-hidden="true">
               <Clock class="h-3.5 w-3.5" />
             </span>
           </div>
           <strong class="mono text-[13px] font-semibold leading-snug text-ink">
-            {{ (stats?.lastAccessAt ?? profile.lastAccessAt) ? formatFullTime(stats?.lastAccessAt ?? profile.lastAccessAt!) : t("尚未订阅") }}
+            {{ (stats?.lastAccessAt ?? profile.lastAccessAt) ? formatFullTime(stats?.lastAccessAt ?? profile.lastAccessAt!) : t("statistics.neverFetched") }}
           </strong>
           <span class="text-[11px] text-ink-3">
             {{ (stats?.lastAccessAt ?? profile.lastAccessAt) ? formatTime(stats?.lastAccessAt ?? profile.lastAccessAt!) : "—" }}
@@ -589,7 +589,7 @@ function exportLogs(): void {
           @click="loadStats(); loadLogs()"
         >
           <RefreshCw class="h-3.5 w-3.5" :class="{ 'animate-spin': statsLoading || logsLoading }" />
-          {{ t("刷新数据") }}
+          {{ t("admin.refreshData") }}
         </UiButton>
       </div>
 
@@ -598,7 +598,7 @@ function exportLogs(): void {
         <p v-if="statsError" class="rounded-field bg-danger-soft px-3 py-2 text-xs text-danger">{{ statsError }}</p>
         <div v-else-if="stats === null && statsLoading" class="st-agg-loading-box">
           <RefreshCw class="h-4 w-4 animate-spin text-ink-3" />
-          <span>{{ t("正在加载统计数据...") }}</span>
+          <span>{{ t("statistics.loadingStats") }}</span>
         </div>
 
         <!-- Anonymous subscription link with reset/toggle controls -->
@@ -608,19 +608,19 @@ function exportLogs(): void {
               <span class="st-head-icon st-head-icon--blue st-agg-panel-icon" aria-hidden="true">
                 <Link2 class="h-3.5 w-3.5" />
               </span>
-              <span class="text-xs font-semibold text-ink">{{ t("匿名订阅链接") }}</span>
+              <span class="text-xs font-semibold text-ink">{{ t("statistics.anonymousSubscriptionLink") }}</span>
               <el-tag
                 class="st-pill st-pill--dot st-pill--compact"
                 :class="directEnabled ? 'st-pill--ok' : ''"
               >
-                {{ directEnabled ? t("有效") : t("已停用") }}
+                {{ directEnabled ? t("admin.active") : t("common.disabled") }}
               </el-tag>
             </div>
             <div class="flex flex-wrap items-center gap-2">
               <UiSwitch
                 :model-value="directEnabled"
                 :disabled="togglingDirect"
-                :label="directEnabled ? t('停用分组') : t('启用分组')"
+                :label="directEnabled ? t('admin.disableGroup') : t('admin.enableGroup')"
                 @update:model-value="(val) => toggleDirectEnabled(Boolean(val))"
               />
               <UiButton
@@ -629,7 +629,7 @@ function exportLogs(): void {
                 @click="resetTokenOpen = true"
               >
                 <RotateCcw class="h-3.5 w-3.5" />
-                {{ t("重置作废") }}
+                {{ t("statistics.resetRevoke") }}
               </UiButton>
             </div>
           </div>
@@ -641,28 +641,28 @@ function exportLogs(): void {
                 variant="soft"
                 size="sm"
                 class="st-agg-endpoint-copy shrink-0"
-                @click="copyText(directFullUrl, 'stats:direct', t('已复制订阅链接'))"
+                @click="copyText(directFullUrl, 'stats:direct', t('common.subscriptionUrlCopied'))"
               >
                 <Check v-if="isCopied('stats:direct')" class="h-3.5 w-3.5 text-ok" />
                 <Copy v-else class="h-3.5 w-3.5" />
-                {{ isCopied("stats:direct") ? t("已复制") : t("复制链接") }}
+                {{ isCopied("stats:direct") ? t("common.copied") : t("common.copyLink") }}
               </UiButton>
             </div>
             <div v-else class="st-agg-endpoint-empty">
-              <span class="text-xs text-ink-2">{{ t("配置公开访问地址后可复制完整订阅链接。") }}</span>
+              <span class="text-xs text-ink-2">{{ t("statistics.configurePublicBaseUrlCopyFull") }}</span>
               <UiButton
                 variant="quiet"
                 size="sm"
                 @click="emit('update:open', false); emit('openPublicSettings', 'base-url')"
               >
-                {{ t("去配置") }}
+                {{ t("admin.configure") }}
               </UiButton>
             </div>
             <div v-if="currentToken" class="st-agg-endpoint-id">
               <div class="st-agg-endpoint-id-meta">
                 <span class="st-agg-stats-token-label">
                   <KeyRound class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  {{ t("订阅 ID") }}
+                  {{ t("admin.subscriptionId") }}
                 </span>
                 <code class="mono st-agg-token-pill">{{ currentToken }}</code>
               </div>
@@ -670,11 +670,11 @@ function exportLogs(): void {
                 variant="quiet"
                 size="sm"
                 class="st-agg-endpoint-id-copy shrink-0"
-                @click="copyText(currentToken, 'stats:token', t('已复制订阅 ID'))"
+                @click="copyText(currentToken, 'stats:token', t('admin.subscriptionIdCopied'))"
               >
                 <Check v-if="isCopied('stats:token')" class="h-3.5 w-3.5 text-ok" />
                 <Copy v-else class="h-3.5 w-3.5" />
-                {{ isCopied("stats:token") ? t("已复制") : t("复制 ID") }}
+                {{ isCopied("stats:token") ? t("common.copied") : t("admin.copyId") }}
               </UiButton>
             </div>
           </div>
@@ -687,7 +687,7 @@ function exportLogs(): void {
               <span class="st-head-icon st-head-icon--amber st-agg-panel-icon" aria-hidden="true">
                 <Link2 class="h-3.5 w-3.5" />
               </span>
-              {{ t("历史短链 ({active}/{total})", { active: stats.activeShortLinkCount, total: stats.totalShortLinkCount }) }}
+              {{ t("statistics.legacyShortLinksActiveTotal", { active: stats.activeShortLinkCount, total: stats.totalShortLinkCount }) }}
             </span>
             <UiButton
               variant="danger-quiet"
@@ -695,7 +695,7 @@ function exportLogs(): void {
               @click="clearShortLinksOpen = true"
             >
               <Trash2 class="h-3.5 w-3.5" />
-              {{ t("撤销全部短链") }}
+              {{ t("statistics.revokeAllShortLinks") }}
             </UiButton>
           </div>
           <div class="st-agg-short-list">
@@ -713,9 +713,9 @@ function exportLogs(): void {
                 </div>
                 <p class="text-[11px] text-ink-3">
                   {{
-                    t("拉取 {count} 次 · 最近 {last} · 到期 {exp}", {
+                    t("statistics.countFetchesLastLastExpiresExp", {
                       count: link.accessCount,
-                      last: link.lastAccessedAt ? formatFullTime(link.lastAccessedAt) : t("尚未访问"),
+                      last: link.lastAccessedAt ? formatFullTime(link.lastAccessedAt) : t("admin.notAccessedYet"),
                       exp: formatFullTime(link.expiresAt),
                     })
                   }}
@@ -725,18 +725,18 @@ function exportLogs(): void {
                 <UiSwitch
                   :model-value="link.enabled"
                   :disabled="togglingLinkIds.has(link.id)"
-                  :label="link.enabled ? t('禁用短链') : t('启用短链')"
+                  :label="link.enabled ? t('admin.disableShortLink') : t('admin.enableShortLink')"
                   @update:model-value="(val) => toggleShortLink(link, Boolean(val))"
                 />
                 <UiButton
                   v-if="hasPublicBase"
                   variant="ghost"
                   size="sm"
-                  @click="copyText(shortLinkFullUrl(link), `stats:sl:${link.id}`, t('已复制短链地址'))"
+                  @click="copyText(shortLinkFullUrl(link), `stats:sl:${link.id}`, t('admin.shortLinkUrlCopied'))"
                 >
                   <Check v-if="isCopied(`stats:sl:${link.id}`)" class="h-3.5 w-3.5 text-ok" />
                   <Copy v-else class="h-3.5 w-3.5" />
-                  {{ isCopied(`stats:sl:${link.id}`) ? t("已复制") : t("复制") }}
+                  {{ isCopied(`stats:sl:${link.id}`) ? t("common.copied") : t("common.copy") }}
                 </UiButton>
                 <UiButton
                   variant="danger-quiet"
@@ -744,7 +744,7 @@ function exportLogs(): void {
                   @click="pendingDeleteLink = link"
                 >
                   <Trash2 class="h-3.5 w-3.5" />
-                  {{ t("撤销短链") }}
+                  {{ t("statistics.revokeShortLink") }}
                 </UiButton>
               </div>
             </div>
@@ -759,9 +759,9 @@ function exportLogs(): void {
                 <span class="st-head-icon st-head-icon--blue st-agg-panel-icon" aria-hidden="true">
                   <BarChart3 class="h-3.5 w-3.5" />
                 </span>
-                {{ t("近 7 天订阅趋势") }}
+                {{ t("statistics.weeklyTrend") }}
               </span>
-              <span class="mono text-[11px] text-ink-3">{{ t("近 7 天 {count} 次", { count: stats.access7d }) }}</span>
+              <span class="mono text-[11px] text-ink-3">{{ t("statistics.count7d", { count: stats.access7d }) }}</span>
             </div>
             <div class="st-agg-trend">
               <div
@@ -789,12 +789,12 @@ function exportLogs(): void {
                 <span class="st-head-icon st-head-icon--teal st-agg-panel-icon" aria-hidden="true">
                   <Layers class="h-3.5 w-3.5" />
                 </span>
-                {{ t("格式与方式分布") }}
+                {{ t("statistics.formatChannelBreakdown") }}
               </span>
             </div>
             <div class="st-dist-sections">
               <div class="st-dist-group">
-                <p class="st-dist-heading">{{ t("访问方式") }}</p>
+                <p class="st-dist-heading">{{ t("statistics.channel") }}</p>
                 <div v-if="stats.byVia.length > 0" class="st-dist-list">
                   <div v-for="item in stats.byVia" :key="item.name" class="st-dist-row">
                     <div class="st-dist-row-head">
@@ -803,7 +803,7 @@ function exportLogs(): void {
                         <span>{{ viaLabel(item.name) }}</span>
                       </span>
                       <span class="mono st-dist-meta">
-                        {{ t("{count} 次", { count: item.count }) }} · {{ percentOf(item.count, viaTotal) }}%
+                        {{ t("admin.times", { count: item.count }) }} · {{ percentOf(item.count, viaTotal) }}%
                       </span>
                     </div>
                     <div class="st-dist-track">
@@ -815,13 +815,13 @@ function exportLogs(): void {
                     </div>
                   </div>
                 </div>
-                <p v-else class="st-dist-empty">{{ t("暂无记录") }}</p>
+                <p v-else class="st-dist-empty">{{ t("statistics.noRecords") }}</p>
               </div>
 
               <div class="st-dist-divider" />
 
               <div class="st-dist-group">
-                <p class="st-dist-heading">{{ t("输出格式") }}</p>
+                <p class="st-dist-heading">{{ t("statistics.format") }}</p>
                 <div v-if="stats.byFormat.length > 0" class="st-dist-list">
                   <div v-for="(item, idx) in stats.byFormat" :key="item.name" class="st-dist-row">
                     <div class="st-dist-row-head">
@@ -830,7 +830,7 @@ function exportLogs(): void {
                         <span class="mono">{{ formatDisplayName(item.name) }}</span>
                       </span>
                       <span class="mono st-dist-meta">
-                        {{ t("{count} 次", { count: item.count }) }} · {{ percentOf(item.count, formatTotal) }}%
+                        {{ t("admin.times", { count: item.count }) }} · {{ percentOf(item.count, formatTotal) }}%
                       </span>
                     </div>
                     <div class="st-dist-track">
@@ -842,7 +842,7 @@ function exportLogs(): void {
                     </div>
                   </div>
                 </div>
-                <p v-else class="st-dist-empty">{{ t("暂无记录") }}</p>
+                <p v-else class="st-dist-empty">{{ t("statistics.noRecords") }}</p>
               </div>
             </div>
           </div>
@@ -855,7 +855,7 @@ function exportLogs(): void {
           <div class="st-agg-logs-token-meta">
             <span class="st-agg-stats-token-label">
               <KeyRound class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              {{ t("订阅 ID") }}
+              {{ t("admin.subscriptionId") }}
             </span>
             <code class="mono st-agg-token-pill">{{ currentToken }}</code>
           </div>
@@ -863,11 +863,11 @@ function exportLogs(): void {
             <UiButton
               variant="quiet"
               size="sm"
-              @click="copyText(currentToken, 'logs:token', t('已复制订阅 ID'))"
+              @click="copyText(currentToken, 'logs:token', t('admin.subscriptionIdCopied'))"
             >
               <Check v-if="isCopied('logs:token')" class="h-3.5 w-3.5 text-ok" />
               <Copy v-else class="h-3.5 w-3.5" />
-              {{ isCopied("logs:token") ? t("已复制") : t("复制 ID") }}
+              {{ isCopied("logs:token") ? t("common.copied") : t("admin.copyId") }}
             </UiButton>
             <UiButton
               variant="danger-quiet"
@@ -875,7 +875,7 @@ function exportLogs(): void {
               @click="resetTokenOpen = true"
             >
               <RotateCcw class="h-3.5 w-3.5" />
-              {{ t("重置 ID") }}
+              {{ t("admin.resetId") }}
             </UiButton>
           </div>
         </div>
@@ -884,8 +884,8 @@ function exportLogs(): void {
             <el-input
               v-model="logsSearch"
               clearable
-              :placeholder="t('搜索 IP、客户端或规则')"
-              :aria-label="t('搜索订阅日志')"
+              :placeholder="t('statistics.searchIpClientRule')"
+              :aria-label="t('statistics.searchAccessLogs')"
               @clear="applyLogSearch"
             >
               <template #prefix>
@@ -895,18 +895,18 @@ function exportLogs(): void {
           </form>
           <div class="st-agg-logs-controls">
             <div class="st-agg-logs-via">
-              <UiSelect v-model="logsVia" :options="viaOptions" :aria-label="t('筛选访问方式')" />
+              <UiSelect v-model="logsVia" :options="viaOptions" :aria-label="t('statistics.filterChannel')" />
             </div>
             <div class="st-agg-logs-actions">
               <UiButton
                 variant="quiet"
                 size="sm"
                 :disabled="logsData.items.length === 0"
-                :title="t('导出当前页订阅日志（JSON）')"
+                :title="t('statistics.exportCurrentPageAccessLogsJson')"
                 @click="exportLogs"
               >
                 <Download class="h-3.5 w-3.5" />
-                {{ t("导出当前页") }}
+                {{ t("statistics.exportPage") }}
               </UiButton>
               <UiButton
                 variant="danger-quiet"
@@ -915,7 +915,7 @@ function exportLogs(): void {
                 @click="clearLogsOpen = true"
               >
                 <Trash2 class="h-3.5 w-3.5" />
-                {{ t("清空日志") }}
+                {{ t("admin.clearLogs") }}
               </UiButton>
             </div>
           </div>
@@ -925,23 +925,23 @@ function exportLogs(): void {
 
         <div v-else-if="logsLoading && logsData.items.length === 0" class="st-agg-loading-box">
           <RefreshCw class="h-4 w-4 animate-spin text-ink-3" />
-          <span>{{ t("正在加载日志...") }}</span>
+          <span>{{ t("statistics.loadingLogs") }}</span>
         </div>
 
         <div v-else-if="!logsLoading && logsData.items.length === 0" class="st-agg-logs-empty">
           <EmptyState
             :icon="Search"
-            :title="t('暂无订阅日志')"
-            :description="t('客户端通过匿名订阅链接或规则转换拉取订阅后，会在此记录具体时间与来源。')"
+            :title="t('statistics.noAccessLogsYet')"
+            :description="t('statistics.clientFetchesViaAnonymousLinkRule')"
           />
         </div>
 
         <template v-else>
-          <div class="st-ledger" role="region" :aria-label="t('订阅日志')">
+          <div class="st-ledger" role="region" :aria-label="t('statistics.subscriptionLogs')">
             <div class="st-ledger-bar">
-              <span class="st-ledger-bar-title">{{ t("订阅日志") }}</span>
+              <span class="st-ledger-bar-title">{{ t("statistics.subscriptionLogs") }}</span>
               <span class="mono st-ledger-bar-meta">
-                {{ t("共 {total} 条 · 当前页 {shown} 条", { total: logsData.total, shown: logsData.items.length }) }}
+                {{ t("statistics.totalTotalShowingShown", { total: logsData.total, shown: logsData.items.length }) }}
               </span>
             </div>
 
@@ -978,7 +978,7 @@ function exportLogs(): void {
                   <div class="st-ledger-sub">
                     <span class="st-ledger-device" :title="row.userAgent || undefined">
                       <Smartphone class="h-3 w-3 shrink-0" aria-hidden="true" />
-                      <span>{{ row.userAgent || t("未知客户端") }}</span>
+                      <span>{{ row.userAgent || t("statistics.unknownClient") }}</span>
                     </span>
                     <span v-if="row.ruleUrl" class="st-ledger-rule-pill" :title="row.ruleUrl">
                       <Link2 class="h-3 w-3 shrink-0" aria-hidden="true" />
@@ -988,7 +988,7 @@ function exportLogs(): void {
                 </div>
 
                 <div class="st-ledger-side">
-                  <span class="st-ledger-nodes mono">{{ t("{count} 节点", { count: row.nodeCount }) }}</span>
+                  <span class="st-ledger-nodes mono">{{ t("common.countNodes", { count: row.nodeCount }) }}</span>
                   <span class="st-ledger-time" :title="formatFullTime(row.ts)">{{ formatTime(row.ts) }}</span>
                 </div>
               </li>
@@ -1000,7 +1000,7 @@ function exportLogs(): void {
               v-model:page="logsPage"
               v-model:page-size="logsPageSize"
               :total="logsData.total"
-              :unit="t('条记录')"
+              :unit="t('admin.records')"
             />
           </div>
         </template>
@@ -1008,15 +1008,15 @@ function exportLogs(): void {
     </div>
 
     <template #footer>
-      <UiButton variant="quiet" size="sm" @click="emit('update:open', false)">{{ t("关闭") }}</UiButton>
+      <UiButton variant="quiet" size="sm" @click="emit('update:open', false)">{{ t("common.close") }}</UiButton>
     </template>
   </UiDialog>
 
   <ConfirmDialog
     :open="pendingDeleteLink !== null"
-    :title="t('撤销短链')"
-    :message="pendingDeleteLink ? t('确认撤销短链 /d/{code} 吗？撤销后该链接立即失效且无法恢复。', { code: pendingDeleteLink.code }) : ''"
-    :confirm-label="t('撤销短链')"
+    :title="t('statistics.revokeShortLink')"
+    :message="pendingDeleteLink ? t('statistics.revokeShortLinkDCodeStops', { code: pendingDeleteLink.code }) : ''"
+    :confirm-label="t('statistics.revokeShortLink')"
     :loading="deletingLink"
     @update:open="(val) => !val && (pendingDeleteLink = null)"
     @confirm="confirmDeleteShortLink"
@@ -1024,9 +1024,9 @@ function exportLogs(): void {
 
   <ConfirmDialog
     :open="clearShortLinksOpen"
-    :title="t('撤销全部短链')"
-    :message="profile ? t('确认撤销「{name}」名下的全部 {count} 个短链吗？撤销后均立即失效。', { name: profile.name, count: stats?.totalShortLinkCount ?? 0 }) : ''"
-    :confirm-label="t('撤销全部短链')"
+    :title="t('statistics.revokeAllShortLinks')"
+    :message="profile ? t('statistics.revokeAllCountShortLinkName', { name: profile.name, count: stats?.totalShortLinkCount ?? 0 }) : ''"
+    :confirm-label="t('statistics.revokeAllShortLinks')"
     :loading="clearingShortLinks"
     @update:open="(val) => !val && (clearShortLinksOpen = false)"
     @confirm="confirmClearShortLinks"
@@ -1034,9 +1034,9 @@ function exportLogs(): void {
 
   <ConfirmDialog
     :open="resetTokenOpen"
-    :title="t('重置并作废旧地址')"
-    :message="profile ? t('重置后「{name}」的旧匿名订阅链接会立即失效，客户端需更换新链接。', { name: profile.name }) : ''"
-    :confirm-label="t('确认重置')"
+    :title="t('statistics.resetInvalidateOldLinks')"
+    :message="profile ? t('statistics.resetAnonymousWarning', { name: profile.name }) : ''"
+    :confirm-label="t('common.confirmReset')"
     :loading="resettingToken"
     @update:open="(val) => !val && (resetTokenOpen = false)"
     @confirm="confirmResetToken"
@@ -1044,9 +1044,9 @@ function exportLogs(): void {
 
   <ConfirmDialog
     :open="clearLogsOpen"
-    :title="t('清空订阅日志')"
-    :message="profile ? t('确认清空「{name}」的所有订阅日志吗？累计拉取计数不会重置。', { name: profile.name }) : ''"
-    :confirm-label="t('清空日志')"
+    :title="t('statistics.clearAccessLogs')"
+    :message="profile ? t('statistics.clearAllAccessLogsNameTotal', { name: profile.name }) : ''"
+    :confirm-label="t('admin.clearLogs')"
     :loading="clearingLogs"
     @update:open="(val) => !val && (clearLogsOpen = false)"
     @confirm="confirmClearLogs"

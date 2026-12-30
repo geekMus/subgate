@@ -56,41 +56,41 @@ const tabs = computed<GuideClientTab[]>(() => [
     key: "clash",
     label: "Clash Verge / Stash",
     steps: [
-      t("先复制上方生成的订阅短链或完整订阅链接。"),
-      t("打开 Clash Verge Rev、Mihomo Party 或 Stash，进入「订阅 / Profiles」页面。"),
-      t("点击「新建 / 导入」，粘贴订阅链接并保存更新即可启用。"),
+      t("publicTools.copyGeneratedShortLinkFullSubscription"),
+      t("publicTools.openClashVergeRevMihomoParty"),
+      t("publicTools.clickNewImportPasteSubscriptionUrl"),
     ],
-    tip: t("如更新失败，请先在客户端里切换直连或检查系统代理设置。"),
+    tip: t("publicTools.ifUpdatingFailsTrySwitchingDirect"),
   },
   {
     key: "shadowrocket",
     label: "Shadowrocket",
     steps: [
-      t("先复制上方生成的订阅链接。"),
-      t("打开 Shadowrocket（小火箭），点击首页右上角「+」按钮。"),
-      t("将「类型」选为「Subscribe（订阅）」，在「URL」栏粘贴链接并点击右上角「完成」。"),
+      t("publicTools.copyGeneratedSubscriptionUrlAbove"),
+      t("publicTools.openShadowrocketTapButtonTopRight"),
+      t("publicTools.subscribeInstructions"),
     ],
-    tip: t("也可直接扫描页面上的二维码快速添加。"),
+    tip: t("publicTools.alsoScanQrCodePageSubscribe"),
   },
   {
     key: "singbox",
     label: "Sing-Box",
     steps: [
-      t("先复制上方生成的订阅链接（生成类型建议选择 Sing-Box）。"),
-      t("打开 Sing-Box、Hiddify 或 Karing，进入「配置 / Profiles」页面并选择新建远程配置。"),
-      t("粘贴订阅链接，设置名称与自动更新间隔后保存并切换启用。"),
+      t("publicTools.copyGeneratedSubscriptionUrlAboveSing"),
+      t("publicTools.openSingBoxHiddifyKaringGo"),
+      t("publicTools.pasteUrlSetNameAutoUpdate"),
     ],
-    tip: t("不同客户端入口名称可能略有差异，均选择「远程订阅 / Remote Profile」即可。"),
+    tip: t("publicTools.menuLabelsVarySlightlyClientChoose"),
   },
   {
     key: "surge",
     label: "Surge",
     steps: [
-      t("先复制上方生成的订阅链接（生成类型建议选择 Surge 5 / 6）。"),
-      t("打开 Surge，进入顶部或侧边的「配置管理 / Profiles」列表。"),
-      t("选择「从 URL 下载配置（Download Profile from URL）」，粘贴链接并确认导入。"),
+      t("publicTools.copyGeneratedSubscriptionUrlAboveSurge"),
+      t("publicTools.openSurgeOpenProfilesListTop"),
+      t("publicTools.chooseDownloadProfileUrlPasteLink"),
     ],
-    tip: t("首次导入后建议在 Surge 内开启自动更新以保持节点与规则同步。"),
+    tip: t("publicTools.enableAutoUpdateSurgeAfterImporting"),
   },
 ]);
 
@@ -123,9 +123,9 @@ async function copyGuideUrl() {
   try {
     await copyToClipboard(value);
     markCopied("guide");
-    emit("notify", t("已复制订阅链接"));
+    emit("notify", t("common.subscriptionUrlCopied"));
   } catch {
-    emit("notify", t("复制失败，请手动复制"), "err");
+    emit("notify", t("common.copyFailed"), "err");
   }
 }
 </script>
@@ -136,14 +136,14 @@ async function copyGuideUrl() {
     class="pub-dialog pub-guide-dialog"
     width="560px"
     align-center
-    :title="t('手动导入指引')"
+    :title="t('publicTools.manualImportGuide')"
   >
     <p class="pub-dialog-desc">
-      {{ t("若浏览器未能唤起本地客户端，可复制订阅链接按以下步骤手动导入。") }}
+      {{ t("publicTools.ifBrowserCannotLaunchLocalClient") }}
     </p>
 
     <div v-if="url" class="pub-guide-url-box">
-      <output class="pub-guide-url-box__value" :aria-label="t('待导入订阅链接')" spellcheck="false">
+      <output class="pub-guide-url-box__value" :aria-label="t('publicTools.subscriptionUrlImport')" spellcheck="false">
         {{ url }}
       </output>
       <el-button
@@ -153,14 +153,14 @@ async function copyGuideUrl() {
         :icon="isCopied('guide') ? Check : Copy"
         @click="copyGuideUrl"
       >
-        {{ isCopied("guide") ? t("已复制") : t("复制链接") }}
+        {{ isCopied("guide") ? t("common.copied") : t("common.copyLink") }}
       </el-button>
     </div>
 
     <div
       class="pub-guide-tabs"
       role="tablist"
-      :aria-label="t('选择客户端')"
+      :aria-label="t('publicTools.chooseClient')"
       @keydown="onTabsKeydown"
     >
       <button
@@ -200,7 +200,7 @@ async function copyGuideUrl() {
 
     <template #footer>
       <el-button type="primary" @click="dialogOpen = false">
-        {{ t("我知道了") }}
+        {{ t("publicTools.got") }}
       </el-button>
     </template>
   </el-dialog>

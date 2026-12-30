@@ -6,7 +6,6 @@ import {
   Bookmark,
   BookOpen,
   Check,
-  ChevronDown,
   Clock,
   CircleAlert,
   CircleCheck,
@@ -27,7 +26,6 @@ import {
   Settings2,
   ShieldAlert,
   ShieldCheck,
-  SlidersHorizontal,
   Smartphone,
   Sun,
   Trash2,
@@ -65,6 +63,7 @@ import { generateQrSvg } from "@shared/qrcode";
 import LocaleToggle from "../web/components/ui/LocaleToggle.vue";
 import TabPanelTransition from "../web/components/ui/TabPanelTransition.vue";
 import { getRequestedThemePreference, setThemePreference, themePreference } from "../web/theme";
+import AdvancedOptions from "./AdvancedOptions.vue";
 import PubHelp from "./PubHelp.vue";
 import PubImportGuide from "./PubImportGuide.vue";
 import PubTextarea from "./PubTextarea.vue";
@@ -97,7 +96,7 @@ const RuleInspectSection = defineAsyncComponent({
     render() {
       return h("div", { class: "pub-inspect-placeholder", role: "status" }, [
         h("span", { class: "pub-inspect-placeholder__dot", "aria-hidden": "true" }),
-        h("span", t("正在加载规则检验...")),
+        h("span", t("converter.loadingRuleInspector")),
       ]);
     },
   }),
@@ -133,9 +132,9 @@ type ThemeOption = {
 };
 
 const THEME_OPTIONS = computed<ThemeOption[]>(() => [
-  { value: "system", label: t("跟随系统"), icon: Monitor },
-  { value: "light", label: t("浅色"), icon: Sun },
-  { value: "dark", label: t("深色"), icon: Moon },
+  { value: "system", label: t("common.system"), icon: Monitor },
+  { value: "light", label: t("common.light"), icon: Sun },
+  { value: "dark", label: t("common.dark"), icon: Moon },
 ]);
 
 const targetGroups = computed(() => targetOptionGroups());
@@ -300,7 +299,7 @@ const currentTheme = computed(
     THEME_OPTIONS.value[0]!,
 );
 const currentThemeTitle = computed(() =>
-  t("当前主题：{theme}，点击切换", { theme: currentTheme.value.label }),
+  t("common.currentTheme", { theme: currentTheme.value.label }),
 );
 
 const remoteConfigValue = computed({
@@ -359,13 +358,7 @@ const isDefaultForm = computed(() => {
   if (form.sourceSubUrl.trim()) return false;
   if (form.targetKey !== DEFAULT_FORM_VALUES.targetKey) return false;
   if ((form.remoteConfig ?? "").trim() !== defaultRemoteConfig.value.trim()) return false;
-  for (const key of ADVANCED_TEXT_FIELDS) {
-    if (form[key].trim()) return false;
-  }
-  for (const key of ADVANCED_FLAG_FIELDS) {
-    if (form[key] !== DEFAULT_FORM_VALUES[key]) return false;
-  }
-  return true;
+  return advancedActiveCount.value === 0;
 });
 const longStale = computed(
   () => Boolean(longPath.value) && longPath.value !== buildSubPath(form, effectiveOrigin.value),
@@ -376,8 +369,8 @@ const shortStale = computed(
 const shortRenewalHint = computed(() => {
   const days = shortTtlDays.value ?? config.shortLink.defaultTtlDays;
   return config.shortLink.slidingRenewal
-    ? t("访问后自动顺延 {days} 天", { days })
-    : t("固定 {days} 天，不自动续期", { days });
+    ? t("converter.autoRenewsDaysDaysAccess", { days })
+    : t("converter.fixedDaysDaysNoAutoRenewal", { days });
 });
 const outputReady = computed(() => Boolean(longUrl.value || shortUrl.value));
 const previewVisible = computed(
@@ -447,7 +440,7 @@ const quickImportItems = computed<QuickImportItem[]>(() => {
   };
   const openItem: QuickImportItem = {
     key: "open",
-    label: t("浏览器打开"),
+    label: t("common.openBrowser"),
     href: url,
     external: true,
     matched: false,
@@ -505,23 +498,23 @@ const shortLinkAvailable = computed(
   () => config.convertEnabled && config.shortLink.enabled,
 );
 const convertBlockedReason = computed(() =>
-  config.convertEnabled ? "" : t("订阅转换接口已关闭，暂不可生成订阅链接"),
+  config.convertEnabled ? "" : t("converter.conversionDisabledHint"),
 );
 const shortLinkBlockedReason = computed(() => {
   if (shortLinkAvailable.value) return "";
   if (config.shortLink.disabledReason === "convert_disabled") {
-    return t("订阅转换接口已关闭，短链服务暂不可用");
+    return t("converter.subscriptionConversionApisDisabledSoShort");
   }
-  return t("短链服务已关闭");
+  return t("converter.shortLinkServiceDisabled");
 });
 const serviceNotice = computed(() => {
   if (!config.convertEnabled) {
     return config.shortLink.serviceEnabled
-      ? t("订阅转换接口已关闭，暂时无法生成订阅链接与短链。")
-      : t("订阅转换接口与短链服务均已关闭，暂时无法生成订阅链接与短链。");
+      ? t("converter.conversionDisabledNotice")
+      : t("converter.conversionApiShortLinkServiceBoth");
   }
   if (!config.shortLink.enabled) {
-    return t("短链服务已关闭，仅可生成订阅链接。");
+    return t("converter.shortLinkServiceDisabledOnlySubscription");
   }
   return "";
 });
@@ -568,7 +561,7 @@ function handleQuickImportClick(event: MouseEvent, item: QuickImportItem) {
       message: h("span", { class: "pub-toast-with-action" }, [
         h(
           "span",
-          t("未能唤起 {client}，请确认已安装客户端，或复制链接手动导入", {
+          t("common.clientLaunchFailed", {
             client: item.label,
           }),
         ),
@@ -582,7 +575,7 @@ function handleQuickImportClick(event: MouseEvent, item: QuickImportItem) {
               openImportGuide(item.key);
             },
           },
-          t("查看手动步骤"),
+          t("converter.manualSteps"),
         ),
       ]),
     });
@@ -637,14 +630,14 @@ async function inspectSelectedRemote() {
       throw new Error(resolvePublicApiError(data, res.status));
     }
     if (typeof data.targetKind !== "string") {
-      throw new Error(t("未知错误"));
+      throw new Error(t("common.unknownError"));
     }
     remoteInspectReport.value = data;
     remoteInspectMounted.value = true;
     remoteInspectOpen.value = true;
   } catch (error) {
-    const message = error instanceof Error ? error.message : t("未知错误");
-    notify(t("规则检验失败：{error}", { error: message }), "err");
+    const message = error instanceof Error ? error.message : t("common.unknownError");
+    notify(t("common.ruleInspectionFailedError", { error: message }), "err");
   } finally {
     remoteInspectLoading.value = false;
   }
@@ -710,19 +703,19 @@ function previewFormatLabel(format: string): string {
     case "clash_yaml":
       return "Clash YAML";
     case "base64_uri":
-      return t("Base64 节点列表");
+      return t("converter.base64UriList");
     case "uri_list":
-      return t("明文节点列表");
+      return t("converter.plainUriList");
     case "html":
-      return t("HTML 页面");
+      return t("converter.htmlPage");
     case "oversized":
-      return t("响应过大");
+      return t("converter.oversized");
     case "empty":
-      return t("空响应");
+      return t("converter.emptyResponse");
     case "error":
-      return t("上游异常");
+      return t("converter.upstreamError");
     default:
-      return format ? format.toUpperCase() : t("其他格式");
+      return format ? format.toUpperCase() : t("converter.otherFormat");
   }
 }
 
@@ -741,7 +734,7 @@ function cancelPreview(silent = false) {
   const wasLoading = previewLoading.value;
   previewLoading.value = false;
   if (wasLoading && !silent) {
-    notify(t("已取消订阅检查"), "warn");
+    notify(t("converter.subscriptionCheckCancelled"), "warn");
   }
 }
 
@@ -755,7 +748,7 @@ function clearPreview() {
 async function runPreview() {
   if (previewLoading.value) return;
   if (!config.convertEnabled) {
-    notify(convertBlockedReason.value || t("订阅转换接口已关闭，无法执行检查"), "err");
+    notify(convertBlockedReason.value || t("converter.conversionApiDisabledCannotRunPreview"), "err");
     return;
   }
   if (!ensureValid()) return;
@@ -791,7 +784,7 @@ async function runPreview() {
       throw new Error(resolvePublicApiError(data, res.status));
     }
     if (typeof data.ok !== "boolean" || typeof data.status !== "number") {
-      throw new Error(t("预览响应格式异常，请稍后重试"));
+      throw new Error(t("converter.unexpectedPreviewResponseFormatTryAgain"));
     }
     previewResult.value = {
       ok: data.ok,
@@ -818,7 +811,7 @@ async function runPreview() {
     }
     previewResult.value = null;
     previewError.value =
-      error instanceof Error && error.message ? error.message : t("订阅检查失败，请稍后重试");
+      error instanceof Error && error.message ? error.message : t("converter.subscriptionCheckFailedTryAgain");
     scrollPreviewIntoView();
   } finally {
     if (previewAbortController === controller) {
@@ -839,7 +832,7 @@ function resetForm() {
   next.remoteConfig = defaultRemoteConfig.value;
   applyForm(next);
   advancedOpen.value = false;
-  notify(t("已重置为默认参数"));
+  notify(t("converter.resetDefaultParameters"));
 }
 
 function focusResetControl(control: ComponentPublicInstance | null) {
@@ -884,15 +877,15 @@ async function copyText(text: string, label: string, key: string) {
   try {
     await copyToClipboard(text);
     markCopied(key);
-    notify(t("已复制{label}", { label }));
+    notify(t("common.labelCopied", { label }));
   } catch {
-    notify(t("复制失败，请手动复制"), "err");
+    notify(t("common.copyFailed"), "err");
   }
 }
 
 async function generateLong() {
   if (!config.convertEnabled) {
-    notify(t("订阅转换接口已关闭，无法生成订阅链接"), "err");
+    notify(t("converter.conversionDisabledError"), "err");
     return;
   }
   if (!ensureValid()) return;
@@ -905,7 +898,7 @@ async function generateLong() {
     shortExpiresAt.value = null;
     shortTtlDays.value = null;
   }
-  notify(t("订阅链接已生成"));
+  notify(t("converter.subscriptionUrlGenerated"));
   scrollResultIntoView();
 }
 
@@ -916,7 +909,7 @@ async function generateShort() {
 async function createShortLink(fallbackToLong: boolean) {
   if (creatingShort.value) return;
   if (!shortLinkAvailable.value) {
-    notify(shortLinkBlockedReason.value || t("短链功能已关闭，无法生成"), "err");
+    notify(shortLinkBlockedReason.value || t("converter.shortLinkFeatureDisabledCannotGenerate"), "err");
     return;
   }
   if (!ensureValid()) return;
@@ -944,11 +937,11 @@ async function createShortLink(fallbackToLong: boolean) {
     };
     if (!res.ok) {
       throw new Error(
-        resolvePublicApiError(data, res.status, t("短链生成失败（{status}）", { status: res.status })),
+        resolvePublicApiError(data, res.status, t("converter.failedCreateShortLinkStatus", { status: res.status })),
       );
     }
     if (typeof data.path !== "string" || !data.path.startsWith("/d/")) {
-      throw new Error(t("短链生成失败，请稍后重试"));
+      throw new Error(t("converter.failedCreateShortLinkTryAgain"));
     }
     const reused = data.reused === true;
     clearCopyFeedback();
@@ -969,7 +962,7 @@ async function createShortLink(fallbackToLong: boolean) {
       nodeCount: matchedNodeCount,
     });
     persistLocalStore();
-    notify(reused ? t("已复用现有短链") : t("短链已生成"));
+    notify(reused ? t("converter.reusedExistingShortLink") : t("converter.shortLinkGenerated"));
     scrollResultIntoView();
   } catch (error) {
     if (fallbackToLong) {
@@ -980,11 +973,11 @@ async function createShortLink(fallbackToLong: boolean) {
       shortPath.value = "";
       shortExpiresAt.value = null;
       shortTtlDays.value = null;
-      notify(t("短链暂不可用，已为你生成原始订阅链接"));
+      notify(t("converter.shortLinkFallback"));
       scrollResultIntoView();
     } else {
       notify(
-        error instanceof Error ? error.message : t("短链生成失败，请稍后重试"),
+        error instanceof Error ? error.message : t("converter.failedCreateShortLinkTryAgain"),
         "err",
       );
     }
@@ -995,7 +988,7 @@ async function createShortLink(fallbackToLong: boolean) {
 
 async function generateRecommended() {
   if (!config.convertEnabled) {
-    notify(t("订阅转换接口已关闭，无法生成订阅链接"), "err");
+    notify(t("converter.conversionDisabledError"), "err");
     return;
   }
   if (shortLinkAvailable.value) {
@@ -1027,12 +1020,12 @@ function openPresetDialog() {
 function saveCurrentPreset() {
   const name = presetNameInput.value.trim();
   if (!name) {
-    presetNameError.value = t("请输入预设名称");
+    presetNameError.value = t("converter.enterPresetName");
     return;
   }
   const { next, replaced, limitReached } = upsertLocalPreset(localPresets.value, name, form);
   if (limitReached) {
-    presetNameError.value = t("最多保存 {max} 个预设，请先删除旧预设或使用同名覆盖", {
+    presetNameError.value = t("converter.upMaxPresetsAllowedDeleteExisting", {
       max: MAX_LOCAL_PRESETS,
     });
     return;
@@ -1043,8 +1036,8 @@ function saveCurrentPreset() {
   presetNameError.value = "";
   notify(
     replaced
-      ? t("已更新预设「{name}」", { name })
-      : t("已保存预设「{name}」", { name }),
+      ? t("converter.updatedPresetName", { name })
+      : t("converter.savedPresetName", { name }),
   );
 }
 
@@ -1052,19 +1045,19 @@ function applyLocalPreset(preset: PublicLocalPreset) {
   applyPresetOptionsToForm(form, preset.options);
   presetMenuOpen.value = false;
   presetDialogOpen.value = false;
-  notify(t("已应用预设「{name}」", { name: preset.name }));
+  notify(t("converter.appliedPresetName", { name: preset.name }));
 }
 
 function deleteLocalPreset(preset: PublicLocalPreset) {
   localPresets.value = localPresets.value.filter((item) => item.id !== preset.id);
   persistLocalStore();
-  notify(t("已删除预设「{name}」", { name: preset.name }));
+  notify(t("converter.deletedPresetName", { name: preset.name }));
 }
 
 function clearAllPresets() {
   localPresets.value = [];
   persistLocalStore();
-  notify(t("已清空本地预设"));
+  notify(t("converter.clearedLocalPresets"));
 }
 
 function deleteRecentRecord(id: string) {
@@ -1075,7 +1068,7 @@ function deleteRecentRecord(id: string) {
 function clearRecentRecords() {
   recentRecords.value = [];
   persistLocalStore();
-  notify(t("已清空最近生成记录"));
+  notify(t("converter.clearedRecentRecords"));
 }
 
 function openImportGuide(clientHint?: string) {
@@ -1113,9 +1106,9 @@ function confirmParse() {
     }
     applyForm(next);
     parseOpen.value = false;
-    notify(t("已解析，参数已填入表单"));
+    notify(t("converter.parsedParametersFilledIntoForm"));
   } catch (error) {
-    parseError.value = error instanceof Error ? error.message : t("解析失败，请检查链接");
+    parseError.value = error instanceof Error ? error.message : t("converter.parsingFailedCheckLink");
   }
 }
 
@@ -1159,7 +1152,7 @@ async function loadServiceVersion() {
     versionProvider.value = parsed.provider;
     const attributionVersion = parsed.version.replace(/^v/i, "");
     installProjectAttribution(attributionVersion || parsed.version, {
-      metaDescription: () => t("在线订阅转换与本站短链工具"),
+      metaDescription: () => t("converter.onlineSubscriptionConverterBuiltShortLink"),
     });
   } catch {
     // Hide footer metadata when the public version endpoint is unavailable.
@@ -1170,10 +1163,10 @@ function applyBrand() {
   const name = config.brandName.trim() || "Subgate";
   document.title =
     activeFeature.value === "inspect"
-      ? t("{name} · 规则检验", { name })
-      : t("{name} · 订阅转换", { name });
+      ? t("converter.nameRuleInspector", { name })
+      : t("converter.nameSubscriptionConverter", { name });
   const description = document.head.querySelector<HTMLMetaElement>('meta[name="description"]');
-  if (description) description.content = t("在线订阅转换与本站短链工具");
+  if (description) description.content = t("converter.onlineSubscriptionConverterBuiltShortLink");
   const href = config.brandIcon.trim() || defaultBrandIcon;
   let link = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
   if (!link) {
@@ -1271,7 +1264,7 @@ onMounted(async () => {
         <a
           class="pub-brand"
           href="/"
-          :aria-label="t('返回订阅转换首页')"
+          :aria-label="t('converter.backSubscriptionConverterHome')"
           @click="onBrandClick"
         >
           <span
@@ -1303,7 +1296,7 @@ onMounted(async () => {
       <nav
         class="pub-seg-nav"
         role="tablist"
-        :aria-label="t('功能切换')"
+        :aria-label="t('converter.featureSwitch')"
         @keydown="onFeatureTabsKeydown"
       >
         <span
@@ -1326,7 +1319,7 @@ onMounted(async () => {
           @click="switchFeature('convert')"
         >
           <ArrowLeftRight aria-hidden="true" />
-          <span>{{ t("订阅转换") }}</span>
+          <span>{{ t("converter.subscriptionConverter") }}</span>
         </button>
         <button
           id="pub-tab-inspect"
@@ -1341,7 +1334,7 @@ onMounted(async () => {
           @click="switchFeature('inspect')"
         >
           <ScanSearch aria-hidden="true" />
-          <span>{{ t("规则检验") }}</span>
+          <span>{{ t("common.ruleInspector") }}</span>
         </button>
       </nav>
 
@@ -1358,9 +1351,9 @@ onMounted(async () => {
             <el-card shadow="never" class="pub-card pub-sheet">
               <header class="pub-sheet-head">
                 <div class="pub-sheet-head__copy">
-                  <h1 class="pub-sheet-title">{{ t("在线订阅转换") }}</h1>
+                  <h1 class="pub-sheet-title">{{ t("converter.onlineSubscriptionConverter") }}</h1>
                   <p class="pub-sheet-desc">
-                    {{ t("粘贴订阅或节点链接，按目标客户端与规则配置生成短链或完整地址") }}
+                    {{ t("converter.pasteSubscriptionNodeLinksGenerateShort") }}
                   </p>
                 </div>
                 <div class="pub-sheet-actions">
@@ -1381,7 +1374,7 @@ onMounted(async () => {
                         :icon="Bookmark"
                         :aria-expanded="presetMenuOpen"
                       >
-                        <span>{{ t("预设") }}</span>
+                        <span>{{ t("common.preset") }}</span>
                         <span v-if="localPresets.length > 0" class="pub-util-badge">
                           {{ localPresets.length }}
                         </span>
@@ -1390,11 +1383,11 @@ onMounted(async () => {
                     <div class="pub-preset-menu">
                       <div class="pub-preset-menu__head">
                         <div class="pub-preset-menu__title-wrap">
-                          <strong class="pub-preset-menu__title">{{ t("本地预设") }}</strong>
+                          <strong class="pub-preset-menu__title">{{ t("converter.localPresets") }}</strong>
                           <PubHelp
-                            :title="t('本地预设')"
-                            :desc="t('仅保存在此浏览器，不包含订阅源链接。')"
-                            :example="t('最多保存 {max} 个预设', { max: MAX_LOCAL_PRESETS })"
+                            :title="t('converter.localPresets')"
+                            :desc="t('converter.storedOnlyBrowserSourceSubscriptionUrls')"
+                            :example="t('converter.upMaxPresets', { max: MAX_LOCAL_PRESETS })"
                           />
                         </div>
                       </div>
@@ -1415,8 +1408,8 @@ onMounted(async () => {
                           <button
                             type="button"
                             class="pub-preset-menu__del"
-                            :title="t('删除预设')"
-                            :aria-label="t('删除预设')"
+                            :title="t('converter.deletePreset')"
+                            :aria-label="t('converter.deletePreset')"
                             @click.stop="deleteLocalPreset(preset)"
                           >
                             <Trash2 aria-hidden="true" />
@@ -1424,7 +1417,7 @@ onMounted(async () => {
                         </li>
                       </ul>
                       <p v-else class="pub-preset-menu__empty">
-                        {{ t("暂无本地预设") }}
+                        {{ t("converter.noLocalPresetsYet") }}
                       </p>
                       <div class="pub-preset-menu__foot">
                         <el-button
@@ -1434,7 +1427,7 @@ onMounted(async () => {
                           :icon="Plus"
                           @click="openPresetDialog"
                         >
-                          {{ localPresets.length > 0 ? t("保存 / 管理预设") : t("保存当前为预设") }}
+                          {{ localPresets.length > 0 ? t("converter.saveManagePresets") : t("converter.savePreset") }}
                         </el-button>
                       </div>
                     </div>
@@ -1445,7 +1438,7 @@ onMounted(async () => {
                     :icon="ClipboardPaste"
                     @click="openParse"
                   >
-                    {{ t("解析链接") }}
+                    {{ t("converter.parseLink") }}
                   </el-button>
                   <el-popover
                     v-model:visible="resetConfirmOpen"
@@ -1454,7 +1447,7 @@ onMounted(async () => {
                     placement="bottom-end"
                     :width="300"
                     :hide-after="0"
-                    :title="t('重置当前配置？')"
+                    :title="t('converter.resetCurrentConfiguration')"
                     role="dialog"
                     :offset="POPUP_OFFSET"
                     popper-class="pub-reset-popper"
@@ -1466,17 +1459,17 @@ onMounted(async () => {
                         class="pub-util-btn"
                         :icon="RotateCcw"
                         :disabled="!canReset"
-                        :title="t('重置为默认参数')"
-                        :aria-label="t('重置为默认参数')"
+                        :title="t('converter.resetParameters')"
+                        :aria-label="t('converter.resetParameters')"
                         native-type="button"
                         @keydown.esc.stop="cancelResetConfirm"
                       >
-                        {{ t("重置") }}
+                        {{ t("common.reset") }}
                       </el-button>
                     </template>
                     <div class="pub-reset-confirm" @keydown.esc.stop.prevent="cancelResetConfirm">
                       <p class="pub-reset-confirm__desc">
-                        {{ t("将清空订阅链接，恢复默认生成类型与高级参数，并清除已生成的链接。") }}
+                        {{ t("converter.resetHint") }}
                       </p>
                       <div class="pub-reset-confirm__actions">
                         <el-button
@@ -1485,14 +1478,14 @@ onMounted(async () => {
                           native-type="button"
                           @click="cancelResetConfirm"
                         >
-                          {{ t("取消") }}
+                          {{ t("common.cancel") }}
                         </el-button>
                         <el-button
                           class="pub-reset-confirm__confirm"
                           native-type="button"
                           @click="confirmReset"
                         >
-                          {{ t("确认重置") }}
+                          {{ t("common.confirmReset") }}
                         </el-button>
                       </div>
                     </div>
@@ -1504,9 +1497,9 @@ onMounted(async () => {
                 <div class="pub-sheet-body">
                   <div class="pub-field pub-field--source">
                     <div class="pub-label-row">
-                      <label class="pub-label" for="source-url">{{ t("订阅链接") }}</label>
+                      <label class="pub-label" for="source-url">{{ t("common.subscriptionUrl") }}</label>
                       <span class="pub-label-hint">
-                        {{ t("每行一个链接，或用 {sep} 分隔", { sep: "|" }) }}
+                        {{ t("converter.oneLinkPerLineSeparateSep", { sep: "|" }) }}
                       </span>
                     </div>
                     <PubTextarea
@@ -1517,7 +1510,7 @@ onMounted(async () => {
                       :class="{ 'is-invalid': errors.sourceSubUrl }"
                       :aria-invalid="Boolean(errors.sourceSubUrl)"
                       aria-describedby="source-url-error"
-                      :placeholder="t('粘贴订阅链接或单节点链接')"
+                      :placeholder="t('converter.pasteSubscriptionUrlSingleNodeLink')"
                       spellcheck="false"
                       autocomplete="off"
                     />
@@ -1535,7 +1528,7 @@ onMounted(async () => {
                   <div class="pub-primary-grid">
                     <div class="pub-field">
                       <div class="pub-label-row">
-                        <label class="pub-label" for="target-type" @click.prevent>{{ t("生成类型") }}</label>
+                        <label class="pub-label" for="target-type" @click.prevent>{{ t("converter.outputType") }}</label>
                       </div>
                       <div
                         class="pub-select-host"
@@ -1550,7 +1543,7 @@ onMounted(async () => {
                           :class="{ 'is-invalid': errors.targetKey, 'is-open': targetMenuOpen }"
                           :aria-invalid="Boolean(errors.targetKey)"
                           fit-input-width
-                          :placeholder="t('选择生成类型')"
+                          :placeholder="t('converter.selectOutputType')"
                           :offset="POPUP_OFFSET"
                           popper-class="pub-select-popper pub-select-popper--target"
                           @visible-change="targetMenuOpen = $event"
@@ -1606,7 +1599,7 @@ onMounted(async () => {
 
                     <div class="pub-field">
                       <div class="pub-label-row">
-                        <label class="pub-label" for="remote-config" @click.prevent>{{ t("规则配置") }}</label>
+                        <label class="pub-label" for="remote-config" @click.prevent>{{ t("common.ruleConfig") }}</label>
                         <button
                           v-if="canInspectSelectedRemote"
                           type="button"
@@ -1617,7 +1610,7 @@ onMounted(async () => {
                         >
                           <RefreshCw v-if="remoteInspectLoading" class="pub-spin" aria-hidden="true" />
                           <ScanSearch v-else aria-hidden="true" />
-                          <span>{{ t("检验此规则") }}</span>
+                          <span>{{ t("converter.inspectRule") }}</span>
                         </button>
                       </div>
                       <div
@@ -1638,7 +1631,7 @@ onMounted(async () => {
                           popper-class="pub-select-popper pub-select-popper--remote"
                           :class="{ 'is-invalid': errors.remoteConfig, 'is-open': remoteMenuOpen }"
                           :aria-invalid="Boolean(errors.remoteConfig)"
-                          :placeholder="t('选择或输入规则地址')"
+                          :placeholder="t('common.selectEnterRuleUrl')"
                           @visible-change="remoteMenuOpen = $event"
                           @change="blurSelectAfterPick(remoteSelectRef)"
                         >
@@ -1659,7 +1652,7 @@ onMounted(async () => {
                           </template>
                           <el-option
                             v-if="remoteConfigCustom"
-                            :label="internalRuleId(remoteConfigCustom) ? t('内部规则引用 · {id}', { id: internalRuleId(remoteConfigCustom)! }) : remoteConfigCustom"
+                            :label="internalRuleId(remoteConfigCustom) ? t('common.internalRuleReferenceId', { id: internalRuleId(remoteConfigCustom)! }) : remoteConfigCustom"
                             :value="remoteConfigCustom"
                           />
                           <el-option-group
@@ -1693,331 +1686,13 @@ onMounted(async () => {
                     </div>
                   </div>
 
-                  <div class="pub-advanced-wrap">
-                    <el-button
-                      text
-                      native-type="button"
-                      class="pub-adv-toggle"
-                      :aria-expanded="advancedOpen"
-                      aria-controls="advanced-panel"
-                      @click="advancedOpen = !advancedOpen"
-                    >
-                      <span class="pub-adv-toggle__icon" aria-hidden="true">
-                        <SlidersHorizontal />
-                      </span>
-                      <span class="pub-adv-toggle__copy">
-                        <strong class="pub-adv-toggle__title">{{ t("高级设置") }}</strong>
-                        <small>{{ t("筛选节点、调整连接参数与客户端兼容选项") }}</small>
-                      </span>
-                      <span class="pub-adv-toggle__action">
-                        <span v-if="advancedActiveCount > 0" class="pub-adv-toggle__badge">
-                          {{ t("已调整 {count} 项", { count: advancedActiveCount }) }}
-                        </span>
-                        <span class="pub-adv-toggle__label">{{ advancedOpen ? t("收起") : t("展开") }}</span>
-                        <ChevronDown
-                          class="pub-adv-toggle__chevron"
-                          :class="{ 'is-open': advancedOpen }"
-                          aria-hidden="true"
-                        />
-                      </span>
-                    </el-button>
-
-                    <div
-                      class="pub-adv-reveal"
-                      :class="{ 'is-open': advancedOpen }"
-                      :inert="!advancedOpen"
-                      :aria-hidden="!advancedOpen"
-                    >
-                      <div id="advanced-panel" class="pub-adv-panel">
-                        <div class="pub-adv-groups">
-                          <section class="pub-adv-group" aria-labelledby="adv-group-nodes">
-                            <header class="pub-adv-group__head">
-                              <h2 id="adv-group-nodes">{{ t("节点与命名") }}</h2>
-                              <p>{{ t("筛选或重命名节点，留空保持原样") }}</p>
-                            </header>
-                            <div class="pub-adv-fields">
-                              <div class="pub-field pub-field--compact">
-                                <div class="pub-field-label-row">
-                                  <label for="include-remarks">{{ t("包含节点") }}</label>
-                                  <PubHelp
-                                    :title="t('包含节点')"
-                                    :desc="t('只保留名称匹配的节点，支持正则表达式；多个关键词用 | 分隔，留空则不过滤。')"
-                                    :example="t('香港|日本')"
-                                  />
-                                </div>
-                                <PubTextarea
-                                  id="include-remarks"
-                                  v-model="form.includeRemarks"
-                                  :rows="1"
-                                  class="pub-resizable-line"
-                                  :placeholder="t('如 香港|日本')"
-                                  autocomplete="off"
-                                  spellcheck="false"
-                                  @keydown.enter.prevent
-                                />
-                              </div>
-                              <div class="pub-field pub-field--compact">
-                                <div class="pub-field-label-row">
-                                  <label for="exclude-remarks">{{ t("排除节点") }}</label>
-                                  <PubHelp
-                                    :title="t('排除节点')"
-                                    :desc="t('排除名称匹配的节点，支持正则表达式；多个关键词用 | 分隔，留空则不排除。')"
-                                    :example="t('过期|剩余流量|官网')"
-                                  />
-                                </div>
-                                <PubTextarea
-                                  id="exclude-remarks"
-                                  v-model="form.excludeRemarks"
-                                  :rows="1"
-                                  class="pub-resizable-line"
-                                  :placeholder="t('如 过期|官网')"
-                                  autocomplete="off"
-                                  spellcheck="false"
-                                  @keydown.enter.prevent
-                                />
-                              </div>
-                              <div class="pub-field pub-field--compact">
-                                <div class="pub-field-label-row">
-                                  <label for="rename">{{ t("节点命名") }}</label>
-                                  <PubHelp
-                                    :title="t('节点命名')"
-                                    :desc="t('按「原名称@新名称」重命名节点，多条规则用反引号 ` 分隔，留空则保持原名。')"
-                                    :example="t('香港@香港01`日本@JP')"
-                                  />
-                                </div>
-                                <PubTextarea
-                                  id="rename"
-                                  v-model="form.rename"
-                                  :rows="1"
-                                  class="pub-resizable-line"
-                                  :placeholder="t('如 香港@香港01')"
-                                  autocomplete="off"
-                                  spellcheck="false"
-                                  @keydown.enter.prevent
-                                />
-                              </div>
-                              <div class="pub-field pub-field--compact">
-                                <div class="pub-field-label-row">
-                                  <label for="filename">{{ t("订阅命名") }}</label>
-                                  <PubHelp
-                                    :title="t('订阅命名')"
-                                    :desc="t('自定义导出的订阅文件名，只填名称、不要带路径；留空使用默认文件名。')"
-                                    example="my-sub"
-                                  />
-                                </div>
-                                <PubTextarea
-                                  id="filename"
-                                  v-model="form.filename"
-                                  :rows="1"
-                                  class="pub-resizable-line"
-                                  :placeholder="t('留空使用站点默认命名')"
-                                  autocomplete="off"
-                                  spellcheck="false"
-                                  @keydown.enter.prevent
-                                />
-                              </div>
-                            </div>
-                            <div class="pub-option-grid">
-                              <div class="pub-option">
-                                <el-checkbox v-model="form.nodeList" class="pub-check">{{ t("仅输出节点信息") }}</el-checkbox>
-                                <PubHelp
-                                  :title="t('仅输出节点信息')"
-                                  :desc="t('只生成节点列表，不包含策略组和分流规则，适合把节点导入其他客户端或测速。')"
-                                  :example="t('生成 Clash 节点列表 / 节点 JSON')"
-                                />
-                              </div>
-                              <div class="pub-option">
-                                <el-checkbox v-model="form.insert" class="pub-check">{{ t("插入默认节点") }}</el-checkbox>
-                                <PubHelp
-                                  :title="t('插入默认节点')"
-                                  :desc="t('在订阅开头加入服务端预设的提示节点（如官网地址、剩余流量），需要保留这些提示时开启。')"
-                                  :example="t('保留剩余流量、到期时间提示节点')"
-                                />
-                              </div>
-                              <div class="pub-option">
-                                <el-checkbox v-model="form.sort" class="pub-check">{{ t("基础节点排序") }}</el-checkbox>
-                                <PubHelp
-                                  :title="t('基础节点排序')"
-                                  :desc="t('按名称重新排序节点或策略组，方便按地区、字母顺序查找。')"
-                                  :example="t('节点按字母或地区顺序排列')"
-                                />
-                              </div>
-                              <div class="pub-option">
-                                <el-checkbox v-model="form.fdn" class="pub-check">{{ t("过滤不支持节点") }}</el-checkbox>
-                                <PubHelp
-                                  :title="t('过滤不支持节点')"
-                                  :desc="t('剔除当前客户端不支持的节点，避免导入后因为节点不兼容而报错。')"
-                                  :example="t('Surge 转换时剔除不支持的协议节点')"
-                                />
-                              </div>
-                            </div>
-                          </section>
-
-                          <section class="pub-adv-group" aria-labelledby="adv-group-connection">
-                            <header class="pub-adv-group__head">
-                              <h2 id="adv-group-connection">{{ t("连接与订阅") }}</h2>
-                              <p>{{ t("协议开关、更新间隔与设备信息") }}</p>
-                            </header>
-                            <div class="pub-option-grid">
-                              <div class="pub-option">
-                                <el-checkbox v-model="form.udp" class="pub-check">{{ t("启用 UDP") }}</el-checkbox>
-                                <PubHelp
-                                  :title="t('启用 UDP')"
-                                  :desc="t('允许节点转发 UDP 流量，游戏、语音通话等场景通常需要开启。')"
-                                  :example="t('香港节点开启 UDP 用于游戏')"
-                                />
-                              </div>
-                              <div class="pub-option">
-                                <el-checkbox v-model="form.xudp" class="pub-check">{{ t("启用 XUDP") }}</el-checkbox>
-                                <PubHelp
-                                  :title="t('启用 XUDP')"
-                                  :desc="t('为 VLESS / VMess 等节点启用 XUDP 复用，UDP 直连失败或丢包时可以开启试试。')"
-                                  :example="t('VLESS 节点 UDP 游戏 / 语音')"
-                                />
-                              </div>
-                              <div class="pub-option">
-                                <el-checkbox v-model="form.tfo" class="pub-check">{{ t("启用 TFO") }}</el-checkbox>
-                                <PubHelp
-                                  :title="t('启用 TFO')"
-                                  :desc="t('开启 TCP Fast Open 来缩短连接建立时间，需要服务端和网络同时支持。')"
-                                  :example="t('服务端支持 TFO 时勾选')"
-                                />
-                              </div>
-                              <div class="pub-option">
-                                <el-checkbox v-model="form.tls13" class="pub-check">{{ t("开启 TLS 1.3") }}</el-checkbox>
-                                <PubHelp
-                                  :title="t('开启 TLS 1.3')"
-                                  :desc="t('为支持 TLS 1.3 的节点启用 TLS 1.3，客户端和服务端都支持时再打开。')"
-                                  :example="t('节点支持 TLS 1.3 时勾选')"
-                                />
-                              </div>
-                              <div class="pub-option">
-                                <el-checkbox v-model="form.scv" class="pub-check">{{ t("跳过证书验证") }}</el-checkbox>
-                                <PubHelp
-                                  :title="t('跳过证书验证')"
-                                  :desc="t('忽略 TLS 证书校验，仅用于自签名证书导致无法连接的节点；会降低连接安全性。')"
-                                  :example="t('自签名证书节点连接失败时尝试')"
-                                />
-                              </div>
-                            </div>
-                            <div class="pub-adv-fields">
-                              <div class="pub-field pub-field--compact">
-                                <div class="pub-field-label-row">
-                                  <label for="interval">{{ t("更新间隔") }} <span class="pub-label-hint">{{ t("（天）") }}</span></label>
-                                  <PubHelp
-                                    :title="t('更新间隔（天）')"
-                                    :desc="t('订阅的自动更新间隔天数，留空则不写入；范围 1–3650 天。')"
-                                    :example="t('1（每天更新）')"
-                                  />
-                                </div>
-                                <PubTextarea
-                                  id="interval"
-                                  v-model="form.interval"
-                                  :rows="1"
-                                  class="pub-resizable-line"
-                                  inputmode="numeric"
-                                  :class="{ 'is-invalid': errors.interval }"
-                                  :aria-invalid="Boolean(errors.interval)"
-                                  :placeholder="t('如 1 或 7')"
-                                  autocomplete="off"
-                                  spellcheck="false"
-                                  @keydown.enter.prevent
-                                />
-                                <el-text v-if="errors.interval" type="danger" size="small" class="pub-error">
-                                  {{ errors.interval }}
-                                </el-text>
-                              </div>
-                              <div class="pub-field pub-field--compact">
-                                <div class="pub-field-label-row">
-                                  <label for="devid">{{ t("远程设备") }}</label>
-                                  <PubHelp
-                                    :title="t('远程设备')"
-                                    :desc="t('仅 Quantumult X 远程资源需要填写设备 ID，其他客户端留空即可。')"
-                                    example="A1B2C3D4E5F6"
-                                  />
-                                </div>
-                                <PubTextarea
-                                  id="devid"
-                                  v-model="form.devid"
-                                  :rows="1"
-                                  class="pub-resizable-line"
-                                  :placeholder="t('如 A1B2C3D4E5F6')"
-                                  autocomplete="off"
-                                  spellcheck="false"
-                                  @keydown.enter.prevent
-                                />
-                              </div>
-                            </div>
-                          </section>
-
-                          <section class="pub-adv-group" aria-labelledby="adv-group-client">
-                            <header class="pub-adv-group__head">
-                              <h2 id="adv-group-client">{{ t("客户端兼容") }}</h2>
-                              <p>{{ t("按使用的客户端选择兼容选项") }}</p>
-                            </header>
-                            <div class="pub-option-grid pub-option-grid--client">
-                              <div class="pub-option">
-                                <el-checkbox v-model="form.emoji" class="pub-check">Emoji</el-checkbox>
-                                <PubHelp
-                                  title="Emoji"
-                                  :desc="t('在节点名称前加上地区或国旗 Emoji，方便在客户端里快速辨认地区。')"
-                                  :example="t('香港节点显示为 🇭🇰 香港')"
-                                />
-                              </div>
-                              <div class="pub-option">
-                                <el-checkbox v-model="form.expand" class="pub-check">{{ t("展开规则全文") }}</el-checkbox>
-                                <PubHelp
-                                  :title="t('展开规则全文')"
-                                  :desc="t('把远程规则集展开成完整规则写入订阅；配置太大或客户端支持 rule-provider 时可以关闭。')"
-                                  :example="t('Clash 使用 rule-provider 时可关闭')"
-                                />
-                              </div>
-                              <div class="pub-option">
-                                <el-checkbox v-model="form.appendType" class="pub-check">{{ t("插入节点类型") }}</el-checkbox>
-                                <PubHelp
-                                  :title="t('插入节点类型')"
-                                  :desc="t('在节点名称后加上协议标记，方便在客户端里区分不同协议的节点。')"
-                                  :example="t('香港节点显示为 香港 [SS]')"
-                                />
-                              </div>
-                              <div class="pub-option">
-                                <el-checkbox v-model="form.newName" class="pub-check">{{ t("Clash 新字段名") }}</el-checkbox>
-                                <PubHelp
-                                  :title="t('Clash 新字段名')"
-                                  :desc="t('使用新版 Clash 字段名（proxies、proxy-groups、rules）。Mihomo、Clash Verge Rev、Stash 等新客户端保持开启，旧客户端不兼容时再关闭。')"
-                                  :example="t('Mihomo / Clash Verge Rev / Stash 保持开启')"
-                                />
-                              </div>
-                              <div class="pub-option">
-                                <el-checkbox v-model="form.clashDoh" class="pub-check">Clash.DoH</el-checkbox>
-                                <PubHelp
-                                  title="Clash.DoH"
-                                  :desc="t('为 Clash 配置写入 DoH DNS 设置，仅在目标为 Clash 且客户端支持 DoH 时需要开启。')"
-                                  :example="t('Clash 启用 DoH 解析时勾选')"
-                                />
-                              </div>
-                              <div class="pub-option">
-                                <el-checkbox v-model="form.surgeDoh" class="pub-check">Surge.DoH</el-checkbox>
-                                <PubHelp
-                                  title="Surge.DoH"
-                                  :desc="t('为 Surge 配置写入 DoH DNS 设置，仅在目标为 Surge 时生效。')"
-                                  :example="t('Surge 配置使用 DoH 时勾选')"
-                                />
-                              </div>
-                              <div class="pub-option">
-                                <el-checkbox v-model="form.singboxIpv6" class="pub-check">Sing-Box IPv6</el-checkbox>
-                                <PubHelp
-                                  title="Sing-Box IPv6"
-                                  :desc="t('允许 Sing-Box 通过 IPv6 解析并连接节点，仅在目标为 Sing-Box 且节点支持 IPv6 时开启。')"
-                                  :example="t('Sing-Box 节点含 IPv6 地址时勾选')"
-                                />
-                              </div>
-                            </div>
-                          </section>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
+                  <AdvancedOptions
+                    v-model:open="advancedOpen"
+                    :form="form"
+                    :advanced-active-count="advancedActiveCount"
+                    :interval-error="errors.interval"
+                    @patch="Object.assign(form, $event)"
+                  />
 
                   <el-alert
                     v-if="serviceNotice"
@@ -2033,11 +1708,11 @@ onMounted(async () => {
                   <p class="pub-sheet-foot__hint">
                     <ShieldCheck aria-hidden="true" />
                     <span v-if="shortLinkAvailable">
-                      {{ t("短链隐藏原始地址 · 默认 {days} 天", { days: config.shortLink.defaultTtlDays }) }}
+                      {{ t("converter.shortLinksHideOriginalUrlDays", { days: config.shortLink.defaultTtlDays }) }}
                       · {{ shortRenewalHint }}
                     </span>
                     <span v-else>
-                      {{ t("转换参数仅用于生成订阅地址，短链不会反向暴露原始链接") }}
+                      {{ t("converter.conversionOptionsOnlyUsedBuildLink") }}
                     </span>
                   </p>
                   <div class="pub-sheet-foot__btns">
@@ -2050,7 +1725,7 @@ onMounted(async () => {
                       :title="convertBlockedReason || undefined"
                       @click="runPreview"
                     >
-                      {{ previewLoading ? t("检查中…") : t("先检查") }}
+                      {{ previewLoading ? t("converter.checking") : t("converter.quickCheck") }}
                     </el-button>
                     <el-button
                       native-type="button"
@@ -2060,7 +1735,7 @@ onMounted(async () => {
                       :title="convertBlockedReason || undefined"
                       @click="generateLong"
                     >
-                      {{ t("生成订阅链接") }}
+                      {{ t("converter.generateSubscriptionUrl") }}
                     </el-button>
                     <el-button
                       type="primary"
@@ -2071,7 +1746,7 @@ onMounted(async () => {
                       :disabled="!shortLinkAvailable"
                       :title="shortLinkBlockedReason || undefined"
                     >
-                      {{ creatingShort ? t("生成中…") : t("生成短链") }}
+                      {{ creatingShort ? t("converter.generating") : t("converter.generateShortLink") }}
                     </el-button>
                   </div>
                 </footer>
@@ -2083,7 +1758,7 @@ onMounted(async () => {
                 v-if="previewVisible"
                 ref="previewCardRef"
                 class="pub-result-wrap pub-preview-wrap"
-                :aria-label="t('订阅快检预览')"
+                :aria-label="t('converter.subscriptionQuickPreview')"
               >
                 <el-card
                   shadow="never"
@@ -2095,7 +1770,7 @@ onMounted(async () => {
                 >
                   <div class="pub-result-head pub-preview-head">
                     <div class="pub-result-title-wrap pub-preview-title-wrap">
-                      <h2>{{ t("订阅快检预览") }}</h2>
+                      <h2>{{ t("converter.subscriptionQuickPreview") }}</h2>
                       <span
                         v-if="!previewLoading && previewResult"
                         class="pub-preview-format-pill"
@@ -2113,9 +1788,9 @@ onMounted(async () => {
                         }"
                       >
                         <span class="pub-result-state__dot" aria-hidden="true" />
-                        <template v-if="previewLoading">{{ t("检查中…") }}</template>
-                        <template v-else-if="previewError || previewResult?.ok === false">{{ t("检查异常") }}</template>
-                        <template v-else>{{ t("上游可用") }}</template>
+                        <template v-if="previewLoading">{{ t("converter.checking") }}</template>
+                        <template v-else-if="previewError || previewResult?.ok === false">{{ t("publicTools.checkFailed") }}</template>
+                        <template v-else>{{ t("converter.upstreamOk") }}</template>
                       </span>
                       <el-button
                         v-if="previewLoading"
@@ -2125,7 +1800,7 @@ onMounted(async () => {
                         :icon="X"
                         @click="cancelPreview(false)"
                       >
-                        {{ t("取消") }}
+                        {{ t("common.cancel") }}
                       </el-button>
                       <el-button
                         v-else
@@ -2133,59 +1808,59 @@ onMounted(async () => {
                         size="small"
                         class="pub-preview-action-btn"
                         :icon="X"
-                        :aria-label="t('关闭预览')"
+                        :aria-label="t('converter.closePreview')"
                         @click="clearPreview"
                       >
-                        {{ t("关闭") }}
+                        {{ t("common.close") }}
                       </el-button>
                     </div>
                   </div>
 
                   <div v-if="previewLoading" class="pub-preview-loading" role="status">
                     <span class="pub-inspect-placeholder__dot" aria-hidden="true" />
-                    <span>{{ t("正在请求转换后端并解析节点概览…") }}</span>
+                    <span>{{ t("converter.previewLoadingHint") }}</span>
                   </div>
 
                   <div v-else-if="previewError" class="pub-preview-error" role="alert">
                     <CircleAlert class="pub-preview-error__icon" aria-hidden="true" />
                     <div class="pub-preview-error__body">
-                      <strong>{{ t("无法完成订阅检查") }}</strong>
+                      <strong>{{ t("converter.unableCompleteSubscriptionCheck") }}</strong>
                       <p>{{ previewError }}</p>
                     </div>
                   </div>
 
                   <div v-else-if="previewResult" class="pub-preview-body">
                     <el-text v-if="previewStale" type="warning" size="small" class="pub-warn">
-                      {{ t("参数已修改，预览结果仍对应上次检查的配置。") }}
+                      {{ t("converter.stalePreviewHint") }}
                     </el-text>
 
                     <div class="pub-preview-metrics">
                       <div class="pub-preview-metric">
-                        <span class="pub-preview-metric__label">{{ t("响应状态") }}</span>
+                        <span class="pub-preview-metric__label">{{ t("converter.status") }}</span>
                         <strong class="pub-preview-metric__value">
-                          {{ previewResult.status ? `HTTP ${previewResult.status}` : t("不可达") }}
+                          {{ previewResult.status ? `HTTP ${previewResult.status}` : t("converter.unreachable") }}
                         </strong>
                       </div>
                       <div class="pub-preview-metric">
-                        <span class="pub-preview-metric__label">{{ t("节点数") }}</span>
+                        <span class="pub-preview-metric__label">{{ t("common.nodes") }}</span>
                         <strong class="pub-preview-metric__value">
                           {{ previewResult.nodeCount !== null ? previewResult.nodeCount : "—" }}
                         </strong>
                       </div>
                       <div v-if="previewResult.groupCount !== null" class="pub-preview-metric">
-                        <span class="pub-preview-metric__label">{{ t("策略组") }}</span>
+                        <span class="pub-preview-metric__label">{{ t("common.policyGroups") }}</span>
                         <strong class="pub-preview-metric__value">{{ previewResult.groupCount }}</strong>
                       </div>
                       <div v-if="previewResult.ruleCount !== null" class="pub-preview-metric">
-                        <span class="pub-preview-metric__label">{{ t("分流规则") }}</span>
+                        <span class="pub-preview-metric__label">{{ t("common.routingRules") }}</span>
                         <strong class="pub-preview-metric__value">{{ previewResult.ruleCount }}</strong>
                       </div>
                       <div class="pub-preview-metric">
-                        <span class="pub-preview-metric__label">{{ t("响应大小") }}</span>
+                        <span class="pub-preview-metric__label">{{ t("common.responseSize") }}</span>
                         <strong class="pub-preview-metric__value">{{ formatPreviewBytes(previewResult.bytes) }}</strong>
                       </div>
                       <div class="pub-preview-metric">
-                        <span class="pub-preview-metric__label">{{ t("耗时") }}</span>
+                        <span class="pub-preview-metric__label">{{ t("common.latency") }}</span>
                         <strong class="pub-preview-metric__value">{{ previewResult.elapsedMs }} ms</strong>
                       </div>
                     </div>
@@ -2204,7 +1879,7 @@ onMounted(async () => {
 
                     <div v-if="previewProtocols.length > 0" class="pub-preview-section">
                       <div class="pub-preview-section__head">
-                        <span>{{ t("协议分布") }}</span>
+                        <span>{{ t("converter.protocolBreakdown") }}</span>
                       </div>
                       <div class="pub-preview-pills">
                         <span
@@ -2220,8 +1895,8 @@ onMounted(async () => {
 
                     <div v-if="previewResult.sample.length > 0" class="pub-preview-section">
                       <div class="pub-preview-section__head">
-                        <span>{{ t("节点样本（前 {count} 条）", { count: previewResult.sample.length }) }}</span>
-                        <span class="pub-preview-section__hint">{{ t("仅展示名称与协议，不暴露服务器与凭据") }}</span>
+                        <span>{{ t("converter.sampleNodesFirstCount", { count: previewResult.sample.length }) }}</span>
+                        <span class="pub-preview-section__hint">{{ t("converter.previewPrivacy") }}</span>
                       </div>
                       <ul class="pub-preview-samples">
                         <li
@@ -2244,16 +1919,16 @@ onMounted(async () => {
                 v-if="outputReady"
                 ref="resultCardRef"
                 class="pub-result-wrap"
-                :aria-label="t('转换结果')"
+                :aria-label="t('converter.conversionResult')"
               >
                 <el-card shadow="never" class="pub-card pub-result-card pub-output is-ready">
                   <div class="pub-result-head">
                     <div class="pub-result-title-wrap">
-                      <h2>{{ t("转换结果") }}</h2>
+                      <h2>{{ t("converter.conversionResult") }}</h2>
                     </div>
                     <span class="pub-result-state is-ready">
                       <span class="pub-result-state__dot" aria-hidden="true" />
-                      {{ t("已生成") }}
+                      {{ t("converter.generated") }}
                     </span>
                   </div>
 
@@ -2261,26 +1936,26 @@ onMounted(async () => {
                     <div v-if="shortUrl" class="pub-output__item is-active">
                       <div class="pub-output__head">
                         <label class="pub-output__label" for="custom-short-url">
-                          {{ t("订阅短链") }}
-                          <span class="pub-recommend-badge">{{ t("推荐") }}</span>
+                          {{ t("converter.subscriptionShortLink") }}
+                          <span class="pub-recommend-badge">{{ t("common.recommended") }}</span>
                         </label>
-                        <span class="pub-output__note">{{ t("隐藏原始订阅链接") }}</span>
+                        <span class="pub-output__note">{{ t("converter.hideOriginalSubscriptionUrl") }}</span>
                       </div>
                       <div class="pub-output__control">
                         <output
                           id="custom-short-url"
                           class="pub-output__value"
-                          :aria-label="t('订阅短链')"
+                          :aria-label="t('converter.subscriptionShortLink')"
                           spellcheck="false"
                         >{{ shortUrl }}</output>
                         <el-button
                           class="pub-copy-btn"
                           :class="{ 'is-copied': isCopied('short') }"
                           :icon="isCopied('short') ? Check : Copy"
-                          :aria-label="isCopied('short') ? t('已复制订阅短链') : t('复制订阅短链')"
-                          @click="copyText(shortUrl, t('订阅短链'), 'short')"
+                          :aria-label="isCopied('short') ? t('converter.subscriptionShortLinkCopied') : t('converter.copySubscriptionShortLink')"
+                          @click="copyText(shortUrl, t('converter.subscriptionShortLink'), 'short')"
                         >
-                          {{ isCopied("short") ? t("已复制") : t("复制短链") }}
+                          {{ isCopied("short") ? t("common.copied") : t("converter.copyShortLink") }}
                         </el-button>
                       </div>
                       <el-text
@@ -2289,37 +1964,37 @@ onMounted(async () => {
                         size="small"
                         class="pub-output__meta"
                       >
-                        {{ t("{time} 到期", { time: formatDateTime(shortExpiresAt) }) }} · {{ shortRenewalHint }}
+                        {{ t("converter.expiresTime", { time: formatDateTime(shortExpiresAt) }) }} · {{ shortRenewalHint }}
                       </el-text>
                       <el-text v-if="shortStale" type="warning" size="small" class="pub-warn">
-                        {{ t("参数已修改，短链仍对应上次生成的内容。") }}
+                        {{ t("converter.parametersChangedShortLinkStillPoints") }}
                       </el-text>
                     </div>
 
                     <div v-if="longUrl" class="pub-output__item is-active">
                       <div class="pub-output__head">
-                        <label class="pub-output__label" for="custom-sub-url">{{ t("订阅链接") }}</label>
-                        <span class="pub-output__note">{{ t("完整参数链接") }}</span>
+                        <label class="pub-output__label" for="custom-sub-url">{{ t("common.subscriptionUrl") }}</label>
+                        <span class="pub-output__note">{{ t("converter.fullParameterUrl") }}</span>
                       </div>
                       <div class="pub-output__control">
                         <output
                           id="custom-sub-url"
                           class="pub-output__value"
-                          :aria-label="t('订阅链接')"
+                          :aria-label="t('common.subscriptionUrl')"
                           spellcheck="false"
                         >{{ longUrl }}</output>
                         <el-button
                           class="pub-copy-btn"
                           :class="{ 'is-copied': isCopied('long') }"
                           :icon="isCopied('long') ? Check : Copy"
-                          :aria-label="isCopied('long') ? t('已复制订阅链接') : t('复制订阅链接')"
-                          @click="copyText(longUrl, t('订阅链接'), 'long')"
+                          :aria-label="isCopied('long') ? t('common.subscriptionUrlCopied') : t('common.copySubscriptionUrl')"
+                          @click="copyText(longUrl, t('common.subscriptionUrl'), 'long')"
                         >
-                          {{ isCopied("long") ? t("已复制") : t("复制链接") }}
+                          {{ isCopied("long") ? t("common.copied") : t("common.copyLink") }}
                         </el-button>
                       </div>
                       <el-text v-if="longStale" type="warning" size="small" class="pub-warn">
-                        {{ t("参数已修改，请重新生成。") }}
+                        {{ t("converter.parametersChangedGenerateAgain") }}
                       </el-text>
                     </div>
 
@@ -2328,11 +2003,11 @@ onMounted(async () => {
                         <div class="pub-quick-import__head">
                           <span class="pub-quick-import__title">
                             <Smartphone class="pub-quick-import__icon" aria-hidden="true" />
-                            <span>{{ t("一键导入客户端") }}</span>
+                            <span>{{ t("common.oneClickImport") }}</span>
                           </span>
                           <div class="pub-quick-import__head-right">
                             <span class="pub-quick-import__source" :class="{ 'is-short': Boolean(shortUrl) }">
-                              {{ shortUrl ? t("基于短链") : t("基于完整链接") }}
+                              {{ shortUrl ? t("converter.usingShortLink") : t("converter.usingFullUrl") }}
                             </span>
                             <button
                               type="button"
@@ -2341,7 +2016,7 @@ onMounted(async () => {
                               @click="openImportGuide()"
                             >
                               <BookOpen aria-hidden="true" />
-                              <span>{{ t("手动导入") }}</span>
+                              <span>{{ t("converter.manualImport") }}</span>
                             </button>
                           </div>
                         </div>
@@ -2363,10 +2038,10 @@ onMounted(async () => {
                         <p class="pub-quick-import__hint">
                           {{
                             shortUrl
-                              ? t("二维码与一键导入均使用短链，避免暴露原始订阅地址。")
+                              ? t("converter.bothQrCodeOneClickImport")
                               : shortLinkAvailable
-                                ? t("点击按钮唤起本地客户端导入；如需隐藏原地址，可先转为短链。")
-                                : t("点击按钮唤起本地客户端导入。")
+                                ? t("converter.clickLaunchLocalClientConvertShort")
+                                : t("converter.clickLaunchLocalClientImport")
                           }}
                         </p>
                       </div>
@@ -2379,17 +2054,17 @@ onMounted(async () => {
                               class="pub-qr-svg"
                               shape-rendering="crispEdges"
                               role="img"
-                              :aria-label="t('订阅链接二维码')"
+                              :aria-label="t('common.subscriptionQrCode')"
                             >
                               <rect width="100%" height="100%" fill="#ffffff" />
                               <path :d="qrData.path" fill="#0b1220" />
                             </svg>
                           </div>
-                          <span class="pub-quick-import__qr-caption">{{ t("扫码订阅") }}</span>
+                          <span class="pub-quick-import__qr-caption">{{ t("common.scanSubscribe") }}</span>
                         </template>
                         <div v-else class="pub-qr-fallback">
                           <QrCode class="pub-qr-fallback__icon" aria-hidden="true" />
-                          <span class="pub-qr-fallback__text">{{ t("链接较长，转为短链后可扫码") }}</span>
+                          <span class="pub-qr-fallback__text">{{ t("converter.urlTooLongQrConvertShort") }}</span>
                           <button
                             v-if="shortLinkAvailable && !creatingShort"
                             type="button"
@@ -2397,14 +2072,14 @@ onMounted(async () => {
                             @click="generateShort"
                           >
                             <Scissors aria-hidden="true" />
-                            <span>{{ t("转为短链") }}</span>
+                            <span>{{ t("converter.convertShortLink") }}</span>
                           </button>
                         </div>
                       </div>
                     </div>
 
                     <div v-if="longUrl && !shortUrl && shortLinkAvailable && !creatingShort && Boolean(qrData)" class="pub-output__alt">
-                      <span>{{ t("想隐藏原始订阅链接？") }}</span>
+                      <span>{{ t("converter.wantHideOriginalSubscriptionUrl") }}</span>
                       <button
                         type="button"
                         class="pub-inline-action"
@@ -2412,7 +2087,7 @@ onMounted(async () => {
                         @click="generateShort"
                       >
                         <Scissors aria-hidden="true" />
-                        <span>{{ creatingShort ? t("生成中…") : t("转为短链") }}</span>
+                        <span>{{ creatingShort ? t("converter.generating") : t("converter.convertShortLink") }}</span>
                       </button>
                     </div>
                   </div>
@@ -2423,16 +2098,16 @@ onMounted(async () => {
             <section
               v-if="recentRecords.length > 0"
               class="pub-result-wrap pub-recent-wrap"
-              :aria-label="t('最近生成')"
+              :aria-label="t('converter.recentLinks')"
             >
               <el-card shadow="never" class="pub-card pub-result-card pub-recent-card">
                 <div class="pub-result-head pub-recent-head">
                   <div class="pub-result-title-wrap pub-recent-title-wrap">
                     <h2>
                       <Clock class="pub-recent-head__icon" aria-hidden="true" />
-                      <span>{{ t("最近生成") }}</span>
+                      <span>{{ t("converter.recentLinks") }}</span>
                     </h2>
-                    <span class="pub-recent-scope">{{ t("仅保存在此浏览器 · 仅含短链") }}</span>
+                    <span class="pub-recent-scope">{{ t("converter.recentPrivacy") }}</span>
                   </div>
                   <el-button
                     native-type="button"
@@ -2441,7 +2116,7 @@ onMounted(async () => {
                     :icon="Trash2"
                     @click="clearRecentRecords"
                   >
-                    {{ t("清空") }}
+                    {{ t("common.clear") }}
                   </el-button>
                 </div>
 
@@ -2455,7 +2130,7 @@ onMounted(async () => {
                       <div class="pub-recent-item__meta">
                         <span class="pub-recent-item__target">{{ targetLabelForKey(item.targetKey) }}</span>
                         <span v-if="item.nodeCount !== null" class="pub-recent-item__nodes">
-                          {{ t("{count} 节点", { count: item.nodeCount }) }}
+                          {{ t("common.countNodes", { count: item.nodeCount }) }}
                         </span>
                         <span class="pub-recent-item__time">{{ formatDateTime(item.createdAt) }}</span>
                       </div>
@@ -2468,9 +2143,9 @@ onMounted(async () => {
                         class="pub-copy-btn pub-recent-btn"
                         :class="{ 'is-copied': isCopied(`recent-${item.id}`) }"
                         :icon="isCopied(`recent-${item.id}`) ? Check : Copy"
-                        @click="copyText(item.shortUrl, t('订阅短链'), `recent-${item.id}`)"
+                        @click="copyText(item.shortUrl, t('converter.subscriptionShortLink'), `recent-${item.id}`)"
                       >
-                        {{ isCopied(`recent-${item.id}`) ? t("已复制") : t("复制") }}
+                        {{ isCopied(`recent-${item.id}`) ? t("common.copied") : t("common.copy") }}
                       </el-button>
                       <a
                         :href="item.shortUrl"
@@ -2479,13 +2154,13 @@ onMounted(async () => {
                         class="pub-recent-open-link"
                       >
                         <ExternalLink aria-hidden="true" />
-                        <span>{{ t("打开") }}</span>
+                        <span>{{ t("converter.open") }}</span>
                       </a>
                       <button
                         type="button"
                         class="pub-recent-del-btn"
-                        :title="t('删除记录')"
-                        :aria-label="t('删除记录')"
+                        :title="t('converter.deleteRecord')"
+                        :aria-label="t('converter.deleteRecord')"
                         @click="deleteRecentRecord(item.id)"
                       >
                         <Trash2 aria-hidden="true" />
@@ -2514,7 +2189,7 @@ onMounted(async () => {
         </TabPanelTransition>
       </div>
 
-      <footer class="pub-footer" :aria-label="t('站点信息')">
+      <footer class="pub-footer" :aria-label="t('converter.siteInformation')">
         <span v-if="versionProvider" class="pub-footer__copyright">© {{ currentYear }} {{ versionProvider }}</span>
         <span v-if="versionProvider && serviceVersion" class="pub-footer__sep" aria-hidden="true">·</span>
         <span v-if="serviceVersion" class="pub-footer__version">{{ serviceVersion }}</span>
@@ -2526,7 +2201,7 @@ onMounted(async () => {
           @click="safetyNoticeOpen = true"
         >
           <ShieldAlert aria-hidden="true" />
-          <span>{{ t("安全与使用须知") }}</span>
+          <span>{{ t("converter.safetyUsageNotice") }}</span>
         </button>
       </footer>
     </div>
@@ -2536,12 +2211,12 @@ onMounted(async () => {
       class="pub-dialog"
       width="560px"
       align-center
-      :title="t('解析链接')"
+      :title="t('converter.parseLink')"
     >
       <p class="pub-dialog-desc">
-        {{ t("粘贴完整的订阅转换长链接，自动把参数填回表单。") }}
+        {{ t("converter.pasteFullSubscriptionConversionUrlFill") }}
       </p>
-      <label class="pub-field-label" for="parse-input">{{ t("长链接") }}</label>
+      <label class="pub-field-label" for="parse-input">{{ t("converter.fullSubscriptionUrl") }}</label>
       <PubTextarea
         id="parse-input"
         v-model="parseInput"
@@ -2555,17 +2230,17 @@ onMounted(async () => {
         {{ parseError }}
       </el-text>
       <el-text type="info" size="small" class="pub-hint">
-        {{ t("不支持解析 /d/<code> 短链，以免暴露原始订阅链接。") }}
+        {{ t("converter.shortLinksDCodeCannotParsed") }}
       </el-text>
       <template #footer>
-        <el-button @click="closeParse()">{{ t("取消") }}</el-button>
+        <el-button @click="closeParse()">{{ t("common.cancel") }}</el-button>
         <el-button
           type="primary"
           :icon="ClipboardPaste"
           :disabled="!parseInput.trim()"
           @click="confirmParse"
         >
-          {{ t("解析并填入") }}
+          {{ t("converter.parseFill") }}
         </el-button>
       </template>
     </el-dialog>
@@ -2575,7 +2250,7 @@ onMounted(async () => {
       class="pub-dialog pub-safety-dialog"
       width="480px"
       align-center
-      :title="t('安全与使用须知')"
+      :title="t('converter.safetyUsageNotice')"
     >
       <div class="pub-safety-hero" role="note">
         <span class="pub-safety-hero__badge" aria-hidden="true">
@@ -2583,10 +2258,10 @@ onMounted(async () => {
         </span>
         <div class="pub-safety-hero__copy">
           <p class="pub-safety-hero__title">
-            {{ t("在线转换涉及订阅链路转发，请务必知悉风险") }}
+            {{ t("converter.privacyNotice") }}
           </p>
           <p class="pub-safety-hero__sub">
-            {{ t("使用前请确认当前站点来源可靠、值得信任。") }}
+            {{ t("converter.makeSureTrustSiteBeforeSubmitting") }}
           </p>
         </div>
       </div>
@@ -2597,9 +2272,9 @@ onMounted(async () => {
             <Server />
           </span>
           <div class="pub-safety-item__body">
-            <p class="pub-safety-item__title">{{ t("链路经由服务端处理") }}</p>
+            <p class="pub-safety-item__title">{{ t("converter.processedViaServer") }}</p>
             <p class="pub-safety-item__desc">
-              {{ t("订阅链接与节点配置会经由当前服务及上游转换后端处理，服务端具备接触或记录请求链接的能力，存在泄露风险。") }}
+              {{ t("converter.subscriptionUrlsNodeConfigsPassThrough") }}
             </p>
           </div>
         </li>
@@ -2608,9 +2283,9 @@ onMounted(async () => {
             <ShieldAlert />
           </span>
           <div class="pub-safety-item__body">
-            <p class="pub-safety-item__title">{{ t("请仅使用可信服务") }}</p>
+            <p class="pub-safety-item__title">{{ t("converter.trustedServices") }}</p>
             <p class="pub-safety-item__desc">
-              {{ t("请仅在完全信任的服务或自建实例上使用；切勿将敏感或高价值订阅链接提交至不明来源的公开转换站。") }}
+              {{ t("converter.useOnlyServicesFullyTrustSelf") }}
             </p>
           </div>
         </li>
@@ -2619,9 +2294,9 @@ onMounted(async () => {
             <ShieldCheck />
           </span>
           <div class="pub-safety-item__body">
-            <p class="pub-safety-item__title">{{ t("降低暴露建议") }}</p>
+            <p class="pub-safety-item__title">{{ t("converter.tipsReduceExposure") }}</p>
             <p class="pub-safety-item__desc">
-              {{ t("对外分享时优先使用短链隐藏原始链接；对隐私要求较高的场景，推荐自行部署 Subgate 实例。") }}
+              {{ t("converter.preferShortLinksSharingHideOriginal") }}
             </p>
           </div>
         </li>
@@ -2629,7 +2304,7 @@ onMounted(async () => {
 
       <template #footer>
         <el-button type="primary" class="pub-safety-confirm" @click="safetyNoticeOpen = false">
-          {{ t("我已了解") }}
+          {{ t("converter.iUnderstand") }}
         </el-button>
       </template>
     </el-dialog>
@@ -2642,17 +2317,17 @@ onMounted(async () => {
     >
       <template #header="{ titleId, titleClass }">
         <div class="pub-preset-dialog__title-row">
-          <span :id="titleId" :class="titleClass">{{ t("管理本地预设") }}</span>
+          <span :id="titleId" :class="titleClass">{{ t("converter.manageLocalPresets") }}</span>
           <PubHelp
-            :title="t('本地预设')"
-            :desc="t('仅保存在此浏览器，不会上传服务器，也不包含订阅源链接。')"
-            :example="t('最多保存 {max} 个预设', { max: MAX_LOCAL_PRESETS })"
+            :title="t('converter.localPresets')"
+            :desc="t('converter.storedOnlyBrowserNeverUploadedSource')"
+            :example="t('converter.upMaxPresets', { max: MAX_LOCAL_PRESETS })"
           />
         </div>
       </template>
 
       <div class="pub-preset-save-row">
-        <label class="pub-field-label" for="preset-name-input">{{ t("保存当前表单参数") }}</label>
+        <label class="pub-field-label" for="preset-name-input">{{ t("converter.saveCurrentFormOptions") }}</label>
         <div class="pub-preset-save-control">
           <input
             id="preset-name-input"
@@ -2660,7 +2335,7 @@ onMounted(async () => {
             type="text"
             maxlength="48"
             class="pub-native-input"
-            :placeholder="t('输入预设名称，如：日常 Clash 分流')"
+            :placeholder="t('converter.enterNameEGDailyClash')"
             autocomplete="off"
             @input="presetNameError = ''"
             @keydown.enter.prevent="saveCurrentPreset"
@@ -2673,7 +2348,7 @@ onMounted(async () => {
             :disabled="!presetNameInput.trim()"
             @click="saveCurrentPreset"
           >
-            {{ t("保存") }}
+            {{ t("common.save") }}
           </el-button>
         </div>
         <el-text v-if="presetNameError" type="danger" size="small" class="pub-error" role="alert">
@@ -2682,14 +2357,14 @@ onMounted(async () => {
       </div>
 
       <div class="pub-preset-manage-head">
-        <span>{{ t("已保存预设（{count}/{max}）", { count: localPresets.length, max: MAX_LOCAL_PRESETS }) }}</span>
+        <span>{{ t("converter.savedPresetsCountMax", { count: localPresets.length, max: MAX_LOCAL_PRESETS }) }}</span>
         <button
           v-if="localPresets.length > 0"
           type="button"
           class="pub-inline-action"
           @click="clearAllPresets"
         >
-          {{ t("清空全部") }}
+          {{ t("converter.clearAll") }}
         </button>
       </div>
 
@@ -2701,24 +2376,24 @@ onMounted(async () => {
           </div>
           <div class="pub-preset-manage-item__actions">
             <el-button native-type="button" class="pub-preset-item-btn" @click="applyLocalPreset(preset)">
-              {{ t("应用") }}
+              {{ t("common.apply") }}
             </el-button>
             <el-button
               native-type="button"
               class="pub-preset-item-btn pub-preset-item-btn--icon"
               :icon="Trash2"
-              :aria-label="t('删除预设')"
+              :aria-label="t('converter.deletePreset')"
               @click="deleteLocalPreset(preset)"
             />
           </div>
         </li>
       </ul>
       <p v-else class="pub-preset-menu__empty">
-        {{ t("暂无本地预设") }}
+        {{ t("converter.noLocalPresetsYet") }}
       </p>
 
       <template #footer>
-        <el-button class="pub-preset-close-btn" @click="presetDialogOpen = false">{{ t("关闭") }}</el-button>
+        <el-button class="pub-preset-close-btn" @click="presetDialogOpen = false">{{ t("common.close") }}</el-button>
       </template>
     </el-dialog>
 

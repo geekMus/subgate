@@ -77,11 +77,11 @@ const emit = defineEmits<{
 const activeTab = ref<DiagTab>("validate");
 
 const routePresets = computed<RoutePresetItem[]>(() => [
-  { value: "www.google.com", desc: t("海外搜索") },
-  { value: "api.openai.com", desc: t("AI 服务") },
-  { value: "www.bilibili.com", desc: t("国内影音") },
-  { value: "github.com", desc: t("代码托管") },
-  { value: "192.168.1.1", desc: t("局域网 IP") },
+  { value: "www.google.com", desc: t("ruleHistory.globalSearch") },
+  { value: "api.openai.com", desc: t("common.aiServices") },
+  { value: "www.bilibili.com", desc: t("ruleHistory.chinaMedia") },
+  { value: "github.com", desc: t("ruleHistory.codeHosting") },
+  { value: "192.168.1.1", desc: t("ruleHistory.lanIp") },
 ]);
 
 function queryRouteSuggestions(queryString: string, cb: (items: RoutePresetItem[]) => void) {
@@ -113,9 +113,9 @@ const totalChanges = computed(
 
 const routeKindLabel = computed(() => {
   const kind = props.preview?.routeTest?.kind;
-  if (kind === "extra") return t("动态追加");
-  if (kind === "final") return t("兜底规则");
-  return t("内联规则");
+  if (kind === "extra") return t("common.dynamicExtras");
+  if (kind === "final") return t("admin.fallbackRule");
+  return t("common.inlineRules");
 });
 
 const tabIndex = computed(() =>
@@ -140,8 +140,8 @@ const iniDialogOpen = ref(false);
 const iniFullscreen = ref(false);
 const iniDialogDescription = computed(() =>
   iniLineCount.value
-    ? t("共 {count} 行，完整渲染结果", { count: iniLineCount.value })
-    : t("正在生成预览…"),
+    ? t("ruleHistory.countLinesFullRenderedOutput", { count: iniLineCount.value })
+    : t("ruleHistory.generatingPreview"),
 );
 
 function openIniDialog() {
@@ -152,14 +152,14 @@ function openIniDialog() {
 </script>
 
 <template>
-  <aside class="sg-diag-panel" v-bind="$attrs" :aria-label="t('实时诊断与路由测试')">
+  <aside class="sg-diag-panel" v-bind="$attrs" :aria-label="t('ruleHistory.liveDiagnosticsRouteTest')">
     <section class="sg-diag-route">
       <div class="sg-diag-route-head">
         <span class="sg-diag-route-title">
           <span class="sg-route-icon" aria-hidden="true">
             <ScanSearch class="h-3.5 w-3.5" />
           </span>
-          <span>{{ t("即时路由测试") }}</span>
+          <span>{{ t("ruleHistory.instantRouteTest") }}</span>
         </span>
       </div>
 
@@ -173,8 +173,8 @@ function openIniDialog() {
           size="small"
           class="mono sg-route-input"
           popper-class="sg-route-suggest-popper"
-          :aria-label="t('测试域名或 IP')"
-          :placeholder="t('点击选择预设，或输入域名 / IP')"
+          :aria-label="t('ruleHistory.testDomainIp')"
+          :placeholder="t('ruleHistory.pickPresetEnterDomainIp')"
           @update:model-value="(val: string | number) => emit('update:routeTestInput', String(val ?? ''))"
           @select="handlePresetSelect"
           @keyup.enter="emit('runRouteTest')"
@@ -195,7 +195,7 @@ function openIniDialog() {
           :loading="routeTesting"
           @click="emit('runRouteTest')"
         >
-          {{ t("测试") }}
+          {{ t("ruleHistory.test") }}
         </UiButton>
       </div>
 
@@ -212,7 +212,7 @@ function openIniDialog() {
         >
           <p v-if="!preview.routeTest.validInput" class="sg-route-err-text">
             <CircleAlert class="h-3.5 w-3.5 shrink-0" />
-            <span>{{ t("输入不是有效的域名、IP 或 URL") }}</span>
+            <span>{{ t("ruleHistory.inputNotValidDomainIpUrl") }}</span>
           </p>
           <template v-else-if="preview.routeTest.matched">
             <div class="sg-route-hit-top">
@@ -225,12 +225,12 @@ function openIniDialog() {
                 v-if="preview.routeTest.rule"
                 type="button"
                 class="sg-locate-btn"
-                :title="t('在列表中定位')"
-                :aria-label="t('在列表中定位')"
+                :title="t('ruleHistory.locateList')"
+                :aria-label="t('ruleHistory.locateList')"
                 @click="emit('locateRuleValue', preview.routeTest.rule)"
               >
                 <LocateFixed class="h-3.5 w-3.5" />
-                <span>{{ t("定位") }}</span>
+                <span>{{ t("ruleHistory.locate") }}</span>
               </button>
             </div>
             <p class="mono sg-route-rule-line" :title="preview.routeTest.rule ?? ''">
@@ -238,13 +238,13 @@ function openIniDialog() {
             </p>
           </template>
           <p v-else class="sg-route-miss-text">
-            {{ t("未匹配到可离线验证的内联规则或动态追加规则") }}
+            {{ t("ruleHistory.noInlineDynamicExtraRuleCould") }}
           </p>
           <p
             v-if="preview.routeTest.validInput && preview.routeTest.skippedRulesets > 0"
             class="sg-route-skip-note"
           >
-            {{ t("另有 {count} 条外部规则集由客户端解析", { count: preview.routeTest.skippedRulesets }) }}
+            {{ t("ruleHistory.countExternalRulesetsResolvedClient", { count: preview.routeTest.skippedRulesets }) }}
           </p>
         </div>
       </Transition>
@@ -265,7 +265,7 @@ function openIniDialog() {
         @click="switchTab('validate')"
       >
         <ShieldCheck class="h-3.5 w-3.5 shrink-0" />
-        <span>{{ t("校验") }}</span>
+        <span>{{ t("ruleHistory.validate") }}</span>
         <span
           v-if="errorCount || warningCount"
           class="sg-diag-badge"
@@ -283,7 +283,7 @@ function openIniDialog() {
         @click="switchTab('diff')"
       >
         <GitCompare class="h-3.5 w-3.5 shrink-0" />
-        <span>{{ t("变更") }}</span>
+        <span>{{ t("ruleHistory.changes") }}</span>
         <span v-if="totalChanges" class="sg-diag-badge is-info">{{ totalChanges }}</span>
       </button>
       <button
@@ -314,12 +314,12 @@ function openIniDialog() {
               <p class="sg-val-title">
                 {{
                   validating
-                    ? t("正在校验...")
+                    ? t("ruleHistory.validating")
                     : validation
                       ? validation.ok
-                        ? t("校验通过")
-                        : t("{errors} 个错误 · {warnings} 个警告", { errors: errorCount, warnings: warningCount })
-                      : t("等待校验")
+                        ? t("admin.verificationPassed")
+                        : t("ruleHistory.errorsErrorsWarningsWarnings", { errors: errorCount, warnings: warningCount })
+                      : t("ruleHistory.waitingValidate")
                 }}
               </p>
             </div>
@@ -327,12 +327,12 @@ function openIniDialog() {
               type="button"
               class="sg-locate-btn"
               :disabled="validating"
-              :title="t('重新校验')"
-              :aria-label="t('重新校验')"
+              :title="t('ruleHistory.validateAgain')"
+              :aria-label="t('ruleHistory.validateAgain')"
               @click="emit('runValidate')"
             >
               <RefreshCw class="h-3.5 w-3.5" :class="{ 'animate-spin': validating }" />
-              <span>{{ t("重新校验") }}</span>
+              <span>{{ t("ruleHistory.validateAgain") }}</span>
             </button>
           </div>
 
@@ -341,7 +341,7 @@ function openIniDialog() {
             <span class="sg-diag-empty-icon is-ok" aria-hidden="true">
               <CheckCircle2 class="h-4 w-4" />
             </span>
-            <p>{{ t("没有发现需要处理的问题") }}</p>
+            <p>{{ t("ruleHistory.noIssuesFound") }}</p>
           </div>
           <ul v-else-if="issues.length" class="sg-issue-list">
             <li
@@ -369,7 +369,7 @@ function openIniDialog() {
             <span class="sg-diag-empty-icon" aria-hidden="true">
               <GitCompare class="h-4 w-4" />
             </span>
-            <p>{{ t("当前草稿与已保存版本一致") }}</p>
+            <p>{{ t("ruleHistory.draftMatchesSavedVersion") }}</p>
           </div>
           <template v-else>
             <div class="sg-diff-bar">
@@ -385,7 +385,7 @@ function openIniDialog() {
                 @click="emit('revertAllDiff')"
               >
                 <RotateCcw class="h-3 w-3" />
-                <span>{{ t("全部撤销") }}</span>
+                <span>{{ t("ruleHistory.revertAll") }}</span>
               </button>
             </div>
             <ul class="sg-diff-list">
@@ -408,12 +408,12 @@ function openIniDialog() {
                   v-if="!disabled"
                   type="button"
                   class="sg-diff-revert-btn"
-                  :title="t('撤销此变更')"
-                  :aria-label="t('撤销此变更')"
+                  :title="t('ruleHistory.revertChange')"
+                  :aria-label="t('ruleHistory.revertChange')"
                   @click.stop="emit('revertDiffItem', item)"
                 >
                   <RotateCcw class="h-3 w-3" />
-                  <span>{{ t("撤销") }}</span>
+                  <span>{{ t("ruleHistory.undo") }}</span>
                 </button>
               </li>
             </ul>
@@ -424,14 +424,14 @@ function openIniDialog() {
           <CodeViewer
             :code="iniCode"
             language="ini"
-            :title="t('规则预览')"
+            :title="t('ruleHistory.rulePreview')"
             lang-badge="ini"
-            :empty-text="previewLoading ? t('正在生成预览…') : t('暂无预览内容')"
+            :empty-text="previewLoading ? t('ruleHistory.generatingPreview') : t('ruleHistory.noPreviewAvailable')"
             height-mode="capped"
             max-height="clamp(280px, 56dvh, 640px)"
             external-copy
             :copied="iniCopied"
-            :copy-label="t('复制 INI')"
+            :copy-label="t('ruleHistory.copyIni')"
             @copy="emit('copyIni')"
           >
             <template #icon>
@@ -442,8 +442,8 @@ function openIniDialog() {
                 type="button"
                 class="sg-ini-icon-btn"
                 :disabled="!iniLineCount"
-                :title="t('放大查看')"
-                :aria-label="t('放大查看')"
+                :title="t('ruleHistory.expand')"
+                :aria-label="t('ruleHistory.expand')"
                 @click="openIniDialog"
               >
                 <Maximize2 class="h-3.5 w-3.5" />
@@ -452,8 +452,8 @@ function openIniDialog() {
                 type="button"
                 class="sg-ini-icon-btn"
                 :disabled="previewLoading"
-                :title="t('刷新预览')"
-                :aria-label="t('刷新预览')"
+                :title="t('ruleHistory.refreshPreview')"
+                :aria-label="t('ruleHistory.refreshPreview')"
                 @click="emit('refreshPreview')"
               >
                 <RefreshCw class="h-3.5 w-3.5" :class="{ 'animate-spin': previewLoading }" />
@@ -461,7 +461,7 @@ function openIniDialog() {
             </template>
             <template v-if="preview?.dynamicGroupsHint?.length" #subhead>
               <div class="sg-ini-meta-inline">
-                <span class="sg-ini-meta-label">{{ t("动态地区") }}</span>
+                <span class="sg-ini-meta-label">{{ t("ruleHistory.dynamicRegions") }}</span>
                 <div class="sg-ini-chips">
                   <span v-for="g in preview.dynamicGroupsHint" :key="g" class="st-rule-chip">{{ g }}</span>
                 </div>
@@ -477,7 +477,7 @@ function openIniDialog() {
     size="xl"
     fill-height
     :fullscreen="iniFullscreen"
-    :title="t('规则预览')"
+    :title="t('ruleHistory.rulePreview')"
     :description="iniDialogDescription"
     @update:open="iniDialogOpen = $event"
   >
@@ -487,8 +487,8 @@ function openIniDialog() {
     <template #header-actions>
       <el-button
         class="sg-ini-expand-btn"
-        :title="iniFullscreen ? t('还原窗口') : t('全屏查看')"
-        :aria-label="iniFullscreen ? t('还原窗口') : t('全屏查看')"
+        :title="iniFullscreen ? t('ruleHistory.restoreWindow') : t('ruleHistory.fullScreen')"
+        :aria-label="iniFullscreen ? t('ruleHistory.restoreWindow') : t('ruleHistory.fullScreen')"
         @click="iniFullscreen = !iniFullscreen"
       >
         <Minimize2 v-if="iniFullscreen" class="h-4 w-4" />
@@ -498,13 +498,13 @@ function openIniDialog() {
     <CodeViewer
       :code="iniCode"
       language="ini"
-      :title="t('规则预览')"
+      :title="t('ruleHistory.rulePreview')"
       lang-badge="ini"
-      :empty-text="previewLoading ? t('正在生成预览…') : t('暂无预览内容')"
+      :empty-text="previewLoading ? t('ruleHistory.generatingPreview') : t('ruleHistory.noPreviewAvailable')"
       height-mode="fill"
       external-copy
       :copied="iniCopied"
-      :copy-label="t('复制 INI')"
+      :copy-label="t('ruleHistory.copyIni')"
       @copy="emit('copyIni')"
     >
       <template #icon>
@@ -513,7 +513,7 @@ function openIniDialog() {
     </CodeViewer>
     <template #footer>
       <UiButton type="button" variant="quiet" size="sm" @click="iniDialogOpen = false">
-        {{ t("关闭") }}
+        {{ t("common.close") }}
       </UiButton>
     </template>
   </UiDialog>

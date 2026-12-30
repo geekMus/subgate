@@ -158,16 +158,16 @@ function validateAggTokenInput(raw: string): string {
     return "";
   }
   if (trimmed.length < AGG_TOKEN_MIN_LEN || trimmed.length > AGG_TOKEN_MAX_LEN) {
-    return t("订阅 ID 长度需在 4–64 个字符之间");
+    return t("profiles.subscriptionIdMust464Characters");
   }
   if (!/^[a-z0-9_-]+$/.test(trimmed)) {
-    return t("订阅 ID 仅支持字母、数字、短横线（-）与下划线（_）");
+    return t("profiles.subscriptionIdMayOnlyContainLetters");
   }
   if (!/^[a-z0-9].*[a-z0-9]$/.test(trimmed)) {
-    return t("订阅 ID 必须以字母或数字开头和结尾");
+    return t("profiles.subscriptionIdMustStartEndLetter");
   }
   if (AGG_RESERVED_TOKENS.has(trimmed)) {
-    return t("该订阅 ID 为系统保留词，请更换其他名称");
+    return t("profiles.subscriptionIdReservedChooseAnother");
   }
   return "";
 }
@@ -227,15 +227,15 @@ const summary = computed(() => {
 });
 
 const statusOptions = computed(() => [
-  { label: t("全部"), value: "all" },
-  { label: t("启用中"), value: "enabled" },
-  { label: t("已停用"), value: "disabled" },
+  { label: t("admin.all"), value: "all" },
+  { label: t("admin.enabling"), value: "enabled" },
+  { label: t("common.disabled"), value: "disabled" },
 ]);
 
 const sortOptions = computed(() => [
-  { value: "default", label: t("按源顺序") },
-  { value: "region", label: t("按地区排序") },
-  { value: "name", label: t("按名称排序") },
+  { value: "default", label: t("profiles.sourceOrder") },
+  { value: "region", label: t("profiles.sortRegion") },
+  { value: "name", label: t("profiles.sortName") },
 ]);
 
 const filteredProfiles = computed(() => {
@@ -264,7 +264,7 @@ const baseHostLabel = computed(() => {
 
 const pendingDeleteMessage = computed(() =>
   pendingDelete.value
-    ? t("确认删除聚合分组「{name}」吗？订阅源不会被删除。", {
+    ? t("profiles.deleteAggregateGroupNameSourcesKept", {
         name: pendingDelete.value.name,
       })
     : "",
@@ -297,8 +297,8 @@ async function load(silent = false) {
   } catch (err) {
     emit(
       "notify",
-      t("加载聚合分组失败：{reason}", {
-        reason: err instanceof Error ? err.message : t("未知错误"),
+      t("profiles.failedLoadAggregateGroupsReason", {
+        reason: err instanceof Error ? err.message : t("common.unknownError"),
       }),
       "err",
     );
@@ -314,8 +314,8 @@ function ruleDisplayLabel(url: string): string {
   const matched = remoteConfigs.value.find((item) => sameRuleConfigUrl(item.url, trimmed));
   if (matched) return matched.label;
   const id = internalRuleId(trimmed);
-  if (id) return t("内部规则引用 · {id}", { id });
-  return t("自定义规则");
+  if (id) return t("common.internalRuleReferenceId", { id });
+  return t("admin.customRule");
 }
 
 function profileTraffic(profile: AggProfileView): {
@@ -350,14 +350,14 @@ function profileExpirePill(
   const ms = earliest * 1000;
   const diff = ms - Date.now();
   const title = formatFullTime(ms);
-  if (diff <= 0) return { label: t("已过期"), className: "st-pill--danger", title };
+  if (diff <= 0) return { label: t("admin.expired"), className: "st-pill--danger", title };
   const days = Math.ceil(diff / 86_400_000);
-  if (days <= 1) return { label: t("不足 1 天"), className: "st-pill--warn", title };
+  if (days <= 1) return { label: t("admin.lessThan1Day"), className: "st-pill--warn", title };
   if (days <= 7) {
-    return { label: t("{count} 天后到期", { count: days }), className: "st-pill--warn", title };
+    return { label: t("admin.expiresCountDay", { count: days }), className: "st-pill--warn", title };
   }
-  if (days > 3650) return { label: t("长期有效"), className: "st-pill--ok", title };
-  return { label: t("剩余 {count} 天", { count: days }), className: "st-pill--ok", title };
+  if (days > 3650) return { label: t("profiles.longTerm"), className: "st-pill--ok", title };
+  return { label: t("admin.daysLeft", { count: days }), className: "st-pill--ok", title };
 }
 
 function trafficTone(percent: number): string {
@@ -388,8 +388,8 @@ function sourceDotClass(source: AggSourceView): string {
 }
 
 function nodeSortLabel(sort: AggNodeSort): string {
-  if (sort === "region") return t("按地区排序");
-  if (sort === "name") return t("按名称排序");
+  if (sort === "region") return t("profiles.sortRegion");
+  if (sort === "name") return t("profiles.sortName");
   return "";
 }
 
@@ -405,7 +405,7 @@ function openStats(profile: AggProfileView) {
 
 function openNodes(profile: AggProfileView) {
   nodesDialog.profileId = profile.id;
-  nodesDialog.title = t("输出节点 · {name}", { name: profile.name });
+  nodesDialog.title = t("profiles.outputNodesName", { name: profile.name });
   nodesDialog.open = true;
 }
 
@@ -423,15 +423,15 @@ async function toggleEnabled(profile: AggProfileView, nextEnabled: boolean) {
     emit(
       "notify",
       nextEnabled
-        ? t("已启用分组「{name}」", { name: updated.name })
-        : t("已停用分组「{name}」", { name: updated.name }),
+        ? t("admin.enabledGroupName", { name: updated.name })
+        : t("admin.disabledGroupName", { name: updated.name }),
       "ok",
     );
   } catch (err) {
     emit(
       "notify",
-      t("更新分组状态失败：{reason}", {
-        reason: err instanceof Error ? err.message : t("未知错误"),
+      t("admin.failedUpdateGroupStatusReason", {
+        reason: err instanceof Error ? err.message : t("common.unknownError"),
       }),
       "err",
     );
@@ -444,7 +444,7 @@ async function refreshProfileSources(profile: AggProfileView) {
   if (refreshingProfileIds.has(profile.id)) return;
   const targetIds = profile.sourceIds.filter((id) => sourceMap.value.get(id)?.enabled);
   if (targetIds.length === 0) {
-    emit("notify", t("该分组没有可刷新的启用订阅源"), "err");
+    emit("notify", t("profiles.groupHasNoEnabledSourcesRefresh"), "err");
     return;
   }
   refreshingProfileIds.add(profile.id);
@@ -456,12 +456,12 @@ async function refreshProfileSources(profile: AggProfileView) {
     emit(
       "notify",
       res.failed > 0
-        ? t("已刷新「{name}」关联源：{ok} 成功，{failed} 失败", {
+        ? t("profiles.refreshedSourcesNameOkOkFailed", {
             name: profile.name,
             ok: res.refreshed,
             failed: res.failed,
           })
-        : t("已并发刷新「{name}」关联源（{ok} 个）", {
+        : t("profiles.refreshedOkSourcesNameConcurrently", {
             name: profile.name,
             ok: res.refreshed,
           }),
@@ -470,8 +470,8 @@ async function refreshProfileSources(profile: AggProfileView) {
   } catch (err) {
     emit(
       "notify",
-      t("刷新关联源失败：{reason}", {
-        reason: err instanceof Error ? err.message : t("未知错误"),
+      t("profiles.failedRefreshLinkedSourcesReason", {
+        reason: err instanceof Error ? err.message : t("common.unknownError"),
       }),
       "err",
     );
@@ -563,9 +563,9 @@ async function copyFormToken() {
   try {
     await copyToClipboard(token);
     markCopied("form:token");
-    emit("notify", t("已复制订阅 ID"), "ok");
+    emit("notify", t("admin.subscriptionIdCopied"), "ok");
   } catch {
-    emit("notify", t("复制失败，请手动复制"), "err");
+    emit("notify", t("common.copyFailed"), "err");
   }
 }
 
@@ -591,13 +591,13 @@ async function confirmResetEditingToken() {
     const updated = await api.resetAggProfileToken(target.id);
     resetEditingTokenOpen.value = false;
     handleProfileUpdated(updated);
-    emit("notify", t("已重置订阅 ID，旧订阅链接已失效"), "ok");
+    emit("notify", t("admin.idReset"), "ok");
     await load(true);
   } catch (err) {
     emit(
       "notify",
-      t("重置订阅 ID 失败：{reason}", {
-        reason: err instanceof Error ? err.message : t("未知错误"),
+      t("profiles.failedResetSubscriptionIdReason", {
+        reason: err instanceof Error ? err.message : t("common.unknownError"),
       }),
       "err",
     );
@@ -610,11 +610,11 @@ async function submitForm() {
   if (saving.value) return;
   const name = form.name.trim();
   if (!name) {
-    formError.value = t("请填写聚合分组名称");
+    formError.value = t("profiles.enterAggregateGroupName");
     return;
   }
   if (!form.ruleConfigUrl.trim()) {
-    formError.value = t("请选择默认分流规则");
+    formError.value = t("profiles.defaultRoutingRequired");
     return;
   }
   const tokenErr = validateAggTokenInput(form.token);
@@ -625,7 +625,7 @@ async function submitForm() {
   const normalizedToken = form.token.trim().toLowerCase();
   const parsedMax = parseMaxAccessCountInput(form.maxAccessCount);
   if (!parsedMax.valid) {
-    formError.value = t("最大访问次数需为 1-1000000 的整数，或留空表示不限");
+    formError.value = t("admin.accessLimitRange");
     return;
   }
   const payload: AggProfileInput = {
@@ -663,13 +663,13 @@ async function submitForm() {
     emit(
       "notify",
       editing.value
-        ? t("聚合分组「{name}」已更新", { name: saved.name })
-        : t("聚合分组「{name}」已创建", { name: saved.name }),
+        ? t("profiles.aggregateGroupNameUpdated", { name: saved.name })
+        : t("profiles.aggregateGroupNameCreated", { name: saved.name }),
       "ok",
     );
     await load();
   } catch (err) {
-    formError.value = err instanceof Error ? err.message : t("保存聚合分组失败");
+    formError.value = err instanceof Error ? err.message : t("profiles.failedSaveAggregateGroup");
   } finally {
     saving.value = false;
   }
@@ -680,9 +680,9 @@ async function copyQuickLink(profile: AggProfileView) {
   try {
     await copyToClipboard(link);
     markCopied(`agg-quick:${profile.id}`);
-    emit("notify", t("已复制订阅链接"), "ok");
+    emit("notify", t("common.subscriptionUrlCopied"), "ok");
   } catch {
-    emit("notify", t("复制失败，请手动复制"), "err");
+    emit("notify", t("common.copyFailed"), "err");
   }
 }
 
@@ -694,12 +694,12 @@ async function confirmDelete() {
     await api.deleteAggProfile(target.id);
     profiles.value = profiles.value.filter((item) => item.id !== target.id);
     pendingDelete.value = null;
-    emit("notify", t("已删除聚合分组「{name}」", { name: target.name }), "ok");
+    emit("notify", t("profiles.aggregateGroupNameDeleted", { name: target.name }), "ok");
   } catch (err) {
     emit(
       "notify",
-      t("删除分组失败：{reason}", {
-        reason: err instanceof Error ? err.message : t("未知错误"),
+      t("profiles.failedDeleteGroupReason", {
+        reason: err instanceof Error ? err.message : t("common.unknownError"),
       }),
       "err",
     );
@@ -716,40 +716,40 @@ onMounted(() => {
 
 <template>
   <div class="st-page">
-    <UiPageLoading v-if="!ready" :label="t('正在加载聚合分组...')" />
+    <UiPageLoading v-if="!ready" :label="t('profiles.loadingAggregateGroups')" />
     <template v-else>
       <!-- Integrated top bar -->
       <div class="st-conv-top">
-        <section class="st-card st-stats-card" :aria-label="t('聚合分组统计')">
+        <section class="st-card st-stats-card" :aria-label="t('profiles.aggregateGroupStats')">
           <div class="st-stats-grid">
             <div class="st-stat-cell">
-              <p class="st-stat-label">{{ t("聚合分组") }}</p>
+              <p class="st-stat-label">{{ t("admin.aggregateGroups") }}</p>
               <p class="st-stat-value">
                 {{ summary.enabled }} <span class="st-stat-value__unit">/ {{ summary.total }}</span>
               </p>
-              <p class="st-stat-meta">{{ t("已启用 / 总计") }}</p>
+              <p class="st-stat-meta">{{ t("admin.enabledTotal") }}</p>
             </div>
             <div class="st-stat-cell">
-              <p class="st-stat-label">{{ t("输出节点") }}</p>
+              <p class="st-stat-label">{{ t("profiles.outputNodes") }}</p>
               <p class="st-stat-value">{{ summary.nodes }}</p>
-              <p class="st-stat-meta">{{ t("启用分组合计") }}</p>
+              <p class="st-stat-meta">{{ t("profiles.enabledGroupsTotal") }}</p>
             </div>
             <div class="st-stat-cell">
-              <p class="st-stat-label">{{ t("关联源") }}</p>
+              <p class="st-stat-label">{{ t("profiles.linkedSources") }}</p>
               <p class="st-stat-value">{{ summary.sources }}</p>
-              <p class="st-stat-meta">{{ t("已去重统计") }}</p>
+              <p class="st-stat-meta">{{ t("profiles.uniqueCount") }}</p>
             </div>
             <div class="st-stat-cell">
-              <p class="st-stat-label">{{ t("累计拉取") }}</p>
+              <p class="st-stat-label">{{ t("admin.totalFetches") }}</p>
               <p class="st-stat-value">{{ summary.access }}</p>
-              <p class="st-stat-meta">{{ t("全部聚合分组总计") }}</p>
+              <p class="st-stat-meta">{{ t("profiles.totalAcrossAllGroups") }}</p>
             </div>
           </div>
         </section>
         <div v-if="profiles.length > 0" class="st-conv-top-actions">
           <UiButton variant="primary" size="sm" @click="openCreate">
             <Plus class="h-3.5 w-3.5" />
-            {{ t("新建分组") }}
+            {{ t("profiles.newGroups") }}
           </UiButton>
         </div>
       </div>
@@ -758,14 +758,14 @@ onMounted(() => {
         <div class="st-service-banner-main">
           <span class="st-head-icon st-head-icon--amber"><CircleAlert class="h-3.5 w-3.5" /></span>
           <div class="min-w-0">
-            <h3 class="st-service-banner-title">{{ t("聚合订阅已关闭") }}</h3>
+            <h3 class="st-service-banner-title">{{ t("profiles.aggregationSubscriptionsDisabled") }}</h3>
             <p class="st-service-banner-desc">
-              {{ t("所有 /agg/<token> 公开链接当前返回 404，后台配置与统计仍保留。") }}
+              {{ t("profiles.allAggTokenPublicLinksCurrently") }}
             </p>
           </div>
         </div>
         <UiButton variant="quiet" size="sm" @click="emit('openPublicSettings', 'services')">
-          {{ t("查看公开服务配置") }}
+          {{ t("admin.viewPublicServiceSettings") }}
         </UiButton>
       </section>
 
@@ -773,14 +773,14 @@ onMounted(() => {
         <div class="st-service-banner-main">
           <span class="st-head-icon st-head-icon--amber"><CircleAlert class="h-3.5 w-3.5" /></span>
           <div class="min-w-0">
-            <h3 class="st-service-banner-title">{{ t("尚未配置公开访问地址") }}</h3>
+            <h3 class="st-service-banner-title">{{ t("profiles.publicBaseUrlNotConfigured") }}</h3>
             <p class="st-service-banner-desc">
-              {{ t("请先设置本站公开访问地址，配置完成后即可复制完整订阅链接、扫码订阅或一键导入客户端。") }}
+              {{ t("profiles.setPublicBaseUrlFirstCopy") }}
             </p>
           </div>
         </div>
         <UiButton variant="primary" size="sm" @click="emit('openPublicSettings', 'base-url')">
-          {{ t("前往配置") }}
+          {{ t("profiles.configure") }}
         </UiButton>
       </section>
 
@@ -790,8 +790,8 @@ onMounted(() => {
           <el-input
             v-model="search"
             clearable
-            :placeholder="t('搜索分组名称、说明或关联源')"
-            :aria-label="t('搜索聚合分组')"
+            :placeholder="t('profiles.searchGroupNameNoteSource')"
+            :aria-label="t('profiles.searchGroups')"
           >
             <template #prefix>
               <Search class="h-3.5 w-3.5 text-ink-3" />
@@ -812,30 +812,30 @@ onMounted(() => {
         </button>
       </section>
 
-      <UiPageLoading v-if="loading && profiles.length === 0" :label="t('正在读取聚合分组...')" />
+      <UiPageLoading v-if="loading && profiles.length === 0" :label="t('profiles.readingProfiles')" />
       <div v-else-if="profiles.length === 0" class="st-card">
         <EmptyState
           v-if="sources.length === 0"
           :icon="Layers"
-          :title="t('请先添加订阅源')"
-          :description="t('聚合分组需要将一个或多个订阅源组合输出，请先前往「订阅源」添加至少一条上游订阅。')"
+          :title="t('profiles.addSubscriptionSourceFirst')"
+          :description="t('profiles.aggregateGroupsCombineOneMoreSources')"
         >
           <template #action>
             <UiButton variant="primary" size="sm" @click="emit('openSources')">
-              {{ t("前往添加订阅源") }}
+              {{ t("profiles.goSources") }}
             </UiButton>
           </template>
         </EmptyState>
         <EmptyState
           v-else
           :icon="Layers"
-          :title="t('还没有聚合分组')"
-          :description="t('新建分组并选择订阅源，即可生成自动识别客户端的私有订阅链接。')"
+          :title="t('profiles.noAggregateGroupsYet')"
+          :description="t('profiles.createGroupSelectSourcesGenerateAuto')"
         >
           <template #action>
             <UiButton variant="primary" size="sm" @click="openCreate">
               <Plus class="h-3.5 w-3.5" />
-              {{ t("新建分组") }}
+              {{ t("profiles.newGroups") }}
             </UiButton>
           </template>
         </EmptyState>
@@ -843,12 +843,12 @@ onMounted(() => {
       <div v-else-if="filteredProfiles.length === 0" class="st-card">
         <EmptyState
           :icon="Search"
-          :title="t('没有匹配的聚合分组')"
-          :description="t('尝试清空搜索词或切换状态筛选。')"
+          :title="t('profiles.noMatchingGroups')"
+          :description="t('admin.tryClearingSearchChangingStatusFilter')"
         >
           <template #action>
             <UiButton variant="quiet" size="sm" @click="search = ''; statusFilter = 'all'">
-              {{ t("重置筛选") }}
+              {{ t("admin.resetFilters") }}
             </UiButton>
           </template>
         </EmptyState>
@@ -874,12 +874,12 @@ onMounted(() => {
                   <p class="text-[11.5px] text-ink-3">
                     {{
                       profile.maxAccessCount !== null && profile.maxAccessCount !== undefined
-                        ? t("{sources} 个订阅源 · 访问 {count} / {limit}", {
+                        ? t("profiles.sourcesSourcesVisitsCountLimit", {
                             sources: profile.sourceIds.length,
                             count: profile.accessCount.toLocaleString(),
                             limit: profile.maxAccessCount.toLocaleString(),
                           })
-                        : t("{sources} 个订阅源 · 访问 {count} / 不限", {
+                        : t("profiles.sourcesSourcesVisitsCountUnlimited", {
                             sources: profile.sourceIds.length,
                             count: profile.accessCount.toLocaleString(),
                           })
@@ -891,7 +891,7 @@ onMounted(() => {
                 class="mt-0.5 shrink-0"
                 :model-value="profile.enabled"
                 :disabled="togglingProfileIds.has(profile.id)"
-                :label="profile.enabled ? t('停用分组') : t('启用分组')"
+                :label="profile.enabled ? t('admin.disableGroup') : t('admin.enableGroup')"
                 @update:model-value="(val) => toggleEnabled(profile, Boolean(val))"
               />
             </div>
@@ -901,17 +901,17 @@ onMounted(() => {
             </p>
             <div
               class="st-agg-traffic mt-2.5"
-              :title="profileTraffic(profile) ? t('按关联源合计') : t('未提供流量信息')"
+              :title="profileTraffic(profile) ? t('profiles.summedAcrossLinkedSources') : t('admin.noTrafficInfoProvided')"
             >
               <div class="st-agg-traffic__head">
                 <span v-if="profileTraffic(profile)" class="mono">
                   {{ formatBytes(profileTraffic(profile)?.used ?? 0) }} /
                   {{ formatBytes(profileTraffic(profile)?.total ?? 0) }}
                 </span>
-                <span v-else class="st-agg-traffic__idle">{{ t("未提供流量信息") }}</span>
+                <span v-else class="st-agg-traffic__idle">{{ t("admin.noTrafficInfoProvided") }}</span>
                 <span class="st-agg-traffic__tail">
                   <span v-if="profileTraffic(profile)">
-                    {{ t("剩余 {size}", { size: formatBytes(profileTraffic(profile)?.remaining ?? 0) }) }}
+                    {{ t("admin.sizeLeft", { size: formatBytes(profileTraffic(profile)?.remaining ?? 0) }) }}
                   </span>
                   <el-tag
                     v-if="profileExpirePill(profile)"
@@ -937,17 +937,17 @@ onMounted(() => {
               <button
                 type="button"
                 class="st-agg-node-btn"
-                :title="t('点击查看节点')"
+                :title="t('admin.clickInspectNodes')"
                 @click="openNodes(profile)"
               >
                 <Server class="h-3.5 w-3.5 shrink-0 text-brand-text" />
                 <span class="mono text-[1.15rem] font-bold leading-none text-ink">{{ profile.nodeCount }}</span>
-                <span class="text-[11.5px] font-medium text-ink-2">{{ t("节点") }}</span>
+                <span class="text-[11.5px] font-medium text-ink-2">{{ t("admin.nodes") }}</span>
                 <ChevronRight class="h-3.5 w-3.5 text-ink-3" />
               </button>
               <div class="flex flex-wrap items-center gap-1">
-                <el-tag v-if="profile.prefixSourceName" class="st-pill st-pill--compact">{{ t("前缀") }}</el-tag>
-                <el-tag v-if="profile.dedupNodes" class="st-pill st-pill--compact">{{ t("去重") }}</el-tag>
+                <el-tag v-if="profile.prefixSourceName" class="st-pill st-pill--compact">{{ t("profiles.prefix") }}</el-tag>
+                <el-tag v-if="profile.dedupNodes" class="st-pill st-pill--compact">{{ t("profiles.dedup") }}</el-tag>
                 <el-tag v-if="nodeSortLabel(profile.nodeSort)" class="st-pill st-pill--compact">{{ nodeSortLabel(profile.nodeSort) }}</el-tag>
               </div>
             </div>
@@ -978,16 +978,16 @@ onMounted(() => {
                 +{{ linkedSources(profile).length - 4 }}
               </span>
               <el-tag v-if="sourceMissingCount(profile) > 0" class="st-pill st-pill--warn st-pill--compact">
-                {{ t("缺失 {count}", { count: sourceMissingCount(profile) }) }}
+                {{ t("profiles.countMissing", { count: sourceMissingCount(profile) }) }}
               </el-tag>
-              <span v-if="profile.sourceIds.length === 0" class="text-[11px] text-warn">{{ t("未选订阅源") }}</span>
+              <span v-if="profile.sourceIds.length === 0" class="text-[11px] text-warn">{{ t("profiles.noSourcesSelected") }}</span>
             </div>
 
             <!-- Bottom-pinned quick-copy bar -->
             <div v-if="normalizedBaseUrl" class="mt-auto pt-3">
               <div v-if="profile.enabled" class="st-agg-link-bar">
                 <span class="st-agg-auto-badge">
-                  {{ profile.ruleConfigUrl && publicConvertEnabled ? t("规则转换") : t("自动识别") }}
+                  {{ profile.ruleConfigUrl && publicConvertEnabled ? t("admin.ruleConvert") : t("admin.autoDetect") }}
                 </span>
                 <code class="mono min-w-0 flex-1 truncate text-[11.5px] text-ink-2" :title="quickProfileUrl(profile)">
                   {{ quickProfileUrl(profile) }}
@@ -996,8 +996,8 @@ onMounted(() => {
                   type="button"
                   class="st-agg-copy-btn"
                   :class="{ 'is-copied': isCopied(`agg-quick:${profile.id}`) }"
-                  :title="isCopied(`agg-quick:${profile.id}`) ? t('已复制') : t('复制')"
-                  :aria-label="isCopied(`agg-quick:${profile.id}`) ? t('已复制') : t('复制')"
+                  :title="isCopied(`agg-quick:${profile.id}`) ? t('common.copied') : t('common.copy')"
+                  :aria-label="isCopied(`agg-quick:${profile.id}`) ? t('common.copied') : t('common.copy')"
                   @click="copyQuickLink(profile)"
                 >
                   <Check v-if="isCopied(`agg-quick:${profile.id}`)" class="h-3.5 w-3.5" />
@@ -1005,7 +1005,7 @@ onMounted(() => {
                 </button>
               </div>
               <p v-else class="st-agg-paused">
-                {{ t("分组已停用，启用后恢复订阅访问") }}
+                {{ t("profiles.groupDisabledEnableRestoreAccess") }}
               </p>
             </div>
           </div>
@@ -1014,14 +1014,14 @@ onMounted(() => {
           <footer class="st-agg-card__foot">
             <UiButton variant="soft" size="sm" @click="openExport(profile)">
               <Share2 class="h-3.5 w-3.5" />
-              {{ t("导出订阅") }}
+              {{ t("profiles.export") }}
             </UiButton>
             <div class="flex items-center gap-0.5">
               <el-button
                 text
                 class="st-el-icon-btn"
-                :title="t('统计与日志')"
-                :aria-label="t('统计与日志')"
+                :title="t('profiles.statsLogs')"
+                :aria-label="t('profiles.statsLogs')"
                 @click="openStats(profile)"
               >
                 <BarChart3 class="h-3.5 w-3.5" />
@@ -1030,8 +1030,8 @@ onMounted(() => {
                 text
                 class="st-el-icon-btn"
                 :disabled="refreshingProfileIds.has(profile.id) || profile.sourceIds.length === 0"
-                :title="t('刷新关联源')"
-                :aria-label="t('刷新关联源')"
+                :title="t('profiles.refreshLinkedSources')"
+                :aria-label="t('profiles.refreshLinkedSources')"
                 @click="refreshProfileSources(profile)"
               >
                 <RefreshCw class="h-3.5 w-3.5" :class="{ 'animate-spin': refreshingProfileIds.has(profile.id) }" />
@@ -1039,8 +1039,8 @@ onMounted(() => {
               <el-button
                 text
                 class="st-el-icon-btn"
-                :title="t('编辑')"
-                :aria-label="t('编辑')"
+                :title="t('admin.edit')"
+                :aria-label="t('admin.edit')"
                 @click="openEdit(profile)"
               >
                 <Pencil class="h-3.5 w-3.5" />
@@ -1048,8 +1048,8 @@ onMounted(() => {
               <el-button
                 text
                 class="st-el-icon-btn text-danger hover:text-danger"
-                :title="t('删除')"
-                :aria-label="t('删除')"
+                :title="t('admin.delete')"
+                :aria-label="t('admin.delete')"
                 @click="pendingDelete = profile"
               >
                 <Trash2 class="h-3.5 w-3.5" />
@@ -1095,8 +1095,8 @@ onMounted(() => {
 
     <UiDialog
       :open="formOpen"
-      :title="editing ? t('编辑聚合分组') : t('新建聚合分组')"
-      :description="t('配置订阅源、过滤与处理规则，保存后按所选分流规则输出')"
+      :title="editing ? t('profiles.editAggregateGroup') : t('profiles.newAggregateGroup')"
+      :description="t('profiles.pickSourcesPipelineRulesSelectedRouting')"
       size="lg"
       @update:open="(value) => !value && closeForm()"
     >
@@ -1106,16 +1106,16 @@ onMounted(() => {
         <!-- 区块 1：基础信息 -->
         <section class="st-agg-form-section">
           <div class="st-agg-form-section__head">
-            <h3 class="st-agg-form-section__title">{{ t("基础信息") }}</h3>
+            <h3 class="st-agg-form-section__title">{{ t("profiles.basicInfo") }}</h3>
           </div>
           <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
-              <label class="st-label st-label--required">{{ t("分组名称") }}</label>
-              <el-input v-model="form.name" maxlength="60" :placeholder="t('例如 主力日常')" />
+              <label class="st-label st-label--required">{{ t("admin.groupName") }}</label>
+              <el-input v-model="form.name" maxlength="60" :placeholder="t('profiles.profileNamePlaceholder')" />
             </div>
             <div>
-              <label class="st-label">{{ t("说明（可选）") }}</label>
-              <el-input v-model="form.description" maxlength="200" :placeholder="t('记录用途或包含的机场')" />
+              <label class="st-label">{{ t("profiles.descriptionOptional") }}</label>
+              <el-input v-model="form.description" maxlength="200" :placeholder="t('profiles.purposeIncludedProviders')" />
             </div>
           </div>
           <div class="st-agg-id-card">
@@ -1124,24 +1124,24 @@ onMounted(() => {
                 <span class="st-head-icon st-head-icon--violet st-agg-id-icon" aria-hidden="true">
                   <KeyRound class="h-3.5 w-3.5" />
                 </span>
-                <label class="st-agg-id-card__label">{{ t("订阅 ID") }}</label>
+                <label class="st-agg-id-card__label">{{ t("admin.subscriptionId") }}</label>
                 <span
                   v-if="!editing && !form.token.trim()"
                   class="st-pill st-pill--compact st-agg-id-pill"
                 >
-                  {{ t("自动生成") }}
+                  {{ t("profiles.auto") }}
                 </span>
                 <span
                   v-else-if="editing && form.token.trim().toLowerCase() !== editing.token.toLowerCase()"
                   class="st-pill st-pill--warn st-pill--compact st-agg-id-pill"
                 >
-                  {{ t("保存后生效") }}
+                  {{ t("profiles.pendingSave") }}
                 </span>
                 <span
                   v-else-if="!editing && form.token.trim()"
                   class="st-pill st-pill--compact st-agg-id-pill is-brand"
                 >
-                  {{ t("自定义 ID") }}
+                  {{ t("profiles.customId") }}
                 </span>
               </div>
               <div class="st-agg-id-card__actions" :class="{ 'is-editing': Boolean(editing) }">
@@ -1152,7 +1152,7 @@ onMounted(() => {
                   @click="randomizeFormToken"
                 >
                   <Shuffle class="h-3.5 w-3.5" />
-                  {{ t("随机生成") }}
+                  {{ t("profiles.randomize") }}
                 </UiButton>
                 <UiButton
                   type="button"
@@ -1163,7 +1163,7 @@ onMounted(() => {
                 >
                   <Check v-if="isCopied('form:token')" class="h-3.5 w-3.5 text-ok" />
                   <Copy v-else class="h-3.5 w-3.5" />
-                  {{ isCopied("form:token") ? t("已复制") : t("复制 ID") }}
+                  {{ isCopied("form:token") ? t("common.copied") : t("admin.copyId") }}
                 </UiButton>
                 <UiButton
                   v-if="editing"
@@ -1173,7 +1173,7 @@ onMounted(() => {
                   @click="resetEditingTokenOpen = true"
                 >
                   <RotateCcw class="h-3.5 w-3.5" />
-                  {{ t("重置 ID") }}
+                  {{ t("admin.resetId") }}
                 </UiButton>
               </div>
             </div>
@@ -1181,19 +1181,19 @@ onMounted(() => {
               v-model="form.token"
               class="mono st-agg-id-card__input"
               maxlength="64"
-              :placeholder="editing ? t('4-64 位字母、数字、- 或 _') : t('留空自动生成随机 ID，或自定义 4-64 位字符')"
+              :placeholder="editing ? t('profiles.idPlaceholder') : t('profiles.leaveBlankAutoGenerateEnter4')"
             >
               <template #prepend>/agg/</template>
             </el-input>
             <div class="st-agg-id-preview">
-              <span class="st-agg-id-preview__label">{{ t("地址预览") }}</span>
-              <code class="mono st-agg-id-preview__url"><span v-if="normalizedBaseUrl" class="st-agg-url-origin">{{ normalizedBaseUrl }}</span><span class="st-agg-url-prefix">/agg/</span><span v-if="form.token.trim()" class="st-agg-url-token">{{ form.token.trim().toLowerCase() }}</span><span v-else class="st-agg-url-placeholder">&lt;{{ t("自动随机生成") }}&gt;</span></code>
+              <span class="st-agg-id-preview__label">{{ t("profiles.urlPreview") }}</span>
+              <code class="mono st-agg-id-preview__url"><span v-if="normalizedBaseUrl" class="st-agg-url-origin">{{ normalizedBaseUrl }}</span><span class="st-agg-url-prefix">/agg/</span><span v-if="form.token.trim()" class="st-agg-url-token">{{ form.token.trim().toLowerCase() }}</span><span v-else class="st-agg-url-placeholder">&lt;{{ t("profiles.autoGenerated") }}&gt;</span></code>
             </div>
             <p class="st-agg-id-card__hint">
               {{
                 editing
-                  ? t("支持 4-64 位字母、数字、短横线（-）或下划线（_），自动转为小写；修改或重置后旧订阅链接会立即失效。")
-                  : t("支持 4-64 位字母、数字、短横线（-）或下划线（_），自动转为小写；留空将自动生成高强度随机 ID。")
+                  ? t("profiles.changeIdHint")
+                  : t("profiles.createIdHint")
               }}
             </p>
           </div>
@@ -1203,24 +1203,24 @@ onMounted(() => {
         <section class="st-agg-form-section">
           <div class="st-agg-form-section__head">
             <div class="flex min-w-0 items-center gap-2">
-              <h3 class="st-agg-form-section__title">{{ t("订阅源") }}</h3>
+              <h3 class="st-agg-form-section__title">{{ t("admin.sources") }}</h3>
               <span class="st-agg-form-count mono">
-                {{ t("已选 {selected} / {total}", { selected: form.sourceIds.length, total: sources.length }) }}
+                {{ t("profiles.selectedTotalSelected", { selected: form.sourceIds.length, total: sources.length }) }}
               </span>
             </div>
             <div class="flex shrink-0 items-center gap-1">
-              <UiButton type="button" variant="ghost" size="sm" class="h-7 px-2 text-[11px]" :disabled="sources.length === 0" @click="selectAllSources">{{ t("全选") }}</UiButton>
-              <UiButton type="button" variant="ghost" size="sm" class="h-7 px-2 text-[11px]" :disabled="sources.length === 0" @click="selectEnabledSources">{{ t("仅选启用") }}</UiButton>
-              <UiButton type="button" variant="ghost" size="sm" class="h-7 px-2 text-[11px]" :disabled="sources.length === 0 || form.sourceIds.length === 0" @click="clearSources">{{ t("清空") }}</UiButton>
+              <UiButton type="button" variant="ghost" size="sm" class="h-7 px-2 text-[11px]" :disabled="sources.length === 0" @click="selectAllSources">{{ t("admin.selectAll") }}</UiButton>
+              <UiButton type="button" variant="ghost" size="sm" class="h-7 px-2 text-[11px]" :disabled="sources.length === 0" @click="selectEnabledSources">{{ t("profiles.enabledOnly") }}</UiButton>
+              <UiButton type="button" variant="ghost" size="sm" class="h-7 px-2 text-[11px]" :disabled="sources.length === 0 || form.sourceIds.length === 0" @click="clearSources">{{ t("common.clear") }}</UiButton>
             </div>
           </div>
           <div
             v-if="sources.length === 0"
             class="flex flex-wrap items-center justify-between gap-2 rounded-field border border-line bg-soft px-3 py-3 text-xs text-ink-2"
           >
-            <span>{{ t("还没有订阅源，请先到「订阅源」页添加。") }}</span>
+            <span>{{ t("profiles.noSourcesYetAddOneSources") }}</span>
             <UiButton type="button" variant="quiet" size="sm" @click="goAddSources">
-              {{ t("前往添加订阅源") }}
+              {{ t("profiles.goSources") }}
             </UiButton>
           </div>
           <div v-else class="st-scroll-stable st-agg-source-grid grid max-h-48 grid-cols-1 gap-2 overflow-y-auto pr-1 sm:grid-cols-2">
@@ -1242,7 +1242,7 @@ onMounted(() => {
                   <span class="truncate">{{ source.name }}</span>
                 </span>
                 <span class="mt-0.5 block text-[11px] text-ink-3">
-                  {{ t("{count} 节点 · {status}", { count: source.nodeCount, status: source.enabled ? source.format || t("待抓取") : t("已停用") }) }}
+                  {{ t("profiles.countNodesStatus", { count: source.nodeCount, status: source.enabled ? source.format || t("admin.pendingFetch") : t("common.disabled") }) }}
                 </span>
               </span>
             </label>
@@ -1252,65 +1252,65 @@ onMounted(() => {
         <!-- 区块 3：节点筛选与处理 -->
         <section class="st-agg-form-section">
           <div class="st-agg-form-section__head">
-            <h3 class="st-agg-form-section__title">{{ t("节点筛选与处理") }}</h3>
+            <h3 class="st-agg-form-section__title">{{ t("profiles.nodeFilteringProcessing") }}</h3>
           </div>
           <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
-              <label class="st-label">{{ t("包含关键词（可选）") }}</label>
+              <label class="st-label">{{ t("profiles.includeKeywordsOptional") }}</label>
               <el-input
                 v-model="form.includeKeywords"
                 type="textarea"
                 :rows="2"
-                :placeholder="t('例如 香港|日本')"
+                :placeholder="t('profiles.includePlaceholder')"
                 spellcheck="false"
               />
-              <p class="st-hint">{{ t("支持 | 或换行分隔，留空保留全部。") }}</p>
+              <p class="st-hint">{{ t("profiles.includeFilterHint") }}</p>
             </div>
             <div>
-              <label class="st-label">{{ t("排除关键词（可选）") }}</label>
+              <label class="st-label">{{ t("profiles.excludeKeywordsOptional") }}</label>
               <el-input
                 v-model="form.excludeKeywords"
                 type="textarea"
                 :rows="2"
-                :placeholder="t('例如 官网|测试|过期')"
+                :placeholder="t('profiles.excludePlaceholder')"
                 spellcheck="false"
               />
-              <p class="st-hint">{{ t("支持 | 或换行分隔，留空不额外排除（流量/到期提示节点会自动过滤）。") }}</p>
+              <p class="st-hint">{{ t("profiles.excludeFilterHint") }}</p>
             </div>
           </div>
 
           <div class="st-agg-toggle-group">
             <div class="st-agg-toggle-row" :class="{ 'is-active': form.prefixSourceName }">
               <div class="min-w-0 flex-1">
-                <p class="st-agg-toggle-row__title">{{ t("源名前缀") }}</p>
-                <p class="st-agg-toggle-row__desc">{{ t("节点前追加 [订阅源名]") }}</p>
+                <p class="st-agg-toggle-row__title">{{ t("profiles.sourcePrefix") }}</p>
+                <p class="st-agg-toggle-row__desc">{{ t("profiles.prependSourceNameNodes") }}</p>
               </div>
-              <UiSwitch v-model="form.prefixSourceName" :label="t('源名前缀')" />
+              <UiSwitch v-model="form.prefixSourceName" :label="t('profiles.sourcePrefix')" />
             </div>
 
             <div class="st-agg-toggle-row" :class="{ 'is-active': form.dedupNodes }">
               <div class="min-w-0 flex-1">
-                <p class="st-agg-toggle-row__title">{{ t("智能去重") }}</p>
-                <p class="st-agg-toggle-row__desc">{{ t("按协议、地址与端口去重") }}</p>
+                <p class="st-agg-toggle-row__title">{{ t("profiles.smartDedup") }}</p>
+                <p class="st-agg-toggle-row__desc">{{ t("profiles.deduplicateProtocolHostPort") }}</p>
               </div>
-              <UiSwitch v-model="form.dedupNodes" :label="t('智能去重')" />
+              <UiSwitch v-model="form.dedupNodes" :label="t('profiles.smartDedup')" />
             </div>
 
             <div class="st-agg-toggle-row is-column-desc" :class="{ 'is-active': form.renameNodes }">
               <div class="min-w-0 flex-1">
                 <div class="flex items-start justify-between gap-3">
                   <div class="min-w-0 flex-1">
-                    <p class="st-agg-toggle-row__title">{{ t("自动重命名节点") }}</p>
+                    <p class="st-agg-toggle-row__title">{{ t("profiles.autoRenameNodes") }}</p>
                     <p class="st-agg-toggle-row__desc">
-                      {{ t("按「地区 + 序号 + 特性词」重写节点名，自动保留家宽 / 专线 / 高速 / 优选等关键词（最多两个），原机场名与倍率等会被丢弃。") }}
+                      {{ t("profiles.rewritesNodeNamesRegionIndexTrait") }}
                     </p>
                   </div>
-                  <UiSwitch v-model="form.renameNodes" :label="t('自动重命名节点')" />
+                  <UiSwitch v-model="form.renameNodes" :label="t('profiles.autoRenameNodes')" />
                 </div>
                 <div class="st-agg-rename-preview" :class="{ 'is-active': form.renameNodes }">
-                  <span class="st-agg-rename-preview__label">{{ t("示例") }}</span>
-                  <span class="st-agg-rename-preview__chip">{{ t("🇭🇰 香港 01 · 家宽 · 高速") }}</span>
-                  <span class="st-agg-rename-preview__fallback">{{ t("无法识别地区时显示为「节点 02」") }}</span>
+                  <span class="st-agg-rename-preview__label">{{ t("profiles.example") }}</span>
+                  <span class="st-agg-rename-preview__chip">{{ t("profiles.hk01ResidentialFast") }}</span>
+                  <span class="st-agg-rename-preview__fallback">{{ t("profiles.shownNode02RegionUnrecognized") }}</span>
                 </div>
               </div>
             </div>
@@ -1320,25 +1320,25 @@ onMounted(() => {
         <!-- 区块 4：输出与分流 -->
         <section class="st-agg-form-section">
           <div class="st-agg-form-section__head">
-            <h3 class="st-agg-form-section__title">{{ t("输出与分流") }}</h3>
+            <h3 class="st-agg-form-section__title">{{ t("profiles.outputRouting") }}</h3>
           </div>
           <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
-              <label class="st-label">{{ t("节点排序") }}</label>
+              <label class="st-label">{{ t("profiles.nodeSort") }}</label>
               <UiSelect
                 :model-value="form.nodeSort"
                 :options="sortOptions"
-                :aria-label="t('节点排序')"
+                :aria-label="t('profiles.nodeSort')"
                 @update:model-value="(val) => (form.nodeSort = val === 'region' || val === 'name' ? val : 'default')"
               />
             </div>
             <div>
-              <label class="st-label st-label--required">{{ t("默认分流规则") }}</label>
+              <label class="st-label st-label--required">{{ t("profiles.defaultRoutingRules") }}</label>
               <RuleConfigSelect
                 v-model="form.ruleConfigUrl"
                 :items="remoteConfigs"
-                :placeholder="t('选择或输入规则地址')"
-                :aria-label="t('默认分流规则')"
+                :placeholder="t('common.selectEnterRuleUrl')"
+                :aria-label="t('profiles.defaultRoutingRules')"
               />
             </div>
           </div>
@@ -1346,35 +1346,35 @@ onMounted(() => {
           <div class="st-agg-toggle-group">
             <div class="st-agg-toggle-row" :class="{ 'is-active': form.hideTraffic }">
               <div class="min-w-0 flex-1">
-                <p class="st-agg-toggle-row__title">{{ t("不输出流量信息") }}</p>
-                <p class="st-agg-toggle-row__desc">{{ t("响应头不附带上传、下载与总流量数据") }}</p>
+                <p class="st-agg-toggle-row__title">{{ t("profiles.hideTrafficUsage") }}</p>
+                <p class="st-agg-toggle-row__desc">{{ t("profiles.omitUploadDownloadTotalTrafficResponse") }}</p>
               </div>
-              <UiSwitch v-model="form.hideTraffic" :label="t('不输出流量信息')" />
+              <UiSwitch v-model="form.hideTraffic" :label="t('profiles.hideTrafficUsage')" />
             </div>
 
             <div class="st-agg-toggle-row" :class="{ 'is-active': form.hideExpire }">
               <div class="min-w-0 flex-1">
-                <p class="st-agg-toggle-row__title">{{ t("不输出到期时间") }}</p>
-                <p class="st-agg-toggle-row__desc">{{ t("响应头不附带订阅到期时间") }}</p>
+                <p class="st-agg-toggle-row__title">{{ t("profiles.hideExpirationTime") }}</p>
+                <p class="st-agg-toggle-row__desc">{{ t("profiles.hideExpirationHint") }}</p>
               </div>
-              <UiSwitch v-model="form.hideExpire" :label="t('不输出到期时间')" />
+              <UiSwitch v-model="form.hideExpire" :label="t('profiles.hideExpirationTime')" />
             </div>
 
             <div class="st-agg-toggle-row" :class="{ 'is-active': form.blockBrowser }">
               <div class="min-w-0 flex-1">
-                <p class="st-agg-toggle-row__title">{{ t("禁止浏览器访问") }}</p>
-                <p class="st-agg-toggle-row__desc">{{ t("开启后通过浏览器打开订阅链接将返回 404，不影响代理客户端拉取；关闭后浏览器可直接在线查看订阅内容。") }}</p>
+                <p class="st-agg-toggle-row__title">{{ t("profiles.blockBrowserAccess") }}</p>
+                <p class="st-agg-toggle-row__desc">{{ t("profiles.return404OpenedBrowserWithoutAffecting") }}</p>
               </div>
-              <UiSwitch v-model="form.blockBrowser" :label="t('禁止浏览器访问')" />
+              <UiSwitch v-model="form.blockBrowser" :label="t('profiles.blockBrowserAccess')" />
             </div>
 
             <div class="pt-1">
               <label class="st-label inline-flex items-center gap-1">
-                <span>{{ t("最大访问次数") }}</span>
+                <span>{{ t("admin.maxAccessCount") }}</span>
                 <UiHelpTip
-                  :title="t('最大访问次数')"
-                  :text="t('达到上限后返回 410，停用优先返回 404；留空表示不限次数。')"
-                  :label="t('查看最大访问次数说明')"
+                  :title="t('admin.maxAccessCount')"
+                  :text="t('profiles.returns410ReachedDisabledProfilesReturn')"
+                  :label="t('admin.viewMaxAccessCountInfo')"
                 />
               </label>
               <el-input
@@ -1383,25 +1383,25 @@ onMounted(() => {
                 inputmode="numeric"
                 clearable
                 maxlength="7"
-                :placeholder="t('留空不限，1-1000000')"
+                :placeholder="t('admin.leaveBlankUnlimited11000')"
               />
             </div>
           </div>
         </section>
       </form>
       <template #footer>
-        <UiButton variant="quiet" size="sm" :disabled="saving" @click="closeForm">{{ t("取消") }}</UiButton>
+        <UiButton variant="quiet" size="sm" :disabled="saving" @click="closeForm">{{ t("common.cancel") }}</UiButton>
         <UiButton type="submit" form="agg-profile-form" variant="primary" size="sm" :loading="saving">
-          {{ saving ? t("保存中...") : editing ? t("保存修改") : t("创建分组") }}
+          {{ saving ? t("admin.saving") : editing ? t("admin.saveChanges") : t("admin.createGroup") }}
         </UiButton>
       </template>
     </UiDialog>
 
     <ConfirmDialog
       :open="pendingDelete !== null"
-      :title="t('删除聚合分组')"
+      :title="t('profiles.deleteAggregateGroup')"
       :message="pendingDeleteMessage"
-      :confirm-label="t('删除分组')"
+      :confirm-label="t('admin.deleteGroup')"
       :loading="confirming"
       @update:open="(value) => !value && (pendingDelete = null)"
       @confirm="confirmDelete"
@@ -1409,9 +1409,9 @@ onMounted(() => {
 
     <ConfirmDialog
       :open="resetEditingTokenOpen"
-      :title="t('重置订阅 ID')"
-      :message="editing ? t('重置后「{name}」的旧订阅链接会立即失效，客户端需更换新链接。', { name: editing.name }) : ''"
-      :confirm-label="t('确认重置')"
+      :title="t('profiles.resetSubscriptionId')"
+      :message="editing ? t('profiles.resetLinkWarning', { name: editing.name }) : ''"
+      :confirm-label="t('common.confirmReset')"
       :loading="resettingEditingToken"
       @update:open="(value) => !value && (resetEditingTokenOpen = false)"
       @confirm="confirmResetEditingToken"

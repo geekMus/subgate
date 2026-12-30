@@ -42,13 +42,13 @@ watch(totpRequired, (required) => {
 async function submit() {
   if (!token.value.trim()) {
     clearFieldError("totp");
-    fieldErrors.token = t("请输入管理密码");
+    fieldErrors.token = t("shell.enterAdminPassword");
     error.value = "";
     return;
   }
   if (totpRequired.value && !totp.value.trim()) {
     clearFieldError("token");
-    fieldErrors.totp = t("请输入两步验证码");
+    fieldErrors.totp = t("admin.enterTwoFactorCode");
     error.value = "";
     return;
   }
@@ -70,7 +70,7 @@ async function submit() {
         error.value = err.message;
       }
     } else {
-      error.value = t("登录失败，请检查密码后重试");
+      error.value = t("shell.loginFailedCheckPasswordTryAgain");
     }
   } finally {
     loading.value = false;
@@ -100,7 +100,7 @@ async function submit() {
       <div class="st-login-aside-brand">
         <BrandMark size="xl" class="st-login-mark" />
         <div class="st-login-wordmark">{{ branding.name }}</div>
-        <div class="st-login-sub">{{ t("订阅转换防护后台") }}</div>
+        <div class="st-login-sub">{{ t("shell.subscriptionConversionProtectionAdmin") }}</div>
       </div>
     </aside>
 
@@ -123,21 +123,21 @@ async function submit() {
               <LockKeyhole :size="19" :stroke-width="1.9" />
             </span>
             <div class="st-login-headcopy">
-              <h1 class="st-login-title">{{ t("登录") }}</h1>
-              <p class="st-login-desc">{{ t("输入管理密码以进入控制台") }}</p>
+              <h1 class="st-login-title">{{ t("shell.sign") }}</h1>
+              <p class="st-login-desc">{{ t("shell.enterAdminPasswordContinue") }}</p>
             </div>
           </div>
 
           <form class="st-login-form" @submit.prevent="submit">
             <div>
-              <label for="admin-token" class="st-label st-label--required">{{ t("管理密码") }}</label>
+              <label for="admin-token" class="st-label st-label--required">{{ t("admin.adminPassword") }}</label>
               <el-input
                 id="admin-token"
                 v-model="token"
                 type="password"
                 show-password
                 autocomplete="current-password"
-                :placeholder="t('请输入管理密码')"
+                :placeholder="t('shell.enterAdminPassword')"
                 class="st-login-input"
                 :class="{ 'st-field-invalid': Boolean(fieldErrors.token) }"
                 :aria-invalid="Boolean(fieldErrors.token)"
@@ -146,7 +146,7 @@ async function submit() {
             </div>
 
             <div v-if="totpRequired">
-              <label for="admin-totp" class="st-label st-label--required">{{ t("两步验证码") }}</label>
+              <label for="admin-totp" class="st-label st-label--required">{{ t("admin.twoFactorCode") }}</label>
               <el-input
                 id="admin-totp"
                 v-model="totp"
@@ -154,7 +154,7 @@ async function submit() {
                 inputmode="numeric"
                 maxlength="6"
                 autocomplete="one-time-code"
-                :placeholder="t('6 位验证码')"
+                :placeholder="t('shell.otpPlaceholder')"
                 class="mono st-login-input"
                 :class="{ 'st-field-invalid': Boolean(fieldErrors.totp) }"
                 :aria-invalid="Boolean(fieldErrors.totp)"
@@ -162,7 +162,7 @@ async function submit() {
               <p v-if="fieldErrors.totp" class="st-field-error" role="alert">{{ fieldErrors.totp }}</p>
             </div>
 
-            <UiCheckbox v-model="remember" :label="t('保持登录')" />
+            <UiCheckbox v-model="remember" :label="t('shell.keepMeSigned')" />
 
             <el-alert
               v-if="error"
@@ -174,7 +174,7 @@ async function submit() {
             />
 
             <UiButton type="submit" variant="primary" size="lg" block :loading="loading" class="st-login-submit">
-              {{ loading ? t("登录中…") : t("登录") }}
+              {{ loading ? t("shell.signing") : t("shell.sign") }}
             </UiButton>
           </form>
         </div>

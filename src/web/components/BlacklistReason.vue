@@ -55,14 +55,14 @@ const parts = computed<ReasonPart[]>(() => {
       v-if="part.kind === 'log'"
       type="button"
       class="st-ref-link"
-      :title="t('查看请求日志 {id}', { id: part.text })"
+      :title="t('admin.viewRequestLogId', { id: part.text })"
       @click.stop="emit('openLog', part.id)"
     >{{ part.text }}</button>
     <button
       v-else-if="part.kind === 'subscription'"
       type="button"
       class="st-ref-link"
-      :title="t('查看订阅详情')"
+      :title="t('admin.viewSubscriptionDetails')"
       @click.stop="emit('openSubscription', part.id)"
     >{{ part.text }}</button>
     <template v-else>{{ part.text }}</template>

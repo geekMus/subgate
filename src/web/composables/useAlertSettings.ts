@@ -20,7 +20,7 @@ export function validateAlertForm(form: AlertSettingsInput): AlertFieldErrors {
   const errors: AlertFieldErrors = {};
   const url = form.webhookUrl.trim();
   if (url.length > ALERT_WEBHOOK_URL_MAX) {
-    errors.webhookUrl = t("Webhook 地址不能超过 {max} 个字符", { max: ALERT_WEBHOOK_URL_MAX });
+    errors.webhookUrl = t("alerts.webhookUrlCannotExceedMaxCharacters", { max: ALERT_WEBHOOK_URL_MAX });
   } else if (url) {
     let valid = false;
     try {
@@ -31,7 +31,7 @@ export function validateAlertForm(form: AlertSettingsInput): AlertFieldErrors {
     } catch {
       valid = false;
     }
-    if (!valid) errors.webhookUrl = t("Webhook 地址必须是有效的 http:// 或 https:// 地址");
+    if (!valid) errors.webhookUrl = t("alerts.webhookUrlMustValidHttpHttps");
   }
   const cooldown = Number(form.cooldownSec);
   if (
@@ -39,7 +39,7 @@ export function validateAlertForm(form: AlertSettingsInput): AlertFieldErrors {
     cooldown < ALERT_COOLDOWN_MIN ||
     cooldown > ALERT_COOLDOWN_MAX
   ) {
-    errors.cooldownSec = t("同类告警冷却需为 {min}–{max} 秒", {
+    errors.cooldownSec = t("alerts.alertCooldownMustIntegerMinMax", {
       min: ALERT_COOLDOWN_MIN,
       max: ALERT_COOLDOWN_MAX,
     });
@@ -48,7 +48,7 @@ export function validateAlertForm(form: AlertSettingsInput): AlertFieldErrors {
 }
 
 function errorMessage(err: unknown): string {
-  return err instanceof Error ? err.message : t("未知错误");
+  return err instanceof Error ? err.message : t("common.unknownError");
 }
 
 /**
@@ -147,7 +147,7 @@ export function useAlertSettings(notify: AlertNotify) {
       settings.value = view;
       applySettings(view);
       editing.value = false;
-      notify(view.configured ? t("Webhook 通知已启用") : t("已关闭 Webhook 通知"), "ok");
+      notify(view.configured ? t("alerts.webhookNotificationsEnabled") : t("alerts.webhookNotificationsDisabled"), "ok");
     } catch (err) {
       const message = errorMessage(err);
       const field: AlertField | null = /webhook|地址/i.test(message)
@@ -178,12 +178,12 @@ export function useAlertSettings(notify: AlertNotify) {
       const res = await api.testAlert();
       notify(
         res.ok
-          ? t("测试告警已发送（状态码 {status}）", { status: res.status ?? 200 })
-          : t("测试告警失败：{reason}", { reason: res.error ?? t("未知错误") }),
+          ? t("alerts.testAlertSentStatusStatus", { status: res.status ?? 200 })
+          : t("alerts.testAlertFailedReason", { reason: res.error ?? t("common.unknownError") }),
         res.ok ? "ok" : "err",
       );
     } catch (err) {
-      notify(t("测试告警失败：{reason}", { reason: errorMessage(err) }), "err");
+      notify(t("alerts.testAlertFailedReason", { reason: errorMessage(err) }), "err");
     } finally {
       testing.value = false;
     }

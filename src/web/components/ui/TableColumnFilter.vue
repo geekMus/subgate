@@ -29,7 +29,7 @@ function isLocked(key: string): boolean {
 }
 
 function fixedLabel(fixed: "left" | "right"): string {
-  return fixed === "left" ? t("固定左侧") : t("固定右侧");
+  return fixed === "left" ? t("admin.pinnedLeft") : t("admin.pinnedRight");
 }
 </script>
 
@@ -49,26 +49,26 @@ function fixedLabel(fixed: "left" | "right"): string {
         class="st-colset-trigger"
         variant="quiet"
         size="sm"
-        :title="t('筛选字段')"
-        :aria-label="t('筛选字段')"
+        :title="t('admin.filterFields')"
+        :aria-label="t('admin.filterFields')"
         :aria-expanded="open"
       >
         <Columns3 class="h-3.5 w-3.5" aria-hidden="true" />
-        {{ t("筛选字段") }}
+        {{ t("admin.filterFields") }}
       </UiButton>
     </template>
 
     <div class="st-colset-panel">
       <div class="st-colset-head">
         <div class="st-colset-head-text">
-          <span class="st-colset-title">{{ t("筛选字段") }}</span>
+          <span class="st-colset-title">{{ t("admin.filterFields") }}</span>
           <span class="st-colset-count">{{ visibleCount }}/{{ columns.length }}</span>
         </div>
         <button type="button" class="st-colset-reset" :disabled="isDefault" @click="emit('reset')">
-          {{ t("恢复默认") }}
+          {{ t("admin.restoreDefaults") }}
         </button>
       </div>
-      <div class="st-colset-list" role="group" :aria-label="t('筛选字段')">
+      <div class="st-colset-list" role="group" :aria-label="t('admin.filterFields')">
         <button
           v-for="column in columns"
           :key="column.key"
@@ -77,7 +77,7 @@ function fixedLabel(fixed: "left" | "right"): string {
           :class="{ 'is-visible': !isHidden(column.key) }"
           :aria-pressed="!isHidden(column.key)"
           :disabled="isLocked(column.key)"
-          :title="isLocked(column.key) ? t('至少保留一列') : undefined"
+          :title="isLocked(column.key) ? t('admin.keepLeastOneColumnVisible') : undefined"
           @click="emit('toggle', column.key)"
         >
           <span class="st-colset-check" aria-hidden="true">

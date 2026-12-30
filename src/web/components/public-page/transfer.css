@@ -1,0 +1,487 @@
+.st-rc-tag {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-family: var(--st-font-display);
+  font-size: 10.5px;
+  font-weight: 650;
+  line-height: 1;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+
+.st-transfer-dialog-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border: 1px solid var(--st-line);
+  border-radius: 10px;
+  background: var(--st-bg-soft);
+  color: var(--st-brand-text);
+}
+.st-transfer-dialog-icon--import {
+  border-color: var(--st-brand-line);
+  background: var(--st-brand-soft);
+}
+.st-transfer-dialog-icon--export {
+  border-color: color-mix(in srgb, var(--st-teal) 30%, transparent);
+  background: var(--st-teal-soft);
+  color: var(--st-teal);
+}
+.st-transfer-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+.st-transfer-empty {
+  margin: 0;
+  padding: 26px 12px;
+  border: 1px dashed var(--st-line-2);
+  border-radius: 12px;
+  background: var(--st-bg-soft);
+  color: var(--st-ink-3);
+  font-size: 12px;
+  text-align: center;
+}
+.st-transfer-steps {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--st-line);
+  border-radius: 11px;
+  background: var(--st-bg-soft);
+}
+.st-transfer-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--st-ink-3);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+.st-transfer-step.is-clickable {
+  cursor: pointer;
+}
+.st-transfer-step.is-clickable:hover {
+  color: var(--st-ink);
+}
+.st-transfer-step-index {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: 1px solid var(--st-line);
+  border-radius: 999px;
+  background: var(--st-bg-soft);
+  color: var(--st-ink-3);
+  font-family: var(--st-font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+}
+.st-transfer-step.is-active {
+  color: var(--st-ink);
+}
+.st-transfer-step.is-active .st-transfer-step-index {
+  border-color: var(--st-brand);
+  background: var(--st-brand);
+  color: var(--st-brand-ink);
+}
+.st-transfer-step.is-done {
+  color: var(--st-ink-2);
+}
+.st-transfer-step.is-done .st-transfer-step-index {
+  border-color: var(--st-brand-line);
+  background: var(--st-brand-soft);
+  color: var(--st-brand-text);
+}
+.st-transfer-step-line {
+  flex: 1 1 36px;
+  max-width: 64px;
+  min-width: 16px;
+  height: 1.5px;
+  border-radius: 999px;
+  background: var(--st-line);
+  transition: background-color var(--st-t-fast) var(--st-ease);
+}
+.st-transfer-step-line.is-done {
+  background: var(--st-brand);
+}
+.st-transfer-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--st-line);
+  border-radius: 12px;
+  background: var(--st-bg-soft);
+}
+.st-transfer-summary-main {
+  display: flex;
+  flex: 1 1 320px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  min-width: 0;
+}
+.st-transfer-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.st-transfer-stat-label {
+  color: var(--st-ink-3);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.st-transfer-stat-value {
+  color: var(--st-ink);
+  font-family: var(--st-font-display);
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: -0.01em;
+}
+.st-transfer-stat-value small {
+  color: var(--st-ink-3);
+  font-family: var(--st-font-mono);
+  font-size: 11px;
+  font-weight: 500;
+}
+.st-transfer-stat-divider {
+  width: 1px;
+  height: 28px;
+  background: var(--st-line);
+}
+.st-transfer-summary-note {
+  margin: 0;
+  color: var(--st-ink-3);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+.st-transfer-summary-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+.st-transfer-listbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  min-width: 0;
+  padding: 0 2px;
+}
+.st-transfer-listbar-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  min-width: 0;
+}
+.st-transfer-listbar-title > span:first-child {
+  color: var(--st-ink);
+  font-size: 12.5px;
+  font-weight: 650;
+  line-height: 1.4;
+}
+.st-transfer-listbar-meta {
+  color: var(--st-ink-3);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+.st-transfer-listbar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+}
+.st-transfer-listbar-actions :deep(.st-btn) {
+  height: 28px;
+  min-height: 28px;
+  padding: 0 8px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--st-ink-3);
+  font-size: 11.5px;
+  font-weight: 550;
+}
+@media (hover: hover) and (pointer: fine) {
+  .st-transfer-listbar-actions :deep(.st-btn:hover:not(:disabled)) {
+    border-color: var(--st-line);
+    background: var(--st-bg-soft);
+    color: var(--st-ink);
+  }
+}
+.st-transfer-scroll {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.st-transfer-shell--export .st-transfer-scroll {
+  max-height: clamp(260px, 46dvh, 480px);
+}
+.st-transfer-card {
+  flex: none;
+  overflow: hidden;
+  border: 1px solid var(--st-line);
+  border-radius: 12px;
+  background: var(--st-bg);
+  transition:
+    border-color var(--st-t-fast) var(--st-ease),
+    box-shadow var(--st-t-fast) var(--st-ease),
+    background-color var(--st-t-fast) var(--st-ease);
+}
+.st-transfer-card.is-selected {
+  border-color: color-mix(in srgb, var(--st-brand-line) 75%, var(--st-line));
+}
+.st-transfer-card.is-expanded {
+  box-shadow: var(--st-shadow-1);
+}
+.st-transfer-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 7px 10px 7px 12px;
+  background: color-mix(in srgb, var(--st-bg-soft) 66%, var(--st-bg));
+}
+.st-transfer-card.is-expanded .st-transfer-card-head {
+  border-bottom: 1px solid var(--st-line);
+}
+.st-transfer-card-head :deep(.el-checkbox) {
+  flex: none;
+  height: 30px;
+  margin-right: 0;
+}
+.st-transfer-card-toggle {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.st-transfer-card-toggle:focus-visible {
+  outline: 2px solid var(--st-brand);
+  outline-offset: 2px;
+}
+.st-transfer-folder {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--st-line);
+  border-radius: 8px;
+  background: var(--st-bg);
+  color: var(--st-brand-text);
+}
+.st-transfer-card-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--st-ink);
+  font-family: var(--st-font-display);
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.35;
+}
+.st-transfer-card-count {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  min-width: 46px;
+  height: 23px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--st-ink-3) 11%, transparent);
+  color: var(--st-ink-3);
+  font-family: var(--st-font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+}
+.st-transfer-card-count.is-selected {
+  background: var(--st-brand-soft);
+  color: var(--st-brand-text);
+}
+.st-transfer-card-chevron {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: var(--st-ink-3);
+  transition:
+    transform 180ms var(--st-ease),
+    color 180ms var(--st-ease);
+}
+.st-transfer-card-chevron.is-open {
+  transform: rotate(180deg);
+  color: var(--st-ink-2);
+}
+.st-transfer-items {
+  margin: 0;
+  padding: 0;
+  background: var(--st-bg);
+  list-style: none;
+}
+.st-transfer-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  min-width: 0;
+  padding: 10px 12px;
+  border-top: 1px solid var(--st-line);
+  transition: background-color var(--st-t-fast) var(--st-ease);
+}
+.st-transfer-item:first-child {
+  border-top: 0;
+}
+.st-transfer-item.is-unselected {
+  background: color-mix(in srgb, var(--st-bg-soft) 45%, transparent);
+}
+.st-transfer-item.is-unselected .st-transfer-item-main {
+  opacity: 0.62;
+}
+.st-transfer-item.is-invalid {
+  background: color-mix(in srgb, var(--st-danger) 6%, transparent);
+}
+.st-transfer-item > :deep(.el-checkbox) {
+  flex: none;
+  height: 24px;
+  margin-right: 0;
+}
+.st-transfer-item-main {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.st-transfer-item-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 6px;
+  min-width: 0;
+}
+.st-transfer-item-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--st-ink);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.st-transfer-item-url {
+  margin: 0;
+  color: var(--st-ink-3);
+  font-size: 11px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.st-transfer-item-error {
+  margin: 0;
+  font-size: 11px;
+}
+@media (max-width: 639px) {
+  .st-transfer-shell {
+    gap: 10px;
+  }
+  .st-transfer-shell :deep(.st-btn) {
+    min-height: 36px;
+  }
+  .st-transfer-dialog-icon {
+    width: 32px;
+    height: 32px;
+  }
+  .st-transfer-summary {
+    gap: 8px 10px;
+    padding: 10px 12px;
+  }
+  .st-transfer-summary-main {
+    flex-basis: 100%;
+    gap: 8px 12px;
+  }
+  .st-transfer-summary-note {
+    flex: 1 1 100%;
+  }
+  .st-transfer-stat-value {
+    font-size: 17px;
+  }
+  .st-transfer-listbar {
+    padding: 0;
+  }
+  .st-transfer-listbar-actions :deep(.st-btn) {
+    height: auto;
+    min-height: 34px;
+    padding: 0 8px;
+    font-size: 12px;
+  }
+  .st-transfer-card-head {
+    padding: 6px 8px 6px 10px;
+  }
+  .st-transfer-card-head :deep(.el-checkbox),
+  .st-transfer-item > :deep(.el-checkbox) {
+    display: inline-flex;
+    align-items: center;
+    height: 36px;
+    min-width: 32px;
+  }
+  .st-transfer-card-toggle {
+    min-height: 40px;
+  }
+  .st-transfer-folder {
+    width: 26px;
+    height: 26px;
+  }
+  .st-transfer-item {
+    padding: 10px;
+  }
+  .st-transfer-item-label {
+    font-size: 13px;
+  }
+}
+
+@media (max-width: 639px) {
+  .st-rc-tag {
+    height: 22px;
+    padding: 0 8px;
+    font-size: 11.5px;
+  }
+}

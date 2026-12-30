@@ -9,8 +9,8 @@ export interface AlertEventGroup {
 export function alertEventGroups(): AlertEventGroup[] {
   return [
     {
-      title: t("后端"),
-      items: [t("后端自动暂停"), t("连接检测失败 / 恢复"), t("恢复接收请求"), t("全部后端不可用")],
+      title: t("admin.backends"),
+      items: [t("alerts.backendAutoPaused"), t("alerts.connectionCheckFailureRecovery"), t("alerts.resumedAcceptingRequests"), t("alerts.allBackendsUnavailable")],
     },
   ];
 }

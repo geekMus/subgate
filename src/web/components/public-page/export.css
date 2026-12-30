@@ -1,0 +1,595 @@
+/* ---------------- 批量导出弹窗 ---------------- */
+.st-export-shell {
+  gap: 12px;
+}
+.st-export-hero {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  overflow: hidden;
+  padding: 14px 16px 12px;
+  border: 1px solid color-mix(in srgb, var(--st-brand-line) 55%, var(--st-line));
+  border-radius: 14px;
+  background: var(--st-bg-soft);
+}
+.st-export-hero-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.st-export-hero-icon {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border: 1px solid var(--st-brand-line);
+  border-radius: 13px;
+  background: linear-gradient(145deg, var(--st-bg), color-mix(in srgb, var(--st-brand-soft) 70%, var(--st-bg)));
+  color: var(--st-brand-text);
+  box-shadow: var(--st-shadow-1);
+}
+.st-export-hero-copy {
+  display: flex;
+  flex: 1 1 280px;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.st-export-hero-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 8px;
+}
+.st-export-hero-eyebrow {
+  margin: 0;
+  color: var(--st-ink-2);
+  font-size: 11.5px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  line-height: 1.35;
+}
+.st-export-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 21px;
+  padding: 0 8px;
+  border: 1px solid var(--st-line);
+  border-radius: 999px;
+  background: var(--st-bg);
+  color: var(--st-ink-3);
+  font-size: 10.5px;
+  font-weight: 650;
+  line-height: 1;
+  white-space: nowrap;
+}
+.st-export-state::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: currentColor;
+  opacity: 0.85;
+}
+.st-export-state.is-all {
+  border-color: color-mix(in srgb, var(--st-ok) 28%, var(--st-line));
+  background: var(--st-ok-soft);
+  color: var(--st-ok);
+}
+.st-export-state.is-partial {
+  border-color: color-mix(in srgb, var(--st-warn) 30%, var(--st-line));
+  background: var(--st-warn-soft);
+  color: var(--st-warn);
+}
+.st-export-state.is-none {
+  background: var(--st-bg-soft);
+  color: var(--st-ink-3);
+}
+.st-export-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 14px;
+  min-width: 0;
+}
+.st-export-metric {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+.st-export-metric-label {
+  color: var(--st-ink-3);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+.st-export-metric-value {
+  color: var(--st-ink);
+  font-family: var(--st-font-display);
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.1;
+  letter-spacing: -0.02em;
+}
+.st-export-metric-value small {
+  color: var(--st-ink-3);
+  font-family: var(--st-font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0;
+}
+.st-export-metric-sep {
+  width: 1px;
+  height: 22px;
+  background: var(--st-line);
+}
+.st-export-hero-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0;
+  color: var(--st-ink-3);
+  font-size: 11px;
+  line-height: 1.45;
+}
+.st-export-select-group {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  align-self: center;
+  padding: 3px;
+  border: 1px solid var(--st-line);
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--st-bg) 86%, var(--st-bg-soft));
+  box-shadow: var(--st-shadow-1);
+}
+.st-export-select-btn.el-button.st-btn {
+  height: 32px;
+  min-height: 32px;
+  padding: 0 11px;
+  gap: 5px;
+  border-color: transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--st-ink-2);
+  font-size: 12px;
+  font-weight: 600;
+}
+.st-export-select-btn.el-button.st-btn:disabled {
+  opacity: 0.45;
+}
+@media (hover: hover) and (pointer: fine) {
+  .st-export-select-btn.el-button.st-btn:hover:not(:disabled) {
+    border-color: transparent;
+    background: var(--st-brand-soft);
+    color: var(--st-brand-text);
+  }
+}
+.st-export-select-divider {
+  width: 1px;
+  height: 18px;
+  margin: 0 2px;
+  background: var(--st-line);
+}
+.st-export-progress {
+  position: relative;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--st-ink-3) 12%, var(--st-bg));
+}
+.st-export-progress-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--st-brand), color-mix(in srgb, var(--st-teal) 70%, var(--st-brand)));
+  transition: width 220ms var(--st-ease);
+}
+@media (prefers-reduced-motion: reduce) {
+  .st-export-progress-fill {
+    transition: none;
+  }
+}
+.st-export-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0 2px;
+}
+.st-export-empty-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border: 1px solid var(--st-line);
+  border-radius: 12px;
+  background: var(--st-bg-soft);
+  color: var(--st-ink-3);
+}
+.st-export-empty .st-transfer-empty {
+  width: 100%;
+}
+.st-export-shell .st-export-toolbar {
+  align-items: center;
+  padding: 1px 2px 0;
+}
+.st-export-shell .st-export-toolbar-title {
+  align-items: center;
+  gap: 6px 8px;
+}
+.st-export-shell .st-export-toolbar-title > span:first-child {
+  font-size: 13px;
+  font-weight: 650;
+}
+.st-export-shell .st-export-toolbar-actions {
+  gap: 6px;
+}
+.st-export-shell .st-export-toolbar-actions :deep(.st-btn) {
+  height: 30px;
+  min-height: 30px;
+  padding: 0 10px;
+  gap: 5px;
+  border: 1px solid var(--st-line);
+  border-radius: 999px;
+  background: var(--st-bg);
+  color: var(--st-ink-2);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+@media (hover: hover) and (pointer: fine) {
+  .st-export-shell .st-export-toolbar-actions :deep(.st-btn:hover:not(:disabled)) {
+    border-color: var(--st-brand-line);
+    background: var(--st-brand-soft);
+    color: var(--st-brand-text);
+  }
+}
+.st-export-shell .st-export-scroll {
+  gap: 8px;
+  max-height: clamp(280px, 50dvh, 520px);
+  padding-right: 4px;
+}
+.st-export-group {
+  border-radius: 13px;
+}
+.st-export-group.is-selected {
+  border-color: color-mix(in srgb, var(--st-brand-line) 60%, var(--st-line));
+}
+.st-export-group.is-expanded {
+  border-color: color-mix(in srgb, var(--st-brand-line) 78%, var(--st-line));
+  box-shadow: var(--st-shadow-1);
+}
+.st-export-group .st-export-group-head {
+  gap: 10px;
+  padding: 9px 12px 9px 14px;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--st-bg-soft) 72%, var(--st-bg)) 0%, var(--st-bg) 100%);
+}
+.st-export-group.is-expanded .st-export-group-head {
+  border-bottom-color: var(--st-line);
+}
+.st-export-group .st-export-group-head :deep(.el-checkbox) {
+  height: 34px;
+  --el-checkbox-border-radius: 3px;
+}
+.st-export-shell :deep(.el-checkbox__inner) {
+  border-radius: 3px;
+}
+.st-export-group .st-export-group-toggle {
+  gap: 11px;
+  min-height: 44px;
+}
+.st-export-group-avatar {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border: 1px solid var(--st-line);
+  border-radius: 11px;
+  font-family: var(--st-font-display);
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -0.02em;
+}
+.st-export-group-avatar.tone-0 {
+  border-color: var(--st-brand-line);
+  background: color-mix(in srgb, var(--st-brand-soft) 78%, var(--st-bg));
+  color: var(--st-brand-text);
+}
+.st-export-group-avatar.tone-1 {
+  border-color: color-mix(in srgb, var(--st-teal) 30%, var(--st-line));
+  background: color-mix(in srgb, var(--st-teal-soft) 80%, var(--st-bg));
+  color: var(--st-teal);
+}
+.st-export-group-avatar.tone-2 {
+  border-color: color-mix(in srgb, var(--st-violet) 30%, var(--st-line));
+  background: color-mix(in srgb, var(--st-violet-soft) 80%, var(--st-bg));
+  color: var(--st-violet);
+}
+.st-export-group-avatar.tone-3 {
+  border-color: color-mix(in srgb, var(--st-warn) 30%, var(--st-line));
+  background: color-mix(in srgb, var(--st-warn-soft) 80%, var(--st-bg));
+  color: var(--st-warn);
+}
+.st-export-group-avatar.tone-4 {
+  border-color: color-mix(in srgb, var(--st-ok) 30%, var(--st-line));
+  background: color-mix(in srgb, var(--st-ok-soft) 80%, var(--st-bg));
+  color: var(--st-ok);
+}
+.st-export-group-copy {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.st-export-group-copy .st-transfer-card-name {
+  flex: none;
+  font-size: 13.5px;
+  line-height: 1.35;
+}
+.st-export-group-sub {
+  overflow: hidden;
+  color: var(--st-ink-3);
+  font-size: 11px;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.st-export-group.is-selected .st-export-group-sub {
+  color: var(--st-ink-2);
+}
+.st-export-group .st-export-group-count {
+  min-width: 56px;
+  height: 25px;
+  padding: 0 9px;
+  border: 1px solid var(--st-line);
+  border-radius: 999px;
+  background: var(--st-bg);
+  color: var(--st-ink-3);
+  font-size: 10.5px;
+  font-weight: 650;
+}
+.st-export-group .st-export-group-count.is-selected {
+  border-color: var(--st-brand-line);
+  background: var(--st-brand-soft);
+  color: var(--st-brand-text);
+}
+.st-export-group .st-export-group-count.is-partial {
+  border-color: color-mix(in srgb, var(--st-warn) 30%, var(--st-line));
+  background: var(--st-warn-soft);
+  color: var(--st-warn);
+}
+.st-export-expand {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  color: var(--st-ink-3);
+  transition:
+    transform var(--st-t-fast) var(--st-ease),
+    background-color var(--st-t-fast) var(--st-ease),
+    border-color var(--st-t-fast) var(--st-ease),
+    color var(--st-t-fast) var(--st-ease);
+}
+.st-export-expand svg {
+  transition: transform 180ms var(--st-ease);
+}
+.st-export-expand.is-open {
+  border-color: var(--st-brand-line);
+  background: var(--st-brand-soft);
+  color: var(--st-brand-text);
+}
+.st-export-expand.is-open svg {
+  transform: rotate(180deg);
+}
+@media (hover: hover) and (pointer: fine) {
+  .st-export-group-toggle:hover .st-export-expand:not(.is-open) {
+    border-color: var(--st-line);
+    background: var(--st-bg);
+    color: var(--st-ink-2);
+  }
+}
+.st-export-items {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 5px 6px 6px;
+  background: color-mix(in srgb, var(--st-bg-soft) 30%, var(--st-bg));
+  list-style: none;
+}
+.st-export-item-row {
+  min-width: 0;
+}
+.st-export-item {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 46px;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color var(--st-t-fast) var(--st-ease),
+    box-shadow var(--st-t-fast) var(--st-ease);
+}
+.st-export-item.is-selected {
+  background: color-mix(in srgb, var(--st-brand-soft) 30%, var(--st-bg));
+}
+.st-export-item-main {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  transition: opacity 160ms var(--st-ease);
+}
+.st-export-item.is-selected .st-export-item-main {
+  opacity: 1;
+}
+.st-export-item.is-unselected .st-export-item-main {
+  opacity: 0.38;
+}
+.st-export-item-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  min-width: 0;
+}
+.st-export-item-label {
+  min-width: 0;
+  color: var(--st-ink);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.st-export-item-url {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--st-ink-3);
+  font-size: 10.5px;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.st-export-item:focus-visible {
+  outline: 2px solid var(--st-brand);
+  outline-offset: -2px;
+}
+@media (hover: hover) and (pointer: fine) {
+  .st-export-item.is-selected:hover {
+    background: color-mix(in srgb, var(--st-brand-soft) 52%, var(--st-bg));
+  }
+  .st-export-item.is-unselected:hover {
+    background: color-mix(in srgb, var(--st-bg-soft) 62%, var(--st-bg));
+  }
+  .st-export-item.is-unselected:hover .st-export-item-main {
+    opacity: 0.58;
+  }
+}
+.st-export-foot-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin-right: auto;
+  color: var(--st-ink-2);
+  font-size: 12px;
+  font-weight: 550;
+  line-height: 1.45;
+}
+.st-export-foot-icon {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border: 1px solid var(--st-line);
+  border-radius: 7px;
+  background: var(--st-bg-soft);
+  color: var(--st-ink-3);
+}
+
+@media (max-width: 639px) {
+  .st-transfer-shell--export .st-transfer-scroll {
+    max-height: clamp(260px, 44dvh, 440px);
+  }
+  .st-export-hero {
+    gap: 9px;
+    padding: 12px;
+    border-radius: 12px;
+  }
+  .st-export-hero-main {
+    gap: 10px;
+  }
+  .st-export-hero-icon {
+    width: 38px;
+    height: 38px;
+    border-radius: 11px;
+  }
+  .st-export-hero-copy {
+    flex-basis: calc(100% - 48px);
+  }
+  .st-export-metric-value {
+    font-size: 18px;
+  }
+  .st-export-select-group {
+    width: 100%;
+    align-self: stretch;
+  }
+  .st-export-select-group .st-export-select-btn.el-button.st-btn {
+    flex: 1 1 0;
+    height: 38px;
+    min-height: 38px;
+    justify-content: center;
+  }
+  .st-export-shell .st-export-toolbar {
+    align-items: flex-start;
+  }
+  .st-export-shell .st-export-toolbar-actions :deep(.st-btn) {
+    height: 36px;
+    min-height: 36px;
+    padding: 0 10px;
+  }
+  .st-export-group .st-export-group-head {
+    gap: 8px;
+    padding: 7px 8px 7px 10px;
+  }
+  .st-export-group .st-export-group-toggle {
+    gap: 9px;
+    min-height: 42px;
+  }
+  .st-export-group-avatar {
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
+    font-size: 13px;
+  }
+  .st-export-group-copy .st-transfer-card-name {
+    font-size: 13px;
+  }
+  .st-export-group .st-export-group-count {
+    min-width: 48px;
+    height: 24px;
+    padding: 0 8px;
+  }
+  .st-export-expand {
+    width: 26px;
+    height: 26px;
+  }
+  .st-export-items {
+    gap: 2px;
+    padding: 4px 5px 5px;
+  }
+  .st-export-item {
+    min-height: 48px;
+    padding: 7px 9px;
+  }
+  .st-export-item-label {
+    font-size: 13px;
+  }
+  .st-export-item-url {
+    font-size: 10.5px;
+  }
+}

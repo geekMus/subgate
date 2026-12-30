@@ -1,11 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { publicErrorMessageByCode, resolvePreviewWarning, resolvePublicApiError } from "../src/public/errorMessages";
 import { setLocale, initLocale } from "../src/shared/i18n";
-import { publicEnglishMessages } from "../src/public/i18n/messages";
+import * as zh from "../src/public/i18n/zh";
 
 describe("public error message mapping", () => {
   test("maps known backend codes in zh and en locales", async () => {
-    initLocale(publicEnglishMessages);
+    await initLocale(zh, () => import("../src/public/i18n/en"));
     await setLocale("zh");
     expect(publicErrorMessageByCode("not_found")).toBe("请求的资源不存在或已关闭");
     expect(
@@ -20,7 +20,7 @@ describe("public error message mapping", () => {
   });
 
   test("falls back to backend error string or status fallback for unknown codes", async () => {
-    initLocale(publicEnglishMessages);
+    await initLocale(zh, () => import("../src/public/i18n/en"));
     await setLocale("en");
     expect(resolvePublicApiError({ code: "future_code", error: "Custom backend error." }, 418)).toBe(
       "Custom backend error.",
@@ -29,7 +29,7 @@ describe("public error message mapping", () => {
   });
 
   test("localizes preview warnings by code and HTTP status", async () => {
-    initLocale(publicEnglishMessages);
+    await initLocale(zh, () => import("../src/public/i18n/en"));
     await setLocale("zh");
     expect(resolvePreviewWarning({ code: "upstream_http_error", message: "5xx" }, 502)).toBe(
       "上游服务返回 5xx 错误，请稍后重试或检查订阅源状态",

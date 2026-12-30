@@ -109,13 +109,13 @@ const canStartUpdate = computed(
 
 const statusPill = computed(() => {
   if (authExpired.value) {
-    return { label: t("需重新登录"), className: "st-pill--warn", dot: true };
+    return { label: t("updates.signAgain"), className: "st-pill--warn", dot: true };
   }
   if (reconnecting.value) {
-    return { label: t("等待重连"), className: "st-pill--accent", dot: true };
+    return { label: t("updates.reconnecting"), className: "st-pill--accent", dot: true };
   }
   if (starting.value || isActivePhase.value) {
-    return { label: t("更新中"), className: "st-pill--accent", dot: true };
+    return { label: t("admin.updating"), className: "st-pill--accent", dot: true };
   }
   // 终态徽章属于「上一轮历史」：刷新后未跟踪该轮次时不展示
   if (
@@ -123,44 +123,44 @@ const statusPill = computed(() => {
     status.value?.phase &&
     TERMINAL_PHASES.has(status.value.phase)
   ) {
-    return { label: t("空闲"), className: "", dot: false };
+    return { label: t("updates.idle"), className: "", dot: false };
   }
   if (status.value?.phase === "committed") {
-    return { label: t("更新完成"), className: "st-pill--ok", dot: true };
+    return { label: t("updates.updated"), className: "st-pill--ok", dot: true };
   }
   if (status.value?.phase === "rolled_back") {
-    return { label: t("已回滚"), className: "st-pill--warn", dot: true };
+    return { label: t("updates.rolledBack"), className: "st-pill--warn", dot: true };
   }
   if (status.value?.phase === "failed") {
-    return { label: t("更新失败"), className: "st-pill--err", dot: true };
+    return { label: t("updates.updateFailed"), className: "st-pill--err", dot: true };
   }
   if (status.value?.phase === "corrupted") {
-    return { label: t("更新状态异常"), className: "st-pill--err", dot: true };
+    return { label: t("updates.updateStateCorrupted"), className: "st-pill--err", dot: true };
   }
   if (loading.value && !capability.value) {
-    return { label: t("检测中"), className: "", dot: false };
+    return { label: t("admin.checking"), className: "", dot: false };
   }
   if (error.value) {
-    return { label: t("检测失败"), className: "st-pill--warn", dot: true };
+    return { label: t("updates.checkFailed"), className: "st-pill--warn", dot: true };
   }
   if (!capability.value) {
-    return { label: t("未检测"), className: "", dot: false };
+    return { label: t("updates.notChecked"), className: "", dot: false };
   }
   if (capability.value.available) {
-    return { label: t("可一键更新"), className: "st-pill--ok", dot: true };
+    return { label: t("updates.readyUpdate"), className: "st-pill--ok", dot: true };
   }
   if (!capability.value.inContainer && capability.value.mode === "host") {
-    return { label: t("非容器环境"), className: "", dot: false };
+    return { label: t("updates.nonContainer"), className: "", dot: false };
   }
   if (!capability.value.dockerConnected) {
-    return { label: t("需手动更新"), className: "st-pill--warn", dot: true };
+    return { label: t("updates.manualUpdate"), className: "st-pill--warn", dot: true };
   }
-  return { label: t("暂不可用"), className: "st-pill--warn", dot: true };
+  return { label: t("updates.unavailable"), className: "st-pill--warn", dot: true };
 });
 
 const modeLabel = computed(() => {
   const mode = capability.value?.mode;
-  if (mode === "standalone") return t("独立容器");
+  if (mode === "standalone") return t("updates.standaloneContainer");
   if (mode === "compose") {
     return capability.value?.composeProject
       ? `Compose (${capability.value.composeProject})`
@@ -168,37 +168,37 @@ const modeLabel = computed(() => {
   }
   if (mode === "swarm") return "Docker Swarm";
   if (mode === "k8s") return "Kubernetes";
-  if (mode === "container" || capability.value?.inContainer) return t("容器环境（未识别 ID）");
-  return t("非容器环境");
+  if (mode === "container" || capability.value?.inContainer) return t("updates.containerIdUnknown");
+  return t("updates.nonContainer");
 });
 
 const phaseLabelMap = computed<Record<string, string>>(() => ({
-  idle: t("空闲"),
-  preparing: t("正在准备更新…"),
-  inspecting: t("正在检查容器环境…"),
-  backing_up: t("正在备份数据库…"),
-  pulling: t("正在拉取镜像…"),
-  stopping: t("正在停止旧容器…"),
-  renaming: t("正在备份旧容器…"),
-  creating: t("正在创建新容器…"),
-  starting: t("正在启动新容器…"),
-  health_checking: t("正在进行健康检查…"),
-  committed: t("更新成功"),
-  rolling_back: t("正在回滚到旧版本…"),
-  rolled_back: t("已回滚到旧版本"),
-  failed: t("更新失败"),
-  corrupted: t("更新状态异常"),
+  idle: t("updates.idle"),
+  preparing: t("updates.preparingUpdate"),
+  inspecting: t("updates.inspectingContainer"),
+  backing_up: t("updates.backingUpDatabase"),
+  pulling: t("updates.pullingImage"),
+  stopping: t("updates.stoppingOldContainer"),
+  renaming: t("updates.backingUpOldContainer"),
+  creating: t("updates.creatingNewContainer"),
+  starting: t("updates.startingNewContainer"),
+  health_checking: t("updates.runningHealthCheck"),
+  committed: t("updates.updateSucceeded"),
+  rolling_back: t("updates.rollingBackPreviousVersion"),
+  rolled_back: t("updates.rolledBackPreviousVersion"),
+  failed: t("updates.updateFailed"),
+  corrupted: t("updates.updateStateCorrupted"),
 }));
 
 const currentPhaseText = computed(() => {
   if (reconnecting.value) {
-    return t("正在重启新容器，等待服务恢复…");
+    return t("updates.restartingContainerWaitingServiceRecover");
   }
   if (starting.value && !isActivePhase.value) {
-    return t("正在启动更新…");
+    return t("updates.startingUpdate");
   }
   const phase = status.value?.phase;
-  if (!phase) return t("正在启动更新…");
+  if (!phase) return t("updates.startingUpdate");
   return phaseLabelMap.value[phase] ?? phase;
 });
 
@@ -246,19 +246,19 @@ const summaryIconTone = computed<"busy" | "actionable" | "ok" | "err" | "warn" |
 const summaryReason = computed(() => {
   if (isBusy.value) {
     return showElapsed.value
-      ? `${currentPhaseText.value} · ${t("耗时 {sec} 秒", { sec: elapsedSeconds.value })}`
+      ? `${currentPhaseText.value} · ${t("updates.elapsedSec", { sec: elapsedSeconds.value })}`
       : currentPhaseText.value;
   }
   if (showProgress.value && status.value?.phase && TERMINAL_PHASES.has(status.value.phase)) {
     return currentPhaseText.value;
   }
   if (loading.value && !capability.value) {
-    return t("正在检测 Docker 与容器环境...");
+    return t("updates.checkingDockerContainerEnvironment");
   }
   if (capability.value?.reason) {
     return capability.value.reason;
   }
-  return t("暂未检测到容器信息");
+  return t("updates.containerInfoNotYetDetected");
 });
 
 const terminalStatusError = computed(() => {
@@ -289,9 +289,9 @@ const hasSecondaryDetails = computed(() => {
 
 const confirmTitle = computed(() => {
   if (confirmStep.value === 2) {
-    return t("确认 Compose 镜像标签提醒");
+    return t("updates.confirmComposeImageTagSync");
   }
-  return t("确认更新 Subgate 容器");
+  return t("updates.confirmSubgateContainerUpdate");
 });
 
 const confirmMessage = computed(() => {
@@ -300,25 +300,25 @@ const confirmMessage = computed(() => {
   if (confirmStep.value === 2) {
     const project = capability.value?.composeProject || "compose";
     return t(
-      "检测到当前为 Docker Compose 部署（{project}）。一键更新会直接重建运行中的容器，但不会自动修改宿主机上的 docker-compose.yml；后续执行 docker compose up -d 前请同步更新镜像标签，以免版本回退。确认继续更新到 {image}？",
+      "updates.composeDetected",
       { project, image: targetImg },
     );
   }
   const base = t(
-    "即将把容器更新到 {image}{version}。更新前会自动备份数据库；切换容器期间管理后台和订阅服务会短暂断开数秒，若新容器健康检查失败将自动回滚并恢复旧容器。",
+    "updates.updatingImage",
     { image: targetImg, version: targetVer },
   );
   if (capability.value?.mode === "compose") {
-    return `${base} ${t("（Compose 模式将在下一步进行二次确认）")}`;
+    return `${base} ${t("updates.composeModeRequiresSecondConfirmationNext")}`;
   }
   return base;
 });
 
 const confirmButtonLabel = computed(() => {
   if (capability.value?.mode === "compose" && confirmStep.value === 1) {
-    return t("下一步确认");
+    return t("updates.nextConfirmation");
   }
-  return t("开始更新");
+  return t("updates.startUpdate");
 });
 
 function toggleExpanded() {
@@ -369,16 +369,16 @@ function handleTerminalTransition(st: SelfUpdateStatus) {
     const rawTarget = props.latestVersion || capability.value?.targetVersion || "";
     const targetVer = rawTarget ? formatVersionLabel(rawTarget) : "";
     const toastMsg = targetVer
-      ? t("已更新到 {version}，正在刷新版本信息", { version: targetVer })
-      : t("容器自更新已完成，正在刷新版本信息");
+      ? t("updates.updatedVersionRefreshingVersionInfo", { version: targetVer })
+      : t("updates.updateComplete");
     emit("notify", toastMsg, "ok");
     expanded.value = false;
     emit("updated");
     void probe(false);
   } else if (st.phase === "rolled_back") {
-    emit("notify", t("容器更新失败，已自动回滚到旧版本"), "err");
+    emit("notify", t("updates.updateRolledBack"), "err");
   } else if (st.phase === "failed") {
-    emit("notify", t("容器更新未能完成，请检查状态与手动恢复命令"), "err");
+    emit("notify", t("updates.containerUpdateDidNotCompleteInspect"), "err");
   }
 }
 
@@ -424,7 +424,7 @@ async function pollOnce() {
     if (err instanceof ApiError && err.status === 401) {
       stopPolling();
       authExpired.value = true;
-      emit("notify", t("登录已过期，请重新登录后查看更新状态"), "err");
+      emit("notify", t("updates.sessionExpiredSignAgainCheckUpdate"), "err");
       return;
     }
 
@@ -515,14 +515,14 @@ async function handleConfirmUpdate() {
     const started = await api.startSelfUpdate();
     status.value = started;
     if (runKey.value) trackedRunKey.value = runKey.value;
-    emit("notify", t("已启动容器自更新，请等待新容器就绪"), "ok");
+    emit("notify", t("updates.containerSelfUpdateStartedWaitingNew"), "ok");
     beginPolling();
   } catch (err) {
     if (err instanceof ApiError) {
       if (err.status === 401) {
         stopPolling();
         authExpired.value = true;
-        emit("notify", t("登录已过期，请重新登录"), "err");
+        emit("notify", t("updates.sessionExpiredSignAgain"), "err");
         return;
       }
       if (err.status === 409) {
@@ -531,13 +531,13 @@ async function handleConfirmUpdate() {
         lastTerminalNotifiedKey = prevTerminalKey;
         preConflictTerminalKey = prevTerminalKey;
         conflictGracePolls = 12;
-        emit("notify", t("已有自更新任务正在进行中，已自动接入进度监控"), "ok");
+        emit("notify", t("updates.selfUpdateAlreadyProgressAttachedLive"), "ok");
         beginPolling();
         return;
       }
       if (err.status === 403) {
         startError.value = t(
-          "Docker 代理权限不足（HTTP 403），无法自动重建容器，请检查代理权限或使用下方命令手动更新。",
+          "updates.dockerProxyPermissionDeniedHttp403",
         );
         return;
       }
@@ -555,12 +555,12 @@ async function copyCommand(key: "compose" | "dockerRun", text: string) {
   try {
     await navigator.clipboard.writeText(text);
     copiedKey.value = key;
-    emit("notify", t("已复制更新命令"), "ok");
+    emit("notify", t("updates.updateCommandCopied"), "ok");
     window.setTimeout(() => {
       if (copiedKey.value === key) copiedKey.value = "";
     }, 1800);
   } catch {
-    emit("notify", t("复制失败，请手动复制"), "err");
+    emit("notify", t("common.copyFailed"), "err");
   }
 }
 
@@ -592,7 +592,7 @@ onUnmounted(() => {
   <section
     class="st-self-update-card"
     :class="[`is-${cardTone}`, { 'is-busy': isBusy }]"
-    :aria-label="t('容器自更新')"
+    :aria-label="t('updates.containerSelfUpdate')"
   >
     <!-- 紧凑摘要行：始终可见，点击平滑展开/收起（更新中自动锁定展开） -->
     <button
@@ -613,7 +613,7 @@ onUnmounted(() => {
       </span>
       <div class="st-self-update-summary-main">
         <div class="st-self-update-summary-top">
-          <span class="st-self-update-title">{{ t("容器自更新") }}</span>
+          <span class="st-self-update-title">{{ t("updates.containerSelfUpdate") }}</span>
           <el-tag
             class="st-pill shrink-0"
             :class="[statusPill.className, { 'st-pill--dot': statusPill.dot }]"
@@ -629,10 +629,10 @@ onUnmounted(() => {
         v-if="!isLockedExpanded"
         class="st-su-toggle-pill"
         :class="{ 'is-open': effectiveExpanded }"
-        :aria-label="effectiveExpanded ? t('收起') : t('展开')"
+        :aria-label="effectiveExpanded ? t('common.collapse') : t('common.expand')"
       >
         <span class="st-self-update-chevron-label">
-          {{ effectiveExpanded ? t("收起") : t("展开") }}
+          {{ effectiveExpanded ? t("common.collapse") : t("common.expand") }}
         </span>
         <ChevronDown
           class="st-self-update-chevron h-3.5 w-3.5 shrink-0"
@@ -645,12 +645,12 @@ onUnmounted(() => {
     <!-- 错误/告警提示保留在摘要区外显，不可被折叠隐藏 -->
     <div v-if="authExpired" class="st-self-update-alert st-self-update-warn" role="status">
       <ShieldAlert class="h-4 w-4 shrink-0" />
-      <span>{{ t("登录状态已过期，已停止进度轮询。请重新登录后再查看更新状态。") }}</span>
+      <span>{{ t("updates.sessionExpiredPollingStoppedSignAgain") }}</span>
     </div>
 
     <div v-else-if="error" class="st-self-update-alert st-self-update-error" role="alert">
       <ShieldAlert class="h-4 w-4 shrink-0" />
-      <span>{{ t("无法检测容器更新能力：{error}", { error }) }}</span>
+      <span>{{ t("updates.failedCheckSelfUpdateCapabilityError", { error }) }}</span>
     </div>
 
     <div
@@ -681,7 +681,7 @@ onUnmounted(() => {
       <div class="st-reveal__inner">
         <div class="st-reveal__content st-self-update-body">
           <div v-if="loading && !capability" class="st-self-update-loading">
-            {{ t("正在检测 Docker 与容器环境...") }}
+            {{ t("updates.checkingDockerContainerEnvironment") }}
           </div>
 
           <template v-else-if="capability">
@@ -708,7 +708,7 @@ onUnmounted(() => {
                   <span>{{ currentPhaseText }}</span>
                 </span>
                 <span v-if="showElapsed" class="st-self-update-elapsed mono">
-                  {{ t("耗时 {sec} 秒", { sec: elapsedSeconds }) }}
+                  {{ t("updates.elapsedSec", { sec: elapsedSeconds }) }}
                 </span>
               </div>
 
@@ -720,7 +720,7 @@ onUnmounted(() => {
                 v-if="!isBusy && status?.phase === 'committed' && status?.composeMode"
                 class="st-self-update-progress-tip"
               >
-                {{ t("Compose 模式提示：请记得同步更新宿主机 docker-compose.yml 中的镜像标签。") }}
+                {{ t("updates.composeNoteRememberSyncImageTag") }}
               </p>
             </div>
 
@@ -741,15 +741,15 @@ onUnmounted(() => {
                   <Sparkles v-if="!isBusy" class="h-3.5 w-3.5" />
                   {{
                     reconnecting
-                      ? t("等待新容器启动…")
+                      ? t("updates.waitingNewContainer")
                       : isBusy
-                        ? t("正在更新容器…")
-                        : t("更新容器")
+                        ? t("updates.updatingContainer")
+                        : t("updates.updateContainer")
                   }}
                 </UiButton>
                 <span v-else-if="capability.available" class="st-self-update-action-hint is-ready">
                   <CheckCircle2 class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  <span>{{ t("当前容器已满足一键更新条件，检测到新版本后可在此直接更新。") }}</span>
+                  <span>{{ t("updates.containerReadyOneClickUpdatesOnce") }}</span>
                 </span>
                 <span v-else class="st-self-update-action-hint">
                   {{ summaryReason }}
@@ -763,22 +763,22 @@ onUnmounted(() => {
                 @click="probe()"
               >
                 <RefreshCw class="h-3.5 w-3.5" :class="{ 'animate-spin': loading }" />
-                <span>{{ t("重新检测") }}</span>
+                <span>{{ t("admin.recheck") }}</span>
               </button>
             </div>
 
             <!-- 第二层：结构化规格网格 -->
             <div class="st-su-specs">
               <div class="st-su-spec">
-                <span class="st-su-spec-k">{{ t("运行模式") }}</span>
+                <span class="st-su-spec-k">{{ t("updates.mode") }}</span>
                 <span class="st-su-spec-v">{{ modeLabel }}</span>
               </div>
               <div v-if="versionTransitionText" class="st-su-spec">
-                <span class="st-su-spec-k">{{ t("版本变更") }}</span>
+                <span class="st-su-spec-k">{{ t("updates.version") }}</span>
                 <span class="st-su-spec-v mono" :title="versionTransitionText">{{ versionTransitionText }}</span>
               </div>
               <div v-if="capability.targetImage" class="st-su-spec">
-                <span class="st-su-spec-k">{{ t("目标镜像") }}</span>
+                <span class="st-su-spec-k">{{ t("updates.targetImage") }}</span>
                 <span class="st-su-spec-v mono" :title="capability.targetImage">{{ capability.targetImage }}</span>
               </div>
             </div>
@@ -792,7 +792,7 @@ onUnmounted(() => {
                 aria-controls="st-self-update-details"
                 @click="toggleDetailsExpanded"
               >
-                <span>{{ detailsExpanded ? t("收起详情") : t("更多详情") }}</span>
+                <span>{{ detailsExpanded ? t("updates.hideDetails") : t("updates.moreDetails") }}</span>
                 <ChevronDown
                   class="st-self-update-chevron h-3.5 w-3.5 shrink-0"
                   :class="{ 'is-open': detailsExpanded }"
@@ -808,7 +808,7 @@ onUnmounted(() => {
                 <div class="st-reveal__inner">
                   <div class="st-reveal__content st-self-update-secondary-body">
                     <div v-if="capability.dockerEndpoint" class="st-self-update-endpoint">
-                      <span class="st-self-update-endpoint-k">{{ t("Docker 端点") }}</span>
+                      <span class="st-self-update-endpoint-k">{{ t("updates.dockerEndpoint") }}</span>
                       <span class="st-self-update-endpoint-v mono">{{ capability.dockerEndpoint }}</span>
                     </div>
 
@@ -822,7 +822,7 @@ onUnmounted(() => {
 
                     <div v-if="!capability.dockerConnected" class="st-self-update-guide">
                       <p class="st-self-update-reassure">
-                        {{ t("未挂载 Docker socket 不影响核心订阅转换功能。") }}
+                        {{ t("updates.optionalUpdateHint") }}
                       </p>
                       <DockerSocketGuide compact />
                     </div>
@@ -830,7 +830,7 @@ onUnmounted(() => {
                     <div v-if="showManualCommands" class="st-self-update-manual">
                       <div class="st-self-update-manual-head">
                         <Terminal class="h-3.5 w-3.5 shrink-0" />
-                        <span>{{ t("手动更新命令") }}</span>
+                        <span>{{ t("updates.manualUpdateCommands") }}</span>
                       </div>
 
                       <CodeViewer

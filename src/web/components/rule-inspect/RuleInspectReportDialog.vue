@@ -67,14 +67,14 @@ function handleOpened() {
         <span class="ri-report-bar-icon" aria-hidden="true"><ClipboardCheck /></span>
         <div class="ri-report-bar-copy">
           <h2 :id="titleId" ref="titleRef" tabindex="-1" class="ri-report-bar-title">
-            {{ t("规则检验报告") }}
+            {{ t("inspection.ruleInspectionReport") }}
           </h2>
         </div>
         <button
           type="button"
           class="ri-report-bar-close"
-          :aria-label="t('关闭')"
-          :title="t('关闭')"
+          :aria-label="t('common.close')"
+          :title="t('common.close')"
           @click="close"
         >
           <X aria-hidden="true" />
@@ -88,7 +88,7 @@ function handleOpened() {
 
     <template #footer>
       <footer class="ri-report-foot">
-        <span class="ri-report-foot-note">{{ t("报告基于当前规则内容实时分析生成") }}</span>
+        <span class="ri-report-foot-note">{{ t("inspection.reportGeneratedCurrentRuleContentReal") }}</span>
         <div class="flex flex-wrap items-center gap-2">
           <button
             v-if="props.variant === 'admin' && props.showFork && props.report"
@@ -97,10 +97,10 @@ function handleOpened() {
             @click="emit('fork')"
           >
             <Pencil aria-hidden="true" />
-            {{ props.report.targetKind === "internal" ? t("前往编辑") : t("派生为规则") }}
+            {{ props.report.targetKind === "internal" ? t("inspection.editRule") : t("inspection.forkRule") }}
           </button>
           <button type="button" class="ri-btn ri-btn--soft" @click="close">
-            {{ t("关闭") }}
+            {{ t("common.close") }}
           </button>
         </div>
       </footer>

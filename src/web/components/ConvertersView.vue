@@ -94,13 +94,13 @@ const detectedDockerApiUrl = computed(() => converterSettings.value?.detectedDoc
 const dockerEndpointSourceLabel = computed(() => {
   switch (converterSettings.value?.dockerApiUrlSource) {
     case "detected":
-      return t("自动检测（本机 socket）");
+      return t("converters.autoDetectedLocalSocket");
     case "saved":
-      return t("手动配置");
+      return t("converters.manualConfiguration");
     case "env":
-      return t("环境变量");
+      return t("converters.environmentVariables");
     default:
-      return converterSettings.value?.dockerConfigured ? t("当前配置") : t("未配置");
+      return converterSettings.value?.dockerConfigured ? t("converters.currentConfiguration") : t("admin.notConfigured");
   }
 });
 const weight = ref<WeightSuggestionsResponse | null>(null);
@@ -120,9 +120,9 @@ const dockerConnected = computed(
     !dockerNetworksError.value,
 );
 const dockerGateLabel = computed(() => {
-  if (loadingDockerNetworks.value) return t("正在检测 Docker 连接");
-  if (converterSettings.value?.dockerConfigured) return t("Docker 未连接");
-  return detectedDockerApiUrl.value ? t("Docker 未连接") : t("等待挂载 Docker socket");
+  if (loadingDockerNetworks.value) return t("converters.checkingDockerConnection");
+  if (converterSettings.value?.dockerConfigured) return t("converters.dockerNotConnected");
+  return detectedDockerApiUrl.value ? t("converters.dockerNotConnected") : t("converters.waitingDockerSocketMount");
 });
 const dockerGatePillClass = computed(() =>
   !loadingDockerNetworks.value && converterSettings.value?.dockerConfigured
@@ -135,7 +135,7 @@ function fallbackEngine(): CatalogEngine {
   id: "subconverter",
   name: "subconverter",
   description:
-    t("订阅转换引擎，内置 asdlokj1qpi23 社区增强版镜像，支持 Clash / Sing-box / Surge / QuanX 等格式与 anytls、mieru、hysteria2、tuic 等新协议。"),
+    t("converters.communityEngine"),
   driver: "docker",
   engine: "subconverter",
   protocol: "subconverter",
@@ -145,11 +145,11 @@ function fallbackEngine(): CatalogEngine {
   images: [
     {
       id: "latest",
-      label: t("社区增强版"),
+      label: t("converters.communityEnhanced"),
       tag: "latest",
       image: "asdlokj1qpi23/subconverter:latest",
       description:
-        t("社区增强版（v0.9.9 系列），支持 Sing-box / Clash Meta 与 anytls、mieru、hysteria2、tuic 等新协议；自定义镜像可使用 docker.1ms.run 等镜像前缀。"),
+        t("converters.communityEnhancedV099Series"),
     },
   ],
   defaultPort: 25500,
@@ -158,21 +158,21 @@ function fallbackEngine(): CatalogEngine {
   multiInstance: true,
   requiresImage: true,
   docsUrl: "https://hub.docker.com/r/asdlokj1qpi23/subconverter",
-    tags: ["docker", t("内置推荐"), "subconverter"],
+    tags: ["docker", t("converters.builtRecommended"), "subconverter"],
   };
 }
 
 const DRIVER_LABELS: Record<string, string> = {
   get docker() {
-    return t("Docker 容器");
+    return t("admin.dockerContainer");
   },
   get process() {
-    return t("受管进程（已移除）");
+    return t("converters.managedProcessRemoved");
   },
 };
 
 function errMessage(err: unknown): string {
-  return err instanceof Error ? err.message : t("未知错误");
+  return err instanceof Error ? err.message : t("common.unknownError");
 }
 
 function shortDigest(value: string): string {
@@ -182,10 +182,10 @@ function shortDigest(value: string): string {
 }
 
 function statusMeta(inst: ConverterInstanceView): { label: string; className: string } {
-  if (inst.status === "running") return { label: t("运行中"), className: "st-pill--ok" };
-  if (inst.status === "stopped") return { label: t("已停止"), className: "" };
-  if (inst.status === "creating") return { label: t("创建中"), className: "st-pill--warn" };
-  if (inst.status === "error") return { label: t("异常"), className: "st-pill--danger" };
+  if (inst.status === "running") return { label: t("admin.running"), className: "st-pill--ok" };
+  if (inst.status === "stopped") return { label: t("admin.stopped"), className: "" };
+  if (inst.status === "creating") return { label: t("converters.creating"), className: "st-pill--warn" };
+  if (inst.status === "error") return { label: t("admin.error"), className: "st-pill--danger" };
   return { label: inst.status, className: "" };
 }
 
@@ -193,10 +193,10 @@ function dockerConfigSummary(inst: ConverterInstanceView): string {
   const cfg = inst.dockerConfig;
   if (!cfg) return "";
   const parts: string[] = [];
-  if (cfg.network) parts.push(t("网络 {network}", { network: cfg.network }));
+  if (cfg.network) parts.push(t("converters.networkNetwork", { network: cfg.network }));
   if (cfg.ipAddress) parts.push("IP " + cfg.ipAddress);
-  if (cfg.mounts.length > 0) parts.push(t("挂载 {count}", { count: cfg.mounts.length }));
-  if (cfg.ports.length > 0) parts.push(t("端口 {count}", { count: cfg.ports.length }));
+  if (cfg.mounts.length > 0) parts.push(t("converters.mountsCount", { count: cfg.mounts.length }));
+  if (cfg.ports.length > 0) parts.push(t("converters.portsCount", { count: cfg.ports.length }));
   if (cfg.dns.length > 0) parts.push("DNS " + cfg.dns.length);
   if (cfg.extraHosts.length > 0) parts.push("Hosts " + cfg.extraHosts.length);
   if (cfg.restartPolicy && cfg.restartPolicy !== "no") parts.push(cfg.restartPolicy);
@@ -247,7 +247,7 @@ async function loadAll() {
   } catch (err) {
     loadError.value = errMessage(err);
     if (ready.value) {
-      emit("notify", t("加载转换器数据失败：{reason}", { reason: loadError.value }), "err");
+      emit("notify", t("converters.failedLoadConverterDataReason", { reason: loadError.value }), "err");
     }
   } finally {
     loading.value = false;
@@ -322,7 +322,7 @@ function handleFinishedTasks(finished: ConverterTaskSummary[]) {
     const label = converterTaskActionLabel(task.action);
     emit(
       "notify",
-      task.message || (ok ? t("{action}已完成", { action: label }) : t("{action}失败", { action: label })),
+      task.message || (ok ? t("converters.actionCompleted", { action: label }) : t("converters.actionFailed", { action: label })),
       ok ? "ok" : "err",
     );
     needsReload = true;
@@ -496,7 +496,7 @@ async function loadDockerNetworks() {
     dockerNetworkDetails.value = res.ok ? (res.details ?? []) : [];
     dockerResolvedNetwork.value = res.ok ? (res.resolvedNetwork ?? "") : "";
     dockerConnectionOk.value = Boolean(res.ok);
-    if (!res.ok) dockerNetworksError.value = res.error ?? t("无法读取 Docker 网络列表");
+    if (!res.ok) dockerNetworksError.value = res.error ?? t("converters.failedLoadDockerNetworks");
   } catch (err) {
     if (seq !== dockerNetworkRequestSeq) return;
     dockerNetworks.value = [];
@@ -594,9 +594,9 @@ const installImageOptions = computed(() => {
   return [
     ...images.map((image) => ({
     value: image.id,
-    label: t("{label}（{tag}）", { label: image.label, tag: image.tag }),
+    label: t("converters.labelTag", { label: image.label, tag: image.tag }),
   })),
-    { value: "custom", label: t("自定义镜像 / 标签") },
+    { value: "custom", label: t("converters.customImageTag") },
   ];
 });
 const installImageRepository = computed(() => engineImageRepository(selectedInstallEngine.value));
@@ -679,28 +679,28 @@ async function submitInstall() {
   const errors: DockerFormErrors = {};
   const name = installModal.name.trim();
   if (!name) {
-    errors.name = t("请输入实例名称");
+    errors.name = t("converters.enterInstanceName");
   } else if (name.length < 2 || name.length > 40) {
-    errors.name = t("实例名称需为 2–40 个字符");
+    errors.name = t("converters.instanceNameMust240Characters");
   } else if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(name)) {
-    errors.name = t("实例名称仅允许字母、数字、连字符和下划线，且需以字母或数字开头");
+    errors.name = t("converters.instanceNamesMayContainOnlyLetters");
   }
   const port = Number(installModal.port);
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
-    errors.port = t("容器端口需为 1–65535 的整数");
+    errors.port = t("admin.containerPortMustInteger165535");
   }
   const resolvedImage = installResolvedImage.value.trim();
   if (!resolvedImage) {
-    errors.image = installModal.imagePreset === "custom" ? t("请填写自定义镜像或标签") : t("请选择镜像");
+    errors.image = installModal.imagePreset === "custom" ? t("converters.enterCustomImageTag") : t("converters.selectImage");
   } else if (
     resolvedImage.length > 255 ||
     !/^[A-Za-z0-9._\-/@:]+$/.test(resolvedImage) ||
     resolvedImage.includes("..")
   ) {
-    errors.image = t("镜像地址格式无效");
+    errors.image = t("converters.invalidImageUrlFormat");
   } else if (!imageMatchesEngine(selectedInstallEngine.value, resolvedImage)) {
-    errors.image = t("仅允许使用受支持的镜像仓库：{repos}", {
-      repos: installImageRepositories.value.join(t("、")),
+    errors.image = t("converters.allowedRepositories", {
+      repos: installImageRepositories.value.join(t("admin.listSeparator")),
     });
   }
   const envResult = parseEnvTextChecked(installModal.envText);
@@ -708,7 +708,7 @@ async function submitInstall() {
   if (installModal.autoUpdate) {
     const interval = Number(installModal.updateIntervalSec);
     if (!Number.isInteger(interval) || interval < 60 || interval > 86400) {
-      errors.updateIntervalSec = t("检查间隔需为 60–86400 秒");
+      errors.updateIntervalSec = t("converters.checkIntervalMustInteger6086400");
     }
   }
   const dockerResult = validateDockerForm(installDockerForm);
@@ -773,11 +773,11 @@ async function instanceAction(inst: ConverterInstanceView, action: string) {
   if (busyKey.value) return;
   busyKey.value = key;
   const labels: Record<string, string> = {
-    start: t("启动"),
-    stop: t("停止"),
-    restart: t("重启"),
-    update: t("更新"),
-    rollback: t("回滚"),
+    start: t("converters.start"),
+    stop: t("converters.stop"),
+    restart: t("converters.restart"),
+    update: t("converters.update"),
+    rollback: t("converters.rollback"),
   };
   try {
     let res;
@@ -790,9 +790,9 @@ async function instanceAction(inst: ConverterInstanceView, action: string) {
   } catch (err) {
     emit(
       "notify",
-      t("实例「{name}」{action}提交失败：{reason}", {
+      t("converters.failedSubmitActionInstanceNameReason", {
         name: inst.name,
-        action: labels[action] ?? t("操作"),
+        action: labels[action] ?? t("admin.actions"),
         reason: errMessage(err),
       }),
       "err",
@@ -812,13 +812,13 @@ async function toggleAutoUpdate(inst: ConverterInstanceView) {
     emit(
       "notify",
       inst.autoUpdate
-        ? t("已关闭实例「{name}」的自动更新", { name: inst.name })
-        : t("已开启实例「{name}」的自动更新", { name: inst.name }),
+        ? t("converters.disabledAutoUpdateInstanceName", { name: inst.name })
+        : t("converters.enabledAutoUpdateInstanceName", { name: inst.name }),
       "ok",
     );
     await reloadInstances();
   } catch (err) {
-    emit("notify", t("修改自动更新失败：{reason}", { reason: errMessage(err) }), "err");
+    emit("notify", t("converters.failedChangeAutoUpdateReason", { reason: errMessage(err) }), "err");
   } finally {
     busyKey.value = null;
   }
@@ -834,10 +834,10 @@ async function changeInterval(inst: ConverterInstanceView, value: number | undef
   if (interval === inst.updateIntervalSec) return;
   try {
     await api.patchConverter(inst.id, { updateIntervalSec: interval });
-    emit("notify", t("已更新检查间隔为 {seconds} 秒", { seconds: interval }), "ok");
+    emit("notify", t("converters.checkIntervalUpdatedSecondsSeconds", { seconds: interval }), "ok");
     await reloadInstances();
   } catch (err) {
-    emit("notify", t("修改检查间隔失败：{reason}", { reason: errMessage(err) }), "err");
+    emit("notify", t("converters.failedChangeCheckIntervalReason", { reason: errMessage(err) }), "err");
   }
 }
 
@@ -849,7 +849,7 @@ async function loadLogs(instanceId: number) {
     logsDialog.text = res.logs || "";
   } catch (err) {
     logsDialog.text = "";
-    logsDialog.error = t("读取日志失败：{reason}", { reason: errMessage(err) });
+    logsDialog.error = t("converters.failedReadLogsReason", { reason: errMessage(err) });
   } finally {
     logsDialog.loading = false;
   }
@@ -858,7 +858,7 @@ async function loadLogs(instanceId: number) {
 function viewLogs(inst: ConverterInstanceView) {
   clearCopyFeedback();
   logsDialog.open = true;
-  logsDialog.title = t("容器日志 · {name}", { name: inst.name });
+  logsDialog.title = t("converters.containerLogsName", { name: inst.name });
   logsDialog.instanceId = inst.id;
   logsDialog.text = "";
   logsDialog.error = "";
@@ -874,9 +874,9 @@ async function copyLogs() {
   try {
     await copyToClipboard(logsDialog.text);
     markCopied(LOGS_COPY_KEY);
-    emit("notify", t("日志已复制到剪贴板"), "ok");
+    emit("notify", t("converters.logsCopiedClipboard"), "ok");
   } catch {
-    emit("notify", t("复制失败，请手动复制"), "err");
+    emit("notify", t("common.copyFailed"), "err");
   }
 }
 
@@ -888,7 +888,7 @@ async function confirmDeleteInstance(inst: ConverterInstanceView) {
     delete updateReady[inst.id];
     await startTrackedTask(res.task);
   } catch (err) {
-    emit("notify", t("卸载失败：{reason}", { reason: errMessage(err) }), "err");
+    emit("notify", t("converters.uninstallFailedReason", { reason: errMessage(err) }), "err");
   } finally {
     deleting.value = false;
   }
@@ -904,13 +904,13 @@ function updateConfirmText(inst: ConverterInstanceView): string {
   const current = ready ? shortDigest(ready.current) : "";
   const latest = ready ? shortDigest(ready.latest) : "";
   if (current && latest && current !== "—" && latest !== "—") {
-    return t("已发现新版本 {current} → {latest}，确认更新实例「{name}」？更新期间实例会重启。", {
+    return t("converters.newVersionFoundCurrentLatestUpdate", {
       current,
       latest,
       name: inst.name,
     });
   }
-  return t("确认更新实例「{name}」？更新期间实例会重启。", { name: inst.name });
+  return t("converters.updateInstanceNameInstanceRestartsDuring", { name: inst.name });
 }
 
 async function requestInstanceUpdate(inst: ConverterInstanceView) {
@@ -925,17 +925,17 @@ async function requestInstanceUpdate(inst: ConverterInstanceView) {
       emit(
         "notify",
         latest
-          ? t("发现新版本 {version}，再次点击「更新」确认升级", { version: latest })
-          : t("发现新版本，再次点击「更新」确认升级"),
+          ? t("converters.newVersionVersionFoundClickUpdate", { version: latest })
+          : t("converters.newVersionFoundClickUpdateAgain"),
         "ok",
       );
     } else {
       delete updateReady[inst.id];
-      emit("notify", t("实例「{name}」已是最新版本", { name: inst.name }), "ok");
+      emit("notify", t("converters.instanceNameAlreadyUpDate", { name: inst.name }), "ok");
     }
   } catch (err) {
     delete updateReady[inst.id];
-    emit("notify", t("检查更新失败：{reason}", { reason: errMessage(err) }), "err");
+    emit("notify", t("converters.failedCheckUpdatesReason", { reason: errMessage(err) }), "err");
   } finally {
     busyKey.value = null;
   }
@@ -953,7 +953,7 @@ async function runAutoUpdate() {
     const res = await api.runConverterAutoUpdateAsync();
     await startTrackedTask(res.task);
   } catch (err) {
-    emit("notify", t("执行自动更新检查失败：{reason}", { reason: errMessage(err) }), "err");
+    emit("notify", t("converters.failedCheckAutoUpdatesReason", { reason: errMessage(err) }), "err");
   } finally {
     busyKey.value = null;
   }
@@ -1035,13 +1035,13 @@ async function applyWeight(item: WeightSuggestionItem) {
     await api.updateBackend(item.backendId, { weight: item.suggestedWeight });
     emit(
       "notify",
-      t("已将后端「{name}」权重调整为 {weight}", { name: item.name, weight: item.suggestedWeight }),
+      t("converters.backendNameWeightSetWeight", { name: item.name, weight: item.suggestedWeight }),
       "ok",
     );
     await loadWeight();
     emit("refresh");
   } catch (err) {
-    emit("notify", t("应用权重建议失败：{reason}", { reason: errMessage(err) }), "err");
+    emit("notify", t("converters.failedApplyWeightSuggestionReason", { reason: errMessage(err) }), "err");
   } finally {
     busyKey.value = null;
   }
@@ -1049,7 +1049,7 @@ async function applyWeight(item: WeightSuggestionItem) {
 
 async function refreshWeight() {
   await loadWeight();
-  emit("notify", t("已刷新权重建议"), "ok");
+  emit("notify", t("converters.weightSuggestionsRefreshed"), "ok");
 }
 
 onMounted(() => {
@@ -1070,47 +1070,47 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="st-page st-converters-page">
-    <UiPageLoading v-if="!ready && !loadError" :label="t('正在加载转换器数据...')" />
+    <UiPageLoading v-if="!ready && !loadError" :label="t('converters.loadingConverterData')" />
 
     <div
       v-else-if="!ready"
       class="st-card flex flex-col items-center gap-3 px-5 py-14 text-center"
     >
-      <p class="text-sm font-medium text-danger">{{ t("加载转换器数据失败：{error}", { error: loadError }) }}</p>
+      <p class="text-sm font-medium text-danger">{{ t("converters.failedLoadConverterDataError", { error: loadError }) }}</p>
       <UiButton @click="loadAll" variant="quiet" size="sm">
         <RefreshCw class="h-3.5 w-3.5" />
-        {{ t("重新加载") }}
+        {{ t("common.reload") }}
       </UiButton>
     </div>
 
     <template v-else>
       <!-- Connected overview -->
       <div v-if="dockerConnected" class="st-conv-top">
-        <section class="st-card st-stats-card" :aria-label="t('托管转换器概览指标')">
+        <section class="st-card st-stats-card" :aria-label="t('converters.managedConverterOverviewMetrics')">
           <div class="st-stats-grid">
             <div class="st-stat-cell">
-              <p class="st-stat-label">{{ t("托管实例") }}</p>
+              <p class="st-stat-label">{{ t("converters.managedInstances") }}</p>
               <p class="st-stat-value">
                 {{ runningInstances }} <span class="st-stat-value__unit">/ {{ instances.length }}</span>
               </p>
-              <p class="st-stat-meta">{{ t("运行中 / 总计") }}</p>
+              <p class="st-stat-meta">{{ t("converters.runningTotal") }}</p>
             </div>
             <div class="st-stat-cell">
-              <p class="st-stat-label">{{ t("自动更新") }}</p>
+              <p class="st-stat-label">{{ t("converters.autoUpdate") }}</p>
               <p class="st-stat-value">
                 {{ autoUpdateInstances }} <span class="st-stat-value__unit">/ {{ instances.length }}</span>
               </p>
-              <p class="st-stat-meta">{{ t("已开启") }}</p>
+              <p class="st-stat-meta">{{ t("admin.switchedOn") }}</p>
             </div>
             <div class="st-stat-cell">
-              <p class="st-stat-label">{{ t("进行中任务") }}</p>
+              <p class="st-stat-label">{{ t("converters.activeTasks") }}</p>
               <p class="st-stat-value">{{ activeTaskList.length }}</p>
-              <p class="st-stat-meta">{{ t("安装 · 更新 · 回滚") }}</p>
+              <p class="st-stat-meta">{{ t("converters.installUpdateRollback") }}</p>
             </div>
             <div class="st-stat-cell">
-              <p class="st-stat-label">{{ t("默认网络") }}</p>
+              <p class="st-stat-label">{{ t("converters.defaultNetwork") }}</p>
               <p class="st-stat-value st-stat-value--compact" :title="dockerResolvedNetwork">
-                {{ dockerResolvedNetwork || t("自动识别") }}
+                {{ dockerResolvedNetwork || t("admin.autoDetect") }}
               </p>
               <p class="st-stat-meta">{{ dockerEndpointSourceLabel }}</p>
             </div>
@@ -1120,16 +1120,16 @@ onBeforeUnmount(() => {
           <UiButton variant="quiet" size="sm" @click="openTaskCenter()">
             <RefreshCw v-if="activeTaskList.length > 0" class="h-3.5 w-3.5 animate-spin" />
             <Activity v-else class="h-3.5 w-3.5" />
-            {{ t("任务记录") }}
+            {{ t("converters.taskHistory") }}
             <span v-if="activeTaskList.length > 0" class="st-conv-task-badge">{{ activeTaskList.length }}</span>
           </UiButton>
           <UiButton :disabled="loading" @click="loadAll" variant="quiet" size="sm">
             <RefreshCw class="h-3.5 w-3.5" :class="{ 'animate-spin': loading }" />
-            {{ t("刷新") }}
+            {{ t("admin.refresh") }}
           </UiButton>
           <UiButton @click="openInstall()" variant="primary" size="sm">
             <Plus class="h-3.5 w-3.5" />
-            {{ t("安装转换器") }}
+            {{ t("admin.installConverter") }}
           </UiButton>
         </div>
       </div>
@@ -1145,13 +1145,13 @@ onBeforeUnmount(() => {
             <span class="st-head-icon st-head-icon--amber"><PlugZap class="h-3.5 w-3.5" /></span>
             <div class="min-w-0">
               <div class="flex flex-wrap items-center gap-2">
-                <h3>{{ t("连接 Docker") }}</h3>
+                <h3>{{ t("converters.connectDocker") }}</h3>
                 <el-tag class="st-pill st-pill--dot" :class="dockerGatePillClass">
                   {{ dockerGateLabel }}
                 </el-tag>
               </div>
               <p class="st-card-meta">
-                {{ t("托管转换器为可选能力，未连接 Docker 不影响核心订阅转换；挂载 socket 后 {name} 会自动连接。", { name: branding.name }) }}
+                {{ t("converters.managedOptional", { name: branding.name }) }}
               </p>
             </div>
           </div>
@@ -1162,7 +1162,7 @@ onBeforeUnmount(() => {
             @click="loadAll"
           >
             <RefreshCw class="h-3.5 w-3.5" :class="{ 'animate-spin': loading || loadingDockerNetworks }" />
-            {{ t("重新检测") }}
+            {{ t("admin.recheck") }}
           </UiButton>
         </header>
         <div class="st-settings-section-body space-y-4">
@@ -1170,7 +1170,7 @@ onBeforeUnmount(() => {
             <div class="st-docker-gate-step">
               <span class="st-docker-gate-step-no">1</span>
               <div class="min-w-0 flex-1">
-                <p class="st-docker-gate-step-title">{{ t("挂载 socket") }}</p>
+                <p class="st-docker-gate-step-title">{{ t("converters.mountSocket") }}</p>
                 <p class="st-docker-gate-step-desc"><span class="mono">/var/run/docker.sock</span></p>
               </div>
             </div>
@@ -1178,22 +1178,22 @@ onBeforeUnmount(() => {
             <div class="st-docker-gate-step">
               <span class="st-docker-gate-step-no">2</span>
               <div class="min-w-0 flex-1">
-                <p class="st-docker-gate-step-title">{{ t("重启容器") }}</p>
+                <p class="st-docker-gate-step-title">{{ t("converters.restartContainer") }}</p>
                 <p v-if="detectedDockerApiUrl" class="st-docker-gate-step-desc">
-                  {{ t("已检测到") }} <span class="mono text-ink">{{ detectedDockerApiUrl }}</span>
+                  {{ t("converters.detected") }} <span class="mono text-ink">{{ detectedDockerApiUrl }}</span>
                 </p>
                 <p v-else-if="converterSettings?.dockerConfigured" class="st-docker-gate-step-desc">
                   <span class="mono text-ink">{{ converterSettings.dockerApiUrl }}</span>
                 </p>
-                <p v-else class="st-docker-gate-step-desc">{{ t("自动检测并识别默认网络") }}</p>
+                <p v-else class="st-docker-gate-step-desc">{{ t("converters.autoDetectsDefaultNetwork") }}</p>
               </div>
             </div>
             <span class="st-docker-gate-arrow" aria-hidden="true"><ArrowRight class="h-3.5 w-3.5" /></span>
             <div class="st-docker-gate-step">
               <span class="st-docker-gate-step-no">3</span>
               <div class="min-w-0 flex-1">
-                <p class="st-docker-gate-step-title">{{ t("安装实例") }}</p>
-                <p class="st-docker-gate-step-desc">{{ t("一键部署并登记为后端") }}</p>
+                <p class="st-docker-gate-step-title">{{ t("converters.installInstance") }}</p>
+                <p class="st-docker-gate-step-desc">{{ t("converters.deployRegisterBackend") }}</p>
               </div>
             </div>
           </div>
@@ -1207,7 +1207,7 @@ onBeforeUnmount(() => {
           >
             <CircleX class="h-4 w-4 shrink-0" />
             <div class="min-w-0">
-              <p class="st-docker-result-title">{{ t("Docker 连接失败") }}</p>
+              <p class="st-docker-result-title">{{ t("converters.dockerConnectionFailed") }}</p>
               <p class="st-docker-result-desc break-words">{{ dockerNetworksError }}</p>
             </div>
           </div>
@@ -1221,10 +1221,10 @@ onBeforeUnmount(() => {
             <span class="st-head-icon st-head-icon--teal"><Server class="h-3.5 w-3.5" /></span>
             <div class="min-w-0">
               <div class="flex flex-wrap items-center gap-2">
-                <h3 class="st-section-title">{{ t("托管实例") }}</h3>
+                <h3 class="st-section-title">{{ t("converters.managedInstances") }}</h3>
                 <el-tag class="st-pill">{{ instances.length }}</el-tag>
               </div>
-              <p class="st-card-meta">{{ t("自动同步至后端池") }}</p>
+              <p class="st-card-meta">{{ t("converters.syncedBackendPool") }}</p>
             </div>
           </div>
           <UiButton
@@ -1234,7 +1234,7 @@ onBeforeUnmount(() => {
             @click="runAutoUpdate"
           >
             <Download class="h-3.5 w-3.5" />
-            {{ busyKey === "auto-update" ? t("提交中") : t("检查自动更新") }}
+            {{ busyKey === "auto-update" ? t("converters.submitting") : t("converters.checkAutoUpdate") }}
           </UiButton>
         </header>
 
@@ -1249,12 +1249,12 @@ onBeforeUnmount(() => {
             </p>
             <p class="st-conv-active-desc">
               {{ primaryActiveTask.message }}
-              <span v-if="activeTaskList.length > 1"> · {{ t("另有 {count} 个任务", { count: activeTaskList.length - 1 }) }}</span>
+              <span v-if="activeTaskList.length > 1"> · {{ t("converters.countMoreTask", { count: activeTaskList.length - 1 }) }}</span>
             </p>
           </div>
           <UiButton variant="quiet" size="sm" @click="openTaskCenter(primaryActiveTask.id)">
             <FileText class="h-3.5 w-3.5" />
-            {{ t("查看日志") }}
+            {{ t("converters.viewLogs") }}
           </UiButton>
         </div>
 
@@ -1265,7 +1265,7 @@ onBeforeUnmount(() => {
                 <span class="st-head-icon st-head-icon--teal"><Server class="h-3.5 w-3.5" /></span>
                 <div class="min-w-0">
                   <h3 class="truncate font-display text-[0.98rem] font-semibold text-ink">{{ inst.name }}</h3>
-                  <p class="mono mt-0.5 truncate text-[11px] text-ink-3" :title="inst.url">{{ inst.url || t("未登记后端地址") }}</p>
+                  <p class="mono mt-0.5 truncate text-[11px] text-ink-3" :title="inst.url">{{ inst.url || t("converters.backendUrlNotRegistered") }}</p>
                 </div>
               </div>
               <el-tag class="st-pill st-pill--dot shrink-0" :class="statusMeta(inst).className">
@@ -1276,26 +1276,26 @@ onBeforeUnmount(() => {
             <div class="mt-2.5 flex flex-wrap items-center gap-1.5">
               <el-tag class="st-pill">subconverter</el-tag>
               <el-tag v-if="inst.driver !== 'docker'" class="st-pill st-pill--warn">{{ DRIVER_LABELS[inst.driver] ?? inst.driver }}</el-tag>
-              <el-tag v-if="inst.autoUpdate" class="st-pill st-pill--accent">{{ t("自动更新") }}</el-tag>
-              <el-tag v-if="inst.hasPreviousVersion" class="st-pill">{{ t("可回滚") }}</el-tag>
+              <el-tag v-if="inst.autoUpdate" class="st-pill st-pill--accent">{{ t("converters.autoUpdate") }}</el-tag>
+              <el-tag v-if="inst.hasPreviousVersion" class="st-pill">{{ t("converters.rollbackAvailable") }}</el-tag>
             </div>
 
             <dl class="mt-3 grid grid-cols-2 gap-x-3 gap-y-2 rounded-field border border-line bg-soft px-3 py-2.5 text-[11px] text-ink-3">
               <div class="min-w-0">
-                <dt>{{ t("镜像") }}</dt>
+                <dt>{{ t("converters.image") }}</dt>
                 <dd class="mono mt-0.5 truncate text-ink-2" :title="inst.image">{{ inst.image || "—" }}</dd>
               </div>
               <div class="min-w-0">
-                <dt>{{ t("版本摘要") }}</dt>
+                <dt>{{ t("converters.imageDigest") }}</dt>
                 <dd class="mono mt-0.5 text-ink-2" :title="inst.currentDigest">{{ shortDigest(inst.currentDigest || inst.imageId) }}</dd>
               </div>
               <div>
-                <dt>{{ t("端口 / 后端") }}</dt>
-                <dd class="mono mt-0.5 text-ink-2">{{ inst.port }} · {{ inst.backendId ? ("#" + inst.backendId) : t("未登记") }}</dd>
+                <dt>{{ t("converters.portBackend") }}</dt>
+                <dd class="mono mt-0.5 text-ink-2">{{ inst.port }} · {{ inst.backendId ? ("#" + inst.backendId) : t("converters.notRegistered") }}</dd>
               </div>
               <div class="min-w-0">
-                <dt>{{ t("最近检查") }}</dt>
-                <dd class="mt-0.5 truncate text-ink-2">{{ inst.lastCheckedAt ? formatTime(inst.lastCheckedAt) : t("尚未检查") }}</dd>
+                <dt>{{ t("converters.lastChecked") }}</dt>
+                <dd class="mt-0.5 truncate text-ink-2">{{ inst.lastCheckedAt ? formatTime(inst.lastCheckedAt) : t("admin.notCheckedYet") }}</dd>
               </div>
             </dl>
 
@@ -1324,7 +1324,7 @@ onBeforeUnmount(() => {
                 class="st-conv-card-task-link"
                 @click="openTaskCenter(activeTaskFor(inst.id)?.id)"
               >
-                {{ t("查看日志") }}
+                {{ t("converters.viewLogs") }}
               </el-button>
             </div>
 
@@ -1340,7 +1340,7 @@ onBeforeUnmount(() => {
               v-if="inst.driver !== 'docker'"
               class="mt-2 rounded-field bg-warn-soft px-2.5 py-1.5 text-[11px] leading-relaxed text-warn"
             >
-              {{ t("受管进程模式已停用，请卸载后改用 Docker 重装。") }}
+              {{ t("converters.processDeprecated") }}
             </p>
 
             <div class="mt-auto pt-3">
@@ -1352,23 +1352,23 @@ onBeforeUnmount(() => {
                   <UiSwitch
                     :model-value="inst.autoUpdate"
                     :disabled="isInstanceBusy(inst)"
-                    :label="inst.autoUpdate ? t('关闭自动更新') : t('开启自动更新')"
+                    :label="inst.autoUpdate ? t('converters.disableAutoUpdate') : t('converters.enableAutoUpdate')"
                     @update:model-value="toggleAutoUpdate(inst)"
                   />
-                  {{ t("自动更新") }}
+                  {{ t("converters.autoUpdate") }}
                 </span>
                 <label v-if="inst.autoUpdate" class="st-interval-field flex items-center gap-1.5 whitespace-nowrap">
-                  {{ t("间隔") }}
+                  {{ t("converters.interval") }}
                   <el-input-number
                     :model-value="inst.updateIntervalSec"
-                    :aria-label="t('自动更新检查间隔（秒）')"
+                    :aria-label="t('converters.autoUpdateIntervalSeconds')"
                     :min="60"
                     :max="86400"
                     class="st-el-number st-el-number--inline mono"
                     :disabled="isInstanceBusy(inst)"
                     @change="onIntervalChange(inst, $event)"
                   />
-                  {{ t("秒") }}
+                  {{ t("converters.seconds") }}
                 </label>
               </div>
 
@@ -1383,15 +1383,15 @@ onBeforeUnmount(() => {
                     @click="instanceAction(inst, 'start')"
                   >
                     <Play class="h-3 w-3" />
-                    {{ t("启动") }}
+                    {{ t("converters.start") }}
                   </UiButton>
                   <UiConfirmPopover
                     v-else
                     :width="280"
                     placement="bottom-start"
                     tone="danger"
-                    :confirm-label="t('确认停止')"
-                    :text="t('确认停止「{name}」？停止后该托管后端将暂停提供转换服务。', { name: inst.name })"
+                    :confirm-label="t('converters.confirmStop')"
+                    :text="t('converters.stopNameManagedBackendPauseServing', { name: inst.name })"
                     @confirm="instanceAction(inst, 'stop')"
                   >
                     <template #reference="{ open: confirmOpen }">
@@ -1403,7 +1403,7 @@ onBeforeUnmount(() => {
                         :aria-expanded="confirmOpen"
                       >
                         <Square class="h-3 w-3" />
-                        {{ t("停止") }}
+                        {{ t("converters.stop") }}
                       </UiButton>
                     </template>
                   </UiConfirmPopover>
@@ -1411,7 +1411,7 @@ onBeforeUnmount(() => {
                     v-if="updateReady[inst.id]"
                     :width="288"
                     placement="bottom-start"
-                    :confirm-label="t('确认更新')"
+                    :confirm-label="t('converters.confirmUpdate')"
                     :text="updateConfirmText(inst)"
                     @confirm="confirmInstanceUpdate(inst)"
                   >
@@ -1421,12 +1421,12 @@ onBeforeUnmount(() => {
                         :variant="confirmOpen ? 'ghost' : 'soft'"
                         size="sm"
                         class="h-8 px-2.5"
-                        :title="t('发现新版本，点击确认更新')"
-                        :aria-label="t('发现新版本，点击确认更新')"
+                        :title="t('converters.newVersionFoundClickConfirmUpdate')"
+                        :aria-label="t('converters.newVersionFoundClickConfirmUpdate')"
                         :aria-expanded="confirmOpen"
                       >
                         <Download class="h-3 w-3" />
-                        {{ t("更新") }}
+                        {{ t("converters.update") }}
                         <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-brand" aria-hidden="true" />
                       </UiButton>
                     </template>
@@ -1441,7 +1441,7 @@ onBeforeUnmount(() => {
                     @click="requestInstanceUpdate(inst)"
                   >
                     <Download v-if="!isCheckingUpdate(inst)" class="h-3 w-3" />
-                    {{ t("更新") }}
+                    {{ t("converters.update") }}
                   </UiButton>
                 </div>
                 <div class="ml-auto flex shrink-0 items-center">
@@ -1464,17 +1464,17 @@ onBeforeUnmount(() => {
         <div v-else class="st-card">
           <EmptyState
             :icon="Boxes"
-            :title="hasActiveTaskAction('install') ? t('正在安装转换器') : t('尚未安装转换器')"
+            :title="hasActiveTaskAction('install') ? t('converters.installingConverter') : t('converters.noConverterInstalledYet')"
             :description="
               hasActiveTaskAction('install')
-                ? t('请在「任务记录」中查看安装进度与日志。')
-                : t('安装后会自动启动并同步到后端池。')
+                ? t('converters.checkProgressLogsTaskHistory')
+                : t('converters.startsAutomaticallySyncsBackendPool')
             "
           >
             <template #action>
               <UiButton variant="primary" size="sm" @click="openInstall()">
                 <Plus class="h-3.5 w-3.5" />
-                {{ t("安装转换器") }}
+                {{ t("admin.installConverter") }}
               </UiButton>
             </template>
           </EmptyState>
@@ -1491,13 +1491,13 @@ onBeforeUnmount(() => {
           <div class="st-card-head-main">
             <span class="st-head-icon st-head-icon--amber"><Activity class="h-3.5 w-3.5" /></span>
             <div class="flex flex-wrap items-center gap-2">
-              <h3>{{ t("权重建议") }}</h3>
-              <el-tag class="st-pill">{{ t("仅供参考") }}</el-tag>
+              <h3>{{ t("converters.weightSuggestions") }}</h3>
+              <el-tag class="st-pill">{{ t("converters.referenceOnly") }}</el-tag>
             </div>
           </div>
           <UiButton :disabled="loadingWeight" @click="refreshWeight" variant="quiet" size="sm">
             <RefreshCw class="h-3.5 w-3.5" :class="{ 'animate-spin': loadingWeight }" />
-            {{ t("刷新建议") }}
+            {{ t("converters.refreshSuggestions") }}
           </UiButton>
         </header>
         <div class="st-settings-section-body">
@@ -1509,18 +1509,18 @@ onBeforeUnmount(() => {
             >
               <div class="flex flex-wrap items-center gap-1.5">
                 <span class="font-medium text-ink">{{ item.name }}</span>
-                <el-tag v-if="item.lowSample" class="st-pill st-pill--warn">{{ t("样本不足") }}</el-tag>
-                <el-tag v-if="!item.enabled" class="st-pill">{{ t("已停用") }}</el-tag>
-                <el-tag v-if="item.drain" class="st-pill">{{ t("暂停接新请求") }}</el-tag>
+                <el-tag v-if="item.lowSample" class="st-pill st-pill--warn">{{ t("converters.lowSampleSize") }}</el-tag>
+                <el-tag v-if="!item.enabled" class="st-pill">{{ t("common.disabled") }}</el-tag>
+                <el-tag v-if="item.drain" class="st-pill">{{ t("admin.draining") }}</el-tag>
                 <el-tag class="st-pill" :class="item.online ? 'st-pill--ok' : 'st-pill--danger'">
-                  {{ item.online ? t("在线") : t("离线") }}
+                  {{ item.online ? t("admin.online") : t("admin.offline") }}
                 </el-tag>
                 <span class="mono ml-auto text-ink-2">
                   {{ item.currentWeight }} → <strong class="text-ink">{{ item.suggestedWeight }}</strong>
                 </span>
               </div>
               <p class="mt-1.5 text-[11px] text-ink-3">
-                {{ t("请求 {requests} · 成功率 {rate}% · 延迟 {latency} ms", { requests: item.requests, rate: Math.round((item.successRate || 0) * 100), latency: item.ewmaLatencyMs ?? "—" }) }}
+                {{ t("converters.requestsRequestsSuccessRateRateLatency", { requests: item.requests, rate: Math.round((item.successRate || 0) * 100), latency: item.ewmaLatencyMs ?? "—" }) }}
               </p>
               <div class="mt-auto flex items-center justify-between gap-2 pt-2">
                 <span class="min-w-0 flex-1 text-[11px] leading-relaxed text-ink-3">{{ item.rationale }}</span>
@@ -1532,12 +1532,12 @@ onBeforeUnmount(() => {
                   class="h-7 shrink-0 px-2.5"
                   @click="applyWeight(item)"
                 >
-                  {{ t("应用") }}
+                  {{ t("common.apply") }}
                 </UiButton>
               </div>
             </div>
           </div>
-          <EmptyState v-else :icon="Activity" :title="t('暂无权重建议')" :description="t('积累请求样本后按成功率与延迟计算。')" />
+          <EmptyState v-else :icon="Activity" :title="t('converters.noWeightSuggestions')" :description="t('converters.calculatedSuccessRateLatencyOnceSamples')" />
           <p v-if="weight && weight.notes.length > 0" class="st-hint mt-3">
             {{ weight.notes.join(" · ") }}
           </p>
@@ -1556,9 +1556,9 @@ onBeforeUnmount(() => {
               <Server class="h-3.5 w-3.5" />
             </span>
             <div class="flex flex-wrap items-center gap-2">
-              <h3>{{ t("Docker 环境") }}</h3>
+              <h3>{{ t("converters.dockerEnvironment") }}</h3>
               <el-tag class="st-pill st-pill--dot st-pill--ok">
-                {{ dockerUsesLocalEndpoint ? t("本机已连接") : t("已连接") }}
+                {{ dockerUsesLocalEndpoint ? t("converters.localConnected") : t("converters.connected") }}
               </el-tag>
             </div>
           </div>
@@ -1568,11 +1568,11 @@ onBeforeUnmount(() => {
                 class="h-3.5 w-3.5 transition-transform duration-200"
                 :class="{ 'rotate-180': mountGuideOpen }"
               />
-              {{ t("挂载参考") }}
+              {{ t("converters.mountReference") }}
             </UiButton>
             <UiButton :loading="loading" :disabled="loading || loadingDockerNetworks" @click="loadAll" variant="quiet" size="sm">
               <RefreshCw v-if="!loading" class="h-3.5 w-3.5" :class="{ 'animate-spin': loadingDockerNetworks }" />
-              {{ t("重新检测") }}
+              {{ t("admin.recheck") }}
             </UiButton>
           </div>
         </header>
@@ -1580,17 +1580,17 @@ onBeforeUnmount(() => {
           <div class="grid grid-cols-1 gap-3 lg:grid-cols-2">
             <div class="st-settings-block rounded-card border border-line bg-soft px-3.5 py-3">
               <div class="flex flex-wrap items-center justify-between gap-2">
-                <span class="st-label !mb-0">{{ t("连接地址") }}</span>
+                <span class="st-label !mb-0">{{ t("converters.endpoint") }}</span>
                 <el-tag class="st-pill st-pill--ok">{{ dockerEndpointSourceLabel }}</el-tag>
               </div>
-              <code class="mono mt-1.5 block break-all text-[12px] text-ink">{{ converterSettings?.dockerApiUrl || t("未检测到 Docker socket") }}</code>
+              <code class="mono mt-1.5 block break-all text-[12px] text-ink">{{ converterSettings?.dockerApiUrl || t("converters.dockerSocketNotDetected") }}</code>
             </div>
             <div class="st-settings-block rounded-card border border-line bg-soft px-3.5 py-3">
               <div class="flex flex-wrap items-center justify-between gap-2">
-                <span class="st-label !mb-0">{{ t("默认网络") }}</span>
-                <el-tag class="st-pill st-pill--ok">{{ t("自动识别") }}</el-tag>
+                <span class="st-label !mb-0">{{ t("converters.defaultNetwork") }}</span>
+                <el-tag class="st-pill st-pill--ok">{{ t("admin.autoDetect") }}</el-tag>
               </div>
-              <p class="mono mt-1.5 text-[12px] text-ink">{{ dockerResolvedNetwork || t("未检测到网络") }}</p>
+              <p class="mono mt-1.5 text-[12px] text-ink">{{ dockerResolvedNetwork || t("converters.noNetworksDetected") }}</p>
             </div>
           </div>
           <UiCollapse :open="mountGuideOpen">
@@ -1605,8 +1605,8 @@ onBeforeUnmount(() => {
     <!-- Install dialog -->
     <UiDialog
       :open="installModal.open"
-      :title="t('安装转换器')"
-      :description="t('选择镜像与网络，完成后自动启动并登记为托管后端')"
+      :title="t('admin.installConverter')"
+      :description="t('converters.deploymentHint')"
       size="lg"
       @update:open="(value) => !value && (installModal.open = false)"
     >
@@ -1623,28 +1623,28 @@ onBeforeUnmount(() => {
           <header class="st-form-section-head">
             <span class="st-form-section-icon"><Boxes class="h-3.5 w-3.5" /></span>
             <div class="st-form-section-copy">
-              <h3 class="st-form-section-title">{{ t("1. 转换器与镜像") }}</h3>
-              <p class="st-form-section-desc">{{ t("选择引擎与镜像版本，支持受支持仓库的自定义标签") }}</p>
+              <h3 class="st-form-section-title">{{ t("converters.imageStep") }}</h3>
+              <p class="st-form-section-desc">{{ t("converters.chooseEngineImagePresetCustomTag") }}</p>
             </div>
           </header>
           <div class="st-form-section-body">
             <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div>
-                <label class="st-label st-label--required">{{ t("转换器") }}</label>
+                <label class="st-label st-label--required">{{ t("converters.converters") }}</label>
                 <UiSelect
                   :model-value="installModal.engine"
                   :options="installEngineOptions"
-                  :aria-label="t('转换器类型')"
+                  :aria-label="t('converters.converterType')"
                   @update:model-value="onInstallEngineChange"
                 />
                 <p class="st-hint">{{ selectedInstallEngine.description }}</p>
               </div>
               <div>
-                <label class="st-label st-label--required">{{ t("镜像") }}</label>
+                <label class="st-label st-label--required">{{ t("converters.image") }}</label>
                 <UiSelect
                   v-model="installModal.imagePreset"
                   :options="installImageOptions"
-                  :aria-label="t('镜像版本')"
+                  :aria-label="t('converters.imageVersion')"
                   :class="{ 'st-field-invalid': installModal.imagePreset !== 'custom' && Boolean(installErrors.image) }"
                   :aria-invalid="installModal.imagePreset !== 'custom' && Boolean(installErrors.image)"
                 />
@@ -1652,26 +1652,26 @@ onBeforeUnmount(() => {
                   {{ installErrors.image }}
                 </p>
                 <p v-else class="st-hint">
-                  {{ t("实际镜像：") }}<span class="mono break-words text-ink-2">{{ installResolvedImage || "—" }}</span>
+                  {{ t("converters.actualImage") }}<span class="mono break-words text-ink-2">{{ installResolvedImage || "—" }}</span>
                 </p>
               </div>
             </div>
 
             <div v-if="installModal.imagePreset === 'custom'">
-              <label class="st-label st-label--required">{{ t("自定义镜像 / 标签") }}</label>
+              <label class="st-label st-label--required">{{ t("converters.customImageTag") }}</label>
               <el-input
                 v-model="installModal.customImage"
-                :aria-label="t('自定义镜像或标签')"
-                :placeholder="t('输入标签或镜像地址（如 docker.1ms.run/asdlokj1qpi23/subconverter:latest）')"
+                :aria-label="t('converters.customImageLabel')"
+                :placeholder="t('converters.enterTagImageUrlEG')"
                 class="mono"
                 :class="{ 'st-field-invalid': Boolean(installErrors.image) }"
                 :aria-invalid="Boolean(installErrors.image)"
               />
               <p v-if="installErrors.image" class="st-field-error" role="alert">{{ installErrors.image }}</p>
               <p v-else class="st-hint">
-                {{ t("输入纯标签会自动补全为") }} <span class="mono">{{ installImageRepository }}</span>{{ t("；仅允许使用受支持的镜像仓库") }}
-                <span class="mono">{{ installImageRepositories.join(t("、")) }}</span>{{ t("（允许镜像前缀，如") }}
-                <span class="mono">docker.1ms.run/...</span>{{ t("），其他镜像会被拒绝。") }}
+                {{ t("converters.plainTagAutomaticallyExpanded") }} <span class="mono">{{ installImageRepository }}</span>{{ t("converters.onlyFollowingImageRepositoriesAllowed") }}
+                <span class="mono">{{ installImageRepositories.join(t("admin.listSeparator")) }}</span>{{ t("converters.imagePrefixesSuch") }}
+                <span class="mono">docker.1ms.run/...</span>{{ t("converters.otherImagesRejected") }}
               </p>
             </div>
           </div>
@@ -1681,30 +1681,30 @@ onBeforeUnmount(() => {
           <header class="st-form-section-head">
             <span class="st-form-section-icon"><Server class="h-3.5 w-3.5" /></span>
             <div class="st-form-section-copy">
-              <h3 class="st-form-section-title">{{ t("2. 实例与端口") }}</h3>
-              <p class="st-form-section-desc">{{ t("设置实例名称与容器主端口") }}</p>
+              <h3 class="st-form-section-title">{{ t("converters.instanceStep") }}</h3>
+              <p class="st-form-section-desc">{{ t("converters.setInstanceNamePrimaryContainerPort") }}</p>
             </div>
           </header>
           <div class="st-form-section-body">
             <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div>
-                <label class="st-label st-label--required">{{ t("实例名称") }}</label>
+                <label class="st-label st-label--required">{{ t("converters.instanceName") }}</label>
                 <el-input
                   v-model="installModal.name"
-                  :aria-label="t('实例名称')"
+                  :aria-label="t('converters.instanceName')"
                   class="mono"
                   :class="{ 'st-field-invalid': Boolean(installErrors.name) }"
                   :aria-invalid="Boolean(installErrors.name)"
-                  :placeholder="t('例如 demo-jp')"
+                  :placeholder="t('converters.namePlaceholder')"
                 />
                 <p v-if="installErrors.name" class="st-field-error" role="alert">{{ installErrors.name }}</p>
-                <p v-else class="st-hint">{{ t("以字母或数字开头，仅允许字母、数字、-、_，2–40 个字符") }}</p>
+                <p v-else class="st-hint">{{ t("converters.startsLetterDigitOnlyLettersDigits") }}</p>
               </div>
               <div>
-                <label class="st-label st-label--required">{{ t("容器端口") }}</label>
+                <label class="st-label st-label--required">{{ t("admin.containerPort") }}</label>
                 <el-input-number
                   v-model="installModal.port"
-                  :aria-label="t('容器端口')"
+                  :aria-label="t('admin.containerPort')"
                   :min="1"
                   :max="65535"
                   class="st-el-number mono"
@@ -1712,7 +1712,7 @@ onBeforeUnmount(() => {
                   :aria-invalid="Boolean(installErrors.port)"
                 />
                 <p v-if="installErrors.port" class="st-field-error" role="alert">{{ installErrors.port }}</p>
-                <p v-else class="st-hint">{{ t("容器内监听端口，不映射宿主机端口") }}</p>
+                <p v-else class="st-hint">{{ t("converters.portListenInsideContainerNotMapped") }}</p>
               </div>
             </div>
           </div>
@@ -1730,54 +1730,54 @@ onBeforeUnmount(() => {
           @refresh="loadDockerNetworks"
         />
         <p v-if="dockerNetworksError" class="st-hint !mt-0 text-warn">
-          {{ t("读取网络列表失败（{error}），仍会自动识别当前网络；容器 IP 可以留空，由 Docker 自动分配。", { error: dockerNetworksError }) }}
+          {{ t("converters.failedLoadNetworksErrorCurrentNetwork", { error: dockerNetworksError }) }}
         </p>
 
         <section class="st-form-section st-form-section--green">
           <header class="st-form-section-head">
             <span class="st-form-section-icon"><Settings2 class="h-3.5 w-3.5" /></span>
             <div class="st-form-section-copy">
-              <h3 class="st-form-section-title">{{ t("6. 环境变量与自动更新") }}</h3>
-              <p class="st-form-section-desc">{{ t("可选环境变量与镜像自动更新") }}</p>
+              <h3 class="st-form-section-title">{{ t("converters.environmentStep") }}</h3>
+              <p class="st-form-section-desc">{{ t("converters.optionalEnvVarsImageAutoUpdate") }}</p>
             </div>
           </header>
           <div class="st-form-section-body">
             <div>
-              <label class="st-label">{{ t("环境变量") }}</label>
+              <label class="st-label">{{ t("converters.environmentVariables") }}</label>
               <UiTextarea
                 v-model="installModal.envText"
-                :placeholder="t('例如 LOG_LEVEL=info')"
-                :aria-label="t('环境变量')"
+                :placeholder="t('converters.environmentPlaceholder')"
+                :aria-label="t('converters.environmentVariables')"
                 :class="{ 'st-field-invalid': Boolean(installErrors.envText) }"
                 :aria-invalid="Boolean(installErrors.envText)"
               />
               <p v-if="installErrors.envText" class="st-field-error" role="alert">{{ installErrors.envText }}</p>
-              <p v-else class="st-hint">{{ t("每行一项，格式为「名称=值」，最多 32 项；留空不设置。") }}</p>
+              <p v-else class="st-hint">{{ t("converters.onePerLineNameValueFormat") }}</p>
             </div>
             <div class="st-install-auto-update">
               <label class="flex items-center gap-2.5 text-xs text-ink">
-                <UiSwitch v-model="installModal.autoUpdate" :label="t('开启自动更新')" />
-                {{ t("自动更新") }}
+                <UiSwitch v-model="installModal.autoUpdate" :label="t('converters.enableAutoUpdate')" />
+                {{ t("converters.autoUpdate") }}
               </label>
               <label v-if="installModal.autoUpdate" class="flex items-center gap-2 text-xs text-ink-2">
-                <span class="st-label st-label--required !mb-0">{{ t("检查间隔") }}</span>
+                <span class="st-label st-label--required !mb-0">{{ t("converters.checkInterval") }}</span>
                 <el-input-number
                   v-model="installModal.updateIntervalSec"
-                  :aria-label="t('自动更新检查间隔（秒）')"
+                  :aria-label="t('converters.autoUpdateIntervalSeconds')"
                   :min="60"
                   :max="86400"
                   class="st-el-number !w-[100px] mono"
                   :class="{ 'st-field-invalid': Boolean(installErrors.updateIntervalSec) }"
                   :aria-invalid="Boolean(installErrors.updateIntervalSec)"
                 />
-                {{ t("秒") }}
+                {{ t("converters.seconds") }}
               </label>
             </div>
             <p v-if="installErrors.updateIntervalSec" class="st-field-error" role="alert">
               {{ installErrors.updateIntervalSec }}
             </p>
             <p class="st-hint !mt-0">
-              {{ t("安装完成后会自动检测版本并登记为托管后端。") }}
+              {{ t("converters.versionHint") }}
             </p>
           </div>
         </section>
@@ -1785,11 +1785,11 @@ onBeforeUnmount(() => {
       </form>
       <template #footer>
         <UiButton variant="quiet" size="sm" :disabled="installModal.submitting" @click="installModal.open = false">
-          {{ t("取消") }}
+          {{ t("common.cancel") }}
         </UiButton>
         <UiButton type="submit" form="converter-install-form" variant="primary" size="sm" :loading="installModal.submitting">
           <Download v-if="!installModal.submitting" class="h-3.5 w-3.5" />
-          {{ installModal.submitting ? t("提交安装任务...") : t("安装并启动") }}
+          {{ installModal.submitting ? t("converters.submittingInstallTask") : t("converters.installStart") }}
         </UiButton>
       </template>
     </UiDialog>
@@ -1797,8 +1797,8 @@ onBeforeUnmount(() => {
     <!-- Container config dialog -->
     <UiDialog
       :open="configModal.open"
-      :title="t('容器配置 · {name}', { name: configModal.name })"
-      :description="t('运行中的实例保存后会自动重建并切换后端')"
+      :title="t('converters.containerConfigurationName', { name: configModal.name })"
+      :description="t('converters.recreateHint')"
       size="lg"
       @update:open="(value) => !value && (configModal.open = false)"
     >
@@ -1821,16 +1821,16 @@ onBeforeUnmount(() => {
           @refresh="loadDockerNetworks"
         />
         <p v-if="dockerNetworksError" class="st-hint !mt-0 text-warn">
-          {{ t("读取网络列表失败（{error}），仍会自动识别当前网络。", { error: dockerNetworksError }) }}
+          {{ t("converters.networkDetectionFailed", { error: dockerNetworksError }) }}
         </p>
       </form>
       <template #footer>
         <UiButton variant="quiet" size="sm" :disabled="configModal.submitting" @click="configModal.open = false">
-          {{ t("取消") }}
+          {{ t("common.cancel") }}
         </UiButton>
         <UiButton type="submit" form="converter-config-form" variant="primary" size="sm" :loading="configModal.submitting">
           <Save v-if="!configModal.submitting" class="h-3.5 w-3.5" />
-          {{ configModal.submitting ? t("保存中...") : t("保存配置") }}
+          {{ configModal.submitting ? t("admin.saving") : t("admin.saveConfiguration") }}
         </UiButton>
       </template>
     </UiDialog>
@@ -1852,7 +1852,7 @@ onBeforeUnmount(() => {
     <UiDialog
       :open="logsDialog.open"
       :title="logsDialog.title"
-      :description="t('最近 300 行容器输出（stdout / stderr）')"
+      :description="t('converters.last300LinesStdoutStderr')"
       size="xl"
       @update:open="(value) => !value && (logsDialog.open = false)"
     >
@@ -1863,7 +1863,7 @@ onBeforeUnmount(() => {
       </template>
       <div v-if="logsDialog.loading" class="flex items-center gap-2 py-6 text-xs text-ink-3">
         <el-icon class="is-loading"><RefreshCw class="h-3.5 w-3.5" /></el-icon>
-        {{ t("正在加载日志…") }}
+        {{ t("converters.loadingLogs") }}
       </div>
       <div
         v-else-if="logsDialog.error"
@@ -1875,8 +1875,8 @@ onBeforeUnmount(() => {
       <LogCodeViewer
         v-else
         :lines="containerLogLines"
-        :title="t('容器日志')"
-        :empty-text="t('暂无日志输出')"
+        :title="t('converters.containerLogs')"
+        :empty-text="t('converters.noLogOutput')"
         height-mode="capped"
         max-height="min(56dvh, 500px)"
         :show-level="false"
@@ -1891,9 +1891,9 @@ onBeforeUnmount(() => {
       <template #footer>
         <UiButton :loading="logsDialog.loading" variant="quiet" size="sm" @click="refreshLogs">
           <RefreshCw v-if="!logsDialog.loading" class="h-3.5 w-3.5" />
-          {{ t("刷新") }}
+          {{ t("admin.refresh") }}
         </UiButton>
-        <UiButton variant="quiet" size="sm" @click="logsDialog.open = false">{{ t("关闭") }}</UiButton>
+        <UiButton variant="quiet" size="sm" @click="logsDialog.open = false">{{ t("common.close") }}</UiButton>
       </template>
     </UiDialog>
 

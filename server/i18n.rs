@@ -67,8 +67,25 @@ fn literal_push(literals: &mut Vec<String>, current: &mut String) {
 }
 
 fn build_catalog() -> Catalog {
-    let raw: Vec<RawEntry> =
-        serde_json::from_str(include_str!("i18n_messages.json")).unwrap_or_default();
+    // Keep template order stable: equally specific patterns use the first match.
+    let raw = [
+        include_str!("i18n/admin.json"),
+        include_str!("i18n/aggregation.json"),
+        include_str!("i18n/converters.json"),
+        include_str!("i18n/diagnostics.json"),
+        include_str!("i18n/gateway.json"),
+        include_str!("i18n/network.json"),
+        include_str!("i18n/nodes.json"),
+        include_str!("i18n/rules.json"),
+        include_str!("i18n/settings.json"),
+        include_str!("i18n/storage.json"),
+        include_str!("i18n/templates.json"),
+        include_str!("i18n/updates.json"),
+    ]
+    .into_iter()
+    .flat_map(|source| {
+        serde_json::from_str::<Vec<RawEntry>>(source).expect("invalid embedded i18n catalog")
+    });
     let mut exact = HashMap::new();
     let mut en_to_zh = HashMap::new();
     let mut patterns = Vec::new();

@@ -47,7 +47,11 @@ bun run check && bun run check:rust && bun run test
 
 ## 3. 前端约定
 
-- **国际化**：使用 `@shared/i18n` 的 `t("中文源文案", params)`；英文词典在 `src/shared/i18n.en.ts`、`src/web/i18n/parts/*.ts`、`src/public/i18n/messages.ts`，后端在 `server/i18n_messages.json`。新增文案后 `bun run check:i18n` 必须 0 报错。
+- **国际化**：组件使用 `@shared/i18n` 的 `t("common.save")`、`t("common.itemCount", { count })`。键为稳定的 `业务域.语义名`，类型由中文资源推导；不要把中文句子、行号或文件编号当键。改文案只改资源，不改调用方。
+  - 先查已有键。两端共用放 `src/shared/i18n/`，后台或公开页专用放 `src/web/i18n/`、`src/public/i18n/`。同一含义只定义一次；在对应 `zh/<域>.json` 和 `en/<域>.json` 维护相同键。英文复数使用 `{count} item|{count} items`，每一支都要保留占位符。说明文字需原样展示 `{date}` 等语法时使用 `literalMessage("publicPage.namingHint")`，不参与插值。
+  - 新业务域在同目录的 `zh.ts` 与 `en.ts` 分别导出；入口只引入本端及共享资源，英文首次切换时动态加载。公开页复用的后台组件必须用共享词条，更新 `scripts/i18n/scan.ts` 的跨入口范围。
+  - Rust 在 `server/i18n/` 按业务维护中英文对，位置参数模板在 `templates.json`，保留占位符顺序；新增文件在 `server/i18n.rs` 注册。相同英文的反向查找与相同优先级的模板均按首次命中处理。
+  - `bun run check:i18n` 检查调用归属、两种语言完整性、重复/未使用文案、占位符及后端覆盖；`bun test ./tests` 覆盖语言切换与公开接口错误映射。
 - **移动端输入法**：非文本交互不得触发可编辑输入框聚焦或弹出软键盘；禁用 `autofocus`；选择器统一经 `src/web/touchInputGuard.ts` 守卫。
 - **弹出层间距**：所有锚定弹层与触发元素间距统一为 `8px`（`POPUP_OFFSET` / `--st-popup-offset` / `--pub-popup-offset`）。
 - **界面验收**：检查桌面（≥1024px）、平板（640–1023px）、手机（≤639px）及亮/暗主题，确认无挤压、无滚动链异常且移动端非文本点击不聚焦输入框。

@@ -54,7 +54,7 @@ const slots = defineSlots<{
 
 const viewportWidth = ref(typeof window !== "undefined" ? window.innerWidth : 1440);
 const isMobileList = computed(() => viewportWidth.value <= 639 && Boolean(slots.mobile));
-const emptyLabel = computed(() => props.emptyText || t("暂无数据"));
+const emptyLabel = computed(() => props.emptyText || t("admin.noData"));
 const rootRef = ref<HTMLElement | null>(null);
 const fillHeight = ref(0);
 const containerWidth = ref(0);

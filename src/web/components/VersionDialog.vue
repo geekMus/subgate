@@ -63,29 +63,29 @@ const checkBasis = computed(() => props.info?.checkBasis ?? null);
 const checkBasisLabel = computed(() => {
   if (checkBasis.value === "digest") {
     return props.info?.imageTag
-      ? t("镜像摘要比对（按镜像标签）")
-      : t("镜像摘要比对");
+      ? t("shell.imageDigestComparisonImageTag")
+      : t("shell.imageDigestComparison");
   }
-  if (checkBasis.value === "tag") return t("版本号比对（回退）");
-  if (checkBasis.value === "unknown") return t("无法判定");
+  if (checkBasis.value === "tag") return t("shell.versionTagComparisonFallback");
+  if (checkBasis.value === "unknown") return t("shell.undetermined");
   return "—";
 });
 
 const status = computed(() => {
-  if (props.loading && !props.info) return { label: t("检查中"), className: "", tone: "idle", dot: true, pulse: true };
-  if (!props.info) return { label: t("尚未检查"), className: "", tone: "idle", dot: false, pulse: false };
-  if (props.info.error) return { label: t("检查失败"), className: "st-pill--warn", tone: "warn", dot: true, pulse: false };
-  if (props.info.checkBasis === "unknown") return { label: t("状态未知"), className: "st-pill--warn", tone: "warn", dot: true, pulse: false };
+  if (props.loading && !props.info) return { label: t("shell.checking"), className: "", tone: "idle", dot: true, pulse: true };
+  if (!props.info) return { label: t("admin.notCheckedYet"), className: "", tone: "idle", dot: false, pulse: false };
+  if (props.info.error) return { label: t("shell.checkFailed"), className: "st-pill--warn", tone: "warn", dot: true, pulse: false };
+  if (props.info.checkBasis === "unknown") return { label: t("shell.statusUnknown"), className: "st-pill--warn", tone: "warn", dot: true, pulse: false };
   if (props.info.updateAvailable) {
     return {
-      label: props.info.checkBasis === "digest" ? t("发现镜像更新") : t("发现新版本"),
+      label: props.info.checkBasis === "digest" ? t("shell.imageUpdateAvailable") : t("shell.updateAvailable"),
       className: "st-pill--accent",
       tone: "update",
       dot: true,
       pulse: true,
     };
   }
-  return { label: t("已是最新"), className: "st-pill--ok", tone: "ok", dot: false, pulse: false };
+  return { label: t("shell.upDate"), className: "st-pill--ok", tone: "ok", dot: false, pulse: false };
 });
 
 const commitShort = computed(() => {
@@ -141,8 +141,8 @@ const reportIssueUrl = computed(() => {
 <template>
   <UiDialog
     :open="open"
-    :title="t('版本信息')"
-    :description="t('查看当前版本、检查更新与仓库地址')"
+    :title="t('shell.versionInformation')"
+    :description="t('shell.viewCurrentVersionCheckUpdatesOpen')"
     size="lg"
     @update:open="emit('update:open', $event)"
   >
@@ -157,7 +157,7 @@ const reportIssueUrl = computed(() => {
             <div class="st-ver-hero-eyebrow">
               <span>{{ branding.name }}</span>
               <span class="st-ver-eyebrow-sep" aria-hidden="true">·</span>
-              <span>{{ t("当前版本") }}</span>
+              <span>{{ t("shell.currentVersion") }}</span>
             </div>
             <div class="st-ver-version-row">
               <span class="st-ver-version-value mono">{{ currentLabel || "—" }}</span>
@@ -195,28 +195,28 @@ const reportIssueUrl = computed(() => {
         </span>
         <span class="st-ver-meta-chip">
           <Clock class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          <span>{{ info?.checkedAt ? formatTime(info.checkedAt) : t("尚未检查") }}</span>
+          <span>{{ info?.checkedAt ? formatTime(info.checkedAt) : t("admin.notCheckedYet") }}</span>
         </span>
       </div>
 
       <div v-if="info?.updateAvailable" class="st-ver-callout is-update">
         <p class="st-ver-callout-title">
-          {{ info.checkBasis === "digest" ? t("发现镜像更新") : t("发现新版本") }}
+          {{ info.checkBasis === "digest" ? t("shell.imageUpdateAvailable") : t("shell.updateAvailable") }}
           <span v-if="info.checkBasis !== 'digest' && latestLabel" class="mono">{{ latestLabel }}</span>
         </p>
         <p class="st-ver-callout-text">
           {{
             info.checkBasis === "digest"
-              ? t("当前运行镜像摘要与远端镜像 {ref} 不一致，可以拉取最新镜像并重建容器。", { ref: imageRef })
-              : t("当前版本落后于最新发布版本，可以拉取 {image} 的最新镜像并重建容器。", { image: imageName })
+              ? t("shell.runningImageDigestDiffersRemoteImage", { ref: imageRef })
+              : t("shell.versionBehindLatestReleasePullLatest", { image: imageName })
           }}
         </p>
       </div>
       <div v-else-if="info?.error" class="st-ver-callout is-warn">
-        {{ t("无法检查更新：{error}", { error: info.error }) }}
+        {{ t("shell.failedCheckUpdatesError", { error: info.error }) }}
       </div>
       <div v-if="!info?.error && info?.fallbackReason" class="st-ver-callout is-muted">
-        {{ t("无法比对镜像摘要，已改用版本号检查：{reason}", { reason: info.fallbackReason }) }}
+        {{ t("shell.couldNotCompareImageDigestsFell", { reason: info.fallbackReason }) }}
       </div>
     </div>
 
@@ -224,14 +224,14 @@ const reportIssueUrl = computed(() => {
       <CodeViewer
         :code="info.releaseNotes"
         language="changelog"
-        :title="info.releaseTitle || t('更新说明')"
+        :title="info.releaseTitle || t('shell.releaseNotes')"
         :show-line-numbers="false"
         hide-count
         wrap-default
         height-mode="capped"
         :max-height="notesExpanded ? '420px' : '200px'"
-        @copied="emit('notify', t('已复制到剪贴板'), 'ok')"
-        @copy-error="emit('notify', t('复制失败，请手动复制'), 'err')"
+        @copied="emit('notify', t('admin.copiedClipboard'), 'ok')"
+        @copy-error="emit('notify', t('common.copyFailed'), 'err')"
       >
         <template #head-actions>
           <button
@@ -239,7 +239,7 @@ const reportIssueUrl = computed(() => {
             class="st-version-notes-toggle"
             @click="notesExpanded = !notesExpanded"
           >
-            {{ notesExpanded ? t("收起") : t("展开") }}
+            {{ notesExpanded ? t("common.collapse") : t("common.expand") }}
           </button>
           <a
             v-if="info.releaseUrl"
@@ -248,7 +248,7 @@ const reportIssueUrl = computed(() => {
             rel="noopener noreferrer"
             class="st-version-notes-link"
           >
-            {{ t("完整说明") }}
+            {{ t("shell.fullNotes") }}
             <ExternalLink class="h-3 w-3" />
           </a>
         </template>
@@ -272,35 +272,35 @@ const reportIssueUrl = computed(() => {
             <span class="st-ver-card-icon is-brand" aria-hidden="true">
               <Package class="h-3.5 w-3.5" />
             </span>
-            <span>{{ t("镜像与校验") }}</span>
+            <span>{{ t("shell.imageDigest") }}</span>
           </div>
           <span
             v-if="digestMatchState === 'match'"
             class="st-ver-mini-badge is-ok"
           >
-            {{ t("摘要一致") }}
+            {{ t("shell.digestMatched") }}
           </span>
           <span
             v-else-if="digestMatchState === 'diff'"
             class="st-ver-mini-badge is-update"
           >
-            {{ t("有新镜像") }}
+            {{ t("shell.newImage") }}
           </span>
         </div>
 
         <div class="st-ver-card-body">
           <div class="st-ver-field">
-            <span class="st-ver-field-k">{{ t("镜像来源") }}</span>
+            <span class="st-ver-field-k">{{ t("shell.imageSource") }}</span>
             <span class="st-ver-code-pill mono" :title="imageRef">{{ imageRef }}</span>
           </div>
 
           <div class="st-ver-kv-grid">
             <div class="st-ver-kv">
-              <span class="st-ver-field-k">{{ t("最新版本") }}</span>
-              <span class="st-ver-field-v mono">{{ latestLabel || (loading ? t("检查中...") : "—") }}</span>
+              <span class="st-ver-field-k">{{ t("shell.latestVersion") }}</span>
+              <span class="st-ver-field-v mono">{{ latestLabel || (loading ? t("shell.checkingProgress") : "—") }}</span>
             </div>
             <div v-if="checkBasis" class="st-ver-kv">
-              <span class="st-ver-field-k">{{ t("检测依据") }}</span>
+              <span class="st-ver-field-k">{{ t("shell.checkBasis") }}</span>
               <span class="st-ver-field-v">{{ checkBasisLabel }}</span>
             </div>
           </div>
@@ -309,12 +309,12 @@ const reportIssueUrl = computed(() => {
             <div class="st-ver-digest-row" :title="info.localDigest || undefined">
               <span class="st-ver-digest-label">
                 <span class="st-ver-digest-dot is-local" aria-hidden="true" />
-                {{ t("本地") }}
+                {{ t("shell.local") }}
               </span>
               <span class="st-ver-digest-val mono">
                 {{ shortDigest(info.localDigest) }}
                 <template v-if="info.localDigestSource === 'history'">
-                  <span class="st-ver-meta-dim">{{ t("（来自本地记录）") }}</span>
+                  <span class="st-ver-meta-dim">{{ t("shell.localRecord") }}</span>
                 </template>
               </span>
             </div>
@@ -325,7 +325,7 @@ const reportIssueUrl = computed(() => {
                   :class="digestMatchState === 'diff' ? 'is-diff' : 'is-remote'"
                   aria-hidden="true"
                 />
-                {{ t("远端") }}
+                {{ t("shell.remote") }}
               </span>
               <span class="st-ver-digest-val mono">{{ shortDigest(info.remoteDigest) }}</span>
             </div>
@@ -337,27 +337,27 @@ const reportIssueUrl = computed(() => {
     <div class="st-ver-links">
       <a class="st-ver-link" :href="repoUrl" target="_blank" rel="noopener noreferrer">
         <span class="st-ver-link-icon is-brand" aria-hidden="true"><ExternalLink class="h-3.5 w-3.5" /></span>
-        <span>{{ t("GitHub 仓库") }}</span>
+        <span>{{ t("shell.gitHubRepository") }}</span>
       </a>
       <a class="st-ver-link" :href="imageUrl" target="_blank" rel="noopener noreferrer">
         <span class="st-ver-link-icon is-ok" aria-hidden="true"><Server class="h-3.5 w-3.5" /></span>
-        <span>{{ t("镜像仓库") }}</span>
+        <span>{{ t("shell.imageRegistry") }}</span>
       </a>
       <a class="st-ver-link" :href="repoStarUrl" target="_blank" rel="noopener noreferrer">
         <span class="st-ver-link-icon is-warn" aria-hidden="true"><Star class="h-3.5 w-3.5" /></span>
-        <span>{{ t("去仓库点亮 Star") }}</span>
+        <span>{{ t("shell.starGitHub") }}</span>
       </a>
       <a class="st-ver-link" :href="reportIssueUrl" target="_blank" rel="noopener noreferrer">
         <span class="st-ver-link-icon is-muted" aria-hidden="true"><Bug class="h-3.5 w-3.5" /></span>
-        <span>{{ t("反馈问题（已脱敏）") }}</span>
+        <span>{{ t("shell.reportIssueRedacted") }}</span>
       </a>
     </div>
 
     <template #footer>
-      <UiButton variant="quiet" size="sm" @click="emit('update:open', false)">{{ t("关闭") }}</UiButton>
+      <UiButton variant="quiet" size="sm" @click="emit('update:open', false)">{{ t("common.close") }}</UiButton>
       <UiButton variant="primary" size="sm" :loading="loading" @click="emit('refresh')">
         <RefreshCw v-if="!loading" class="h-3.5 w-3.5" />
-        {{ t("检查更新") }}
+        {{ t("admin.checkUpdates") }}
       </UiButton>
     </template>
   </UiDialog>

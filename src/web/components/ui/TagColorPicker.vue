@@ -49,8 +49,8 @@ const paletteColors = computed(() => {
 const currentColor = computed(
   () => normalizeHexColor(props.modelValue) ?? paletteColors.value[0] ?? "#2563eb",
 );
-const previewLabel = computed(() => props.previewText.trim() || t("标签预览"));
-const triggerLabel = computed(() => props.label.trim() || t("标签颜色"));
+const previewLabel = computed(() => props.previewText.trim() || t("admin.tagPreview"));
+const triggerLabel = computed(() => props.label.trim() || t("admin.tagColor"));
 
 function syncHexDraft() {
   hexDraft.value = currentColor.value.toUpperCase();
@@ -129,11 +129,11 @@ function editPalette() {
 
     <div class="st-tag-color-pop">
       <div class="st-tag-color-pop__head">
-        <span class="st-tag-color-pop__title">{{ t("标签颜色") }}</span>
+        <span class="st-tag-color-pop__title">{{ t("admin.tagColor") }}</span>
         <span class="st-tag-color-preview" :style="tagStyle(currentColor)">{{ previewLabel }}</span>
       </div>
 
-      <div class="st-tag-color-grid" role="group" :aria-label="t('预设颜色')">
+      <div class="st-tag-color-grid" role="group" :aria-label="t('admin.presetColors')">
         <button
           v-for="color in paletteColors"
           :key="color"
@@ -141,7 +141,7 @@ function editPalette() {
           class="st-tag-color-swatch"
           :class="{ 'is-selected': color === currentColor }"
           :style="{ '--swatch-color': color, '--swatch-ink': tagTextColor(color) }"
-          :aria-label="t('使用颜色 {color}', { color })"
+          :aria-label="t('admin.useColor', { color })"
           :aria-pressed="color === currentColor"
           :title="color"
           @click="selectPreset(color)"
@@ -158,23 +158,23 @@ function editPalette() {
         <label
           class="st-tag-color-custom-pick"
           :style="{ '--swatch-color': currentColor }"
-          :title="t('打开系统取色器')"
+          :title="t('admin.openSystemColorPicker')"
         >
           <input
             type="color"
             class="st-tag-color-native"
             :value="currentColor"
-            :aria-label="t('自定义颜色')"
+            :aria-label="t('admin.customColor')"
             @input="handleCustomInput"
           />
           <span class="st-tag-color-custom-pick__dot" aria-hidden="true"></span>
         </label>
-        <span class="st-tag-color-custom-caption">{{ t("自定义") }}</span>
+        <span class="st-tag-color-custom-caption">{{ t("admin.custom") }}</span>
         <input
           class="st-tag-color-hex mono"
           :value="hexDraft"
           maxlength="7"
-          :aria-label="t('自定义颜色十六进制值')"
+          :aria-label="t('admin.customColorHexValue')"
           placeholder="#RRGGBB"
           spellcheck="false"
           autocomplete="off"
@@ -187,7 +187,7 @@ function editPalette() {
 
       <button type="button" class="st-tag-color-manage" @click="editPalette">
         <Palette class="h-3.5 w-3.5" aria-hidden="true" />
-        {{ t("编辑预设色板") }}
+        {{ t("admin.editColorPalette") }}
       </button>
     </div>
   </el-popover>

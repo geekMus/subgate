@@ -17,7 +17,7 @@ export function normalizeBrandName(value?: string | null): string {
 
 export function applyDocumentBranding() {
   if (typeof document === "undefined") return;
-  document.title = t("{name} · 订阅转换防护后台", { name: branding.name });
+  document.title = t("shell.nameSubscriptionConversionAdmin", { name: branding.name });
   const href = branding.icon || defaultBrandIcon;
   let link = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
   if (!link) {

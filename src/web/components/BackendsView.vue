@@ -48,14 +48,14 @@ const emit = defineEmits<{
 }>();
 
 const STRATEGY_OPTIONS = computed(() => [
-  { value: "weighted_rr", label: t("按权重轮询（推荐）") },
-  { value: "least_latency", label: t("优先最快后端") },
-  { value: "sticky", label: t("固定后端") },
+  { value: "weighted_rr", label: t("backends.weightedRoundRobinRecommended") },
+  { value: "least_latency", label: t("admin.fastestBackendFirst") },
+  { value: "sticky", label: t("admin.stickyBackend") },
 ]);
 const STICKY_KEY_OPTIONS = computed(() => [
-  { value: "sub_id", label: t("订阅 ID") },
-  { value: "url", label: t("订阅链接") },
-  { value: "ip", label: t("客户端 IP") },
+  { value: "sub_id", label: t("admin.subscriptionId") },
+  { value: "url", label: t("common.subscriptionUrl") },
+  { value: "ip", label: t("admin.clientIp") },
 ]);
 const showRouting = ref(false);
 const savingRouting = ref(false);
@@ -129,12 +129,12 @@ const strategyShortLabel = computed(() => routingStrategyLabel(routingForm.strat
 const timeoutSummary = computed(() => {
   const ms = routingForm.totalTimeoutMs;
   return ms >= 1000 && ms % 1000 === 0
-    ? t("{count} 秒", { count: ms / 1000 })
-    : t("{count} 毫秒", { count: ms });
+    ? t("admin.secondsCount", { count: ms / 1000 })
+    : t("backends.countMs", { count: ms });
 });
 
 const canaryOptions = computed(() => [
-  { value: "0", label: t("不启用") },
+  { value: "0", label: t("backends.disabled") },
   ...backends.value.map((b) => ({ value: String(b.id), label: b.name })),
 ]);
 const canaryValue = computed({
@@ -145,12 +145,12 @@ const canaryValue = computed({
 });
 
 function statusMeta(b: BackendView): { label: string; className: string } {
-  if (!b.enabled) return { label: t("已停用"), className: "" };
-  if (b.drain) return { label: t("已暂停接新请求"), className: "st-pill--warn" };
-  if (b.circuit === "open") return { label: t("已自动暂停"), className: "st-pill--danger" };
-  if (b.circuit === "half_open") return { label: t("正在尝试恢复"), className: "st-pill--warn" };
-  if (!b.online) return { label: t("离线"), className: "st-pill--danger" };
-  return { label: t("在线"), className: "st-pill--ok" };
+  if (!b.enabled) return { label: t("common.disabled"), className: "" };
+  if (b.drain) return { label: t("admin.drainingPaused"), className: "st-pill--warn" };
+  if (b.circuit === "open") return { label: t("admin.autoPaused"), className: "st-pill--danger" };
+  if (b.circuit === "half_open") return { label: t("admin.attemptingRecovery"), className: "st-pill--warn" };
+  if (!b.online) return { label: t("admin.offline"), className: "st-pill--danger" };
+  return { label: t("admin.online"), className: "st-pill--ok" };
 }
 
 function maxHourly(b: BackendView): number {
@@ -182,23 +182,23 @@ function displayTags(b: BackendView): string {
 function friendlyBackendError(raw: string): string {
   const text = raw.trim();
   if (!text) return "";
-  if (/error sending request/i.test(text)) return t("连接失败（后端无响应）");
-  if (/connection refused/i.test(text)) return t("连接被拒绝（端口未监听）");
-  if (/timed?\s*out|timeout/i.test(text)) return t("连接超时");
-  if (/dns error|failed to lookup/i.test(text)) return t("域名解析失败");
-  if (/certificate|unknown issuer/i.test(text)) return t("TLS 证书校验失败");
+  if (/error sending request/i.test(text)) return t("backends.connectionFailedNoResponseBackend");
+  if (/connection refused/i.test(text)) return t("backends.connectionRefusedPortNotListening");
+  if (/timed?\s*out|timeout/i.test(text)) return t("backends.connectionTimedOut");
+  if (/dns error|failed to lookup/i.test(text)) return t("backends.dnsResolutionFailed");
+  if (/certificate|unknown issuer/i.test(text)) return t("backends.tlsCertificateVerificationFailed");
   const redirectMatch = text.match(/^HTTP\s+(30[12378])\s+redirect(?:\s*->\s*(.+))?$/i);
   if (redirectMatch) {
     const status = redirectMatch[1];
     const target = redirectMatch[2]?.trim();
     if (target) {
-      return t("后端发生重定向（HTTP {status}）→ {target}，请检查协议或更新后端地址", { status, target });
+      return t("backends.backendRedirectedHttpStatusTargetCheck", { status, target });
     }
-    return t("后端发生重定向（HTTP {status}），请检查协议（如改用 https://）或后端地址", { status });
+    return t("backends.backendRedirectedHttpStatusCheckProtocol", { status });
   }
   const legacyRedirectMatch = text.match(/^HTTP\s+(30[12378])\b/i);
   if (legacyRedirectMatch) {
-    return t("后端发生重定向（HTTP {status}），请检查协议（如改用 https://）或后端地址", {
+    return t("backends.backendRedirectedHttpStatusCheckProtocol", {
       status: legacyRedirectMatch[1],
     });
   }
@@ -262,32 +262,32 @@ watch(
 function collectRoutingErrors(): Record<string, string> {
   const f = routingForm;
   const errors: Record<string, string> = {};
-  if (!inRange(f.maxAttempts, 1, 5)) errors.maxAttempts = t("最多尝试次数需为 1–5 的整数");
+  if (!inRange(f.maxAttempts, 1, 5)) errors.maxAttempts = t("backends.maxAttemptsMustInteger15");
   if (!inRange(f.attemptTimeoutMs, 500, 120000)) {
-    errors.attemptTimeoutMs = t("单次请求超时需为 500–120000 毫秒");
+    errors.attemptTimeoutMs = t("backends.attemptTimeoutMustInteger500120000");
   }
   if (!inRange(f.totalTimeoutMs, 500, 600000)) {
-    errors.totalTimeoutMs = t("总等待上限需为 500–600000 毫秒");
+    errors.totalTimeoutMs = t("backends.totalWaitLimitMustInteger500");
   } else if (
     !errors.attemptTimeoutMs &&
     inRange(f.attemptTimeoutMs, 500, 120000) &&
     f.totalTimeoutMs < f.attemptTimeoutMs
   ) {
-    errors.totalTimeoutMs = t("总等待上限不能小于单次请求超时");
+    errors.totalTimeoutMs = t("backends.waitLimitTooLow");
   }
-  if (!inRange(f.probeIntervalSec, 5, 3600)) errors.probeIntervalSec = t("自动检测间隔需为 5–3600 秒");
-  if (!inRange(f.failureThreshold, 1, 100)) errors.failureThreshold = t("连续失败阈值需为 1–100 的整数");
-  if (!inRange(f.cooldownSec, 1, 3600)) errors.cooldownSec = t("暂停恢复等待需为 1–3600 秒");
+  if (!inRange(f.probeIntervalSec, 5, 3600)) errors.probeIntervalSec = t("backends.probeIntervalMustInteger53600");
+  if (!inRange(f.failureThreshold, 1, 100)) errors.failureThreshold = t("backends.failureThresholdMustInteger1100");
+  if (!inRange(f.cooldownSec, 1, 3600)) errors.cooldownSec = t("backends.recoveryWaitMustInteger13600");
   if (!inRange(f.canaryPercent, 0, 100)) {
-    errors.canaryPercent = t("试用比例需为 0–100 的整数");
+    errors.canaryPercent = t("backends.canaryPercentageMustInteger0100");
   } else if (f.canaryPercent > 0 && f.canaryBackendId == null) {
-    errors.canaryBackendId = t("试用比例大于 0 时请选择试用后端");
+    errors.canaryBackendId = t("backends.canaryRequired");
   }
   if (f.cacheEnabled) {
-    if (!inRange(f.cacheTtlSec, 1, 86400)) errors.cacheTtlSec = t("缓存有效期需为 1–86400 秒");
-    if (!inRange(f.cacheMaxEntries, 1, 10000)) errors.cacheMaxEntries = t("最多缓存条数需为 1–10000 的整数");
+    if (!inRange(f.cacheTtlSec, 1, 86400)) errors.cacheTtlSec = t("backends.cacheTtlMustInteger186400");
+    if (!inRange(f.cacheMaxEntries, 1, 10000)) errors.cacheMaxEntries = t("backends.maxCacheEntriesMustInteger1");
     if (!inRange(f.cacheMaxBodyBytes, 1024, 67108864)) {
-      errors.cacheMaxBodyBytes = t("单条结果最大体积需为 1024–67108864 字节");
+      errors.cacheMaxBodyBytes = t("backends.maxCachedResultSizeMustInteger");
     }
   }
   return errors;
@@ -344,11 +344,11 @@ async function saveRouting() {
     };
     const saved = await api.saveRouting(payload);
     commitRouting(saved);
-    emit("notify", t("分配与缓存设置已保存并生效"), "ok");
+    emit("notify", t("backends.routingCacheSettingsSavedApplied"), "ok");
     emit("refresh");
     await loadCacheStats();
   } catch (err) {
-    const message = err instanceof Error ? err.message : t("未知错误");
+    const message = err instanceof Error ? err.message : t("common.unknownError");
     const field = routingServerField(message);
     if (field) {
       clearRoutingErrors();
@@ -369,19 +369,19 @@ function resetRouting() {
   resetRoutingForm();
   clearRoutingErrors();
   routingError.value = "";
-  emit("notify", t("已放弃未保存的分配与缓存修改"), "ok");
+  emit("notify", t("backends.discardedUnsavedRoutingCacheChanges"), "ok");
 }
 
 async function purgeCache() {
   try {
     const res = await api.purgeCache();
-    emit("notify", t("已清空结果缓存 {count} 条", { count: res.purged }), "ok");
+    emit("notify", t("backends.clearedCountCachedResult", { count: res.purged }), "ok");
     await loadCacheStats();
   } catch (err) {
     emit(
       "notify",
-      t("清空结果缓存失败：{reason}", {
-        reason: err instanceof Error ? err.message : t("未知错误"),
+      t("backends.failedClearResultCacheReason", {
+        reason: err instanceof Error ? err.message : t("common.unknownError"),
       }),
       "err",
     );
@@ -394,13 +394,13 @@ async function toggleField(backend: BackendView, field: "enabled" | "drain") {
   togglingFields.add(key);
   try {
     await api.updateBackend(backend.id, { [field]: !backend[field] });
-    emit("notify", t("已更新后端「{name}」", { name: backend.name }), "ok");
+    emit("notify", t("backends.backendNameUpdated", { name: backend.name }), "ok");
     emit("refresh");
   } catch (err) {
     emit(
       "notify",
-      t("更新后端失败：{reason}", {
-        reason: err instanceof Error ? err.message : t("未知错误"),
+      t("backends.failedUpdateBackendReason", {
+        reason: err instanceof Error ? err.message : t("common.unknownError"),
       }),
       "err",
     );
@@ -416,9 +416,9 @@ async function probe(backend: BackendView) {
     if (res.ok) {
       emit(
         "notify",
-        t("{name} 连接正常：{version}（{latency} ms）", {
+        t("backends.nameConnectedVersionLatencyMs", {
           name: backend.name,
-          version: res.version ?? t("未知版本"),
+          version: res.version ?? t("backends.unknownVersion"),
           latency: res.latencyMs ?? 0,
         }),
         "ok",
@@ -426,9 +426,9 @@ async function probe(backend: BackendView) {
     } else {
       emit(
         "notify",
-        t("{name} 连接失败：{reason}", {
+        t("backends.nameConnectionFailedReason", {
           name: backend.name,
-          reason: res.error ?? t("未知错误"),
+          reason: res.error ?? t("common.unknownError"),
         }),
         "err",
       );
@@ -437,8 +437,8 @@ async function probe(backend: BackendView) {
   } catch (err) {
     emit(
       "notify",
-      t("连接检测失败：{reason}", {
-        reason: err instanceof Error ? err.message : t("未知错误"),
+      t("backends.connectionCheckFailedReason", {
+        reason: err instanceof Error ? err.message : t("common.unknownError"),
       }),
       "err",
     );
@@ -457,25 +457,25 @@ async function probeAll() {
           const res = await api.probeBackend(backend.id);
           return { backend, ok: res.ok === true, error: res.error };
         } catch (err) {
-          return { backend, ok: false, error: err instanceof Error ? err.message : t("未知错误") };
+          return { backend, ok: false, error: err instanceof Error ? err.message : t("common.unknownError") };
         }
       }),
     );
     const failed = results.filter((item) => !item.ok);
     if (failed.length === 0) {
-      emit("notify", t("全部 {count} 个后端连接正常", { count: results.length }), "ok");
+      emit("notify", t("backends.allCountBackendsConnected", { count: results.length }), "ok");
     } else {
       const names = failed
         .slice(0, 2)
         .map((item) => item.backend.name)
-        .join(t("、"));
+        .join(t("admin.listSeparator"));
       emit(
         "notify",
-        t("检测完成：{healthy} 正常，{failed} 异常（{names}{more}）", {
+        t("backends.checkCompleteHealthyHealthyFailedFailed", {
           healthy: results.length - failed.length,
           failed: failed.length,
           names,
-          more: failed.length > 2 ? t(" 等") : "",
+          more: failed.length > 2 ? t("backends.etAl") : "",
         }),
         "err",
       );
@@ -491,8 +491,8 @@ const loadingConverters = ref(false);
 const convertersError = ref("");
 
 const ADD_MODE_OPTIONS = computed(() => [
-  { value: "converter", label: t("关联已部署转换器") },
-  { value: "manual", label: t("手动填写外部后端") },
+  { value: "converter", label: t("backends.linkDeployedConverter") },
+  { value: "manual", label: t("backends.enterExternalBackendManually") },
 ]);
 
 const modal = reactive({
@@ -543,17 +543,17 @@ async function scrollModalTop() {
 
 function validateBackendUrl(raw: string): string | null {
   const value = raw.trim();
-  if (!value) return t("请输入后端地址");
+  if (!value) return t("backends.enterBackendUrl");
   let parsed: URL;
   try {
     parsed = new URL(value);
   } catch {
-    return t("后端地址格式无效");
+    return t("backends.invalidBackendUrlFormat");
   }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return t("后端地址仅支持 http / https");
-  if (!parsed.hostname) return t("后端地址缺少主机名");
-  if (parsed.username || parsed.password) return t("后端地址不能包含账号密码");
-  if (parsed.search || parsed.hash) return t("后端地址不能包含查询参数或片段");
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return t("backends.backendUrlOnlySupportsHttpHttps");
+  if (!parsed.hostname) return t("backends.backendUrlMissingHostname");
+  if (parsed.username || parsed.password) return t("backends.backendUrlCannotContainUsernamePassword");
+  if (parsed.search || parsed.hash) return t("backends.backendUrlCannotContainQueryParameters");
   return null;
 }
 
@@ -584,13 +584,13 @@ const converterOptions = computed(() =>
   converterInstances.value.map((inst) => {
     const linked = inst.backendId != null && backends.value.some((b) => b.id === inst.backendId);
     const status =
-      inst.status === "running" ? t("运行中") : inst.status === "stopped" ? t("已停止") : inst.status;
+      inst.status === "running" ? t("admin.running") : inst.status === "stopped" ? t("admin.stopped") : inst.status;
     return {
       value: String(inst.id),
-      label: t("{name} · {status}{linked}", {
+      label: t("backends.nameStatusLinked", {
         name: inst.name,
         status,
-        linked: linked ? t(" · 已关联后端") : "",
+        linked: linked ? t("backends.linkedBackend") : "",
       }),
     };
   }),
@@ -621,7 +621,7 @@ async function loadConverters() {
       modal.converterId = (firstUnlinked ?? available[0])?.id ?? null;
     }
   } catch (err) {
-    convertersError.value = err instanceof Error ? err.message : t("读取转换器实例失败");
+    convertersError.value = err instanceof Error ? err.message : t("backends.failedLoadConverterInstances");
     converterInstances.value = [];
     modal.converterId = null;
   } finally {
@@ -703,18 +703,18 @@ function openEdit(backend: BackendView) {
 
 async function submitModal() {
   const errors: Record<string, string> = {};
-  if (!modal.name.trim()) errors.name = t("请输入后端名称");
+  if (!modal.name.trim()) errors.name = t("backends.enterBackendName");
   if (!modal.isManaged) {
     const urlError = validateBackendUrl(modal.url);
     if (urlError) errors.url = urlError;
   }
   const weight = Number(modal.weight);
   if (!Number.isInteger(weight) || weight < 1 || weight > 100) {
-    errors.weight = t("权重需为 1–100 的整数");
+    errors.weight = t("backends.weightMustInteger1100");
   }
   const timeoutMs = Number(modal.timeoutMs);
   if (!Number.isInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > 120000) {
-    errors.timeoutMs = t("请求超时需为 0–120000 毫秒");
+    errors.timeoutMs = t("backends.requestTimeoutMustInteger0120000");
   }
   clearModalErrors();
   Object.assign(modalErrors, errors);
@@ -747,15 +747,15 @@ async function submitModal() {
     }
     if (modal.mode === "create") {
       await api.createBackend(payload);
-      emit("notify", t("已添加后端：{name}", { name: payload.name }), "ok");
+      emit("notify", t("backends.backendAddedName", { name: payload.name }), "ok");
     } else if (modal.id !== null) {
       await api.updateBackend(modal.id, payload);
-      emit("notify", t("已更新后端：{name}", { name: payload.name }), "ok");
+      emit("notify", t("backends.backendUpdatedName", { name: payload.name }), "ok");
     }
     modal.open = false;
     emit("refresh");
   } catch (err) {
-    const message = err instanceof Error ? err.message : t("保存失败");
+    const message = err instanceof Error ? err.message : t("backends.saveFailed");
     const field = /地址|url|address/i.test(message)
       ? "url"
       : /名称|name/i.test(message)
@@ -779,13 +779,13 @@ async function submitConverterBind() {
   const inst = selectedConverter.value;
   if (!inst) {
     clearModalErrors();
-    modalErrors.converter = t("请选择已部署的转换器实例");
+    modalErrors.converter = t("backends.selectDeployedConverterInstance");
     await scrollToModalError();
     return;
   }
   if (selectedConverterLinkedBackend.value) {
     clearModalErrors();
-    modalErrors.converter = t("这个转换器已关联托管后端，请直接编辑对应的后端");
+    modalErrors.converter = t("backends.converterAlreadyLinkedManagedBackendEdit");
     await scrollToModalError();
     return;
   }
@@ -793,10 +793,10 @@ async function submitConverterBind() {
   const timeoutMs = Number(modal.bindTimeoutMs);
   const errors: Record<string, string> = {};
   if (!Number.isInteger(weight) || weight < 1 || weight > 100) {
-    errors.bindWeight = t("权重需为 1–100 的整数");
+    errors.bindWeight = t("backends.weightMustInteger1100");
   }
   if (!Number.isInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > 120000) {
-    errors.bindTimeoutMs = t("请求超时需为 0–120000 毫秒");
+    errors.bindTimeoutMs = t("backends.requestTimeoutMustInteger0120000");
   }
   if (Object.keys(errors).length > 0) {
     clearModalErrors();
@@ -816,11 +816,11 @@ async function submitConverterBind() {
       tags: modal.bindTags.trim(),
     });
     modal.open = false;
-    emit("notify", res.message || t("已关联转换器：{name}", { name: inst.name }), "ok");
+    emit("notify", res.message || t("backends.converterLinkedName", { name: inst.name }), "ok");
     await loadConverters();
     emit("refresh");
   } catch (err) {
-    const message = err instanceof Error ? err.message : t("关联转换器失败");
+    const message = err instanceof Error ? err.message : t("backends.failedLinkConverter");
     if (/转换器|实例|后端地址|关联|converter|instance|bind/i.test(message)) {
       clearModalErrors();
       modalErrors.converter = message;
@@ -852,13 +852,13 @@ async function confirmDelete() {
   try {
     await api.deleteBackend(target.id);
     pendingDelete.value = null;
-    emit("notify", t("已删除后端：{name}", { name: target.name }), "ok");
+    emit("notify", t("backends.backendDeletedName", { name: target.name }), "ok");
     emit("refresh");
   } catch (err) {
     emit(
       "notify",
-      t("删除失败：{reason}", {
-        reason: err instanceof Error ? err.message : t("未知错误"),
+      t("admin.deleteFailedReason", {
+        reason: err instanceof Error ? err.message : t("common.unknownError"),
       }),
       "err",
     );
@@ -875,44 +875,44 @@ async function confirmDelete() {
       :dirty="routingDirty"
       :dirty-count="routingDirtyCount"
       :saving="savingRouting"
-      :hint="t('保存后立即生效，支持 Ctrl/⌘ + S 快捷保存')"
-      :compact-hint="t('保存后立即生效')"
-      :save-label="t('保存分配设置')"
+      :hint="t('admin.takesEffectImmediatelyAfterSavingPress')"
+      :compact-hint="t('admin.takesEffectImmediatelyAfterSaving')"
+      :save-label="t('backends.saveRoutingSettings')"
       @save="saveRouting"
       @reset="resetRouting"
     />
 
     <div class="st-backends-top">
-      <section class="st-card st-stats-card" :aria-label="t('后端池概览指标')">
+      <section class="st-card st-stats-card" :aria-label="t('backends.backendPoolMetrics')">
       <div class="st-stats-grid">
         <div class="st-stat-cell">
-          <p class="st-stat-label">{{ t("在线后端") }}</p>
+          <p class="st-stat-label">{{ t("backends.onlineBackends") }}</p>
           <p class="st-stat-value">
             {{ summary?.healthy ?? 0 }}
             <span class="st-stat-value__unit">/ {{ summary?.enabled ?? 0 }}</span>
           </p>
-          <p class="st-stat-meta">{{ t("共 {count} 个后端", { count: summary?.total ?? 0 }) }}</p>
+          <p class="st-stat-meta">{{ t("backends.countBackend", { count: summary?.total ?? 0 }) }}</p>
         </div>
         <div class="st-stat-cell">
-          <p class="st-stat-label">{{ t("分配方式") }}</p>
+          <p class="st-stat-label">{{ t("backends.distributionStrategy") }}</p>
           <p class="st-stat-value st-stat-value--compact">{{ strategyShortLabel }}</p>
           <p class="st-stat-meta">
-            {{ t("最多尝试 {count} 次，总超时 {timeout}", { count: routingForm.maxAttempts, timeout: timeoutSummary }) }}
+            {{ t("backends.upCountAttemptsTotalTimeoutTimeout", { count: routingForm.maxAttempts, timeout: timeoutSummary }) }}
           </p>
         </div>
         <div class="st-stat-cell">
-          <p class="st-stat-label">{{ t("暂停后端") }}</p>
+          <p class="st-stat-label">{{ t("backends.pauseBackend") }}</p>
           <p class="st-stat-value">
             {{ summary?.openCircuit ?? 0 }}
             <span class="st-stat-value__unit">/ {{ summary?.draining ?? 0 }}</span>
           </p>
-          <p class="st-stat-meta">{{ t("自动暂停 / 手动暂停") }}</p>
+          <p class="st-stat-meta">{{ t("backends.autoPausedManualPause") }}</p>
         </div>
         <div class="st-stat-cell">
-          <p class="st-stat-label">{{ t("正在处理") }}</p>
+          <p class="st-stat-label">{{ t("admin.processing") }}</p>
           <p class="st-stat-value">{{ summary?.activeRequests ?? 0 }}</p>
           <p class="st-stat-meta">
-            {{ t("缓存 {status} · {count} 条", { status: routingForm.cacheEnabled ? t("已开启") : t("已关闭"), count: cacheStats ? cacheStats.entries : "—" }) }}
+            {{ t("backends.cacheStatusCountEntries", { status: routingForm.cacheEnabled ? t("admin.switchedOn") : t("admin.off"), count: cacheStats ? cacheStats.entries : "—" }) }}
           </p>
         </div>
       </div>
@@ -920,21 +920,21 @@ async function confirmDelete() {
       <div class="st-backends-actions">
         <UiButton :disabled="loading" @click="emit('refresh')" variant="quiet" size="sm">
           <RefreshCw class="h-3.5 w-3.5" :class="{ 'animate-spin': loading }" />
-          {{ t("刷新") }}
+          {{ t("admin.refresh") }}
         </UiButton>
         <UiButton
           :disabled="probingAll || backends.length === 0"
           @click="probeAll"
           variant="quiet"
           size="sm"
-          :title="t('检测全部后端的连接状态')"
+          :title="t('backends.testConnectivityAllBackends')"
         >
           <Play class="h-3.5 w-3.5" :class="{ 'animate-pulse': probingAll }" />
-          {{ probingAll ? t("检测中") : t("全部检测") }}
+          {{ probingAll ? t("admin.checking") : t("backends.checkAll") }}
         </UiButton>
         <UiButton @click="openCreate" variant="primary" size="sm">
           <Plus class="h-3.5 w-3.5" />
-          {{ t("添加后端") }}
+          {{ t("admin.addBackend") }}
         </UiButton>
       </div>
     </div>
@@ -944,13 +944,13 @@ async function confirmDelete() {
       <div class="flex flex-wrap items-center justify-between gap-3">
         <div class="st-card-head-main">
           <span class="st-head-icon st-head-icon--blue"><SlidersHorizontal class="h-3.5 w-3.5" /></span>
-          <h3 class="st-section-title">{{ t("分配与缓存设置") }}</h3>
-          <el-tag v-if="routingDirty" class="st-pill st-pill--warn">{{ t("未保存") }}</el-tag>
+          <h3 class="st-section-title">{{ t("admin.routingCacheSettings") }}</h3>
+          <el-tag v-if="routingDirty" class="st-pill st-pill--warn">{{ t("admin.unsaved") }}</el-tag>
         </div>
         <div class="flex flex-wrap items-center gap-2">
-          <UiButton @click="purgeCache" variant="quiet" size="sm" :title="t('仅清空网关内存中的结果缓存')">
+          <UiButton @click="purgeCache" variant="quiet" size="sm" :title="t('backends.onlyClearsGatewayMemoryResultCache')">
             <Eraser class="h-3.5 w-3.5" />
-            {{ t("清空结果缓存") }}
+            {{ t("admin.clearResultCache") }}
           </UiButton>
           <UiButton
             :aria-expanded="showRouting"
@@ -959,7 +959,7 @@ async function confirmDelete() {
             variant="quiet"
             size="sm"
           >
-            {{ showRouting ? t("收起设置") : t("展开设置") }}
+            {{ showRouting ? t("admin.collapseSettings") : t("admin.expandSettings") }}
             <ChevronDown
               class="h-3.5 w-3.5 transition-transform duration-300 ease-out"
               :class="{ 'rotate-180': showRouting }"
@@ -973,12 +973,12 @@ async function confirmDelete() {
         v-if="cacheStats && (routingForm.cacheEnabled || cacheStats.entries > 0)"
         class="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-field border border-line bg-soft px-3 py-2 text-[11px] text-ink-3"
       >
-        <span>{{ t("已缓存") }} <strong class="mono text-ink">{{ cacheStats.entries }}</strong> / {{ cacheStats.maxEntries }} {{ t("条") }}</span>
-        <span>{{ t("缓存命中") }} <strong class="mono text-ok">{{ cacheStats.hits }}</strong></span>
-        <span>{{ t("缓存未命中") }} <strong class="mono text-ink">{{ cacheStats.misses }}</strong></span>
-        <span>{{ t("请求合并") }} <strong class="mono text-brand-text">{{ cacheStats.coalesced }}</strong></span>
-        <span>{{ t("过期缓存兜底") }} <strong class="mono text-warn">{{ cacheStats.staleHits }}</strong></span>
-        <span>{{ t("超出容量清理") }} <strong class="mono text-ink">{{ cacheStats.evictions }}</strong></span>
+        <span>{{ t("backends.cached") }} <strong class="mono text-ink">{{ cacheStats.entries }}</strong> / {{ cacheStats.maxEntries }} {{ t("admin.entries") }}</span>
+        <span>{{ t("admin.cacheHit") }} <strong class="mono text-ok">{{ cacheStats.hits }}</strong></span>
+        <span>{{ t("backends.cacheMiss") }} <strong class="mono text-ink">{{ cacheStats.misses }}</strong></span>
+        <span>{{ t("admin.requestCoalesced") }} <strong class="mono text-brand-text">{{ cacheStats.coalesced }}</strong></span>
+        <span>{{ t("admin.staleCacheFallback") }} <strong class="mono text-warn">{{ cacheStats.staleHits }}</strong></span>
+        <span>{{ t("backends.exceededCapacity") }} <strong class="mono text-ink">{{ cacheStats.evictions }}</strong></span>
       </div>
 
       <div
@@ -995,7 +995,7 @@ async function confirmDelete() {
           >
             <el-alert
               v-if="routingError"
-              :title="t('保存分配与缓存设置失败：{error}', { error: routingError })"
+              :title="t('backends.failedSaveRoutingCacheSettingsError', { error: routingError })"
               type="error"
               :closable="false"
               show-icon
@@ -1003,25 +1003,25 @@ async function confirmDelete() {
             />
             <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
               <div>
-                <label class="st-label st-label--required">{{ t("分配方式") }}</label>
-                <UiSelect v-model="routingForm.strategy" :options="STRATEGY_OPTIONS" :aria-label="t('分配方式')" />
-                <p class="st-hint">{{ t("权重越高，分到的请求越多") }}</p>
+                <label class="st-label st-label--required">{{ t("backends.distributionStrategy") }}</label>
+                <UiSelect v-model="routingForm.strategy" :options="STRATEGY_OPTIONS" :aria-label="t('backends.distributionStrategy')" />
+                <p class="st-hint">{{ t("backends.higherWeightReceivesMoreRequests") }}</p>
               </div>
               <div>
-                <label class="st-label" :class="{ 'st-label--required': routingForm.strategy === 'sticky' }">{{ t("固定依据（固定后端时生效）") }}</label>
+                <label class="st-label" :class="{ 'st-label--required': routingForm.strategy === 'sticky' }">{{ t("backends.stickyKeyUsingStickyBackend") }}</label>
                 <UiSelect
                   v-model="routingForm.stickyKey"
                   :options="STICKY_KEY_OPTIONS"
-                  :aria-label="t('固定依据')"
+                  :aria-label="t('backends.stickyKey')"
                   :disabled="routingForm.strategy !== 'sticky'"
                 />
-                <p class="st-hint">{{ t("同一来源固定使用同一后端") }}</p>
+                <p class="st-hint">{{ t("backends.stickSameSourceSameBackend") }}</p>
               </div>
               <div>
-                <label class="st-label st-label--required">{{ t("最多尝试次数") }}</label>
+                <label class="st-label st-label--required">{{ t("backends.maxAttempts") }}</label>
                 <el-input-number
                   v-model="routingForm.maxAttempts"
-                  :aria-label="t('最多尝试次数')"
+                  :aria-label="t('backends.maxAttempts')"
                   :min="1"
                   :max="5"
                   class="st-el-number mono"
@@ -1029,13 +1029,13 @@ async function confirmDelete() {
                   :aria-invalid="Boolean(routingErrors.maxAttempts)"
                 />
                 <p v-if="routingErrors.maxAttempts" class="st-field-error" role="alert">{{ routingErrors.maxAttempts }}</p>
-                <p v-else class="st-hint">{{ t("含首次请求，默认 2 次") }}</p>
+                <p v-else class="st-hint">{{ t("backends.includingFirstRequestDefault2") }}</p>
               </div>
               <div>
-                <label class="st-label st-label--required">{{ t("单次请求超时（毫秒）") }}</label>
+                <label class="st-label st-label--required">{{ t("backends.attemptTimeoutMs") }}</label>
                 <el-input-number
                   v-model="routingForm.attemptTimeoutMs"
-                  :aria-label="t('单次请求超时（毫秒）')"
+                  :aria-label="t('backends.attemptTimeoutMs')"
                   :min="500"
                   :max="120000"
                   class="st-el-number mono"
@@ -1047,10 +1047,10 @@ async function confirmDelete() {
                 </p>
               </div>
               <div>
-                <label class="st-label st-label--required">{{ t("总等待上限（毫秒）") }}</label>
+                <label class="st-label st-label--required">{{ t("backends.totalWaitLimitMs") }}</label>
                 <el-input-number
                   v-model="routingForm.totalTimeoutMs"
-                  :aria-label="t('总等待上限（毫秒）')"
+                  :aria-label="t('backends.totalWaitLimitMs')"
                   :min="500"
                   :max="600000"
                   class="st-el-number mono"
@@ -1060,13 +1060,13 @@ async function confirmDelete() {
                 <p v-if="routingErrors.totalTimeoutMs" class="st-field-error" role="alert">
                   {{ routingErrors.totalTimeoutMs }}
                 </p>
-                <p v-else class="st-hint">{{ t("所有尝试共用该时间") }}</p>
+                <p v-else class="st-hint">{{ t("backends.sharedAllAttempts") }}</p>
               </div>
               <div>
-                <label class="st-label st-label--required">{{ t("自动检测间隔（秒）") }}</label>
+                <label class="st-label st-label--required">{{ t("backends.probeIntervalSeconds") }}</label>
                 <el-input-number
                   v-model="routingForm.probeIntervalSec"
-                  :aria-label="t('自动检测间隔（秒）')"
+                  :aria-label="t('backends.probeIntervalSeconds')"
                   :min="5"
                   :max="3600"
                   class="st-el-number mono"
@@ -1078,10 +1078,10 @@ async function confirmDelete() {
                 </p>
               </div>
               <div>
-                <label class="st-label st-label--required">{{ t("连续失败多少次后自动暂停") }}</label>
+                <label class="st-label st-label--required">{{ t("backends.consecutiveFailuresBeforeAutoPausing") }}</label>
                 <el-input-number
                   v-model="routingForm.failureThreshold"
-                  :aria-label="t('连续失败多少次后自动暂停')"
+                  :aria-label="t('backends.consecutiveFailuresBeforeAutoPausing')"
                   :min="1"
                   :max="100"
                   class="st-el-number mono"
@@ -1093,10 +1093,10 @@ async function confirmDelete() {
                 </p>
               </div>
               <div>
-                <label class="st-label st-label--required">{{ t("暂停后等待恢复（秒）") }}</label>
+                <label class="st-label st-label--required">{{ t("backends.cooldownBeforeRecoverySeconds") }}</label>
                 <el-input-number
                   v-model="routingForm.cooldownSec"
-                  :aria-label="t('暂停后等待恢复（秒）')"
+                  :aria-label="t('backends.cooldownBeforeRecoverySeconds')"
                   :min="1"
                   :max="3600"
                   class="st-el-number mono"
@@ -1106,11 +1106,11 @@ async function confirmDelete() {
                 <p v-if="routingErrors.cooldownSec" class="st-field-error" role="alert">{{ routingErrors.cooldownSec }}</p>
               </div>
               <div>
-                <label class="st-label" :class="{ 'st-label--required': routingForm.canaryPercent > 0 }">{{ t("试用后端") }}</label>
+                <label class="st-label" :class="{ 'st-label--required': routingForm.canaryPercent > 0 }">{{ t("backends.canaryBackend") }}</label>
                 <UiSelect
                   v-model="canaryValue"
                   :options="canaryOptions"
-                  :aria-label="t('试用后端')"
+                  :aria-label="t('backends.canaryBackend')"
                   :class="{ 'st-field-invalid': Boolean(routingErrors.canaryBackendId) }"
                   :aria-invalid="Boolean(routingErrors.canaryBackendId)"
                 />
@@ -1119,10 +1119,10 @@ async function confirmDelete() {
                 </p>
               </div>
               <div>
-                <label class="st-label st-label--required">{{ t("试用比例（%）") }}</label>
+                <label class="st-label st-label--required">{{ t("backends.canaryPercentage") }}</label>
                 <el-input-number
                   v-model="routingForm.canaryPercent"
-                  :aria-label="t('试用比例（%）')"
+                  :aria-label="t('backends.canaryPercentage')"
                   :min="0"
                   :max="100"
                   class="st-el-number mono"
@@ -1132,23 +1132,23 @@ async function confirmDelete() {
                 <p v-if="routingErrors.canaryPercent" class="st-field-error" role="alert">
                   {{ routingErrors.canaryPercent }}
                 </p>
-                <p v-else class="st-hint">{{ t("按订阅 ID 分配，比例内的订阅优先使用该后端") }}</p>
+                <p v-else class="st-hint">{{ t("backends.canaryHint") }}</p>
               </div>
             </div>
 
             <div class="grid grid-cols-1 gap-4 border-t border-line pt-5 sm:grid-cols-2 lg:grid-cols-4">
               <div class="flex items-start justify-between gap-3 sm:col-span-2 lg:col-span-1">
                 <div>
-                  <div class="text-[0.82rem] font-medium text-ink">{{ t("缓存转换结果") }}</div>
-                  <p class="st-hint mt-1">{{ t("仅保存在内存中，重启后清空") }}</p>
+                  <div class="text-[0.82rem] font-medium text-ink">{{ t("backends.cacheConversionResults") }}</div>
+                  <p class="st-hint mt-1">{{ t("backends.storedMemoryOnlyClearedRestart") }}</p>
                 </div>
-                <UiSwitch v-model="routingForm.cacheEnabled" :label="t('缓存转换结果')" />
+                <UiSwitch v-model="routingForm.cacheEnabled" :label="t('backends.cacheConversionResults')" />
               </div>
               <div>
-                <label class="st-label" :class="{ 'st-label--required': routingForm.cacheEnabled }">{{ t("缓存有效期（秒）") }}</label>
+                <label class="st-label" :class="{ 'st-label--required': routingForm.cacheEnabled }">{{ t("backends.cacheTtlSeconds") }}</label>
                 <el-input-number
                   v-model="routingForm.cacheTtlSec"
-                  :aria-label="t('缓存有效期（秒）')"
+                  :aria-label="t('backends.cacheTtlSeconds')"
                   :min="1"
                   :max="86400"
                   :disabled="!routingForm.cacheEnabled"
@@ -1159,10 +1159,10 @@ async function confirmDelete() {
                 <p v-if="routingErrors.cacheTtlSec" class="st-field-error" role="alert">{{ routingErrors.cacheTtlSec }}</p>
               </div>
               <div>
-                <label class="st-label" :class="{ 'st-label--required': routingForm.cacheEnabled }">{{ t("最多缓存条数") }}</label>
+                <label class="st-label" :class="{ 'st-label--required': routingForm.cacheEnabled }">{{ t("backends.maxCacheEntries") }}</label>
                 <el-input-number
                   v-model="routingForm.cacheMaxEntries"
-                  :aria-label="t('最多缓存条数')"
+                  :aria-label="t('backends.maxCacheEntries')"
                   :min="1"
                   :max="10000"
                   :disabled="!routingForm.cacheEnabled"
@@ -1175,10 +1175,10 @@ async function confirmDelete() {
                 </p>
               </div>
               <div>
-                <label class="st-label" :class="{ 'st-label--required': routingForm.cacheEnabled }">{{ t("单条结果最大体积（字节）") }}</label>
+                <label class="st-label" :class="{ 'st-label--required': routingForm.cacheEnabled }">{{ t("backends.maxCachedResultSizeBytes") }}</label>
                 <el-input-number
                   v-model="routingForm.cacheMaxBodyBytes"
-                  :aria-label="t('单条结果最大体积（字节）')"
+                  :aria-label="t('backends.maxCachedResultSizeBytes')"
                   :min="1024"
                   :max="67108864"
                   :disabled="!routingForm.cacheEnabled"
@@ -1192,13 +1192,13 @@ async function confirmDelete() {
               </div>
               <div class="flex items-start justify-between gap-3 sm:col-span-2 lg:col-span-4">
                 <div>
-                  <div class="text-[0.82rem] font-medium text-ink">{{ t("全部后端故障时返回上次成功缓存") }}</div>
-                  <p class="st-hint mt-1">{{ t("后端全部出错时返回旧缓存（最多保留 10 倍有效期，至少 1 小时）") }}</p>
+                  <div class="text-[0.82rem] font-medium text-ink">{{ t("backends.serveLastSuccessfulCacheAllBackends") }}</div>
+                  <p class="st-hint mt-1">{{ t("backends.serveStaleCacheAllBackendsFail") }}</p>
                 </div>
                 <UiSwitch
                   v-model="routingForm.cacheStaleIfError"
                   :disabled="!routingForm.cacheEnabled"
-                  :label="t('故障时返回旧缓存')"
+                  :label="t('backends.serveStaleCacheFailure')"
                 />
               </div>
             </div>
@@ -1233,7 +1233,7 @@ async function confirmDelete() {
         <div class="mt-2 flex items-center justify-between gap-2">
           <div class="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
             <el-tag class="st-pill">subconverter</el-tag>
-            <el-tag v-if="b.source === 'managed'" class="st-pill st-pill--accent">{{ t("托管后端") }}</el-tag>
+            <el-tag v-if="b.source === 'managed'" class="st-pill st-pill--accent">{{ t("backends.managedBackend") }}</el-tag>
             <el-tag v-if="displayTags(b)" class="st-pill">{{ displayTags(b) }}</el-tag>
           </div>
           <span class="flex shrink-0 items-center gap-1.5">
@@ -1241,44 +1241,44 @@ async function confirmDelete() {
               type="button"
               variant="quiet"
               size="sm"
-              :title="t('编辑后端')"
-              :aria-label="t('编辑后端')"
+              :title="t('admin.editBackend')"
+              :aria-label="t('admin.editBackend')"
               @click="openEdit(b)"
             >
               <Pencil class="h-3.5 w-3.5" />
-              <span>{{ t("编辑") }}</span>
+              <span>{{ t("admin.edit") }}</span>
             </UiButton>
             <UiButton
               type="button"
               variant="danger-quiet"
               size="sm"
-              :title="t('删除后端')"
-              :aria-label="t('删除后端')"
+              :title="t('admin.deleteBackend')"
+              :aria-label="t('admin.deleteBackend')"
               @click="pendingDelete = b"
             >
               <Trash2 class="h-3.5 w-3.5" />
-              <span>{{ t("删除") }}</span>
+              <span>{{ t("admin.delete") }}</span>
             </UiButton>
           </span>
         </div>
 
         <div class="st-backend-stats mt-3 grid grid-cols-4 gap-2 p-2.5 text-center">
           <div>
-            <div class="text-[11px] text-ink-3">{{ t("请求") }}</div>
+            <div class="text-[11px] text-ink-3">{{ t("admin.requests") }}</div>
             <div class="mono mt-0.5 text-sm font-medium text-ink">{{ b.requests }}</div>
           </div>
           <div>
-            <div class="text-[11px] text-ink-3">{{ t("失败") }}</div>
+            <div class="text-[11px] text-ink-3">{{ t("admin.failed") }}</div>
             <div class="mono mt-0.5 text-sm font-medium" :class="b.failures > 0 ? 'text-danger' : 'text-ink'">
               {{ b.failures }}
             </div>
           </div>
-          <div :title="t('其他后端失败后，改由本后端处理的次数')">
-            <div class="text-[11px] text-ink-3">{{ t("接手") }}</div>
+          <div :title="t('backends.failoverCountHint')">
+            <div class="text-[11px] text-ink-3">{{ t("backends.takeOver") }}</div>
             <div class="mono mt-0.5 text-sm font-medium text-ink">{{ b.failoversIn }}</div>
           </div>
           <div>
-            <div class="text-[11px] text-ink-3">{{ t("延迟") }}</div>
+            <div class="text-[11px] text-ink-3">{{ t("backends.latency") }}</div>
             <div class="mono mt-0.5 text-sm font-medium text-ink">{{ formatLatency(b) }}</div>
           </div>
         </div>
@@ -1299,15 +1299,15 @@ async function confirmDelete() {
                     : 'bg-[var(--st-chart-1)] opacity-75'
               "
               :style="{ height: (h.requests === 0 ? 2 : Math.max(4, Math.round((h.requests / maxHourly(b)) * 26))) + 'px' }"
-              :title="h.requests > 0 ? t('{time} · {requests} 次请求 / {failures} 次失败', { time: formatTime(h.ts), requests: h.requests, failures: h.failures }) : undefined"
+              :title="h.requests > 0 ? t('backends.timeRequestsRequestsFailuresFailures', { time: formatTime(h.ts), requests: h.requests, failures: h.failures }) : undefined"
             />
           </div>
           <span
             class="shrink-0 whitespace-nowrap text-[11px] text-ink-3"
-            :title="t('权重越高，分到的请求越多')"
+            :title="t('backends.higherWeightReceivesMoreRequests')"
           >
-            {{ t("权重 {weight}", { weight: b.weight }) }}
-            <template v-if="b.timeoutMs">{{ t(" · 超时 {timeout} ms", { timeout: b.timeoutMs }) }}</template>
+            {{ t("admin.weightLabel", { weight: b.weight }) }}
+            <template v-if="b.timeoutMs">{{ t("backends.timeoutTimeoutMs", { timeout: b.timeoutMs }) }}</template>
           </span>
         </div>
 
@@ -1317,26 +1317,26 @@ async function confirmDelete() {
               <UiSwitch
                 :model-value="b.enabled"
                 :disabled="togglingFields.has('enabled:' + b.id)"
-                :label="b.enabled ? t('停用后端') : t('启用后端')"
+                :label="b.enabled ? t('backends.disableBackend') : t('backends.enableBackend')"
                 @update:model-value="toggleField(b, 'enabled')"
               />
-              {{ t("启用") }}
+              {{ t("admin.enable") }}
             </span>
             <span class="flex items-center gap-2">
               <UiSwitch
                 :model-value="b.drain"
                 :disabled="!b.enabled || togglingFields.has('drain:' + b.id)"
-                :label="t('暂停接新请求')"
+                :label="t('admin.draining')"
                 @update:model-value="toggleField(b, 'drain')"
               />
-              {{ t("暂停接新请求") }}
+              {{ t("admin.draining") }}
             </span>
           </div>
           <div v-if="b.version || b.checkedAt" class="flex flex-wrap items-start gap-x-4 gap-y-1">
             <span v-if="b.version" class="min-w-0 break-words">
-              {{ t("版本") }} <span class="mono break-words">{{ b.version }}</span>
+              {{ t("backends.version") }} <span class="mono break-words">{{ b.version }}</span>
             </span>
-            <span v-if="b.checkedAt" class="shrink-0">{{ t("最近检测 {time}", { time: formatTime(b.checkedAt) }) }}</span>
+            <span v-if="b.checkedAt" class="shrink-0">{{ t("backends.lastCheckedTime", { time: formatTime(b.checkedAt) }) }}</span>
           </div>
         </div>
 
@@ -1345,24 +1345,24 @@ async function confirmDelete() {
           class="mt-3 max-h-24 overflow-y-auto rounded-field bg-danger-soft px-3 py-2 text-[11px] leading-relaxed whitespace-pre-wrap break-all text-danger"
           :title="b.lastError"
         >
-          {{ t("最近错误：{error}", { error: friendlyBackendError(b.lastError) }) }}
+          {{ t("backends.lastErrorDetails", { error: friendlyBackendError(b.lastError) }) }}
         </p>
 
         <div class="st-backend-card-actions mt-auto flex flex-wrap items-center gap-1.5 pt-4">
           <UiButton :disabled="probingId === b.id || probingAll" @click="probe(b)" variant="quiet" size="sm" class="h-8 px-2.5">
             <Play class="h-3 w-3" />
-            {{ probingId === b.id ? t("检测中") : t("检测连接") }}
+            {{ probingId === b.id ? t("admin.checking") : t("backends.testConnection") }}
           </UiButton>
         </div>
       </div>
     </div>
-    <div v-else class="st-card st-zone-card st-zone-card--amber"><EmptyState :icon="Server" :title="t('尚未配置后端')" /></div>
+    <div v-else class="st-card st-zone-card st-zone-card--amber"><EmptyState :icon="Server" :title="t('admin.noBackendsConfiguredYet')" /></div>
 
     <!-- Add/Edit modal -->
     <UiDialog
       :open="modal.open"
-      :title="modal.mode === 'create' ? t('添加后端') : t('编辑后端 · {name}', { name: modal.name })"
-      :description="modal.mode === 'create' && modal.addMode === 'converter' ? t('自动关联已部署转换器并带出运行地址与 Token') : t('保存后立即生效')"
+      :title="modal.mode === 'create' ? t('admin.addBackend') : t('backends.editBackendName', { name: modal.name })"
+      :description="modal.mode === 'create' && modal.addMode === 'converter' ? t('backends.linkConverterHint') : t('admin.takesEffectImmediatelyAfterSaving')"
       size="md"
       @update:open="(value) => !value && (modal.open = false)"
     >
@@ -1376,8 +1376,8 @@ async function confirmDelete() {
           class="st-el-alert"
         />
         <div v-if="modal.mode === 'create'">
-          <label class="st-label">{{ t("添加方式") }}</label>
-          <UiSegmented v-model="modal.addMode" :options="ADD_MODE_OPTIONS" :aria-label="t('添加方式')" />
+          <label class="st-label">{{ t("backends.addMethod") }}</label>
+          <UiSegmented v-model="modal.addMode" :options="ADD_MODE_OPTIONS" :aria-label="t('backends.addMethod')" />
         </div>
 
         <template v-if="modal.mode === 'create' && modal.addMode === 'converter'">
@@ -1387,25 +1387,25 @@ async function confirmDelete() {
               class="flex items-center gap-2 rounded-card border border-line bg-soft px-3 py-4 text-xs text-ink-3"
             >
               <el-icon class="is-loading"><RefreshCw class="h-3.5 w-3.5" /></el-icon>
-              {{ t("正在读取已部署转换器...") }}
+              {{ t("backends.loadingDeployedConverters") }}
             </div>
             <div
               v-else-if="converterOptions.length === 0"
               class="rounded-card border border-line bg-soft p-4 text-center"
             >
-              <p class="text-xs font-medium text-ink">{{ t("尚未部署转换器") }}</p>
+              <p class="text-xs font-medium text-ink">{{ t("backends.noDeployedConverterYet") }}</p>
               <p class="st-hint !mt-1">
-                {{ t("在「转换器」页部署 subconverter 后会自动登记为托管后端，也可以直接在这里关联。") }}
+                {{ t("backends.managedDeploymentHint") }}
               </p>
               <UiButton class="mt-3" variant="quiet" size="sm" @click="goManageConverters">
                 <Server class="h-3.5 w-3.5" />
-                {{ t("前往托管转换器页安装") }}
+                {{ t("backends.goManagedConvertersInstall") }}
               </UiButton>
             </div>
             <template v-else>
               <div>
                 <div class="flex items-center justify-between gap-2">
-                  <label class="st-label st-label--required">{{ t("选择已部署转换器") }}</label>
+                  <label class="st-label st-label--required">{{ t("backends.selectDeployedConverter") }}</label>
                   <el-button
                     link
                     class="st-link-btn"
@@ -1413,20 +1413,20 @@ async function confirmDelete() {
                     @click="loadConverters"
                   >
                     <RefreshCw class="h-3 w-3" :class="{ 'animate-spin': loadingConverters }" />
-                    {{ t("刷新实例") }}
+                    {{ t("backends.refreshInstances") }}
                   </el-button>
                 </div>
                 <UiSelect
                   :model-value="modal.converterId !== null ? String(modal.converterId) : ''"
                   :options="converterOptions"
-                  :placeholder="t('选择转换器实例')"
-                  :aria-label="t('选择已部署转换器')"
+                  :placeholder="t('backends.selectConverterInstance')"
+                  :aria-label="t('backends.selectDeployedConverter')"
                   :class="{ 'st-field-invalid': Boolean(modalErrors.converter) }"
                   :aria-invalid="Boolean(modalErrors.converter)"
                   @update:model-value="selectConverter"
                 />
                 <p v-if="modalErrors.converter" class="st-field-error" role="alert">{{ modalErrors.converter }}</p>
-                <p v-else class="st-hint">{{ t("会自动复用实例的运行地址和访问 Token，不需要手动填写。") }}</p>
+                <p v-else class="st-hint">{{ t("backends.reuseInstanceHint") }}</p>
                 <p v-if="convertersError" class="st-hint text-warn">{{ convertersError }}</p>
               </div>
 
@@ -1434,47 +1434,47 @@ async function confirmDelete() {
                 <div class="flex flex-wrap items-center gap-1.5">
                   <span class="font-medium text-ink">{{ selectedConverter.name }}</span>
                   <el-tag class="st-pill">subconverter</el-tag>
-                  <el-tag class="st-pill">{{ t("Docker 容器") }}</el-tag>
+                  <el-tag class="st-pill">{{ t("admin.dockerContainer") }}</el-tag>
                   <el-tag
                     class="st-pill"
                     :class="selectedConverter.status === 'running' ? 'st-pill--ok' : 'st-pill--warn'"
                   >
-                    {{ selectedConverter.status === "running" ? t("运行中") : selectedConverter.status === "stopped" ? t("已停止") : selectedConverter.status }}
+                    {{ selectedConverter.status === "running" ? t("admin.running") : selectedConverter.status === "stopped" ? t("admin.stopped") : selectedConverter.status }}
                   </el-tag>
                   <el-tag v-if="selectedConverterLinkedBackend" class="st-pill st-pill--accent">
-                    {{ t("托管后端 #{id}", { id: selectedConverterLinkedBackend.id }) }}
+                    {{ t("backends.managedBackendId", { id: selectedConverterLinkedBackend.id }) }}
                   </el-tag>
-                  <el-tag v-else class="st-pill st-pill--warn">{{ t("尚未登记后端") }}</el-tag>
+                  <el-tag v-else class="st-pill st-pill--warn">{{ t("backends.backendNotRegisteredYet") }}</el-tag>
                 </div>
                 <p class="mono mt-1.5 truncate text-[11px] text-ink-3" :title="selectedConverter.url">
-                  {{ selectedConverter.url || t("实例启动后自动生成地址") }}
+                  {{ selectedConverter.url || t("backends.instanceUrlHint") }}
                 </p>
               </div>
 
               <template v-if="selectedConverter">
                 <template v-if="selectedConverterLinkedBackend">
                   <div class="rounded-field bg-ok-soft px-3 py-2 text-[11px] leading-relaxed text-ok">
-                    {{ t("这个转换器的地址和 Token 已经自动同步到托管后端，不用重复添加。需要调整权重、启停、超时或标签时，点击下方「编辑该托管后端」。") }}
+                    {{ t("backends.converterUrlTokenAlreadySyncedManaged") }}
                   </div>
                   <div class="flex flex-wrap items-center gap-2">
-                    <UiButton variant="quiet" size="sm" @click="goManageConverters">{{ t("管理转换器实例") }}</UiButton>
-                    <span class="st-hint !mt-0">{{ t("切换手动模式可添加其他外部后端。") }}</span>
+                    <UiButton variant="quiet" size="sm" @click="goManageConverters">{{ t("backends.manageConverterInstances") }}</UiButton>
+                    <span class="st-hint !mt-0">{{ t("backends.switchManualModeAddOtherExternal") }}</span>
                   </div>
                 </template>
                 <template v-else>
                   <div class="rounded-field bg-warn-soft px-3 py-2 text-[11px] leading-relaxed text-warn">
                     {{
                       selectedConverter.status === "running"
-                        ? t("保存时会自动使用实例当前的运行地址和 Token 创建托管后端，不需要手动填写。")
-                        : t("实例还没运行，请先到「转换器」页启动，再回来关联为托管后端。")
+                        ? t("backends.managedSaveHint")
+                        : t("backends.instanceNotRunningStartConvertersPage")
                     }}
                   </div>
                   <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
                     <div>
-                      <label class="st-label st-label--required">{{ t("权重（1–100）") }}</label>
+                      <label class="st-label st-label--required">{{ t("backends.weight1100") }}</label>
                       <el-input-number
                         v-model="modal.bindWeight"
-                        :aria-label="t('权重（1–100）')"
+                        :aria-label="t('backends.weight1100')"
                         :min="1"
                         :max="100"
                         class="st-el-number mono"
@@ -1482,13 +1482,13 @@ async function confirmDelete() {
                         :aria-invalid="Boolean(modalErrors.bindWeight)"
                       />
                       <p v-if="modalErrors.bindWeight" class="st-field-error" role="alert">{{ modalErrors.bindWeight }}</p>
-                      <p v-else class="st-hint">{{ t("默认 100；数值越大分到的请求越多") }}</p>
+                      <p v-else class="st-hint">{{ t("backends.weightHint") }}</p>
                     </div>
                     <div>
-                      <label class="st-label st-label--required">{{ t("请求超时（毫秒）") }}</label>
+                      <label class="st-label st-label--required">{{ t("backends.requestTimeoutMs") }}</label>
                       <el-input-number
                         v-model="modal.bindTimeoutMs"
-                        :aria-label="t('请求超时（毫秒）')"
+                        :aria-label="t('backends.requestTimeoutMs')"
                         :min="0"
                         :max="120000"
                         class="st-el-number mono"
@@ -1496,23 +1496,23 @@ async function confirmDelete() {
                         :aria-invalid="Boolean(modalErrors.bindTimeoutMs)"
                       />
                       <p v-if="modalErrors.bindTimeoutMs" class="st-field-error" role="alert">{{ modalErrors.bindTimeoutMs }}</p>
-                      <p v-else class="st-hint">{{ t("填 0 使用全局超时设置") }}</p>
+                      <p v-else class="st-hint">{{ t("backends.globalTimeoutHint") }}</p>
                     </div>
                     <div class="sm:col-span-2">
-                      <label class="st-label">{{ t("标签") }}</label>
+                      <label class="st-label">{{ t("backends.tags") }}</label>
                       <el-input v-model="modal.bindTags"
-                        :aria-label="t('标签')" :placeholder="t('例如 东京 / 高配 / 备用')" />
-                      <p class="st-hint">{{ t("自定义标签会原样保留；系统会自动维护托管与转换器标记。") }}</p>
+                        :aria-label="t('backends.tags')" :placeholder="t('backends.tagsPlaceholder')" />
+                      <p class="st-hint">{{ t("backends.managedTagsHint") }}</p>
                     </div>
                   </div>
                   <div class="flex flex-wrap items-center gap-6 border-t border-line pt-4">
                     <label class="flex items-center gap-2.5 text-xs text-ink-2">
-                      <UiSwitch v-model="modal.bindEnabled" :label="t('启用后端')" />
-                      {{ t("启用") }}
+                      <UiSwitch v-model="modal.bindEnabled" :label="t('backends.enableBackend')" />
+                      {{ t("admin.enable") }}
                     </label>
                     <label class="flex items-center gap-2.5 text-xs text-ink-2">
-                      <UiSwitch v-model="modal.bindDrain" :disabled="!modal.bindEnabled" :label="t('暂停接新请求')" />
-                      {{ t("暂停接新请求") }}
+                      <UiSwitch v-model="modal.bindDrain" :disabled="!modal.bindEnabled" :label="t('admin.draining')" />
+                      {{ t("admin.draining") }}
                     </label>
                   </div>
                 </template>
@@ -1524,11 +1524,11 @@ async function confirmDelete() {
         <template v-else>
           <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div>
-            <label class="st-label st-label--required">{{ t("后端名称") }}</label>
+            <label class="st-label st-label--required">{{ t("backends.backendName") }}</label>
             <el-input
               v-model="modal.name"
-              :aria-label="t('后端名称')"
-              :placeholder="t('例如 主力-东京')"
+              :aria-label="t('backends.backendName')"
+              :placeholder="t('backends.namePlaceholder')"
               :disabled="modal.isManaged"
               :class="{ 'st-field-invalid': Boolean(modalErrors.name) }"
               :aria-invalid="Boolean(modalErrors.name)"
@@ -1536,10 +1536,10 @@ async function confirmDelete() {
             <p v-if="modalErrors.name" class="st-field-error" role="alert">{{ modalErrors.name }}</p>
           </div>
           <div>
-            <label class="st-label st-label--required">{{ t("权重（1–100）") }}</label>
+            <label class="st-label st-label--required">{{ t("backends.weight1100") }}</label>
             <el-input-number
               v-model="modal.weight"
-              :aria-label="t('权重（1–100）')"
+              :aria-label="t('backends.weight1100')"
               :min="1"
               :max="100"
               class="st-el-number mono"
@@ -1547,13 +1547,13 @@ async function confirmDelete() {
               :aria-invalid="Boolean(modalErrors.weight)"
             />
             <p v-if="modalErrors.weight" class="st-field-error" role="alert">{{ modalErrors.weight }}</p>
-            <p v-else class="st-hint">{{ t("数值越大，分到的请求越多") }}</p>
+            <p v-else class="st-hint">{{ t("backends.higherValuesReceiveMoreRequests") }}</p>
           </div>
           <div class="sm:col-span-2">
-            <label class="st-label" :class="{ 'st-label--required': !modal.isManaged }">{{ t("后端地址") }}</label>
+            <label class="st-label" :class="{ 'st-label--required': !modal.isManaged }">{{ t("backends.backendUrl") }}</label>
             <el-input
               v-model="modal.url"
-              :aria-label="t('后端地址')"
+              :aria-label="t('backends.backendUrl')"
               :disabled="modal.isManaged"
               placeholder="http://127.0.0.1:25500"
               class="mono"
@@ -1562,7 +1562,7 @@ async function confirmDelete() {
             />
             <p v-if="modalErrors.url && !modal.isManaged" class="st-field-error" role="alert">{{ modalErrors.url }}</p>
             <p v-if="modal.isManaged" class="st-hint">
-              {{ t("托管后端的地址和 Token 由转换器实例自动维护，这里只需要调整权重、启停、超时和标签。") }}
+              {{ t("backends.managedCredentialsHint") }}
             </p>
             <UiButton
               v-if="modal.isManaged"
@@ -1572,14 +1572,14 @@ async function confirmDelete() {
               class="mt-2 h-7 px-2.5"
               @click="goManageConverters"
             >
-              {{ t("前往托管转换器页管理实例") }}
+              {{ t("backends.goManagedConvertersManageInstances") }}
             </UiButton>
           </div>
           <div class="sm:col-span-2">
-            <label class="st-label">{{ t("内网地址（可选，优先直连）") }}</label>
+            <label class="st-label">{{ t("admin.internalUrlOptionalPreferred") }}</label>
             <el-input
               v-model="modal.internalUrl"
-              :aria-label="t('内网地址（可选，优先直连）')"
+              :aria-label="t('admin.internalUrlOptionalPreferred')"
               :disabled="modal.isManaged"
               placeholder="http://subconverter:25500"
               class="mono"
@@ -1587,39 +1587,39 @@ async function confirmDelete() {
             <p class="st-hint">
               {{
                 modal.isManaged
-                  ? t("托管容器会自动推导内网地址并优先直连，内网不可达时自动回退主地址。")
-                  : t("填内网 IP 或容器名时优先走内网直连，不可达时自动回退上方主地址。")
+                  ? t("backends.managedUrlHint")
+                  : t("backends.usesDirectInternalConnectionFirstLan")
               }}
             </p>
           </div>
           <div class="sm:col-span-2">
-            <label class="st-label">{{ t("访问 Token") }}</label>
+            <label class="st-label">{{ t("backends.accessToken") }}</label>
             <el-input
               v-model="modal.token"
-              :aria-label="t('访问 Token')"
+              :aria-label="t('backends.accessToken')"
               type="password"
               show-password
               autocomplete="new-password"
               :disabled="modal.clearToken || modal.isManaged"
               :placeholder="
                 modal.mode === 'edit' && modal.hasToken && !modal.clearToken
-                  ? t('留空则保持现有 Token 不变')
-                  : t('填写后端访问 Token；不需要鉴权可留空')
+                  ? t('backends.leaveBlankKeepExistingTokenUnchanged')
+                  : t('backends.enterBackendAccessTokenLeaveBlank')
               "
               class="mono"
             />
             <div v-if="modal.mode === 'edit' && modal.hasToken && !modal.isManaged" class="mt-2 flex items-center justify-between gap-2">
-              <p class="st-hint !mt-0">{{ t("Token 只保存在服务端，不会明文显示") }}</p>
+              <p class="st-hint !mt-0">{{ t("backends.tokensStoredOnlyServerNeverDisplayed") }}</p>
               <UiButton @click="modal.clearToken = !modal.clearToken" variant="ghost" size="sm" class="h-7 px-2 text-[0.72rem]">
-                {{ modal.clearToken ? t("取消清除") : t("清除已保存 Token") }}
+                {{ modal.clearToken ? t("backends.cancelClear") : t("backends.clearSavedToken") }}
               </UiButton>
             </div>
           </div>
           <div>
-            <label class="st-label st-label--required">{{ t("请求超时（毫秒）") }}</label>
+            <label class="st-label st-label--required">{{ t("backends.requestTimeoutMs") }}</label>
             <el-input-number
               v-model="modal.timeoutMs"
-              :aria-label="t('请求超时（毫秒）')"
+              :aria-label="t('backends.requestTimeoutMs')"
               :min="0"
               :max="120000"
               class="st-el-number mono"
@@ -1627,23 +1627,23 @@ async function confirmDelete() {
               :aria-invalid="Boolean(modalErrors.timeoutMs)"
             />
             <p v-if="modalErrors.timeoutMs" class="st-field-error" role="alert">{{ modalErrors.timeoutMs }}</p>
-            <p v-else class="st-hint">{{ t("填 0 使用全局超时设置") }}</p>
+            <p v-else class="st-hint">{{ t("backends.globalTimeoutHint") }}</p>
           </div>
           <div>
-            <label class="st-label">{{ t("标签") }}</label>
+            <label class="st-label">{{ t("backends.tags") }}</label>
             <el-input v-model="modal.tags"
-              :aria-label="t('标签')" :placeholder="t('例如 东京 / 高配 / 备用')" />
+              :aria-label="t('backends.tags')" :placeholder="t('backends.tagsPlaceholder')" />
           </div>
         </div>
 
         <div class="flex flex-wrap items-center gap-6 border-t border-line pt-4">
           <label class="flex items-center gap-2.5 text-xs text-ink-2">
-            <UiSwitch v-model="modal.enabled" :label="t('启用后端')" />
-            {{ t("启用") }}
+            <UiSwitch v-model="modal.enabled" :label="t('backends.enableBackend')" />
+            {{ t("admin.enable") }}
           </label>
           <label class="flex items-center gap-2.5 text-xs text-ink-2">
-            <UiSwitch v-model="modal.drain" :disabled="!modal.enabled" :label="t('暂停接新请求')" />
-            {{ t("暂停接新请求") }}
+            <UiSwitch v-model="modal.drain" :disabled="!modal.enabled" :label="t('admin.draining')" />
+            {{ t("admin.draining") }}
           </label>
         </div>
         </template>
@@ -1656,7 +1656,7 @@ async function confirmDelete() {
           :disabled="modal.submitting || modal.binding"
           @click="modal.open = false"
         >
-          {{ t("取消") }}
+          {{ t("common.cancel") }}
         </UiButton>
         <template v-if="modal.mode === 'create' && modal.addMode === 'converter'">
           <UiButton
@@ -1666,7 +1666,7 @@ async function confirmDelete() {
             @click="editLinkedConverterBackend"
           >
             <Pencil class="h-3.5 w-3.5" />
-            {{ t("编辑该托管后端") }}
+            {{ t("backends.editManagedBackend") }}
           </UiButton>
           <UiButton
             v-else-if="converterOptions.length > 0"
@@ -1678,7 +1678,7 @@ async function confirmDelete() {
             :disabled="!selectedConverter || selectedConverter.status !== 'running'"
           >
             <Plus v-if="!modal.binding" class="h-3.5 w-3.5" />
-            {{ modal.binding ? t("关联中...") : t("关联为后端") }}
+            {{ modal.binding ? t("backends.linking") : t("backends.linkBackend") }}
           </UiButton>
         </template>
         <UiButton
@@ -1690,16 +1690,16 @@ async function confirmDelete() {
           :loading="modal.submitting"
         >
           <Save v-if="!modal.submitting" class="h-3.5 w-3.5" />
-          {{ modal.submitting ? t("保存中...") : modal.mode === "create" ? t("添加后端") : t("保存修改") }}
+          {{ modal.submitting ? t("admin.saving") : modal.mode === "create" ? t("admin.addBackend") : t("admin.saveChanges") }}
         </UiButton>
       </template>
     </UiDialog>
 
     <ConfirmDialog
       :open="pendingDelete !== null"
-      :title="t('删除后端')"
-      :message="pendingDelete ? t('确认删除后端「{name}」（{url}）吗？删除后会立即从后端列表中移除。', { name: pendingDelete.name, url: pendingDelete.url }) : ''"
-      :confirm-label="t('删除后端')"
+      :title="t('admin.deleteBackend')"
+      :message="pendingDelete ? t('backends.deleteBackendNameUrlRemovedBackend', { name: pendingDelete.name, url: pendingDelete.url }) : ''"
+      :confirm-label="t('admin.deleteBackend')"
       :loading="deleting"
       @update:open="(value) => !value && (pendingDelete = null)"
       @confirm="confirmDelete"

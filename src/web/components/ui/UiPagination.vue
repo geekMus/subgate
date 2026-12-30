@@ -25,13 +25,13 @@ const emit = defineEmits<{
 const pageCount = computed(() => Math.max(1, Math.ceil(props.total / Math.max(1, props.pageSize))));
 const safePage = computed(() => Math.min(Math.max(1, props.page), pageCount.value));
 const root = ref<HTMLElement | null>(null);
-const effectiveUnit = computed(() => props.unit.trim() || t("条记录"));
+const effectiveUnit = computed(() => props.unit.trim() || t("admin.records"));
 
 function labelPageSizeSelect() {
   root.value
     ?.querySelectorAll<HTMLInputElement>(".el-pagination__sizes .el-select__input")
     .forEach((input) => {
-      if (!input.getAttribute("aria-label")) input.setAttribute("aria-label", t("每页条数"));
+      if (!input.getAttribute("aria-label")) input.setAttribute("aria-label", t("admin.itemsPerPage"));
     });
 }
 
@@ -52,7 +52,7 @@ function onSizeChange(value: number) {
 <template>
   <div ref="root" class="st-table-footer">
     <span class="st-table-total">
-      {{ t("共") }} <strong class="mono">{{ total.toLocaleString(localeTag()) }}</strong> {{ effectiveUnit }}
+      {{ t("admin.total") }} <strong class="mono">{{ total.toLocaleString(localeTag()) }}</strong> {{ effectiveUnit }}
     </span>
     <el-pagination
       class="st-pagination st-table-pagination"

@@ -71,8 +71,8 @@ interface ExportOption {
 const exportOptions = computed<ExportOption[]>(() => [
   {
     value: "auto",
-    label: t("自动判断客户端"),
-    desc: t("自动适配 Clash / Sing-Box / 小火箭"),
+    label: t("common.autoDetectClient"),
+    desc: t("profiles.autoAdaptsClashSingBoxShadowrocket"),
     recommended: true,
   },
   {
@@ -87,21 +87,21 @@ const exportOptions = computed<ExportOption[]>(() => [
   },
   {
     value: "base64",
-    label: t("Shadowrocket / V2Ray"),
-    desc: t("小火箭 · v2rayN · Base64"),
+    label: t("profiles.shadowrocketV2ray"),
+    desc: t("profiles.shadowrocketV2rayNBase64"),
   },
   {
     value: "uri",
-    label: t("纯节点链接"),
-    desc: t("明文 URI 列表"),
+    label: t("profiles.plainNodeUris"),
+    desc: t("profiles.plainTextUriList"),
   },
 ]);
 
 const ruleError = computed(() => {
   if (!props.publicConvertEnabled) return "";
   const raw = selectedRule.value.trim();
-  if (!raw) return t("请选择分流规则");
-  if (/\s/.test(raw)) return t("规则链接不能包含空白字符");
+  if (!raw) return t("profiles.selectRoutingRule");
+  if (/\s/.test(raw)) return t("profiles.ruleUrlMustNotContainWhitespace");
   if (isInternalRuleUrl(raw)) return "";
   try {
     const parsed = new URL(raw);
@@ -111,7 +111,7 @@ const ruleError = computed(() => {
   } catch {
     // fall through to validation error
   }
-  return t("请选择分流规则，或输入有效的 http(s) 规则地址");
+  return t("profiles.selectRoutingRuleEnterValidHttp");
 });
 
 const hasRule = computed(() => Boolean(selectedRule.value.trim()) && !ruleError.value);
@@ -147,8 +147,8 @@ const displayUrl = computed(() => activeUrl.value);
 const displayUrlParts = computed(() => splitAggSubscriptionUrl(displayUrl.value));
 
 const outputBadgeLabel = computed(() => {
-  if (hasRule.value) return t("规则转换");
-  if (selectedFormat.value === "auto") return t("自动识别");
+  if (hasRule.value) return t("admin.ruleConvert");
+  if (selectedFormat.value === "auto") return t("admin.autoDetect");
   return exportOptions.value.find((opt) => opt.value === selectedFormat.value)?.label ?? "";
 });
 
@@ -198,7 +198,7 @@ async function copyText(text: string, key: string, msg: string) {
     markCopied(key);
     emit("notify", msg, "ok");
   } catch {
-    emit("notify", t("复制失败，请手动复制"), "err");
+    emit("notify", t("common.copyFailed"), "err");
   }
 }
 
@@ -225,7 +225,7 @@ function handleClientImportClick(event: MouseEvent, label: string, href: string)
     cancelImportWatch = null;
     emit(
       "notify",
-      t("未能唤起 {client}，请确认已安装客户端，或复制链接手动导入", {
+      t("common.clientLaunchFailed", {
         client: label,
       }),
       "warn",
@@ -251,12 +251,12 @@ async function confirmResetToken() {
     resetTokenOpen.value = false;
     emit("updated", updated);
     emit("changed");
-    emit("notify", t("已重置订阅 ID，旧订阅链接已失效"), "ok");
+    emit("notify", t("admin.idReset"), "ok");
   } catch (err) {
     emit(
       "notify",
-      t("重置订阅 ID 失败：{reason}", {
-        reason: err instanceof Error ? err.message : t("未知错误"),
+      t("profiles.failedResetSubscriptionIdReason", {
+        reason: err instanceof Error ? err.message : t("common.unknownError"),
       }),
       "err",
     );
@@ -274,8 +274,8 @@ function goConfigureBaseUrl() {
 <template>
   <UiDialog
     :open="open"
-    :title="profile ? t('导出订阅 · {name}', { name: profile.name }) : t('导出订阅')"
-    :description="t('支持自动识别客户端与自定义分流规则，订阅地址本身已匿名隔离')"
+    :title="profile ? t('profiles.exportName', { name: profile.name }) : t('profiles.export')"
+    :description="t('profiles.autoDetectClientsApplyCustomRouting')"
     size="lg"
     @update:open="emit('update:open', $event)"
   >
@@ -290,7 +290,7 @@ function goConfigureBaseUrl() {
         <div class="st-exp-token-meta">
           <span class="st-exp-token-label">
             <KeyRound class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            {{ t("订阅 ID") }}
+            {{ t("admin.subscriptionId") }}
           </span>
           <code class="mono st-exp-token-value">{{ profile.token }}</code>
         </div>
@@ -298,11 +298,11 @@ function goConfigureBaseUrl() {
           <UiButton
             variant="quiet"
             size="sm"
-            @click="copyText(profile.token, 'exp:token', t('已复制订阅 ID'))"
+            @click="copyText(profile.token, 'exp:token', t('admin.subscriptionIdCopied'))"
           >
             <Check v-if="isCopied('exp:token')" class="h-3.5 w-3.5 text-ok" />
             <Copy v-else class="h-3.5 w-3.5" />
-            {{ isCopied("exp:token") ? t("已复制") : t("复制 ID") }}
+            {{ isCopied("exp:token") ? t("common.copied") : t("admin.copyId") }}
           </UiButton>
           <UiButton
             variant="danger-quiet"
@@ -310,7 +310,7 @@ function goConfigureBaseUrl() {
             @click="resetTokenOpen = true"
           >
             <RotateCcw class="h-3.5 w-3.5" />
-            {{ t("重置 ID") }}
+            {{ t("admin.resetId") }}
           </UiButton>
         </div>
       </div>
@@ -319,20 +319,20 @@ function goConfigureBaseUrl() {
         <span class="st-exp-setup-icon" aria-hidden="true">
           <Globe class="h-5 w-5" />
         </span>
-        <h3 class="text-sm font-semibold text-ink">{{ t("请先配置公开访问地址") }}</h3>
+        <h3 class="text-sm font-semibold text-ink">{{ t("admin.configurePublicBaseUrlFirst") }}</h3>
         <p class="max-w-md text-xs leading-relaxed text-ink-2">
-          {{ t("导出完整订阅链接、二维码与一键导入前，需要先设置本站公开访问地址（如 https://sub.example.com）。配置仅用于拼接展示地址，规则转换与数据交互由后端服务直接完成。") }}
+          {{ t("profiles.setSitePublicBaseUrlE") }}
         </p>
         <UiButton variant="primary" size="sm" @click="goConfigureBaseUrl">
-          {{ t("前往配置公开访问地址") }}
+          {{ t("profiles.configurePublicBaseUrl") }}
         </UiButton>
       </div>
 
       <template v-else>
         <!-- Format selector cards -->
         <div class="st-exp-section">
-          <p class="st-exp-label">{{ t("选择客户端 / 输出格式") }}</p>
-          <div class="st-exp-formats" role="radiogroup" :aria-label="t('选择客户端 / 输出格式')">
+          <p class="st-exp-label">{{ t("profiles.chooseClientFormat") }}</p>
+          <div class="st-exp-formats" role="radiogroup" :aria-label="t('profiles.chooseClientFormat')">
             <button
               v-for="opt in exportOptions"
               :key="opt.value"
@@ -346,7 +346,7 @@ function goConfigureBaseUrl() {
               <div class="flex items-center gap-1.5">
                 <Sparkles v-if="opt.recommended" class="h-3.5 w-3.5 shrink-0 text-brand-text" />
                 <span class="truncate font-semibold text-ink">{{ opt.label }}</span>
-                <span v-if="opt.recommended" class="st-exp-badge">{{ t("推荐") }}</span>
+                <span v-if="opt.recommended" class="st-exp-badge">{{ t("common.recommended") }}</span>
               </div>
               <p class="mt-0.5 truncate text-[11px] text-ink-3">{{ opt.desc }}</p>
             </button>
@@ -356,7 +356,7 @@ function goConfigureBaseUrl() {
         <!-- Rule selection: required, shared selector with the profile editor -->
         <div v-if="publicConvertEnabled" class="st-exp-section">
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <p class="st-exp-label">{{ t("分流规则") }}</p>
+            <p class="st-exp-label">{{ t("common.routingRules") }}</p>
             <span
               class="text-[11px]"
               :class="
@@ -369,22 +369,22 @@ function goConfigureBaseUrl() {
             >
               {{
                 !hasRule
-                  ? t("待选择分流规则")
+                  ? t("profiles.routingPending")
                   : profile.ruleConfigUrl && sameRuleConfigUrl(selectedRule, profile.ruleConfigUrl)
-                    ? t("已沿用分组默认规则")
-                    : t("已自定义导出规则")
+                    ? t("profiles.usingGroupDefaultRule")
+                    : t("profiles.customExportRule")
               }}
             </span>
           </div>
           <RuleConfigSelect
             v-model="selectedRule"
             :items="remoteConfigs"
-            :placeholder="t('选择或输入规则地址')"
-            :aria-label="t('分流规则')"
+            :placeholder="t('common.selectEnterRuleUrl')"
+            :aria-label="t('common.routingRules')"
           />
           <p v-if="ruleError" class="st-field-error !mt-0 !text-[11px] !leading-[1.5]" role="alert">{{ ruleError }}</p>
           <p v-else class="text-[11px] leading-[1.5] text-ink-3">
-            {{ t("后端将在请求该匿名链接时直接调用转换服务套用所选分流规则，不会暴露任何上游订阅源地址。") }}
+            {{ t("profiles.anonymousRoutingHint") }}
           </p>
         </div>
 
@@ -395,20 +395,20 @@ function goConfigureBaseUrl() {
               <span class="st-head-icon st-head-icon--blue st-exp-output-icon" aria-hidden="true">
                 <Link2 class="h-3.5 w-3.5" />
               </span>
-              <span class="text-xs font-semibold text-ink">{{ t("订阅链接") }}</span>
+              <span class="text-xs font-semibold text-ink">{{ t("common.subscriptionUrl") }}</span>
               <span class="st-exp-badge">{{ outputBadgeLabel }}</span>
             </div>
             <span
               v-if="displayUrl"
               class="st-pill st-pill--ok st-pill--dot st-pill--compact"
             >
-              {{ t("已就绪 · 可直接导入") }}
+              {{ t("profiles.readyImport") }}
             </span>
             <span
               v-else
               class="st-pill st-pill--warn st-pill--dot st-pill--compact"
             >
-              {{ t("待完善分流规则") }}
+              {{ t("profiles.routingRuleRequired") }}
             </span>
           </div>
           <div class="st-exp-output-row">
@@ -419,18 +419,18 @@ function goConfigureBaseUrl() {
               size="sm"
               class="st-exp-output-copy shrink-0"
               :disabled="!displayUrl"
-              @click="copyText(displayUrl, 'exp:active', t('已复制订阅链接'))"
+              @click="copyText(displayUrl, 'exp:active', t('common.subscriptionUrlCopied'))"
             >
               <Check v-if="isCopied('exp:active')" class="h-3.5 w-3.5" />
               <Copy v-else class="h-3.5 w-3.5" />
-              {{ isCopied("exp:active") ? t("已复制") : t("复制链接") }}
+              {{ isCopied("exp:active") ? t("common.copied") : t("common.copyLink") }}
             </UiButton>
           </div>
           <div class="st-exp-id-strip">
             <div class="st-exp-id-meta">
               <span class="st-exp-token-label">
                 <KeyRound class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                {{ t("订阅 ID") }}
+                {{ t("admin.subscriptionId") }}
               </span>
               <code class="mono st-exp-token-value">{{ profile.token }}</code>
             </div>
@@ -438,11 +438,11 @@ function goConfigureBaseUrl() {
               <UiButton
                 variant="quiet"
                 size="sm"
-                @click="copyText(profile.token, 'exp:token', t('已复制订阅 ID'))"
+                @click="copyText(profile.token, 'exp:token', t('admin.subscriptionIdCopied'))"
               >
                 <Check v-if="isCopied('exp:token')" class="h-3.5 w-3.5 text-ok" />
                 <Copy v-else class="h-3.5 w-3.5" />
-                {{ isCopied("exp:token") ? t("已复制") : t("复制 ID") }}
+                {{ isCopied("exp:token") ? t("common.copied") : t("admin.copyId") }}
               </UiButton>
               <UiButton
                 variant="danger-quiet"
@@ -450,7 +450,7 @@ function goConfigureBaseUrl() {
                 @click="resetTokenOpen = true"
               >
                 <RotateCcw class="h-3.5 w-3.5" />
-                {{ t("重置 ID") }}
+                {{ t("admin.resetId") }}
               </UiButton>
             </div>
           </div>
@@ -461,7 +461,7 @@ function goConfigureBaseUrl() {
           <div class="min-w-0 flex-1 space-y-2.5">
             <div class="flex items-center gap-1.5">
               <Smartphone class="h-3.5 w-3.5 text-ink-3" />
-              <span class="text-xs font-semibold text-ink">{{ t("一键导入客户端") }}</span>
+              <span class="text-xs font-semibold text-ink">{{ t("common.oneClickImport") }}</span>
             </div>
             <div class="grid grid-cols-2 gap-2">
               <template v-if="importLinks">
@@ -491,7 +491,7 @@ function goConfigureBaseUrl() {
                 </a>
                 <a :href="importLinks.open" target="_blank" rel="noopener noreferrer" class="st-exp-import-btn">
                   <ExternalLink class="h-3.5 w-3.5 shrink-0" />
-                  <span>{{ t("浏览器打开") }}</span>
+                  <span>{{ t("common.openBrowser") }}</span>
                 </a>
               </template>
               <template v-else>
@@ -509,12 +509,12 @@ function goConfigureBaseUrl() {
                 </button>
                 <button type="button" disabled class="st-exp-import-btn is-disabled">
                   <ExternalLink class="h-3.5 w-3.5 shrink-0" />
-                  <span>{{ t("浏览器打开") }}</span>
+                  <span>{{ t("common.openBrowser") }}</span>
                 </button>
               </template>
             </div>
             <p class="text-[11px] leading-relaxed text-ink-3">
-              {{ t("聚合链接已使用匿名令牌隔离原始订阅源，可直接扫码或一键导入客户端；如需作废旧链接，可在「统计与日志」中重置。") }}
+              {{ t("profiles.aggregateLinksAlreadyIsolateSourceUrls") }}
             </p>
           </div>
 
@@ -525,15 +525,15 @@ function goConfigureBaseUrl() {
                 class="st-exp-qr-svg"
                 shape-rendering="crispEdges"
                 role="img"
-                :aria-label="t('订阅链接二维码')"
+                :aria-label="t('common.subscriptionQrCode')"
               >
                 <rect width="100%" height="100%" fill="#ffffff" />
                 <path :d="qrData.path" fill="#0b1220" />
               </svg>
             </div>
             <div class="st-exp-qr-caption">
-              <span class="text-xs font-semibold text-ink">{{ t("扫码订阅") }}</span>
-              <span class="st-exp-qr-sub">{{ t("使用客户端扫一扫即可导入") }}</span>
+              <span class="text-xs font-semibold text-ink">{{ t("common.scanSubscribe") }}</span>
+              <span class="st-exp-qr-sub">{{ t("profiles.scanClientImport") }}</span>
             </div>
           </div>
           <div v-else class="st-exp-qr-box is-placeholder" aria-hidden="true">
@@ -541,7 +541,7 @@ function goConfigureBaseUrl() {
               <QrCode class="h-7 w-7 text-ink-3" />
             </div>
             <div class="st-exp-qr-caption">
-              <span class="text-xs font-semibold text-ink-2">{{ t("待完善分流规则") }}</span>
+              <span class="text-xs font-semibold text-ink-2">{{ t("profiles.routingRuleRequired") }}</span>
             </div>
           </div>
         </div>
@@ -549,15 +549,15 @@ function goConfigureBaseUrl() {
     </div>
 
     <template #footer>
-      <UiButton variant="quiet" size="sm" @click="emit('update:open', false)">{{ t("关闭") }}</UiButton>
+      <UiButton variant="quiet" size="sm" @click="emit('update:open', false)">{{ t("common.close") }}</UiButton>
     </template>
   </UiDialog>
 
   <ConfirmDialog
     :open="resetTokenOpen"
-    :title="t('重置订阅 ID')"
-    :message="profile ? t('重置后「{name}」的旧订阅链接会立即失效，客户端需更换新链接。', { name: profile.name }) : ''"
-    :confirm-label="t('确认重置')"
+    :title="t('profiles.resetSubscriptionId')"
+    :message="profile ? t('profiles.resetLinkWarning', { name: profile.name }) : ''"
+    :confirm-label="t('common.confirmReset')"
     :loading="resettingToken"
     @update:open="(val) => !val && (resetTokenOpen = false)"
     @confirm="confirmResetToken"

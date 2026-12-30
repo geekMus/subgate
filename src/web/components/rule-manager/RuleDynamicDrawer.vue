@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { t } from "@shared/i18n";
+import { literalMessage, t } from "@shared/i18n";
 import type {
   RegionAliasRule,
   RuleGroupSpec,
@@ -48,10 +48,10 @@ const aliasesOpen = ref(false);
 const advancedRemovedOpen = ref(false);
 
 const TEMPLATE_TYPE_OPTIONS = computed(() => [
-  { value: "url-test", label: t("自动测速（url-test）") },
-  { value: "fallback", label: t("故障转移（fallback）") },
-  { value: "load-balance", label: t("负载均衡（load-balance）") },
-  { value: "select", label: t("手动选择（select）") },
+  { value: "url-test", label: t("ruleEditor.autoSpeedTestUrlTest") },
+  { value: "fallback", label: t("ruleEditor.failoverFallback") },
+  { value: "load-balance", label: t("ruleEditor.loadBalancingLoadBalance") },
+  { value: "select", label: t("ruleEditor.manualSelectSelect") },
 ]);
 
 const regionPreviewList = computed(() =>
@@ -120,30 +120,30 @@ function removeCustomPattern(val: string) {
 function selectorLabel(key: SelectorKey): string {
   switch (key) {
     case "all":
-      return t("保留原成员 + 加入全部地区组");
+      return t("ruleEditor.keepMembersAddAllRegions");
     case "regions":
-      return t("仅保留地区组（替换原成员）");
+      return t("ruleEditor.regionsOnlyReplaceMembers");
     case "append":
-      return t("保留原成员 + 追加地区组（不含兜底）");
+      return t("ruleEditor.keepMembersAppendRegionsNoFallback");
     case "keep":
-      return t("保持原成员不变");
+      return t("ruleEditor.keepOriginalMembersUnchanged");
     default:
-      return t("不自动调整地区引用");
+      return t("ruleEditor.doNotAutoManageRegionRefs");
   }
 }
 
 function selectorHint(key: SelectorKey): string {
   switch (key) {
     case "all":
-      return t("适合「🚀 节点选择」「🐟 漏网之鱼」等主选择器：保留原有选项，并插入全部地区组与非空兜底组");
+      return t("ruleEditor.bestMainSelectorsLikeProxyFallback");
     case "regions":
-      return t("适合只需切换地区的分组：成员全部替换为当前地区组（含非空兜底组）");
+      return t("ruleEditor.replaceMembersHint");
     case "append":
-      return t("适合流媒体/AI 等分流组：保留原有成员并追加主要地区组，不附带兜底分组");
+      return t("ruleEditor.bestStreamingAiGroupsKeepsExisting");
     case "keep":
-      return t("原封不动保留该策略组的成员列表，不自动增删地区组");
+      return t("ruleEditor.leavesGroupMemberListCompletelyUntouched");
     default:
-      return t("不主动插入地区组（空组裁剪仍会移除已失效的地区引用）");
+      return t("ruleEditor.doesNotInsertRegionGroupsEmpty");
   }
 }
 
@@ -260,17 +260,17 @@ function removeAlias(index: number) {
         <Info class="mt-0.5 h-3.5 w-3.5 shrink-0 text-brand-text" />
         <div class="min-w-0 flex-1 space-y-1.5">
           <p class="text-xs leading-relaxed text-ink-2">
-            {{ t("不确定如何配置时保持默认即可；调整后关闭此窗口并点击右上角「保存」即会在下次订阅拉取时生效。") }}
+            {{ t("ruleEditor.leaveDefaultsIfUnsureCloseDialog") }}
           </p>
           <div class="flex flex-wrap items-center gap-1.5">
             <span class="sg-status-pill" :class="{ 'is-on': modelValue.preventDnsLeak }">
-              {{ modelValue.preventDnsLeak ? t("防 DNS 泄露：已开启") : t("防 DNS 泄露：已关闭") }}
+              {{ modelValue.preventDnsLeak ? t("ruleEditor.dnsLeakGuard") : t("ruleEditor.dnsLeakGuardOff") }}
             </span>
             <span class="sg-status-pill" :class="{ 'is-on': modelValue.removedGroups.length > 0 }">
-              {{ t("已隐藏策略组：{count}", { count: modelValue.removedGroups.length }) }}
+              {{ t("ruleEditor.hiddenGroupsCount", { count: modelValue.removedGroups.length }) }}
             </span>
             <span class="sg-status-pill" :class="{ 'is-on': configuredSelectorCount > 0 }">
-              {{ t("进阶选择器：{count} 项", { count: configuredSelectorCount }) }}
+              {{ t("ruleEditor.advancedSelectorsCount", { count: configuredSelectorCount }) }}
             </span>
           </div>
         </div>
@@ -284,9 +284,9 @@ function removeAlias(index: number) {
           <Sparkles class="h-3.5 w-3.5" />
         </span>
         <div>
-          <h4 class="st-settings-block-title">{{ t("常用开关") }}</h4>
+          <h4 class="st-settings-block-title">{{ t("ruleEditor.commonSwitches") }}</h4>
           <p class="st-settings-block-desc">
-            {{ t("大多数场景只需关注这几项，由网关在转换输出时自动执行，不会改动左侧静态规则内容。") }}
+            {{ t("ruleEditor.mostSetupsOnlyNeedTheseSwitches") }}
           </p>
         </div>
       </div>
@@ -295,91 +295,91 @@ function removeAlias(index: number) {
         <div class="sg-dyn-switch-row">
           <div class="min-w-0">
             <div class="flex items-center gap-1">
-              <p class="text-xs font-medium text-ink">{{ t("防 DNS 泄露") }}</p>
-              <UiHelpTip :title="t('防 DNS 泄露')" :label="t('防 DNS 泄露说明')" :width="312">
+              <p class="text-xs font-medium text-ink">{{ t("ruleEditor.preventDnsLeaks") }}</p>
+              <UiHelpTip :title="t('ruleEditor.preventDnsLeaks')" :label="t('ruleEditor.dnsLeakPreventionDetails')" :width="312">
                 <div class="sg-help-card">
                   <p class="sg-help-card-title">
                     <span class="sg-help-dot is-brand" aria-hidden="true" />
-                    {{ t("网关自动处理") }}
+                    {{ t("ruleEditor.handledSubgate") }}
                   </p>
                   <p class="sg-help-card-desc">
-                    {{ t("为 IP-CIDR / IP-CIDR6 / GEOIP / IP-ASN 补齐 no-resolve；输出缺少 dns 段时自动注入最小 fake-ip + 国内 DoH（已有 dns 段时统一设为 fake-ip）。") }}
+                    {{ t("ruleEditor.appendsNoResolveIpCidrIp") }}
                   </p>
                 </div>
                 <div class="sg-help-card is-warn">
                   <p class="sg-help-card-title">
                     <span class="sg-help-dot is-warn" aria-hidden="true" />
-                    {{ t("客户端配合") }}
+                    {{ t("ruleEditor.clientSetup") }}
                   </p>
                   <p class="sg-help-card-desc">
-                    {{ t("无论使用虚拟网卡（TUN）还是系统代理，都建议在客户端开启严格路由（strict-route）；浏览器防 WebRTC 泄露建议搭配扩展限制非代理 UDP。") }}
+                    {{ t("ruleEditor.whetherUseVirtualNicTunSystem") }}
                   </p>
                 </div>
               </UiHelpTip>
             </div>
-            <p class="text-[11px] text-ink-3">{{ t("补齐 no-resolve 并自动启用 fake-ip") }}</p>
+            <p class="text-[11px] text-ink-3">{{ t("ruleEditor.appendNoResolveEnforceFakeIp") }}</p>
           </div>
           <UiSwitch
             v-model="modelValue.preventDnsLeak"
             :disabled="disabled"
-            :label="t('防 DNS 泄露')"
+            :label="t('ruleEditor.preventDnsLeaks')"
             @update:model-value="emit('validate')"
           />
         </div>
         <div class="sg-dyn-switch-row">
           <div class="min-w-0">
             <div class="flex items-center gap-1">
-              <p class="text-xs font-medium text-ink">{{ t("移除仅含 DIRECT 的策略组") }}</p>
+              <p class="text-xs font-medium text-ink">{{ t("ruleEditor.removeDirectOnlyGroups") }}</p>
               <UiHelpTip
-                :title="t('移除仅含 DIRECT 的策略组')"
-                :label="t('移除仅含 DIRECT 策略组说明')"
-                :text="t('成员全部为 DIRECT 的策略组不再输出，引用它的策略组与规则自动改指 DIRECT，路由结果不变。')"
+                :title="t('ruleEditor.removeDirectOnlyGroups')"
+                :label="t('ruleEditor.directOnlyGroupPruningDetails')"
+                :text="t('ruleEditor.proxyGroupsContainingOnlyDirectOmitted')"
               />
             </div>
-            <p class="text-[11px] text-ink-3">{{ t("隐藏只剩 DIRECT 的空壳分组") }}</p>
+            <p class="text-[11px] text-ink-3">{{ t("ruleEditor.hideShellGroupsOnlyContainDirect") }}</p>
           </div>
           <UiSwitch
             v-model="modelValue.dropDirectOnlyGroups"
             :disabled="disabled"
-            :label="t('移除仅含 DIRECT 的策略组')"
+            :label="t('ruleEditor.removeDirectOnlyGroups')"
             @update:model-value="emit('validate')"
           />
         </div>
         <div class="sg-dyn-switch-row">
           <div class="min-w-0">
             <div class="flex items-center gap-1">
-              <p class="text-xs font-medium text-ink">{{ t("裁剪无节点的地区组") }}</p>
+              <p class="text-xs font-medium text-ink">{{ t("ruleEditor.pruneEmptyRegionGroups") }}</p>
               <UiHelpTip
-                :title="t('裁剪无节点的地区组')"
-                :label="t('裁剪无节点地区组说明')"
-                :text="t('转换时仅保留实际匹配到节点的地区分组，自动清理空组并同步移除其他选择器及 DNS 段中的悬空引用。')"
+                :title="t('ruleEditor.pruneEmptyRegionGroups')"
+                :label="t('ruleEditor.emptyRegionGroupPruningDetails')"
+                :text="t('ruleEditor.keepsOnlyRegionGroupsMatchActual')"
               />
             </div>
-            <p class="text-[11px] text-ink-3">{{ t("自动移除当前订阅中无节点的空组") }}</p>
+            <p class="text-[11px] text-ink-3">{{ t("ruleEditor.autoPruneEmptyRegionGroupsSubscription") }}</p>
           </div>
           <UiSwitch
             v-model="modelValue.regionPruneUnused"
             :disabled="disabled"
-            :label="t('裁剪空地区组')"
+            :label="t('ruleEditor.pruneEmptyRegions')"
             @update:model-value="emit('validate')"
           />
         </div>
         <div class="sg-dyn-switch-row">
           <div class="min-w-0">
             <div class="flex items-center gap-1">
-              <p class="text-xs font-medium text-ink">{{ t("生成兜底分组") }}</p>
+              <p class="text-xs font-medium text-ink">{{ t("ruleEditor.generateFallbackGroup") }}</p>
               <UiHelpTip
-                :title="t('生成兜底分组')"
-                :label="t('生成兜底分组说明')"
-                :text="t('当存在无法按名称或 IP 归属地识别地区的节点时，自动创建下方配置的兜底分组收纳这些节点。')"
+                :title="t('ruleEditor.generateFallbackGroup')"
+                :label="t('ruleEditor.fallbackGroupDetails')"
+                :text="t('ruleEditor.fallbackHint')"
               />
             </div>
-            <p class="text-[11px] text-ink-3">{{ t("未识别地区的节点归入兜底分组") }}</p>
+            <p class="text-[11px] text-ink-3">{{ t("ruleEditor.collectUnmatchedNodesIntoFallbackGroup") }}</p>
           </div>
           <UiSwitch
             v-model="modelValue.regionFallbackEnabled"
             :disabled="disabled"
-            :label="t('启用兜底分组')"
+            :label="t('ruleEditor.enableFallbackGroup')"
             @update:model-value="emit('validate')"
           />
         </div>
@@ -390,13 +390,13 @@ function removeAlias(index: number) {
     <section class="sg-dyn-card">
       <div class="flex items-start justify-between gap-2">
         <div>
-          <h4 class="st-settings-block-title">{{ t("隐藏策略组") }}</h4>
+          <h4 class="st-settings-block-title">{{ t("ruleEditor.hideProxyGroups") }}</h4>
           <p class="st-settings-block-desc">
-            {{ t("点击下方策略组标签即可切换隐藏（标红表示输出时移除，相关规则会自动回退到组内首个成员）。") }}
+            {{ t("ruleEditor.clickGroupChipsBelowToggleHiding") }}
           </p>
         </div>
         <span v-if="modelValue.removedGroups.length" class="st-pill st-pill--compact shrink-0">
-          {{ t("已隐藏 {count}", { count: modelValue.removedGroups.length }) }}
+          {{ t("ruleEditor.countHidden", { count: modelValue.removedGroups.length }) }}
         </span>
       </div>
 
@@ -413,7 +413,7 @@ function removeAlias(index: number) {
           {{ name }}
         </button>
       </div>
-      <p v-else class="st-hint mt-2">{{ t("当前规则未定义策略组，可展开下方高级通配符") }}</p>
+      <p v-else class="st-hint mt-2">{{ t("ruleEditor.noStaticGroupsDefinedExpandWildcard") }}</p>
 
       <div class="mt-2.5 pt-2.5 border-t border-line">
         <button
@@ -422,7 +422,7 @@ function removeAlias(index: number) {
           :aria-expanded="advancedRemovedOpen"
           @click="advancedRemovedOpen = !advancedRemovedOpen"
         >
-          <span class="text-xs font-medium text-ink-2">{{ t("按名称或 * 通配符批量隐藏") }}</span>
+          <span class="text-xs font-medium text-ink-2">{{ t("ruleEditor.hideCustomNameWildcard") }}</span>
           <ChevronUp v-if="advancedRemovedOpen" class="h-3.5 w-3.5 shrink-0 text-ink-3" />
           <ChevronDown v-else class="h-3.5 w-3.5 shrink-0 text-ink-3" />
         </button>
@@ -433,13 +433,13 @@ function removeAlias(index: number) {
                 v-model="patternDraft"
                 size="small"
                 class="mono flex-1"
-                :aria-label="t('自定义移除规则')"
-                :placeholder="t('例如：*广告*')"
+                :aria-label="t('ruleEditor.customRemovalPattern')"
+                :placeholder="t('ruleEditor.filterPlaceholder')"
                 @keyup.enter="addCustomRemovedPattern"
               />
               <UiButton type="button" variant="quiet" size="sm" @click="addCustomRemovedPattern">
                 <Plus class="h-3.5 w-3.5" />
-                {{ t("添加") }}
+                {{ t("admin.add") }}
               </UiButton>
             </div>
             <div v-if="customRemovedPatterns.length" class="flex flex-wrap gap-1.5">
@@ -449,7 +449,7 @@ function removeAlias(index: number) {
                   v-if="!disabled"
                   type="button"
                   class="ml-1 text-ink-3 hover:text-danger"
-                  :aria-label="t('移除')"
+                  :aria-label="t('admin.remove')"
                   @click="removeCustomPattern(pat)"
                 >
                   ×
@@ -464,39 +464,39 @@ function removeAlias(index: number) {
     <!-- 3. Region naming & preview -->
     <section class="sg-dyn-card">
       <div>
-        <h4 class="st-settings-block-title">{{ t("地区分组命名与预览") }}</h4>
+        <h4 class="st-settings-block-title">{{ t("ruleEditor.regionGroupNamingPreview") }}</h4>
         <p class="st-settings-block-desc">
-          {{ t("自动按节点归属生成地区分组时的显示名称，修改后下方立即预览效果。") }}
+          {{ t("ruleEditor.regionNamesHint") }}
         </p>
       </div>
 
       <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 mt-3">
         <div>
-          <label class="st-label">{{ t("地区组命名格式") }}</label>
+          <label class="st-label">{{ t("ruleEditor.regionGroupNamingFormat") }}</label>
           <el-input
             v-model="modelValue.regionNamingFormat"
             :disabled="disabled"
             class="mono"
-            :aria-label="t('地区组命名格式')"
+            :aria-label="t('ruleEditor.regionGroupNamingFormat')"
             placeholder="{flag} {name}"
             @blur="emit('validate')"
           />
-          <p class="st-hint mt-1">{{ t("可用占位符：{flag} 国旗、{name} 中文名、{code} 地区码") }}</p>
+          <p class="st-hint mt-1">{{ literalMessage("ruleEditor.regionTemplateHint") }}</p>
         </div>
         <div>
-          <label class="st-label">{{ t("兜底分组名称") }}</label>
+          <label class="st-label">{{ t("ruleEditor.fallbackGroupName") }}</label>
           <el-input
             v-model="modelValue.regionFallbackName"
             :disabled="disabled"
-            :aria-label="t('兜底分组名称')"
+            :aria-label="t('ruleEditor.fallbackGroupName')"
             @blur="emit('validate')"
           />
-          <p class="st-hint mt-1">{{ t("无法识别归属地区时，节点会归入此分组") }}</p>
+          <p class="st-hint mt-1">{{ t("ruleEditor.nodesUnrecognizedRegionsPlacedIntoGroup") }}</p>
         </div>
       </div>
 
       <div class="mt-2.5 flex flex-wrap items-center gap-1.5">
-        <span class="text-[11px] text-ink-3 mr-1">{{ t("实时预览：") }}</span>
+        <span class="text-[11px] text-ink-3 mr-1">{{ t("ruleEditor.livePreview") }}</span>
         <span v-for="chip in regionPreviewList" :key="chip" class="sg-preview-chip">
           {{ chip }}
         </span>
@@ -513,13 +513,13 @@ function removeAlias(index: number) {
       >
         <div class="min-w-0">
           <div class="flex flex-wrap items-center gap-2">
-            <h4 class="st-settings-block-title">{{ t("高级 · 策略组如何引用地区组") }}</h4>
+            <h4 class="st-settings-block-title">{{ t("ruleEditor.advancedRegionGroupAssignment") }}</h4>
             <span v-if="configuredSelectorCount" class="st-pill st-pill--compact">
-              {{ t("已自定义 {count} 项", { count: configuredSelectorCount }) }}
+              {{ t("ruleEditor.countCustomized", { count: configuredSelectorCount }) }}
             </span>
           </div>
           <p class="st-settings-block-desc">
-            {{ t("控制哪些策略组自动插入地区节点组及地区排序；默认已适配常见模板，按需展开微调。") }}
+            {{ t("ruleEditor.controlWhichProxyGroupsReceiveDynamic") }}
           </p>
         </div>
         <ChevronUp v-if="selectorsOpen" class="h-4 w-4 shrink-0 text-ink-3" />
@@ -554,30 +554,30 @@ function removeAlias(index: number) {
 
           <div class="pt-3 border-t border-line space-y-2">
             <div>
-              <span class="text-xs font-semibold text-ink">{{ t("指定策略组的首选地区顺序") }}</span>
+              <span class="text-xs font-semibold text-ink">{{ t("ruleEditor.preferredRegionOrderPerGroup") }}</span>
               <p class="text-[11px] text-ink-3 mt-0.5">
-                {{ t("可选：例如让「🤖 OpenAI」优先排 US、JP，其余地区顺延；不填则按默认顺序。") }}
+                {{ t("ruleEditor.optionalEGPrioritizeUsJp") }}
               </p>
             </div>
             <div v-if="!disabled" class="flex flex-wrap gap-2">
               <UiSelect
                 v-model="newPreferredSelector"
                 :options="groupOptions"
-                :placeholder="t('选择策略组')"
+                :placeholder="t('ruleEditor.selectProxyGroup')"
                 class="w-40"
-                :aria-label="t('选择器名称')"
+                :aria-label="t('ruleEditor.selectorName')"
               />
               <el-input
                 v-model="newPreferredRegions"
                 size="small"
                 class="mono flex-1 min-w-[140px]"
-                :aria-label="t('地区代码')"
+                :aria-label="t('ruleEditor.regionCodes')"
                 placeholder="HK, SG, JP, US"
                 @keyup.enter="addPreferred"
               />
               <UiButton type="button" variant="quiet" size="sm" @click="addPreferred">
                 <Plus class="h-3.5 w-3.5" />
-                {{ t("添加") }}
+                {{ t("admin.add") }}
               </UiButton>
             </div>
             <div v-if="preferredEntries.length" class="space-y-1.5">
@@ -588,11 +588,11 @@ function removeAlias(index: number) {
                   v-if="!disabled"
                   type="button"
                   class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-ink-3 hover:text-danger"
-                  :aria-label="t('移除')"
+                  :aria-label="t('admin.remove')"
                   @click="removePreferred(row.selector)"
                 >
                   <Trash2 class="h-3.5 w-3.5" />
-                  <span>{{ t("移除") }}</span>
+                  <span>{{ t("admin.remove") }}</span>
                 </button>
               </div>
             </div>
@@ -605,8 +605,8 @@ function removeAlias(index: number) {
     <section class="sg-dyn-card">
       <button type="button" class="sg-collapse-head" :aria-expanded="templateOpen" @click="templateOpen = !templateOpen">
         <div>
-          <h4 class="st-settings-block-title">{{ t("高级 · 地区组测速模板") }}</h4>
-          <p class="st-settings-block-desc">{{ t("设置动态地区组的测速方式、测试 URL 与间隔，默认 url-test 已适用多数客户端") }}</p>
+          <h4 class="st-settings-block-title">{{ t("ruleEditor.advancedRegionGroupSpeedTestTemplate") }}</h4>
+          <p class="st-settings-block-desc">{{ t("ruleEditor.configureTestTypeUrlIntervalDynamic") }}</p>
         </div>
         <ChevronUp v-if="templateOpen" class="h-4 w-4 shrink-0 text-ink-3" />
         <ChevronDown v-else class="h-4 w-4 shrink-0 text-ink-3" />
@@ -614,37 +614,37 @@ function removeAlias(index: number) {
       <UiCollapse :open="templateOpen">
         <div class="grid grid-cols-1 gap-3 pt-3 sm:grid-cols-2">
           <div>
-            <label class="st-label">{{ t("测速类型") }}</label>
+            <label class="st-label">{{ t("ruleEditor.testType") }}</label>
             <UiSelect
               v-model="modelValue.regionGroupTemplate.type"
               :options="TEMPLATE_TYPE_OPTIONS"
               :disabled="disabled"
-              :aria-label="t('测速类型')"
+              :aria-label="t('ruleEditor.testType')"
               @update:model-value="emit('validate')"
             />
           </div>
           <div v-if="modelValue.regionGroupTemplate.type !== 'select'">
-            <label class="st-label">{{ t("测速地址") }}</label>
+            <label class="st-label">{{ t("ruleEditor.testUrl") }}</label>
             <el-input
               v-model="modelValue.regionGroupTemplate.url"
               :disabled="disabled"
               class="mono"
-              :aria-label="t('测速地址')"
+              :aria-label="t('ruleEditor.testUrl')"
               placeholder="http://www.gstatic.com/generate_204"
               @blur="emit('validate')"
             />
           </div>
           <div v-if="modelValue.regionGroupTemplate.type !== 'select'">
-            <label class="st-label">{{ t("测速间隔（秒）") }}</label>
-            <el-input v-model="intervalValue" :disabled="disabled" class="mono" :aria-label="t('测速间隔（秒）')" @blur="emit('validate')" />
+            <label class="st-label">{{ t("ruleEditor.testIntervalSeconds") }}</label>
+            <el-input v-model="intervalValue" :disabled="disabled" class="mono" :aria-label="t('ruleEditor.testIntervalSeconds')" @blur="emit('validate')" />
           </div>
           <div v-if="modelValue.regionGroupTemplate.type === 'url-test'">
-            <label class="st-label">{{ t("容差（毫秒）") }}</label>
-            <el-input v-model="toleranceValue" :disabled="disabled" class="mono" :aria-label="t('容差（毫秒）')" @blur="emit('validate')" />
+            <label class="st-label">{{ t("ruleEditor.toleranceMs") }}</label>
+            <el-input v-model="toleranceValue" :disabled="disabled" class="mono" :aria-label="t('ruleEditor.toleranceMs')" @blur="emit('validate')" />
           </div>
           <div v-if="modelValue.regionGroupTemplate.type !== 'select'">
-            <label class="st-label">{{ t("测速超时（秒）") }}</label>
-            <el-input v-model="timeoutValue" :disabled="disabled" class="mono" :aria-label="t('测速超时（秒）')" placeholder="5" @blur="emit('validate')" />
+            <label class="st-label">{{ t("ruleEditor.testTimeoutSeconds") }}</label>
+            <el-input v-model="timeoutValue" :disabled="disabled" class="mono" :aria-label="t('ruleEditor.testTimeoutSeconds')" placeholder="5" @blur="emit('validate')" />
           </div>
         </div>
       </UiCollapse>
@@ -655,12 +655,12 @@ function removeAlias(index: number) {
       <button type="button" class="sg-collapse-head" :aria-expanded="aliasesOpen" @click="aliasesOpen = !aliasesOpen">
         <div class="min-w-0">
           <div class="flex flex-wrap items-center gap-2">
-            <h4 class="st-settings-block-title">{{ t("高级 · 自定义地区识别词") }}</h4>
+            <h4 class="st-settings-block-title">{{ t("ruleEditor.advancedCustomRegionAliases") }}</h4>
             <span v-if="modelValue.regionAliases.length" class="st-pill st-pill--compact">
               {{ modelValue.regionAliases.length }}
             </span>
           </div>
-          <p class="st-settings-block-desc">{{ t("当节点名含非常见代称（如「狮城」→ SG）无法自动归类时，可在此补充映射") }}</p>
+          <p class="st-settings-block-desc">{{ t("ruleEditor.addCustomNodeNameKeywordIso2") }}</p>
         </div>
         <ChevronUp v-if="aliasesOpen" class="h-4 w-4 shrink-0 text-ink-3" />
         <ChevronDown v-else class="h-4 w-4 shrink-0 text-ink-3" />
@@ -674,8 +674,8 @@ function removeAlias(index: number) {
               :disabled="disabled"
               size="small"
               class="flex-1"
-              :aria-label="t('关键词')"
-              :placeholder="t('例如：狮城')"
+              :aria-label="t('admin.keywords')"
+              :placeholder="t('ruleEditor.regionPlaceholder')"
               @blur="emit('validate')"
             />
             <el-input
@@ -684,7 +684,7 @@ function removeAlias(index: number) {
               size="small"
               class="w-24 mono"
               maxlength="2"
-              :aria-label="t('ISO2 代码')"
+              :aria-label="t('ruleEditor.iso2Code')"
               placeholder="SG"
               @update:model-value="(val: string) => (alias.iso2 = val.toUpperCase())"
               @blur="emit('validate')"
@@ -694,16 +694,16 @@ function removeAlias(index: number) {
               type="button"
               variant="quiet"
               size="sm"
-              :aria-label="t('删除')"
+              :aria-label="t('admin.delete')"
               @click="removeAlias(idx)"
             >
               <Trash2 class="h-3.5 w-3.5" />
-              <span>{{ t("删除") }}</span>
+              <span>{{ t("admin.delete") }}</span>
             </UiButton>
           </div>
           <UiButton v-if="!disabled" type="button" variant="quiet" size="sm" @click="addAlias">
             <Plus class="h-3.5 w-3.5" />
-            {{ t("添加识别词") }}
+            {{ t("ruleEditor.addKeyword") }}
           </UiButton>
         </div>
       </UiCollapse>

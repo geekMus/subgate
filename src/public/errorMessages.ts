@@ -14,73 +14,73 @@ export interface PublicApiErrorPayload {
 export function publicErrorMessageByCode(code: string): string | null {
   switch (code) {
     case "bad_request":
-      return t("请求参数无效");
+      return t("publicErrors.badRequest");
     case "forbidden":
-      return t("访问被拒绝");
+      return t("publicErrors.forbidden");
     case "not_found":
-      return t("请求的资源不存在或已关闭");
+      return t("publicErrors.notFound");
     case "method_not_allowed":
-      return t("请求方式不受支持");
+      return t("publicErrors.methodNotAllowed");
     case "gone":
-      return t("该链接已达到最大访问次数限制");
+      return t("publicErrors.gone");
     case "payload_too_large":
-      return t("请求内容过大");
+      return t("publicErrors.payloadTooLarge");
     case "rate_limited":
-      return t("请求过于频繁，请稍后再试");
+      return t("publicErrors.rateLimited");
     case "internal_error":
-      return t("服务器内部错误，请稍后重试");
+      return t("publicErrors.internalError");
     case "bad_gateway":
-      return t("上游转换服务暂不可用，请稍后重试");
+      return t("publicErrors.badGateway");
     case "service_unavailable":
-      return t("服务暂时不可用，请稍后重试");
+      return t("publicErrors.serviceUnavailable");
     case "invalid_url":
-      return t("目标地址格式无效");
+      return t("publicErrors.invalidUrl");
     case "unsupported_scheme":
-      return t("仅支持 http 或 https 协议");
+      return t("publicErrors.unsupportedScheme");
     case "missing_host":
-      return t("目标地址缺少主机名");
+      return t("publicErrors.missingHost");
     case "ssrf_metadata_blocked":
-      return t("目标地址指向受保护的元数据服务");
+      return t("publicErrors.ssrfMetadataBlocked");
     case "ssrf_private_blocked":
-      return t("目标地址指向本地、内网或其他受保护网络");
+      return t("publicErrors.ssrfPrivateBlocked");
     case "ssrf_resolved_blocked":
-      return t("目标主机解析到了本地、内网或其他受保护地址");
+      return t("publicErrors.ssrfResolvedBlocked");
     case "dns_resolve_failed":
-      return t("目标主机解析失败");
+      return t("publicErrors.dnsResolveFailed");
     case "multiple_config_params":
-      return t("不支持同时传入多个不同的 config 参数");
+      return t("publicErrors.multipleConfigParams");
     case "forward_depth_exceeded":
-      return t("转换请求嵌套层级过深，请检查后端配置是否形成循环");
+      return t("publicErrors.forwardDepthExceeded");
     case "source_cycle_detected":
-      return t("检测到 url / config 形成循环嵌套，请检查订阅链接是否指向自身");
+      return t("publicErrors.sourceCycleDetected");
     case "mask_unsupported_path":
-      return t("节点脱敏模式开启时暂不支持该接口");
+      return t("publicErrors.maskUnsupportedPath");
     case "mask_invalid_request":
-      return t("节点脱敏模式下的请求参数无效");
+      return t("publicErrors.maskInvalidRequest");
     case "mask_prepare_failed":
-      return t("节点脱敏预处理失败，请稍后重试");
+      return t("publicErrors.maskPrepareFailed");
     case "mask_restore_failed":
-      return t("节点脱敏响应还原失败");
+      return t("publicErrors.maskRestoreFailed");
     case "upstream_client_error":
-      return t("上游转换服务处理请求失败");
+      return t("publicErrors.upstreamClientError");
     case "invalid_preview_path":
-      return t("不支持或无效的预览转换路径");
+      return t("publicErrors.invalidPreviewPath");
     case "missing_query":
-      return t("缺少转换查询参数");
+      return t("publicErrors.missingQuery");
     case "invalid_query":
-      return t("转换查询参数无效或过长");
+      return t("publicErrors.invalidQuery");
     case "invalid_short_link_target":
-      return t("短链目标链接无效");
+      return t("publicErrors.invalidShortLinkTarget");
     case "short_link_create_failed":
-      return t("短链创建失败，请稍后重试");
+      return t("publicErrors.shortLinkCreateFailed");
     case "invalid_config_url":
-      return t("规则链接格式无效");
+      return t("publicErrors.invalidConfigUrl");
     case "rule_not_found":
-      return t("规则不存在");
+      return t("publicErrors.ruleNotFound");
     case "rule_inspect_failed":
-      return t("规则检验失败，请检查规则地址或内容");
+      return t("publicErrors.ruleInspectFailed");
     case "project_rules_disabled":
-      return t("项目规则目录未启用");
+      return t("publicErrors.projectRulesDisabled");
     default:
       return null;
   }
@@ -98,7 +98,7 @@ export function resolvePublicApiError(
   if (typeof data?.error === "string" && data.error.trim()) {
     return data.error.trim();
   }
-  return fallback ?? t("请求失败（状态码 {status}）", { status });
+  return fallback ?? t("common.requestFailed", { status });
 }
 
 export function resolvePreviewWarning(
@@ -107,20 +107,20 @@ export function resolvePreviewWarning(
 ): string {
   switch (warning.code) {
     case "upstream_unreachable":
-      return t("上游订阅或转换后端不可达，请检查订阅链接是否有效或稍后重试");
+      return t("publicErrors.upstreamUnreachable");
     case "upstream_http_error":
       return (status ?? 0) >= 500
-        ? t("上游服务返回 5xx 错误，请稍后重试或检查订阅源状态")
-        : t("上游返回 4xx 错误，请检查订阅链接、参数或访问权限");
+        ? t("publicErrors.upstreamServiceReturned5xxErrorTry")
+        : t("publicErrors.upstreamServiceReturned4xxErrorCheck");
     case "response_too_large":
-      return t("转换结果超过 4 MB 预览上限，已跳过正文解析");
+      return t("publicErrors.responseTooLarge");
     case "html_response":
-      return t("上游返回了 HTML 网页而非订阅配置，订阅链接可能已失效、需要登录或被拦截");
+      return t("publicErrors.htmlResponse");
     case "empty_nodes":
-      return t("转换结果为空，未解析到可用节点，请检查原订阅或过滤条件");
+      return t("publicErrors.emptyNodes");
     case "unsupported_format":
-      return t("当前目标格式暂不支持解析节点明细，仅返回响应状态与大小");
+      return t("publicErrors.unsupportedFormat");
     default:
-      return warning.message || t("检查异常");
+      return warning.message || t("publicTools.checkFailed");
   }
 }

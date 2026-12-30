@@ -8,7 +8,7 @@ const options: Array<{ value: Locale; label: string }> = [
   { value: "en", label: localeNativeName("en") },
 ];
 const selectedLabel = computed(() => localeLanguageName(locale.value));
-const buttonTitle = computed(() => t("当前语言：{current}", { current: selectedLabel.value }));
+const buttonTitle = computed(() => t("common.currentLanguage", { current: selectedLabel.value }));
 const menuOpen = ref(false);
 const menuRef = ref<HTMLElement | null>(null);
 const controlRef = ref<HTMLElement | null>(null);
@@ -96,7 +96,7 @@ onBeforeUnmount(() => {
         ref="menuRef"
         class="st-locale-menu"
         role="listbox"
-        :aria-label="t('选择语言')"
+        :aria-label="t('common.chooseLanguage')"
       >
         <button
           v-for="option in options"

@@ -13,16 +13,16 @@ withDefaults(defineProps<{ withLabel?: boolean }>(), { withLabel: false });
 
 const ORDER: ThemePreference[] = ["system", "light", "dark"];
 const OPTIONS = computed<Array<{ value: ThemePreference; label: string; icon: typeof Monitor }>>(() => [
-  { value: "system", label: t("跟随系统"), icon: Monitor },
-  { value: "light", label: t("浅色"), icon: Sun },
-  { value: "dark", label: t("深色"), icon: Moon },
+  { value: "system", label: t("common.system"), icon: Monitor },
+  { value: "light", label: t("common.light"), icon: Sun },
+  { value: "dark", label: t("common.dark"), icon: Moon },
 ]);
 
 const currentOption = computed(
   () => OPTIONS.value.find((item) => item.value === themePreference.value) ?? OPTIONS.value[0]!,
 );
 const iconTitle = computed(() =>
-  t("当前主题：{theme}，点击切换", { theme: currentOption.value.label }),
+  t("common.currentTheme", { theme: currentOption.value.label }),
 );
 
 function cycle(event: MouseEvent) {

@@ -31,11 +31,11 @@ type FlowStage = {
 };
 
 const FLOW_STAGE_DEFS = computed<readonly FlowStage[]>(() => [
-  { key: "fetch", label: t("拉取"), progress: 20 },
-  { key: "sanitize", label: t("脱敏"), progress: 45 },
-  { key: "store", label: t("假订阅"), progress: 60 },
-  { key: "dispatch", label: t("后端转换"), progress: 75 },
-  { key: "restore", label: t("还原"), progress: 90 },
+  { key: "fetch", label: t("nodeMask.fetch"), progress: 20 },
+  { key: "sanitize", label: t("nodeMask.mask"), progress: 45 },
+  { key: "store", label: t("nodeMask.placeholderSubscription"), progress: 60 },
+  { key: "dispatch", label: t("nodeMask.backendConversion"), progress: 75 },
+  { key: "restore", label: t("nodeMask.restore"), progress: 90 },
 ]);
 
 const emit = defineEmits<{
@@ -103,17 +103,17 @@ const publicBaseMissing = computed(
 const loadAlert = computed(() => {
   if (!statusError.value && !settingsError.value) return null;
   const messages: string[] = [];
-  if (statusError.value) messages.push(t("运行状态：{error}", { error: statusError.value }));
-  if (settingsError.value) messages.push(t("脱敏设置：{error}", { error: settingsError.value }));
+  if (statusError.value) messages.push(t("nodeMask.runtimeStatusError", { error: statusError.value }));
+  if (settingsError.value) messages.push(t("nodeMask.maskingSettingsError", { error: settingsError.value }));
   const title =
     statusError.value && settingsError.value
-      ? t("无法加载脱敏数据")
+      ? t("nodeMask.failedLoadMaskingData")
       : statusError.value
-        ? t("无法获取脱敏运行状态")
-        : t("无法读取节点脱敏设置");
+        ? t("nodeMask.failedLoadMaskingRuntimeStatus")
+        : t("nodeMask.failedLoadNodeMaskingSettings");
   const hint =
     statusError.value && /404/.test(statusError.value)
-      ? t("后端服务可能仍为旧版本，请更新并重启 Subgate 服务后再试。")
+      ? t("nodeMask.backendMayStillRunningOlderVersion")
       : "";
   return { title, message: messages.join(" | "), hint };
 });
@@ -124,33 +124,33 @@ const overviewMetrics = computed(() => {
   const valueOf = (n: number | undefined) => (loaded ? String(n ?? 0) : "—");
   return [
     {
-      label: t("活跃任务"),
+      label: t("nodeMask.activeTasks"),
       value: valueOf(s?.activeTasks),
-      meta: loaded ? t("正在处理或等待后端") : t("等待状态数据"),
+      meta: loaded ? t("nodeMask.processingWaitingBackend") : t("nodeMask.waitingStatusData"),
       live: loaded && (s?.activeTasks ?? 0) > 0,
     },
     {
-      label: t("累计成功"),
+      label: t("nodeMask.totalSucceeded"),
       value: valueOf(s?.succeeded),
-      meta: loaded ? t("累计任务 {count}", { count: s?.totalTasks ?? 0 }) : t("等待状态数据"),
+      meta: loaded ? t("nodeMask.totalTasksCount", { count: s?.totalTasks ?? 0 }) : t("nodeMask.waitingStatusData"),
       live: false,
     },
     {
-      label: t("累计失败"),
+      label: t("nodeMask.totalFailed"),
       value: valueOf(s?.failed),
-      meta: loaded ? t("失败直接拒绝") : t("等待状态数据"),
+      meta: loaded ? t("nodeMask.rejectFailure") : t("nodeMask.waitingStatusData"),
       live: false,
     },
     {
-      label: t("暂存假订阅"),
+      label: t("nodeMask.cachedPlaceholderSubscriptions"),
       value: valueOf(s?.tokensActive),
-      meta: loaded ? t("{size} 内存占用", { size: formatBytes(s?.bytesActive ?? 0) }) : t("等待状态数据"),
+      meta: loaded ? t("nodeMask.sizeMemoryUsed", { size: formatBytes(s?.bytesActive ?? 0) }) : t("nodeMask.waitingStatusData"),
       live: false,
     },
     {
-      label: t("后端回调"),
+      label: t("nodeMask.backendCallback"),
       value: valueOf(s?.callbackHits),
-      meta: loaded ? t("累计创建 {count} 个临时地址", { count: s?.tokensCreated ?? 0 }) : t("等待状态数据"),
+      meta: loaded ? t("nodeMask.createdCountTemporaryAddress", { count: s?.tokensCreated ?? 0 }) : t("nodeMask.waitingStatusData"),
       live: false,
     },
   ];
@@ -166,15 +166,15 @@ const detailTask = computed<NodeMaskTask | null>(() => {
 });
 const detailDialogDescription = computed(() => {
   const task = detailTask.value;
-  if (!task) return t("查看脱敏对比、还原校验与阶段时间线");
-  const parts = [t("目标 {target}", { target: task.target || "auto" })];
+  if (!task) return t("nodeMask.viewMaskingDiffRestoreVerificationStage");
+  const parts = [t("nodeMask.targetTarget", { target: task.target || "auto" })];
   if (task.status !== "running") parts.push(formatDuration(task.durationMs));
-  if (task.backendName) parts.push(t("后端 {name}", { name: task.backendName }));
+  if (task.backendName) parts.push(t("nodeMask.backendName", { name: task.backendName }));
   return parts.join(" · ");
 });
 
 function errorMessage(err: unknown): string {
-  return err instanceof Error ? err.message : t("未知错误");
+  return err instanceof Error ? err.message : t("common.unknownError");
 }
 
 function formatDuration(ms: number | null | undefined): string {
@@ -189,8 +189,8 @@ function elapsedOf(task: NodeMaskTask): string {
 }
 
 function statusLabel(task: NodeMaskTask): string {
-  if (task.status === "success") return t("完成");
-  if (task.status === "failed") return t("失败");
+  if (task.status === "success") return t("admin.completed");
+  if (task.status === "failed") return t("admin.failed");
   return task.stageLabel;
 }
 
@@ -198,7 +198,7 @@ function lastEventText(task: NodeMaskTask): string {
   const event = task.events[task.events.length - 1];
   if (!event) return "";
   return event.detail
-    ? t("{label}：{detail}", { label: event.label, detail: event.detail })
+    ? t("nodeMask.labelDetail", { label: event.label, detail: event.detail })
     : event.label;
 }
 
@@ -289,21 +289,21 @@ function handleDetailOpen(open: boolean) {
 
 function validateBaseUrl(raw: string): string {
   const value = raw.trim();
-  if (!value) return t("请先填写后端访问地址");
-  if (value.length > 512) return t("后端访问地址最多 512 个字符");
+  if (!value) return t("nodeMask.enterBackendAccessUrlFirst");
+  if (value.length > 512) return t("nodeMask.backendAccessUrlCannotExceed512");
   try {
     const parsed = new URL(value);
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-      return t("后端访问地址仅支持 http:// 或 https://");
+      return t("nodeMask.backendAccessUrlOnlySupportsHttp");
     }
     const credential = (parsed as unknown as Record<string, unknown>)["pass" + "word"];
-    if (parsed.username || credential) return t("后端访问地址不能包含账号或密码");
-    if (parsed.search || parsed.hash) return t("后端访问地址不能包含查询参数或片段");
+    if (parsed.username || credential) return t("nodeMask.backendAccessUrlCannotContainUsername");
+    if (parsed.search || parsed.hash) return t("nodeMask.backendAccessUrlCannotContainQuery");
     if (parsed.pathname && parsed.pathname !== "/") {
-      return t("仅填写协议、域名和可选端口，不要带路径");
+      return t("nodeMask.enterOnlySchemeDomainOptionalPort");
     }
   } catch {
-    return t("后端访问地址格式不正确");
+    return t("nodeMask.invalidBackendAccessUrlFormat");
   }
   return "";
 }
@@ -370,10 +370,10 @@ async function saveMaskSettings() {
     settings.value = saved;
     edit.enabled = saved.nodeMaskEnabled;
     edit.publicBaseUrl = saved.nodeMaskPublicBaseUrl;
-    emit("notify", saved.nodeMaskEnabled ? t("节点脱敏模式已开启并生效") : t("节点脱敏模式已关闭"), "ok");
+    emit("notify", saved.nodeMaskEnabled ? t("nodeMask.nodeMaskingModeEnabledActive") : t("nodeMask.nodeMaskingModeDisabled"), "ok");
     await refreshStatus(true);
   } catch (err) {
-    emit("notify", t("保存失败：{reason}", { reason: errorMessage(err) }), "err");
+    emit("notify", t("nodeMask.saveFailedReason", { reason: errorMessage(err) }), "err");
   } finally {
     saving.value = false;
   }
@@ -423,29 +423,29 @@ onBeforeUnmount(() => {
             <ShieldCheck class="h-3.5 w-3.5" />
           </span>
           <div class="nm-config-title-row">
-            <h2 id="node-mask-title" class="nm-config-title">{{ t("节点脱敏模式") }}</h2>
+            <h2 id="node-mask-title" class="nm-config-title">{{ t("nodeMask.nodeMaskingMode") }}</h2>
             <span
               class="st-pill st-pill--dot"
               :class="savedEnabled ? 'st-pill--ok' : ''"
             >
-              {{ savedEnabled ? t("已开启") : t("未开启") }}
+              {{ savedEnabled ? t("admin.switchedOn") : t("nodeMask.notEnabled") }}
             </span>
-            <span v-if="draftDirty" class="st-pill st-pill--warn">{{ t("有未保存的修改") }}</span>
+            <span v-if="draftDirty" class="st-pill st-pill--warn">{{ t("admin.unsavedChanges") }}</span>
           </div>
         </div>
         <div class="nm-switch-control">
-          <span class="nm-switch-label">{{ t("启用") }}</span>
-          <UiSwitch v-model="edit.enabled" :disabled="saving || !settings" :label="t('启用节点脱敏模式')" />
+          <span class="nm-switch-label">{{ t("admin.enable") }}</span>
+          <UiSwitch v-model="edit.enabled" :disabled="saving || !settings" :label="t('nodeMask.enableNodeMaskingMode')" />
         </div>
       </div>
 
       <div class="nm-config-body">
-        <label class="st-label nm-config-label" for="node-mask-base-url">{{ t("后端访问地址") }}</label>
+        <label class="st-label nm-config-label" for="node-mask-base-url">{{ t("nodeMask.backendAccessUrl") }}</label>
         <div class="nm-url-row">
           <el-input
             id="node-mask-base-url"
             v-model="edit.publicBaseUrl"
-            :aria-label="t('后端访问地址')"
+            :aria-label="t('nodeMask.backendAccessUrl')"
             class="mono nm-config-input"
             placeholder="https://sub.example.com"
             :class="{ 'st-field-invalid': Boolean(saveError) || publicBaseMissing }"
@@ -462,19 +462,19 @@ onBeforeUnmount(() => {
             @click="saveMaskSettings"
           >
             <Save class="h-3.5 w-3.5" />
-            {{ t("保存设置") }}
+            {{ t("admin.saveSettings") }}
           </UiButton>
         </div>
-        <p v-if="publicBaseMissing" class="nm-field-error">{{ t("请先填写后端访问地址") }}</p>
+        <p v-if="publicBaseMissing" class="nm-field-error">{{ t("nodeMask.enterBackendAccessUrlFirst") }}</p>
         <p v-else-if="saveError" class="nm-field-error">{{ saveError }}</p>
         <p v-else-if="showingInternalFallbackNotice" class="st-hint">
           {{
-            t("当前未填写后端访问地址，将自动回退为内网回调地址（{url}）：仅同内网/容器网络内的转换后端可用，外部转换后端无法回调。", {
+            t("nodeMask.noBackendAccessUrlSetFalling", {
               url: status?.internalFallbackUrl ?? "",
             })
           }}
         </p>
-        <p v-else-if="settingsError" class="nm-field-error">{{ t("设置加载失败：{error}", { error: settingsError }) }}</p>
+        <p v-else-if="settingsError" class="nm-field-error">{{ t("nodeMask.failedLoadSettingsError", { error: settingsError }) }}</p>
       </div>
     </section>
 
@@ -487,19 +487,19 @@ onBeforeUnmount(() => {
       </div>
       <UiButton variant="quiet" size="sm" :loading="loading || refreshing" @click="reloadAll">
         <RefreshCw class="h-3.5 w-3.5" />
-        {{ t("重新加载") }}
+        {{ t("common.reload") }}
       </UiButton>
     </section>
 
-    <section class="st-card nm-overview" :aria-label="t('运行概览')">
+    <section class="st-card nm-overview" :aria-label="t('admin.overview')">
       <header class="nm-overview-head">
         <div class="nm-overview-title">
           <span class="st-head-icon st-head-icon--blue"><Activity class="h-3.5 w-3.5" /></span>
-          <h2 class="st-card-title">{{ t("运行概览") }}</h2>
+          <h2 class="st-card-title">{{ t("admin.overview") }}</h2>
         </div>
         <UiButton variant="quiet" size="sm" :loading="refreshing" @click="refreshStatus()">
           <RefreshCw class="h-3.5 w-3.5" />
-          {{ t("刷新") }}
+          {{ t("admin.refresh") }}
         </UiButton>
       </header>
       <div class="st-stats-grid nm-overview-grid">
@@ -523,9 +523,9 @@ onBeforeUnmount(() => {
         <div class="st-card-head-main">
           <span class="st-head-icon st-head-icon--teal"><Activity class="h-3.5 w-3.5" /></span>
           <div class="nm-section-title-row">
-            <h2 id="node-mask-live-title" class="st-card-title">{{ t("正在处理") }}</h2>
+            <h2 id="node-mask-live-title" class="st-card-title">{{ t("admin.processing") }}</h2>
             <span class="nm-live-count">
-              <span class="nm-live-dot"></span>{{ t("{count} 个任务", { count: activeTasks.length }) }}
+              <span class="nm-live-dot"></span>{{ t("nodeMask.countTask", { count: activeTasks.length }) }}
             </span>
           </div>
         </div>
@@ -542,15 +542,15 @@ onBeforeUnmount(() => {
             <div class="nm-task-head">
               <div class="nm-task-heading">
                 <span class="st-pill st-pill--dot st-pill--accent">{{ statusLabel(task) }}</span>
-                <span class="nm-task-title">{{ t("目标") }} <strong class="mono">{{ task.target || "auto" }}</strong></span>
+                <span class="nm-task-title">{{ t("common.target") }} <strong class="mono">{{ task.target || "auto" }}</strong></span>
                 <span class="nm-task-id mono">#{{ task.id }}</span>
-                <span v-if="task.shortCode" class="st-pill">{{ t("短链 {code}", { code: task.shortCode }) }}</span>
+                <span v-if="task.shortCode" class="st-pill">{{ t("admin.shortLinkCode", { code: task.shortCode }) }}</span>
               </div>
               <div class="nm-task-head-right">
                 <span class="nm-task-elapsed mono">{{ elapsedOf(task) }}</span>
                 <UiButton variant="quiet" size="sm" @click="openTaskDetail(task)">
                   <FileDiff class="h-3.5 w-3.5" />
-                  {{ t("查看详情") }}
+                  {{ t("admin.viewDetails") }}
                 </UiButton>
               </div>
             </div>
@@ -568,7 +568,7 @@ onBeforeUnmount(() => {
               <span class="nm-progress-pct mono">{{ task.progress }}%</span>
             </div>
 
-            <div class="nm-stages" :aria-label="t('脱敏阶段')">
+            <div class="nm-stages" :aria-label="t('nodeMask.maskingStages')">
               <span
                 v-for="(step, stepIndex) in FLOW_STAGE_DEFS"
                 :key="step.key"
@@ -582,12 +582,12 @@ onBeforeUnmount(() => {
 
             <div class="nm-task-foot">
               <div class="nm-meta-list">
-                <span v-if="task.sourceCount != null" class="nm-meta-item">{{ t("来源 {count}", { count: task.sourceCount }) }}</span>
-                <span v-if="task.backendName" class="nm-meta-item">{{ t("后端 {name}", { name: task.backendName }) }}</span>
+                <span v-if="task.sourceCount != null" class="nm-meta-item">{{ t("nodeMask.sourceCount", { count: task.sourceCount }) }}</span>
+                <span v-if="task.backendName" class="nm-meta-item">{{ t("nodeMask.backendName", { name: task.backendName }) }}</span>
                 <span v-if="hasDetailsData(task) && task.detailSummary" class="nm-meta-item">
-                  {{ t("脱敏 {count} 值", { count: task.detailSummary.uniqueValues }) }}
+                  {{ t("nodeMask.maskedCountValues", { count: task.detailSummary.uniqueValues }) }}
                 </span>
-                <span class="nm-meta-item">{{ t("{time} 开始", { time: formatTime(task.startedAt) }) }}</span>
+                <span class="nm-meta-item">{{ t("nodeMask.startedTime", { time: formatTime(task.startedAt) }) }}</span>
               </div>
               <p v-if="lastEventText(task)" class="nm-task-event">{{ lastEventText(task) }}</p>
             </div>
@@ -601,15 +601,15 @@ onBeforeUnmount(() => {
         <div class="st-card-head-main">
           <span class="st-head-icon st-head-icon--violet"><Clock3 class="h-3.5 w-3.5" /></span>
           <div class="nm-section-title-row">
-            <h2 id="node-mask-history-title" class="st-card-title">{{ t("处理记录") }}</h2>
-            <span class="st-pill">{{ t("{count} 条", { count: historyTasks.length }) }}</span>
+            <h2 id="node-mask-history-title" class="st-card-title">{{ t("nodeMask.history") }}</h2>
+            <span class="st-pill">{{ t("nodeMask.countEntry", { count: historyTasks.length }) }}</span>
           </div>
         </div>
       </header>
 
       <div class="nm-section-body nm-history-body">
         <p v-if="loading && !status" class="nm-loading">
-          <span class="st-spinner"></span>{{ t("正在加载任务记录...") }}
+          <span class="st-spinner"></span>{{ t("nodeMask.loadingTaskRecords") }}
         </p>
         <div v-else-if="historyTasks.length === 0" class="nm-empty-panel">
           <span class="nm-empty-icon" :class="{ 'is-live': savedEnabled }">
@@ -617,11 +617,11 @@ onBeforeUnmount(() => {
             <LockKeyhole v-else class="h-4 w-4" />
           </span>
           <div class="nm-empty-copy">
-            <p class="nm-empty-title">{{ savedEnabled ? t("还没有处理记录") : t("节点脱敏尚未开启") }}</p>
+            <p class="nm-empty-title">{{ savedEnabled ? t("nodeMask.noProcessingRecordsYet") : t("nodeMask.nodeMaskingNotEnabled") }}</p>
             <p class="nm-empty-desc">
               {{ savedEnabled
-                ? t("产生请求后，处理记录会显示在这里。")
-                : t("开启节点脱敏后，处理记录会显示在这里。") }}
+                ? t("nodeMask.processingRecordsAppearHereAfterRequests")
+                : t("nodeMask.processingRecordsAppearHereAfterNode") }}
             </p>
           </div>
         </div>
@@ -639,32 +639,32 @@ onBeforeUnmount(() => {
             </span>
             <span class="nm-record-main">
               <span class="nm-record-line">
-                <span class="nm-record-target">{{ t("目标") }} <strong class="mono">{{ task.target || "auto" }}</strong></span>
+                <span class="nm-record-target">{{ t("common.target") }} <strong class="mono">{{ task.target || "auto" }}</strong></span>
                 <span class="nm-record-id mono">#{{ task.id }}</span>
-                <span v-if="task.shortCode" class="st-pill">{{ t("短链 {code}", { code: task.shortCode }) }}</span>
+                <span v-if="task.shortCode" class="st-pill">{{ t("admin.shortLinkCode", { code: task.shortCode }) }}</span>
                 <span
                   v-if="task.status === 'success' && task.detailSummary && task.detailSummary.uniqueValues > 0"
                   class="st-pill nm-verify-pill"
                   :class="task.detailSummary.verified ? 'st-pill--ok' : 'st-pill--warn'"
                 >
-                  {{ task.detailSummary.verified ? t("还原校验通过") : t("未校验") }}
+                  {{ task.detailSummary.verified ? t("nodeMask.restoreVerified") : t("nodeMask.unverified") }}
                 </span>
               </span>
               <span class="nm-record-meta">
                 <span class="nm-meta-item">{{ formatTime(task.startedAt) }}</span>
-                <span v-if="task.sourceCount != null" class="nm-meta-item">{{ t("来源 {count}", { count: task.sourceCount }) }}</span>
-                <span v-if="task.backendName" class="nm-meta-item">{{ t("后端 {name}", { name: task.backendName }) }}</span>
+                <span v-if="task.sourceCount != null" class="nm-meta-item">{{ t("nodeMask.sourceCount", { count: task.sourceCount }) }}</span>
+                <span v-if="task.backendName" class="nm-meta-item">{{ t("nodeMask.backendName", { name: task.backendName }) }}</span>
                 <span
                   v-if="task.detailSummary && task.detailSummary.uniqueValues > 0"
                   class="nm-meta-item"
-                >{{ t("脱敏 {count} 值", { count: task.detailSummary.uniqueValues }) }}</span>
+                >{{ t("nodeMask.maskedCountValues", { count: task.detailSummary.uniqueValues }) }}</span>
               </span>
             </span>
             <span class="nm-record-side">
               <span class="nm-record-duration mono">{{ formatDuration(task.durationMs) }}</span>
               <span class="nm-record-open">
                 <FileDiff class="h-3.5 w-3.5" />
-                {{ t("查看对比") }}
+                {{ t("nodeMask.viewDiff") }}
                 <ChevronRight class="h-3.5 w-3.5" />
               </span>
             </span>
@@ -675,7 +675,7 @@ onBeforeUnmount(() => {
 
     <UiDialog
       :open="detailOpen"
-      :title="t('脱敏详情')"
+      :title="t('nodeMask.maskingDetails')"
       :description="detailDialogDescription"
       size="xl"
       @update:open="handleDetailOpen"
@@ -690,7 +690,7 @@ onBeforeUnmount(() => {
             {{ statusLabel(detailTask) }}
           </span>
           <span class="nm-detail-headline-id mono">#{{ detailTask.id }}</span>
-          <span v-if="detailTask.shortCode" class="st-pill">{{ t("短链 {code}", { code: detailTask.shortCode }) }}</span>
+          <span v-if="detailTask.shortCode" class="st-pill">{{ t("admin.shortLinkCode", { code: detailTask.shortCode }) }}</span>
           <span class="nm-detail-headline-time">{{ formatTime(detailTask.startedAt) }}</span>
         </div>
 
@@ -700,7 +700,7 @@ onBeforeUnmount(() => {
         </p>
         <p v-else-if="detailTask.status === 'success'" class="nm-result-note is-ok">
           <CheckCircle2 class="h-3.5 w-3.5 shrink-0" />
-          <span>{{ t("处理完成，临时假数据已清理") }}</span>
+          <span>{{ t("nodeMask.cleanupComplete") }}</span>
         </p>
 
         <NodeMaskDetailPanel
@@ -714,7 +714,7 @@ onBeforeUnmount(() => {
         />
 
         <div v-if="detailTask.events.length" class="nm-detail-timeline">
-          <p class="nm-record-subtitle">{{ t("处理阶段") }}</p>
+          <p class="nm-record-subtitle">{{ t("nodeMask.processingStages") }}</p>
           <ol class="nm-timeline">
             <li
               v-for="(event, index) in detailTask.events"
@@ -733,7 +733,7 @@ onBeforeUnmount(() => {
         </div>
       </div>
       <template #footer>
-        <UiButton variant="quiet" size="sm" @click="closeTaskDetail">{{ t("关闭") }}</UiButton>
+        <UiButton variant="quiet" size="sm" @click="closeTaskDetail">{{ t("common.close") }}</UiButton>
       </template>
     </UiDialog>
   </div>

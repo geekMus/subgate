@@ -44,7 +44,8 @@ import "element-plus/es/components/tag/style/css";
 import "element-plus/es/components/upload/style/css";
 import "element-plus/theme-chalk/dark/css-vars.css";
 import { createApp, h } from "vue";
-import { ensureLocaleMessages, initLocale, locale, registerLocaleLoader } from "@shared/i18n";
+import { initLocale, locale } from "@shared/i18n";
+import * as zh from "./i18n/zh";
 import App from "./App.vue";
 import { applyDocumentBranding } from "./branding";
 import { installInputBlurScrollReset } from "./inputScroll";
@@ -57,27 +58,11 @@ import "./responsive.css";
 import "./clarity.css";
 import "./nav.css";
 
-async function loadEnglishMessages(): Promise<Record<string, string>> {
-  const [{ sharedEnglishMessages }, { webEnglishMessages }] = await Promise.all([
-    import("@shared/i18n.en"),
-    import("./i18n/messages"),
-  ]);
-  return { ...sharedEnglishMessages, ...webEnglishMessages };
-}
-
 async function bootstrap() {
   initializeTheme();
   installInputBlurScrollReset();
   installTouchInputGuard();
-  registerLocaleLoader("en", loadEnglishMessages);
-  initLocale({});
-  if (locale.value === "en") {
-    try {
-      await ensureLocaleMessages("en");
-    } catch {
-      // Keep the Chinese fallback keys if the English chunk cannot be loaded.
-    }
-  }
+  await initLocale(zh, () => import("./i18n/en"));
   applyDocumentBranding();
 
   const app = createApp({

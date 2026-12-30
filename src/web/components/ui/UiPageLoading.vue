@@ -12,6 +12,6 @@ withDefaults(defineProps<{ label?: string }>(), { label: "" });
     aria-live="polite"
   >
     <el-icon class="is-loading"><RefreshCw class="h-3.5 w-3.5" /></el-icon>
-    <span>{{ label || t("正在加载...") }}</span>
+    <span>{{ label || t("admin.loading") }}</span>
   </div>
 </template>

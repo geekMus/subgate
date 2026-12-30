@@ -57,21 +57,21 @@ const SPECIAL_LABELS = {
 function localizedSpecial(label: string): string {
   switch (label) {
     case SPECIAL_LABELS.unknown:
-      return t("未知地址");
+      return t("network.unknownAddress");
     case SPECIAL_LABELS.loopback:
-      return t("本机回环");
+      return t("network.loopback");
     case SPECIAL_LABELS.lan:
-      return t("局域网");
+      return t("network.lan");
     case SPECIAL_LABELS.linkLocal:
-      return t("链路本地");
+      return t("network.linkLocal");
     case SPECIAL_LABELS.multicast:
-      return t("组播地址");
+      return t("network.multicast");
     case SPECIAL_LABELS.unspecified:
-      return t("未指定地址");
+      return t("network.unspecifiedAddress");
     case SPECIAL_LABELS.reserved:
-      return t("保留地址");
+      return t("network.reserved");
     case SPECIAL_LABELS.cgnat:
-      return t("运营商共享地址");
+      return t("network.carrierGradeNat");
     default:
       return label;
   }

@@ -58,21 +58,21 @@ let movedDuringDrag = false;
 let suppressClickUntil = 0;
 let prevUserSelect = "";
 
-const effectiveCleanText = computed(() => props.cleanText || t("所有更改已保存"));
-const effectiveHint = computed(() => props.hint || t("修改后点击「保存更改」才会生效"));
-const effectiveSaveLabel = computed(() => props.saveLabel || t("保存更改"));
-const effectiveSavingLabel = computed(() => props.savingLabel || t("保存中…"));
-const effectiveResetLabel = computed(() => props.resetLabel || t("放弃更改"));
+const effectiveCleanText = computed(() => props.cleanText || t("admin.allChangesSaved"));
+const effectiveHint = computed(() => props.hint || t("admin.changesTakeEffectAfterClickSave"));
+const effectiveSaveLabel = computed(() => props.saveLabel || t("admin.saveEdits"));
+const effectiveSavingLabel = computed(() => props.savingLabel || t("admin.savingProgress"));
+const effectiveResetLabel = computed(() => props.resetLabel || t("admin.discardChanges"));
 
 const title = computed(() => {
   if (!props.dirty) return effectiveCleanText.value;
-  if (props.dirtyCount > 0) return t("{count} 项修改未保存", { count: props.dirtyCount });
-  return t("有未保存的修改");
+  if (props.dirtyCount > 0) return t("admin.unsavedCount", { count: props.dirtyCount });
+  return t("admin.unsavedChanges");
 });
 
 const subtitle = computed(() => {
   if (props.dirty) return effectiveHint.value;
-  if (props.savedAt) return t("上次保存 {time}", { time: props.savedAt });
+  if (props.savedAt) return t("admin.lastSavedTime", { time: props.savedAt });
   return effectiveHint.value;
 });
 
@@ -255,7 +255,7 @@ onBeforeUnmount(() => {
             class="st-save-card"
             :class="{ 'is-down': expandDown }"
             :style="cardStyle"
-            :aria-label="t('保存更改')"
+            :aria-label="t('admin.saveEdits')"
           >
             <header class="st-save-card-head" @pointerdown="onDragPointerDown">
               <div class="st-save-card-status" aria-live="polite">
@@ -265,8 +265,8 @@ onBeforeUnmount(() => {
               <button
                 type="button"
                 class="st-save-card-close"
-                :title="t('收起')"
-                :aria-label="t('收起')"
+                :title="t('common.collapse')"
+                :aria-label="t('common.collapse')"
                 @pointerdown.stop
                 @click="expanded = false"
               >
@@ -298,7 +298,7 @@ onBeforeUnmount(() => {
           class="st-save-pill"
           :class="{ 'is-expanded': expanded, 'is-saving': saving }"
           :aria-expanded="expanded"
-          :title="t('点击展开或收起，按住可拖拽位置')"
+          :title="t('admin.clickExpandCollapseDragReposition')"
           :aria-label="title"
           @pointerdown="onDragPointerDown"
           @click="onPillClick"
@@ -312,7 +312,7 @@ onBeforeUnmount(() => {
             <span v-if="!saving" class="st-save-pill-dot" />
           </span>
           <span class="st-save-pill-label">
-            {{ saving ? effectiveSavingLabel : t("未保存") }}
+            {{ saving ? effectiveSavingLabel : t("admin.unsaved") }}
           </span>
           <span v-if="!saving && dirtyCount > 0" class="st-save-pill-count mono">
             {{ dirtyCount > 99 ? "99+" : dirtyCount }}

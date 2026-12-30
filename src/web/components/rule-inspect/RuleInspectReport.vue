@@ -52,26 +52,26 @@ const isInternal = computed(() => props.report.targetKind === "internal");
 const formatLine = computed(() => {
   const format = formatLabel(summary.value.format);
   if (isInternal.value) {
-    return t("格式：{format} · 状态：{status}", {
+    return t("inspection.formatFormatStatusStatus", {
       format,
       status: ruleStatusLabel(props.report.status),
     });
   }
-  return t("格式：{format}", { format });
+  return t("inspection.formatFormat", { format });
 });
 
 const capabilitiesSummaryText = computed(() => {
   const list = props.report.capabilities ?? [];
-  if (!list.length) return t("未识别到常见功能特征");
+  if (!list.length) return t("inspection.noCommonFunctionalFeaturesDetected");
   const items = list.map((item) => `${capabilityLabel(item.id)} × ${item.count}`).join("、");
-  return t("识别到 {count} 类功能特征：{items}", { count: list.length, items });
+  return t("inspection.detectedCountFeatureCategoriesItems", { count: list.length, items });
 });
 
 const trafficSummary = computed(() => {
   const traffic = routing.value?.traffic;
   if (!traffic) return "";
   return t(
-    "共 {total} 个启用规则项：代理 {proxy}、直连 {direct}、拦截 {reject}、未知 {unknown}",
+    "inspection.totalEnabledRuleEntriesTotalProxy",
     {
       total: traffic.total,
       proxy: traffic.proxy,
@@ -85,7 +85,7 @@ const trafficSummary = computed(() => {
 const finalRuleSummary = computed(() => {
   const value = routing.value;
   if (!value || !value.finalTarget) return "";
-  return t("默认兜底规则指向「{target}」（{role}）", {
+  return t("inspection.defaultFallbackRulePointsTargetRole", {
     target: value.finalTarget,
     role: roleLabel(value.finalRole),
   });
@@ -94,17 +94,17 @@ const finalRuleSummary = computed(() => {
 const chinaModeLabel = computed(() => {
   switch (routing.value?.chinaMode) {
     case "china_direct_proxy_split":
-      return t("国内直连 · 海外代理");
+      return t("inspection.domesticDirectOverseasProxy");
     case "china_direct_default":
-      return t("国内直连 · 默认直连");
+      return t("inspection.domesticDirectDefaultDirect");
     case "china_proxy":
-      return t("国内走代理");
+      return t("inspection.domesticViaProxy");
     case "global_proxy":
-      return t("全局代理");
+      return t("inspection.globalProxy");
     case "global_direct":
-      return t("全局直连");
+      return t("inspection.globalDirect");
     default:
-      return t("未能确定");
+      return t("inspection.undetermined");
   }
 });
 
@@ -128,41 +128,41 @@ const chinaSummary = computed(() => {
   if (!value) return "";
   switch (value.chinaMode) {
     case "china_direct_proxy_split":
-      return t("中国大陆流量直连，其余流量默认由「{target}」代理", {
-        target: value.finalTarget || t("未设置"),
+      return t("inspection.mainlandChinaTrafficGoesDirectOther", {
+        target: value.finalTarget || t("inspection.notSet"),
       });
     case "china_direct_default":
-      return t("中国大陆流量直连，其余流量也默认直连");
+      return t("inspection.mainlandDirectFallback");
     case "china_proxy":
-      return t("检测到国内相关规则，但目标是代理组；请结合下方证据确认是否符合预期");
+      return t("inspection.chinaRelatedRulesDetectedButTheir");
     case "global_proxy":
-      return t("未检测到中国大陆分流规则，默认流量全部由「{target}」代理", {
-        target: value.finalTarget || t("未设置"),
+      return t("inspection.noMainlandChinaSplitRulesDetected", {
+        target: value.finalTarget || t("inspection.notSet"),
       });
     case "global_direct":
-      return t("未检测到中国大陆分流规则，默认流量直连");
+      return t("inspection.defaultDirect");
     default:
-      return t("未能确定默认分流策略（缺少可用兜底规则或目标信息）");
+      return t("inspection.unknownDefaultPolicy");
   }
 });
 
 const regionSummary = computed(() => {
   const splits = routing.value?.regionSplits ?? [];
   if (!splits.length) {
-    return t("未检测到按地区划分的策略组或规则；规则可能只按国家直连与默认代理进行分流");
+    return t("inspection.noRegionBasedPolicyGroupsRules");
   }
   const names = splits.map((split) => `${split.flag} ${split.nameZh}`).join("、");
-  return t("检测到 {count} 个地区相关策略：{regions}", { count: splits.length, regions: names });
+  return t("inspection.detectedCountRegionRelatedPoliciesRegions", { count: splits.length, regions: names });
 });
 
 function regionKindLabel(kind: string): string {
   switch (kind) {
     case "routed":
-      return t("已参与分流");
+      return t("inspection.activelyRouted");
     case "selectable":
-      return t("选择器可选");
+      return t("inspection.selectorSelectable");
     default:
-      return t("仅定义分组");
+      return t("inspection.groupDefinedOnly");
   }
 }
 
@@ -180,21 +180,21 @@ function regionKindTone(kind: string): string {
 function regionKindDescription(split: RegionSplit): string {
   switch (split.kind) {
     case "routed":
-      return t("规则条目或地区规则已实际指向该地区相关目标，可作为该地区用户的分流依据");
+      return t("inspection.ruleEntriesRegionRulesActuallyTarget");
     case "selectable":
-      return t("该地区分组已被选择器引用，可在客户端手动切换，但未发现自动路由规则");
+      return t("inspection.manualRegionHint");
     default:
-      return t("仅发现地区分组定义，未发现路由规则或选择器引用");
+      return t("inspection.onlyRegionGroupDefinitionsWereFound");
   }
 }
 
 const targetSummary = computed(() => {
   const targets = routing.value?.targets ?? [];
-  if (!targets.length) return t("没有可统计的目标分组");
+  if (!targets.length) return t("inspection.noTargetGroupsSummarize");
   const direct = targets.filter((item) => item.role === "direct").length;
   const proxy = targets.filter((item) => item.role === "proxy").length;
   const reject = targets.filter((item) => item.role === "reject").length;
-  return t("规则共引用 {total} 个目标分组：直连 {direct}、代理 {proxy}、拦截 {reject}", {
+  return t("inspection.rulesReferenceTotalTargetGroupsDirect", {
     total: targets.length,
     direct,
     proxy,
@@ -206,7 +206,7 @@ const analysisNote = computed(() => {
   const value = summary.value;
   if (!value) return "";
   return t(
-    "分析依据：{enabled} 个启用规则项（内联规则 {inline} 条、规则集引用 {rulesets} 个、动态追加规则 {extra} 条）与 {groups} 个策略组。",
+    "inspection.analysisBasisEnabledEnabledRuleEntries",
     {
       enabled: value.enabledEntries,
       inline: value.inlineCount,
@@ -220,23 +220,23 @@ const analysisNote = computed(() => {
 const dynamicFeatureNote = computed(() => {
   if (isInternal.value) {
     if (!summary.value.dynamicFeatures.length) {
-      return t("这是 Subgate 托管规则：当前未启用额外的网关动态能力，仅按静态规则内容执行");
+      return t("inspection.subgateManagedRuleNoExtraGateway");
     }
     const features = summary.value.dynamicFeatures
       .map((feature) => dynamicFeatureLabel(feature))
       .join("、");
     return t(
-      "这是 Subgate 托管规则：转换时还会由 Subgate 网关动态应用：{features}；静态规则集 URL 的实际列表内容由转换链路展开。",
+      "inspection.subgateManagedRuleDuringConversionSubgate",
       { features },
     );
   }
-  return t("这是静态规则：分析基于实际规则内容本身，不包含 Subgate 网关运行时动态能力；规则集 URL 按引用名称与目标分组分析。");
+  return t("inspection.staticRuleAnalysisBasedActualRule");
 });
 
 const entriesSummary = computed(() => {
   const value = summary.value;
   if (!value) return "";
-  return t("共 {total} 条规则项（启用 {enabled} 条），规则集引用 {rulesets} 个，内联规则 {inline} 条，动态追加 {extra} 条", {
+  return t("inspection.totalRuleEntriesTotalEnabledEnabled", {
     total: value.totalEntries,
     enabled: value.enabledEntries,
     rulesets: value.rulesetCount,
@@ -247,11 +247,11 @@ const entriesSummary = computed(() => {
 
 const groupsSummary = computed(() => {
   const groups = props.report.groups ?? [];
-  if (!groups.length) return t("未检测到策略组");
+  if (!groups.length) return t("inspection.noPolicyGroupsDetected");
   const proxy = groups.filter((group) => group.role === "proxy").length;
   const direct = groups.filter((group) => group.role === "direct").length;
   const reject = groups.filter((group) => group.role === "reject").length;
-  return t("共 {total} 个策略组：代理 {proxy}、直连 {direct}、拦截 {reject}", {
+  return t("inspection.totalPolicyGroupsProxyProxyDirect", {
     total: groups.length,
     proxy,
     direct,
@@ -321,13 +321,13 @@ const visibleEntries = computed(() => filteredEntries.value.slice(0, entryLimit.
 function entryKindDesc(kind: string): string {
   switch (kind) {
     case "ruleset":
-      return t("规则集");
+      return t("inspection.rulesets");
     case "inline":
-      return t("内联规则");
+      return t("common.inlineRules");
     case "extra":
-      return t("动态追加");
+      return t("common.dynamicExtras");
     case "rule":
-      return t("规则");
+      return t("common.rule");
     default:
       return kind;
   }
@@ -354,28 +354,28 @@ function entryTags(tags?: string[]): string[] {
             <ClipboardCheck />
           </span>
           <div class="ri-report-copy">
-            <span class="ri-report-eyebrow">{{ t("规则检验报告") }}</span>
-            <h2 class="ri-report-title">{{ report.name || t("未命名规则") }}</h2>
+            <span class="ri-report-eyebrow">{{ t("inspection.ruleInspectionReport") }}</span>
+            <h2 class="ri-report-title">{{ report.name || t("inspection.unnamedRule") }}</h2>
             <p class="ri-report-meta">{{ formatLine }}</p>
           </div>
           <div class="ri-report-badges">
             <span class="ri-badge" :class="isInternal ? 'ri-badge--brand' : 'ri-badge--teal'">
-              {{ isInternal ? t("托管规则") : t("静态规则") }}
+              {{ isInternal ? t("inspection.managedRule") : t("inspection.staticRule") }}
             </span>
-            <span class="ri-badge">{{ t("{count} 个启用规则项", { count: summary.enabledEntries }) }}</span>
-            <span class="ri-badge">{{ t("{count} 个策略组", { count: summary.groupCount }) }}</span>
+            <span class="ri-badge">{{ t("inspection.countEnabledRuleEntries", { count: summary.enabledEntries }) }}</span>
+            <span class="ri-badge">{{ t("inspection.countPolicyGroups", { count: summary.groupCount }) }}</span>
           </div>
         </div>
 
         <div class="ri-hero-conclusions">
           <div class="ri-conclusion">
-            <span class="ri-conclusion-label">{{ t("分流模式") }}</span>
+            <span class="ri-conclusion-label">{{ t("inspection.routingMode") }}</span>
             <strong class="ri-conclusion-value">{{ chinaModeLabel }}</strong>
           </div>
           <div class="ri-conclusion">
-            <span class="ri-conclusion-label">{{ t("默认兜底") }}</span>
+            <span class="ri-conclusion-label">{{ t("inspection.defaultFallback") }}</span>
             <strong class="ri-conclusion-value">
-              {{ report.routing.finalTarget || t("未设置") }}
+              {{ report.routing.finalTarget || t("inspection.notSet") }}
               <template v-if="report.routing.finalTarget">
                 · {{ roleLabel(report.routing.finalRole) }}
               </template>
@@ -392,7 +392,7 @@ function entryTags(tags?: string[]): string[] {
             <ClipboardCheck />
           </span>
           <div>
-            <h3 id="ri-report-summary-title" class="ri-panel-title">{{ t("检验概览") }}</h3>
+            <h3 id="ri-report-summary-title" class="ri-panel-title">{{ t("inspection.inspectionOverview") }}</h3>
             <p class="ri-panel-desc">{{ analysisNote }}</p>
           </div>
         </div>
@@ -402,7 +402,7 @@ function entryTags(tags?: string[]): string[] {
         <div class="ri-metric ri-tone--brand">
           <span class="ri-metric-icon" aria-hidden="true"><FileText /></span>
           <div class="ri-metric-copy">
-            <span class="ri-metric-label">{{ t("启用规则项") }}</span>
+            <span class="ri-metric-label">{{ t("inspection.enabledEntries") }}</span>
             <strong class="ri-metric-value">
               {{ summary.enabledEntries }} / {{ summary.totalEntries }}
             </strong>
@@ -411,16 +411,16 @@ function entryTags(tags?: string[]): string[] {
         <div class="ri-metric ri-tone--teal">
           <span class="ri-metric-icon" aria-hidden="true"><BookOpenCheck /></span>
           <div class="ri-metric-copy">
-            <span class="ri-metric-label">{{ t("规则集引用") }}</span>
+            <span class="ri-metric-label">{{ t("inspection.rulesetReferences") }}</span>
             <strong class="ri-metric-value">{{ summary.rulesetCount }}</strong>
           </div>
         </div>
         <div class="ri-metric ri-tone--amber">
           <span class="ri-metric-icon" aria-hidden="true"><Flag /></span>
           <div class="ri-metric-copy">
-            <span class="ri-metric-label">{{ t("默认兜底") }}</span>
-            <strong class="ri-metric-value" :title="report.routing.finalTarget || t('未设置')">
-              {{ report.routing.finalTarget || t("未设置") }}
+            <span class="ri-metric-label">{{ t("inspection.defaultFallback") }}</span>
+            <strong class="ri-metric-value" :title="report.routing.finalTarget || t('inspection.notSet')">
+              {{ report.routing.finalTarget || t("inspection.notSet") }}
             </strong>
             <span class="ri-metric-sub">{{ roleLabel(report.routing.finalRole) }}</span>
           </div>
@@ -428,7 +428,7 @@ function entryTags(tags?: string[]): string[] {
         <div class="ri-metric ri-tone--green">
           <span class="ri-metric-icon" aria-hidden="true"><ListPlus /></span>
           <div class="ri-metric-copy">
-            <span class="ri-metric-label">{{ t("动态追加规则") }}</span>
+            <span class="ri-metric-label">{{ t("inspection.dynamicExtraRules") }}</span>
             <strong class="ri-metric-value">{{ summary.extraCount }}</strong>
           </div>
         </div>
@@ -436,7 +436,7 @@ function entryTags(tags?: string[]): string[] {
 
       <div class="ri-insight">
         <div v-if="summary.dynamicFeatures.length" class="ri-insight-row">
-          <span class="ri-insight-label">{{ t("运行时动态能力") }}：</span>
+          <span class="ri-insight-label">{{ t("inspection.runtimeDynamicCapabilities") }}：</span>
           <span
             v-for="feature in summary.dynamicFeatures"
             :key="feature"
@@ -447,7 +447,7 @@ function entryTags(tags?: string[]): string[] {
         </div>
         <p class="ri-insight-note">{{ dynamicFeatureNote }}</p>
         <p class="ri-final-line" :class="{ 'ri-final-line--warn': !report.routing.finalTarget }">
-          {{ report.routing.finalTarget ? finalRuleSummary : t("未检测到 MATCH / FINAL 兜底规则") }}
+          {{ report.routing.finalTarget ? finalRuleSummary : t("inspection.noMatchFinalFallbackRuleDetected") }}
         </p>
       </div>
     </section>
@@ -457,14 +457,14 @@ function entryTags(tags?: string[]): string[] {
         <div class="ri-panel-title-wrap">
           <span class="ri-section-icon ri-tone--brand" aria-hidden="true"><Sparkles /></span>
           <div>
-            <h3 id="ri-report-capabilities-title" class="ri-panel-title">{{ t("功能画像") }}</h3>
+            <h3 id="ri-report-capabilities-title" class="ri-panel-title">{{ t("inspection.featureProfile") }}</h3>
             <p class="ri-panel-desc">{{ capabilitiesSummaryText }}</p>
           </div>
         </div>
       </header>
 
       <p v-if="!report.capabilities.length" class="ri-empty-note">
-        {{ t("未识别到常见功能特征；可展开下方规则明细查看具体内容") }}
+        {{ t("inspection.noFeaturesHint") }}
       </p>
       <div v-else class="ri-cap-grid">
         <article
@@ -478,7 +478,7 @@ function entryTags(tags?: string[]): string[] {
               <component :is="capabilityMeta(cap.id).icon" />
             </span>
             <h4 class="ri-cap-name">{{ capabilityLabel(cap.id) }}</h4>
-            <span class="ri-cap-count">{{ t("{count} 项证据", { count: cap.count }) }}</span>
+            <span class="ri-cap-count">{{ t("inspection.countEvidenceItems", { count: cap.count }) }}</span>
           </div>
           <div class="ri-chip-row">
             <span v-for="(ev, idx) in cap.evidence" :key="idx" class="ri-chip ri-chip--mono">
@@ -497,7 +497,7 @@ function entryTags(tags?: string[]): string[] {
         <div class="ri-panel-title-wrap">
           <span class="ri-section-icon ri-tone--teal" aria-hidden="true"><Split /></span>
           <div>
-            <h3 id="ri-report-routing-title" class="ri-panel-title">{{ t("分流策略分析") }}</h3>
+            <h3 id="ri-report-routing-title" class="ri-panel-title">{{ t("inspection.routingStrategyAnalysis") }}</h3>
             <p class="ri-panel-desc">{{ trafficSummary }}</p>
           </div>
         </div>
@@ -506,7 +506,7 @@ function entryTags(tags?: string[]): string[] {
       <div class="ri-analysis-grid">
         <div class="ri-analysis-card ri-tone--sky">
           <div class="ri-analysis-head">
-            <h4 class="ri-analysis-title">{{ t("中国大陆分流") }}</h4>
+            <h4 class="ri-analysis-title">{{ t("inspection.mainlandChinaRouting") }}</h4>
             <span class="ri-badge" :class="chinaModeTone">{{ chinaModeLabel }}</span>
           </div>
           <p class="ri-analysis-lead">{{ chinaSummary }}</p>
@@ -515,7 +515,7 @@ function entryTags(tags?: string[]): string[] {
             class="ri-evidence-groups"
           >
             <div v-if="report.routing.chinaDirect.length" class="ri-evidence-group">
-              <span class="ri-evidence-label">{{ t("直连证据") }}：</span>
+              <span class="ri-evidence-label">{{ t("inspection.directEvidence") }}：</span>
               <span
                 v-for="(ev, idx) in report.routing.chinaDirect"
                 :key="'direct-' + idx"
@@ -525,7 +525,7 @@ function entryTags(tags?: string[]): string[] {
               </span>
             </div>
             <div v-if="report.routing.chinaProxy.length" class="ri-evidence-group">
-              <span class="ri-evidence-label">{{ t("代理证据") }}：</span>
+              <span class="ri-evidence-label">{{ t("inspection.proxyEvidence") }}：</span>
               <span
                 v-for="(ev, idx) in report.routing.chinaProxy"
                 :key="'proxy-' + idx"
@@ -539,9 +539,9 @@ function entryTags(tags?: string[]): string[] {
 
         <div class="ri-analysis-card ri-tone--violet">
           <div class="ri-analysis-head">
-            <h4 class="ri-analysis-title">{{ t("目标分组与流量分布") }}</h4>
+            <h4 class="ri-analysis-title">{{ t("inspection.targetGroupsTrafficDistribution") }}</h4>
             <span v-if="report.routing.targets.length" class="ri-badge">
-              {{ t("{count} 个目标", { count: report.routing.targets.length }) }}
+              {{ t("inspection.countTargets", { count: report.routing.targets.length }) }}
             </span>
           </div>
           <p class="ri-analysis-lead">{{ targetSummary }}</p>
@@ -551,7 +551,7 @@ function entryTags(tags?: string[]): string[] {
               :key="target.target"
               class="ri-chip"
             >
-              {{ target.target }} · {{ roleLabel(target.role) }} · {{ t("{count} 项", { count: target.count }) }}
+              {{ target.target }} · {{ roleLabel(target.role) }} · {{ t("common.itemCount", { count: target.count }) }}
               <template v-if="target.groupKind"> · {{ target.groupKind }}</template>
             </span>
           </div>
@@ -559,12 +559,12 @@ function entryTags(tags?: string[]): string[] {
 
         <div class="ri-analysis-card ri-analysis-card--wide ri-tone--teal">
           <div class="ri-analysis-head">
-            <h4 class="ri-analysis-title">{{ t("地区分流") }}</h4>
+            <h4 class="ri-analysis-title">{{ t("inspection.regionalRouting") }}</h4>
             <span class="ri-badge">
               {{
                 report.routing.regionSplits.length
-                  ? t("{count} 个地区", { count: report.routing.regionSplits.length })
-                  : t("未检测到")
+                  ? t("inspection.countRegions", { count: report.routing.regionSplits.length })
+                  : t("inspection.notDetected")
               }}
             </span>
           </div>
@@ -586,11 +586,11 @@ function entryTags(tags?: string[]): string[] {
               </div>
               <p class="ri-region-desc">{{ regionKindDescription(split) }}</p>
               <div v-if="split.targets.length" class="ri-region-meta">
-                <span class="ri-meta-label">{{ t("目标") }}：</span>
+                <span class="ri-meta-label">{{ t("common.target") }}：</span>
                 <span v-for="target in split.targets" :key="target" class="ri-chip">{{ target }}</span>
               </div>
               <div v-if="split.selectors.length" class="ri-region-meta">
-                <span class="ri-meta-label">{{ t("选择器") }}：</span>
+                <span class="ri-meta-label">{{ t("inspection.selectors") }}：</span>
                 <span v-for="selector in split.selectors" :key="selector" class="ri-chip">
                   {{ selector }}
                 </span>
@@ -611,7 +611,7 @@ function entryTags(tags?: string[]): string[] {
         <div class="ri-panel-title-wrap">
           <span class="ri-section-icon ri-tone--amber" aria-hidden="true"><FileText /></span>
           <div>
-            <h3 id="ri-report-entries-title" class="ri-panel-title">{{ t("规则明细") }}</h3>
+            <h3 id="ri-report-entries-title" class="ri-panel-title">{{ t("inspection.ruleDetails") }}</h3>
             <p class="ri-panel-desc">{{ entriesSummary }}</p>
           </div>
         </div>
@@ -623,7 +623,7 @@ function entryTags(tags?: string[]): string[] {
             @click="entriesOpen = !entriesOpen"
           >
             <component :is="entriesOpen ? ChevronUp : ChevronDown" />
-            {{ entriesOpen ? t("收起规则明细") : t("展开规则明细") }}
+            {{ entriesOpen ? t("inspection.collapseRuleDetails") : t("inspection.expandRuleDetails") }}
           </button>
         </div>
       </header>
@@ -637,21 +637,21 @@ function entryTags(tags?: string[]): string[] {
               type="text"
               inputmode="search"
               class="ri-search-input"
-              :aria-label="t('搜索规则明细')"
-              :placeholder="t('按目标分组、规则内容或类型筛选')"
+              :aria-label="t('inspection.searchRuleDetails')"
+              :placeholder="t('inspection.filterTargetGroupRuleContentType')"
               autocomplete="off"
               spellcheck="false"
             />
           </div>
           <span class="ri-entry-count">
-            {{ t("显示 {shown} / {total} 条", { shown: visibleEntries.length, total: filteredEntries.length }) }}
+            {{ t("inspection.showingShownTotal", { shown: visibleEntries.length, total: filteredEntries.length }) }}
           </span>
           <span v-if="report.summary.entriesTruncated" class="ri-entry-count">
-            {{ t("规则内容较大，仅返回前 {max} 条明细", { max: 400 }) }}
+            {{ t("inspection.ruleContentLargeOnlyFirstMax", { max: 400 }) }}
           </span>
         </div>
 
-        <p v-if="!visibleEntries.length" class="ri-empty-note">{{ t("没有匹配的规则明细") }}</p>
+        <p v-if="!visibleEntries.length" class="ri-empty-note">{{ t("inspection.noMatchingRuleDetails") }}</p>
         <div v-else class="ri-entry-code">
           <div
             v-for="(entry, idx) in visibleEntries"
@@ -666,10 +666,10 @@ function entryTags(tags?: string[]): string[] {
                 <span class="ri-badge" :class="entryKindBadgeClass(entry.kind)">
                   {{ entryKindDesc(entry.kind) }}
                 </span>
-                <span class="ri-chip">{{ entry.target || t("无") }}</span>
+                <span class="ri-chip">{{ entry.target || t("inspection.none") }}</span>
                 <span class="ri-chip">{{ roleLabel(entry.role) }}</span>
                 <span v-if="!entry.enabled" class="ri-badge ri-badge--muted">
-                  {{ t("已停用") }}
+                  {{ t("common.disabled") }}
                 </span>
                 <span v-for="tag in entryTags(entry.tags)" :key="tag" class="ri-chip">{{ tag }}</span>
               </div>
@@ -684,12 +684,12 @@ function entryTags(tags?: string[]): string[] {
         </div>
         <div v-if="visibleEntries.length < filteredEntries.length" class="ri-more-wrap">
           <button type="button" class="ri-btn ri-btn--soft" @click="entryLimit += 150">
-            {{ t("显示更多") }}
+            {{ t("inspection.showMore") }}
           </button>
         </div>
       </UiCollapse>
       <p v-if="!entriesOpen" class="ri-empty-note">
-        {{ t("展开后可查看逐条规则、目标分组、角色与功能标签") }}
+        {{ t("inspection.expandViewEachRuleTargetGroup") }}
       </p>
     </section>
 
@@ -702,7 +702,7 @@ function entryTags(tags?: string[]): string[] {
         <div class="ri-panel-title-wrap">
           <span class="ri-section-icon ri-tone--green" aria-hidden="true"><Network /></span>
           <div>
-            <h3 id="ri-report-groups-title" class="ri-panel-title">{{ t("策略组") }}</h3>
+            <h3 id="ri-report-groups-title" class="ri-panel-title">{{ t("common.policyGroups") }}</h3>
             <p class="ri-panel-desc">{{ groupsSummary }}</p>
           </div>
         </div>
@@ -714,7 +714,7 @@ function entryTags(tags?: string[]): string[] {
             @click="groupsOpen = !groupsOpen"
           >
             <component :is="groupsOpen ? ChevronUp : ChevronDown" />
-            {{ groupsOpen ? t("收起策略组") : t("查看策略组") }}
+            {{ groupsOpen ? t("inspection.collapsePolicyGroups") : t("inspection.viewPolicyGroups") }}
           </button>
         </div>
       </header>
@@ -743,7 +743,7 @@ function entryTags(tags?: string[]): string[] {
         </div>
       </UiCollapse>
       <p v-if="!groupsOpen" class="ri-empty-note">
-        {{ t("展开后可查看策略组成员、类型与角色") }}
+        {{ t("inspection.expandViewPolicyGroupMembersType") }}
       </p>
     </section>
   </article>
