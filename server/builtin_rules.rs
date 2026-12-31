@@ -61,7 +61,7 @@ pub fn all() -> &'static [BuiltinRule] {
                 label: crate::rule_center::DEFAULT_RULE_NAME,
                 static_config: ONLINE_FULL_CF_INI,
                 upstream_source: ACL4SSR_ONLINE_FULL_CF_SOURCE,
-                synced_at: "2026-12-24",
+                synced_at: "2026-12-31",
                 postprocessors: &[Postprocessor::RegionPolicy],
             }]
         })

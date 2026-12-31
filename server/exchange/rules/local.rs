@@ -120,25 +120,103 @@ pub(crate) fn precheck(ini: &str, target: &str) -> Result<(), Failure> {
     LocalTemplate::parse(ini, target).map(|_| ())
 }
 
+enum CompiledRules {
+    Expanded(RuleSnapshot),
+    Providers(super::ProviderPlan),
+}
+
 pub(crate) struct LocalRule {
-    snapshot: RuleSnapshot,
+    compiled: CompiledRules,
     pub(crate) skipped_url_regex: usize,
     members: Vec<Vec<Member>>,
 }
+
+fn provider_names(urls: &[url::Url]) -> Vec<String> {
+    let mut used_lower = HashSet::from(["geosite-cn".to_owned()]);
+    let mut names = Vec::with_capacity(urls.len());
+    for url in urls {
+        let leaf = url.path().rsplit('/').next().unwrap_or("");
+        let stem = if leaf.len() >= 5 && leaf[leaf.len() - 5..].eq_ignore_ascii_case(".list") {
+            &leaf[..leaf.len() - 5]
+        } else if leaf.len() >= 4 && leaf[leaf.len() - 4..].eq_ignore_ascii_case(".txt") {
+            &leaf[..leaf.len() - 4]
+        } else {
+            leaf
+        };
+        let sanitized: String = stem
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+            .collect();
+        let trimmed = sanitized.trim_matches(['.', '-']);
+        let truncated = if trimmed.len() > 64 {
+            &trimmed[..64]
+        } else {
+            trimmed
+        };
+        let base = if truncated.is_empty() {
+            "ruleset"
+        } else {
+            truncated
+        };
+        let mut candidate = base.to_owned();
+        let mut suffix = 2usize;
+        while !used_lower.insert(candidate.to_ascii_lowercase()) {
+            candidate = format!("{base}_{suffix}");
+            suffix += 1;
+        }
+        names.push(candidate);
+    }
+    names
+}
+
+fn format_inline_rule(target: &str, rule: &str) -> String {
+    if matches!(rule, "FINAL" | "MATCH") {
+        format!("MATCH,{target}")
+    } else if let Some(prefix) = rule
+        .strip_suffix(",no-resolve")
+        .filter(|prefix| prefix.contains(','))
+    {
+        format!("{prefix},{target},no-resolve")
+    } else {
+        format!("{rule},{target}")
+    }
+}
+
 impl LocalRule {
+    #[cfg(test)]
     pub async fn compile(state: &AppState, ini: &str, target: &str) -> Result<Self, Failure> {
+        Self::compile_with_providers(state, ini, target, false).await
+    }
+
+    pub async fn compile_with_providers(
+        state: &AppState,
+        ini: &str,
+        target: &str,
+        use_providers: bool,
+    ) -> Result<Self, Failure> {
         let template = LocalTemplate::parse(ini, target)?;
+        if use_providers && matches!(target, "clash" | "mihomo") {
+            let plan = super::prepare_providers(state, &template.ini).await?;
+            return Ok(Self {
+                compiled: CompiledRules::Providers(plan),
+                skipped_url_regex: 0,
+                members: template.members,
+            });
+        }
         let clash = matches!(target, "clash" | "clashr" | "mihomo");
         let (snapshot, skipped_url_regex) = prepare_for(state, &template.ini, clash).await?;
         Ok(Self {
-            snapshot,
+            compiled: CompiledRules::Expanded(snapshot),
             skipped_url_regex,
             members: template.members,
         })
     }
 
     fn build(&self, proxies: &[Value], labels: &[String]) -> Result<Mapping, Failure> {
-        let rules = &self.snapshot.rules;
+        let rules = match &self.compiled {
+            CompiledRules::Expanded(snapshot) => &snapshot.rules,
+            CompiledRules::Providers(plan) => &plan.rules,
+        };
         if proxies.len() != labels.len() {
             return Err(Failure::OUTPUT);
         }
@@ -202,10 +280,54 @@ impl LocalRule {
             doc.remove(key);
         }
         doc.insert("proxy-groups".into(), Value::Sequence(groups));
-        doc.insert(
-            "rules".into(),
-            Value::Sequence(output::render_rules(rules, None, &targets)?),
-        );
+        match &self.compiled {
+            CompiledRules::Expanded(snapshot) => {
+                doc.insert(
+                    "rules".into(),
+                    Value::Sequence(output::render_rules(&snapshot.rules, None, &targets)?),
+                );
+            }
+            CompiledRules::Providers(plan) => {
+                if plan.rules.generate == Some(false) && !plan.rules.entries.is_empty() {
+                    return Err(unsupported());
+                }
+                let names = provider_names(&plan.list_urls);
+                let mut rule_providers = Mapping::new();
+                let mut rendered_rules = Vec::with_capacity(plan.rules.entries.len());
+                for entry in &plan.rules.entries {
+                    match entry {
+                        super::Entry::Inline { target, rule } => {
+                            if !targets.contains(target.as_str()) {
+                                return Err(unsupported());
+                            }
+                            rendered_rules.push(Value::String(format_inline_rule(target, rule)));
+                        }
+                        super::Entry::List { target, index } => {
+                            if !targets.contains(target.as_str()) {
+                                return Err(unsupported());
+                            }
+                            let url = plan.list_urls.get(*index).ok_or(Failure::INVALID)?;
+                            let name = names.get(*index).ok_or(Failure::INVALID)?;
+                            let key = Value::String(name.clone());
+                            if !rule_providers.contains_key(&key) {
+                                let mut spec = Mapping::new();
+                                spec.insert("type".into(), "http".into());
+                                spec.insert("behavior".into(), "classical".into());
+                                spec.insert("format".into(), "text".into());
+                                spec.insert("url".into(), Value::String(url.as_str().to_owned()));
+                                spec.insert("interval".into(), 86_400u32.into());
+                                rule_providers.insert(key, Value::Mapping(spec));
+                            }
+                            rendered_rules.push(Value::String(format!("RULE-SET,{name},{target}")));
+                        }
+                    }
+                }
+                if !rule_providers.is_empty() {
+                    doc.insert("rule-providers".into(), Value::Mapping(rule_providers));
+                }
+                doc.insert("rules".into(), Value::Sequence(rendered_rules));
+            }
+        }
         Ok(doc)
     }
 }
@@ -302,7 +424,7 @@ mod tests {
         let (snapshot, skipped_url_regex) = plan.finish_for(docs, true).unwrap();
         assert_eq!(skipped_url_regex, 2);
         let rule = LocalRule {
-            snapshot,
+            compiled: CompiledRules::Expanded(snapshot),
             skipped_url_regex,
             members: template.members,
         };
@@ -389,5 +511,55 @@ mod tests {
         assert_eq!(doc["rules"][0], "MATCH,Route");
         assert!(precheck("[custom]\ncustom_proxy_group=Bad`select`(invalid", "clash").is_err());
         assert!(precheck(crate::builtin_rules::all()[0].static_config, "clash").is_ok());
+    }
+
+    #[tokio::test]
+    async fn provider_mode_emits_http_classical_providers_and_preserves_inline_game_rules() {
+        let mut cfg = crate::config::ServerConfig::from_env();
+        cfg.db_path = ":memory:".into();
+        let s = AppState::new(cfg).unwrap();
+        let ini = crate::builtin_rules::all()[0].static_config;
+        let rule = LocalRule::compile_with_providers(&s, ini, "mihomo", true)
+            .await
+            .unwrap();
+        let doc = serde_yaml::from_str("proxies: [{name: JP-1}]").unwrap();
+        let raw = assemble(doc, &["Group".into()], Some(&rule), false).unwrap();
+        let doc: Value = serde_yaml::from_slice(&raw).unwrap();
+        let providers = doc["rule-providers"].as_mapping().unwrap();
+        for name in ["PlayStore", "OpenAi", "ChinaDomain", "China", "GameDownloadCN", "ChinaCompanyIp"] {
+            let item = providers.get(name).unwrap_or_else(|| panic!("missing provider {name}"));
+            assert_eq!(item["type"], "http");
+            assert_eq!(item["behavior"], "classical");
+            assert_eq!(item["format"], "text");
+            assert_eq!(item["interval"], 86_400);
+            assert!(item.get("path").is_none());
+        }
+        assert!(providers.len() >= 40);
+        let rules: Vec<&str> = doc["rules"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert!(rules.contains(&"DOMAIN-SUFFIX,aki-game.com,🎯 全球直连"));
+        assert!(rules.contains(&"DOMAIN-SUFFIX,kurogame.com,🎯 全球直连"));
+        assert!(rules.contains(&"DOMAIN-SUFFIX,weixinbridge.com,🎯 全球直连"));
+        assert!(rules.contains(&"RULE-SET,China,🎯 全球直连"));
+        assert!(rules.contains(&"RULE-SET,GameDownloadCN,🎯 全球直连"));
+        assert!(rules.contains(&"GEOIP,CN,🎯 全球直连"));
+        assert!(rules.last().unwrap().starts_with("MATCH,"));
+    }
+
+    #[test]
+    fn provider_names_deduplicate_and_avoid_geosite_cn() {
+        let urls = [
+            url::Url::parse("https://raw.githubusercontent.com/a/b/main/geosite-cn.list").unwrap(),
+            url::Url::parse("https://raw.githubusercontent.com/a/b/main/Game.list").unwrap(),
+            url::Url::parse("https://raw.githubusercontent.com/c/d/main/game.txt").unwrap(),
+        ];
+        assert_eq!(
+            provider_names(&urls),
+            vec!["geosite-cn_2", "Game", "game_2"]
+        );
     }
 }

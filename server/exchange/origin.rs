@@ -54,7 +54,18 @@ impl Origin {
                     job.ini.clone()
                 };
                 if let Some(text) = ini {
-                    self.rule = Some(local::LocalRule::compile(state, &text, job.target).await?);
+                    let agent = crate::proxy::upstream_user_agent(job.headers);
+                    let ua = agent.as_ref().and_then(|h| h.to_str().ok()).unwrap_or_default();
+                    let use_providers = formats::supports_rule_providers(job.target, ua, job.query);
+                    self.rule = Some(
+                        local::LocalRule::compile_with_providers(
+                            state,
+                            &text,
+                            job.target,
+                            use_providers,
+                        )
+                        .await?,
+                    );
                 }
             }
             let mut query = job.query.to_owned();

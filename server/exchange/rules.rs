@@ -285,6 +285,29 @@ struct Cached {
     skipped: usize,
 }
 
+#[derive(Clone)]
+struct ProviderPlan {
+    rules: Rules,
+    list_urls: Vec<Url>,
+}
+
+async fn prepare_providers(
+    state: &AppState,
+    ini: &str,
+) -> Result<ProviderPlan, Failure> {
+    let mut plan = Plan::parse(ini)?;
+    if let Some(url) = &plan.base {
+        let yaml = dependency::fetch_base(state, url).await?;
+        let base = Base::parse(&yaml)?;
+        base.render()?;
+        plan.rules.base = Some(base);
+    }
+    Ok(ProviderPlan {
+        rules: plan.rules,
+        list_urls: plan.lists,
+    })
+}
+
 async fn prepare_for(
     state: &AppState,
     ini: &str,

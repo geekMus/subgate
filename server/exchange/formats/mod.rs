@@ -3,7 +3,7 @@ mod apple;
 mod clash;
 mod nodes;
 
-pub(crate) use clash::{render_clash, supports_inline_provider};
+pub(crate) use clash::{render_clash, supports_inline_provider, supports_rule_providers};
 
 use super::Failure;
 use crate::cache::CachedResponse;

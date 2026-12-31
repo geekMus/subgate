@@ -1135,6 +1135,23 @@ fn glob_match(pattern: &str, value: &str) -> bool {
     pi == pattern.len()
 }
 
+fn rule_target_index(parts: &[&str]) -> usize {
+    let mut target_idx = parts.len() - 1;
+    while target_idx > 1 {
+        let flag = parts[target_idx].trim();
+        if flag.eq_ignore_ascii_case("no-resolve")
+            || flag.eq_ignore_ascii_case("src")
+            || flag.eq_ignore_ascii_case("pre-resolve")
+            || flag.eq_ignore_ascii_case("no-redirect")
+        {
+            target_idx -= 1;
+        } else {
+            break;
+        }
+    }
+    target_idx
+}
+
 fn remove_output_groups(doc: &mut Value, patterns: &[String]) -> bool {
     if patterns.is_empty() {
         return false;
@@ -1210,23 +1227,15 @@ fn remove_output_groups(doc: &mut Value, patterns: &[String]) -> bool {
             let Some(text) = rule.as_str() else {
                 continue;
             };
-            let parts: Vec<&str> = text.split(',').collect();
+            let mut parts: Vec<&str> = text.split(',').collect();
             if parts.len() < 2 {
                 continue;
             }
-            let rewritten: Vec<String> = parts
-                .iter()
-                .map(|part| {
-                    let value = part.trim();
-                    removed
-                        .get(value)
-                        .cloned()
-                        .unwrap_or_else(|| value.to_string())
-                })
-                .collect();
-            let joined = rewritten.join(",");
-            if joined != text {
-                *rule = Value::String(joined);
+            let target_idx = rule_target_index(&parts);
+            let value = parts[target_idx].trim();
+            if let Some(replacement) = removed.get(value) {
+                parts[target_idx] = replacement.as_str();
+                *rule = Value::String(parts.join(","));
             }
         }
     }
@@ -1337,19 +1346,7 @@ fn drop_direct_only_groups(doc: &mut Value, enabled: bool) -> bool {
             if parts.len() < 2 {
                 continue;
             }
-            let mut target_idx = parts.len() - 1;
-            while target_idx > 1 {
-                let flag = parts[target_idx].trim();
-                if flag.eq_ignore_ascii_case("no-resolve")
-                    || flag.eq_ignore_ascii_case("src")
-                    || flag.eq_ignore_ascii_case("pre-resolve")
-                    || flag.eq_ignore_ascii_case("no-redirect")
-                {
-                    target_idx -= 1;
-                } else {
-                    break;
-                }
-            }
+            let target_idx = rule_target_index(&parts);
             if all_removed.contains(parts[target_idx].trim()) {
                 parts[target_idx] = "DIRECT";
                 *rule = Value::String(parts.join(","));
@@ -1546,10 +1543,15 @@ fn build_default_fake_ip_dns() -> Value {
     Value::Mapping(dns)
 }
 
+const GEOSITE_CN_MRS_URL: &str =
+    "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/cn.mrs";
+
 /// 防 DNS 泄露后处理：
-/// 1. 为 `IP-CIDR` / `IP-CIDR6` / `GEOIP` / `IP-ASN` 规则补齐 `no-resolve`，
-///    防止规则模式匹配到这些规则时被迫在本地解析未命中域名规则的海外域名。
-/// 2. 若文档已包含 `dns:` 段且 `enhanced-mode` 非 `fake-ip`（如 `redir-host`），
+/// 1. 为 `IP-CIDR` / `IP-CIDR6` / `GEOIP` / `IP-ASN` 规则，以及非 `domain` 行为的 `RULE-SET`
+///    规则补齐 `no-resolve`，防止规则模式匹配时被迫在本地解析未命中域名规则的海外域名。
+/// 2. 当文档包含 `rule-providers` 且存在 `GEOIP,CN,<target>`（尚未引入 `geosite/cn.*`）时，
+///    自动注入 MetaCubeX `geosite-cn`（`.mrs`）域名提供者并插在 `GEOIP,CN` 之前，补齐现代国内域名直连覆盖。
+/// 3. 若文档已包含 `dns:` 段且 `enhanced-mode` 非 `fake-ip`（如 `redir-host`），
 ///    统一调整为 `fake-ip`；若文档完全缺少 `dns:` 段，自动注入最小 `fake-ip` DNS 段。
 fn apply_dns_leak_prevention(doc: &mut Value, enabled: bool) -> bool {
     if !enabled {
@@ -1559,8 +1561,42 @@ fn apply_dns_leak_prevention(doc: &mut Value, enabled: bool) -> bool {
         return false;
     };
     let mut changed = false;
+    let domain_providers: HashSet<String> = map_get(root, "rule-providers")
+        .and_then(Value::as_mapping)
+        .map(|providers| {
+            providers
+                .iter()
+                .filter_map(|(k, v)| {
+                    let name = k.as_str()?;
+                    let is_domain = v
+                        .as_mapping()
+                        .and_then(|m| map_get(m, "behavior"))
+                        .and_then(Value::as_str)
+                        .is_some_and(|b| b.trim().eq_ignore_ascii_case("domain"));
+                    is_domain.then(|| name.to_owned())
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let has_geosite_cn_provider = map_get(root, "rule-providers")
+        .and_then(Value::as_mapping)
+        .is_some_and(|providers| {
+            providers.values().any(|v| {
+                v.as_mapping()
+                    .and_then(|m| map_get(m, "url"))
+                    .and_then(Value::as_str)
+                    .is_some_and(|u| {
+                        u.to_ascii_lowercase()
+                            .contains("meta-rules-dat/meta/geo/geosite/cn.")
+                    })
+            })
+        });
+    let mut geosite_cn_insert: Option<(usize, String)> = None;
+    let has_rule_providers = map_get(root, "rule-providers")
+        .and_then(Value::as_mapping)
+        .is_some();
     if let Some(rules) = map_get_mut(root, "rules").and_then(Value::as_sequence_mut) {
-        for rule in rules.iter_mut() {
+        for (idx, rule) in rules.iter_mut().enumerate() {
             let Some(text) = rule.as_str() else {
                 continue;
             };
@@ -1569,11 +1605,26 @@ fn apply_dns_leak_prevention(doc: &mut Value, enabled: bool) -> bool {
                 continue;
             }
             let kind = parts[0].trim();
-            if !(kind.eq_ignore_ascii_case("IP-CIDR")
+            if has_rule_providers
+                && !has_geosite_cn_provider
+                && geosite_cn_insert.is_none()
+                && kind.eq_ignore_ascii_case("GEOIP")
+                && parts[1].trim().eq_ignore_ascii_case("CN")
+                && parts.len() >= 3
+            {
+                let target = parts[rule_target_index(&parts)].trim().to_owned();
+                if !target.is_empty() {
+                    geosite_cn_insert = Some((idx, target));
+                }
+            }
+            let needs_no_resolve = kind.eq_ignore_ascii_case("IP-CIDR")
                 || kind.eq_ignore_ascii_case("IP-CIDR6")
                 || kind.eq_ignore_ascii_case("GEOIP")
-                || kind.eq_ignore_ascii_case("IP-ASN"))
-            {
+                || kind.eq_ignore_ascii_case("IP-ASN")
+                || (kind.eq_ignore_ascii_case("RULE-SET")
+                    && parts.len() >= 3
+                    && !domain_providers.contains(parts[1].trim()));
+            if !needs_no_resolve {
                 continue;
             }
             let has_no_resolve = parts[2..]
@@ -1583,6 +1634,39 @@ fn apply_dns_leak_prevention(doc: &mut Value, enabled: bool) -> bool {
                 *rule = Value::String(format!("{},no-resolve", text.trim_end()));
                 changed = true;
             }
+        }
+    }
+    if let Some((geoip_idx, target)) = geosite_cn_insert {
+        let mut provider_name = String::new();
+        if let Some(providers) = map_get_mut(root, "rule-providers").and_then(Value::as_mapping_mut)
+        {
+            provider_name = if map_get(providers, "geosite-cn").is_none() {
+                "geosite-cn".to_owned()
+            } else {
+                let mut candidate = "subgate-geosite-cn".to_owned();
+                let mut suffix = 2usize;
+                while map_get(providers, &candidate).is_some() {
+                    candidate = format!("subgate-geosite-cn-{suffix}");
+                    suffix += 1;
+                }
+                candidate
+            };
+            let mut spec = Mapping::new();
+            map_set(&mut spec, "type", Value::String("http".into()));
+            map_set(&mut spec, "behavior", Value::String("domain".into()));
+            map_set(&mut spec, "format", Value::String("mrs".into()));
+            map_set(&mut spec, "url", Value::String(GEOSITE_CN_MRS_URL.into()));
+            map_set(&mut spec, "interval", Value::Number(86_400u32.into()));
+            map_set(providers, &provider_name, Value::Mapping(spec));
+        }
+        if !provider_name.is_empty()
+            && let Some(rules) = map_get_mut(root, "rules").and_then(Value::as_sequence_mut)
+        {
+            rules.insert(
+                geoip_idx,
+                Value::String(format!("RULE-SET,{provider_name},{target}")),
+            );
+            changed = true;
         }
     }
     if let Some(dns) = map_get_mut(root, "dns").and_then(Value::as_mapping_mut) {
@@ -3467,5 +3551,181 @@ rules:
             .filter_map(Value::as_str)
             .collect();
         assert_eq!(ns, vec!["https://custom.dns.example/dns-query"]);
+    }
+
+    #[test]
+    fn prevent_dns_leak_handles_rule_providers_and_injects_geosite_cn() {
+        let yaml = r#"
+proxies:
+  - name: "JP 01"
+    type: ss
+    server: 1.2.3.4
+    port: 443
+proxy-groups:
+  - name: "🚀 节点选择"
+    type: select
+    proxies:
+      - "JP 01"
+  - name: "🎯 全球直连"
+    type: select
+    proxies:
+      - DIRECT
+  - name: "SameName"
+    type: select
+    proxies:
+      - "JP 01"
+rule-providers:
+  SameName:
+    type: http
+    behavior: classical
+    format: text
+    url: https://raw.githubusercontent.com/example/rules/main/SameName.list
+    interval: 86400
+  CustomDomain:
+    type: http
+    behavior: domain
+    format: mrs
+    url: https://raw.githubusercontent.com/example/rules/main/domain.mrs
+    interval: 86400
+  CustomIp:
+    type: http
+    behavior: ipcidr
+    format: mrs
+    url: https://raw.githubusercontent.com/example/rules/main/ip.mrs
+    interval: 86400
+rules:
+  - "RULE-SET,SameName,SameName"
+  - "RULE-SET,CustomDomain,🚀 节点选择"
+  - "RULE-SET,CustomIp,🎯 全球直连"
+  - "GEOIP,CN,🎯 全球直连"
+  - "MATCH,🚀 节点选择"
+"#;
+        let cfg = RegionPolicyConfig {
+            prevent_dns_leak: true,
+            drop_direct_only_groups: true,
+            removed_groups: vec!["SameName".into()],
+            ..RegionPolicyConfig::default()
+        };
+        let out = process_clash_yaml(yaml.as_bytes(), &HashMap::new(), &cfg);
+        let body = out.body.expect("rule-providers document should be processed");
+        let doc: Value = serde_yaml::from_slice(&body).unwrap();
+        let providers = doc.get("rule-providers").and_then(Value::as_mapping).unwrap();
+        let geosite = map_get(providers, "geosite-cn").unwrap().as_mapping().unwrap();
+        assert_eq!(map_get(geosite, "type").and_then(Value::as_str), Some("http"));
+        assert_eq!(map_get(geosite, "behavior").and_then(Value::as_str), Some("domain"));
+        assert_eq!(map_get(geosite, "format").and_then(Value::as_str), Some("mrs"));
+        assert_eq!(map_get(geosite, "url").and_then(Value::as_str), Some(GEOSITE_CN_MRS_URL));
+        assert_eq!(map_get(geosite, "interval").and_then(Value::as_u64), Some(86_400));
+
+        let rules: Vec<&str> = doc["rules"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        // SameName provider name must remain untouched while its target group is rewritten.
+        assert_eq!(rules[0], "RULE-SET,SameName,JP 01,no-resolve");
+        assert_eq!(rules[1], "RULE-SET,CustomDomain,🚀 节点选择");
+        assert_eq!(rules[2], "RULE-SET,CustomIp,DIRECT,no-resolve");
+        assert_eq!(rules[3], "RULE-SET,geosite-cn,DIRECT");
+        assert_eq!(rules[4], "GEOIP,CN,DIRECT,no-resolve");
+        assert_eq!(rules[5], "MATCH,🚀 节点选择");
+
+        let second = process_clash_yaml(&body, &HashMap::new(), &cfg);
+        assert!(second.body.is_none(), "second pass must be idempotent");
+    }
+
+    #[test]
+    fn prevent_dns_leak_skips_geosite_cn_without_providers_or_when_disabled() {
+        let expanded_yaml = r#"
+proxies:
+  - name: "JP 01"
+    type: ss
+    server: 1.2.3.4
+    port: 443
+proxy-groups:
+  - name: "🚀 节点选择"
+    type: select
+    proxies:
+      - "JP 01"
+rules:
+  - "GEOIP,CN,DIRECT"
+  - "MATCH,🚀 节点选择"
+"#;
+        let on = RegionPolicyConfig {
+            prevent_dns_leak: true,
+            ..RegionPolicyConfig::default()
+        };
+        let out = process_clash_yaml(expanded_yaml.as_bytes(), &HashMap::new(), &on);
+        let doc: Value = serde_yaml::from_slice(&out.body.unwrap()).unwrap();
+        assert!(doc.get("rule-providers").is_none());
+
+        let with_providers_no_geoip = r#"
+proxies:
+  - name: "JP 01"
+    type: ss
+    server: 1.2.3.4
+    port: 443
+proxy-groups:
+  - name: "🚀 节点选择"
+    type: select
+    proxies:
+      - "JP 01"
+rule-providers:
+  Demo:
+    type: http
+    behavior: classical
+    format: text
+    url: https://raw.githubusercontent.com/example/rules/main/Demo.list
+    interval: 86400
+rules:
+  - "RULE-SET,Demo,DIRECT"
+  - "MATCH,🚀 节点选择"
+"#;
+        let out2 = process_clash_yaml(with_providers_no_geoip.as_bytes(), &HashMap::new(), &on);
+        let doc2: Value = serde_yaml::from_slice(&out2.body.unwrap()).unwrap();
+        let providers2 = doc2["rule-providers"].as_mapping().unwrap();
+        assert!(map_get(providers2, "geosite-cn").is_none());
+
+        let with_providers_and_geoip = r#"
+proxies:
+  - name: "JP 01"
+    type: ss
+    server: 1.2.3.4
+    port: 443
+proxy-groups:
+  - name: "🚀 节点选择"
+    type: select
+    proxies:
+      - "JP 01"
+rule-providers:
+  Demo:
+    type: http
+    behavior: classical
+    format: text
+    url: https://raw.githubusercontent.com/example/rules/main/Demo.list
+    interval: 86400
+rules:
+  - "RULE-SET,Demo,DIRECT"
+  - "GEOIP,CN,DIRECT"
+  - "MATCH,🚀 节点选择"
+"#;
+        let off = RegionPolicyConfig {
+            prevent_dns_leak: false,
+            ..RegionPolicyConfig::default()
+        };
+        let out3 = process_clash_yaml(with_providers_and_geoip.as_bytes(), &HashMap::new(), &off);
+        let doc3: Value = serde_yaml::from_slice(&out3.body.unwrap()).unwrap();
+        let providers3 = doc3["rule-providers"].as_mapping().unwrap();
+        assert!(map_get(providers3, "geosite-cn").is_none());
+        assert!(doc3.get("dns").is_none());
+        let rules3: Vec<&str> = doc3["rules"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert_eq!(rules3[0], "RULE-SET,Demo,DIRECT");
+        assert_eq!(rules3[1], "GEOIP,CN,DIRECT");
     }
 }

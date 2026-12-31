@@ -3378,6 +3378,11 @@ pub async fn handle_agg_rule_conversion(
         if !upstream_config_url.is_empty() {
             ser.append_pair("config", &upstream_config_url);
         }
+        if let Some(expand) = crate::exchange::formats::param(origin_query, "expand")
+            .filter(|v| matches!(v.as_str(), "0" | "1" | "true" | "false"))
+        {
+            ser.append_pair("expand", &expand);
+        }
         ser.append_pair("emoji", "true");
         ser.append_pair("new_name", "true");
         ser.finish()
