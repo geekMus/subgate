@@ -987,7 +987,7 @@ fn is_reserved_profile_token(value: &str) -> bool {
     RESERVED_PROFILE_TOKENS.contains(&value)
 }
 
-fn valid_token(raw: &str) -> bool {
+pub(crate) fn valid_token(raw: &str) -> bool {
     let value = raw.trim();
     if !(TOKEN_MIN_LEN..=TOKEN_MAX_LEN).contains(&value.len()) {
         return false;
@@ -5124,41 +5124,96 @@ pub enum ServeProfileOutcome {
     LimitReached,
 }
 
-pub fn record_profile_access_by_token(
+/// Charge local `/sub` inputs together only when serving a conversion, never during preview.
+pub(crate) fn record_source_accesses(
     db: &GuardDatabase,
-    token: &str,
+    sources: &[(String, Option<String>)],
     log: AggAccessLogInput<'_>,
-) {
-    let normalized = token.trim().to_ascii_lowercase();
-    if !valid_token(&normalized) {
-        return;
+    renew: bool,
+    browser: bool,
+) -> Result<ProfileAccessOutcome, String> {
+    use crate::db::ShortLinkTouchOutcome;
+
+    if sources.is_empty() {
+        return Ok(ProfileAccessOutcome::Allowed);
     }
-    let _ = db.with_conn(|conn| {
+    // A profile has one log entry (prefer its first short code), but each alias has its own quota.
+    let mut profiles = std::collections::BTreeMap::new();
+    let mut links = std::collections::BTreeMap::new();
+    for (token, code) in sources {
+        let token = token.trim().to_ascii_lowercase();
+        if !valid_token(&token) {
+            return Ok(ProfileAccessOutcome::NotFound);
+        }
+        let first_code = profiles.entry(token.clone()).or_insert(None);
+        if let Some(code) = code {
+            let Some(code) = crate::short_links::normalize_lookup_code(code) else {
+                return Ok(ProfileAccessOutcome::NotFound);
+            };
+            if links
+                .insert(code.clone(), token.clone())
+                .is_some_and(|prev| prev != token)
+            {
+                return Ok(ProfileAccessOutcome::NotFound);
+            }
+            first_code.get_or_insert(code);
+        }
+    }
+
+    db.with_conn(|conn| {
         let tx = conn.unchecked_transaction()?;
-        let changed = tx.execute(
-            "UPDATE agg_profiles
-             SET last_access_at = MAX(COALESCE(last_access_at, 0), ?1),
-                 access_count = access_count + 1
-             WHERE token = ?2
-               AND enabled = 1
-               AND (max_access_count IS NULL OR access_count < max_access_count)",
-            params![log.ts, &normalized],
-        )?;
-        if changed == 0 {
-            return tx.commit();
+        for (code, token) in links {
+            match db.touch_short_link_access_conn(&tx, &code, log.ts, renew)? {
+                ShortLinkTouchOutcome::Allowed(link) => {
+                    let (path, _) = crate::short_links::split_target_path(&link.target_path);
+                    if !path
+                        .strip_prefix("/agg/")
+                        .is_some_and(|t| t.eq_ignore_ascii_case(&token))
+                    {
+                        return Ok(ProfileAccessOutcome::NotFound);
+                    }
+                }
+                ShortLinkTouchOutcome::NotFound => return Ok(ProfileAccessOutcome::NotFound),
+                ShortLinkTouchOutcome::LimitReached => return Ok(ProfileAccessOutcome::LimitReached),
+            }
         }
-        let profile_id: Option<i64> = tx
-            .query_row(
-                "SELECT id FROM agg_profiles WHERE token = ?1",
-                [&normalized],
-                |row| row.get(0),
-            )
-            .ok();
-        if let Some(profile_id) = profile_id {
-            insert_agg_access_log_conn(&tx, profile_id, &log)?;
+        for (token, code) in profiles {
+            let profile_id: Option<i64> = tx
+                .query_row(
+                    "UPDATE agg_profiles
+                     SET last_access_at = MAX(COALESCE(last_access_at, 0), ?1),
+                         access_count = access_count + 1
+                     WHERE token = ?2 AND enabled = 1 AND (NOT ?3 OR block_browser = 0)
+                       AND (max_access_count IS NULL OR access_count < max_access_count)
+                     RETURNING id",
+                    params![log.ts, token, browser],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let Some(profile_id) = profile_id else {
+                let accessible: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM agg_profiles
+                     WHERE token = ?1 AND enabled = 1 AND (NOT ?2 OR block_browser = 0))",
+                    params![token, browser],
+                    |row| row.get(0),
+                )?;
+                return Ok(if accessible {
+                    ProfileAccessOutcome::LimitReached
+                } else {
+                    ProfileAccessOutcome::NotFound
+                });
+            };
+            let entry = AggAccessLogInput {
+                via: if code.is_some() { "short_link" } else { log.via },
+                short_code: code.as_deref().unwrap_or(log.short_code),
+                ..log
+            };
+            insert_agg_access_log_conn(&tx, profile_id, &entry)?;
         }
-        tx.commit()
-    });
+        tx.commit()?;
+        Ok(ProfileAccessOutcome::Allowed)
+    })
+    .map_err(|err| err.to_string())
 }
 
 /// Labels follow the sorted node order and are never serialized into a converter input.
@@ -6127,6 +6182,149 @@ Connection: close
         assert_eq!(userinfo.total, Some(1000));
         assert_eq!(userinfo.upload, Some(100));
         assert_eq!(userinfo.download, Some(200));
+    }
+
+    fn source_access_db() -> GuardDatabase {
+        let db = GuardDatabase::open(":memory:").unwrap();
+        db.with_conn(|conn| {
+            conn.execute_batch(
+                "INSERT INTO agg_profiles (name, token, block_browser, created_at, updated_at)
+                 VALUES ('one', 'sourceonerecord1', 0, 1, 1), ('two', 'sourcetworecord2', 1, 1, 1);",
+            )
+        })
+        .unwrap();
+        for code in ["first", "alias"] {
+            db.insert_short_link(code, "/agg/sourceonerecord1?target=clash", "", 1, 1000, 1)
+                .unwrap();
+        }
+        db
+    }
+
+    fn source_access_log() -> AggAccessLogInput<'static> {
+        AggAccessLogInput {
+            client_ip: "127.0.0.1",
+            user_agent: "Clash",
+            format: "clash",
+            via: "convert",
+            short_code: "",
+            rule_url: "",
+            node_count: 1,
+            status: 200,
+            ts: 200,
+        }
+    }
+
+    #[test]
+    fn source_access_deduplicates_profiles_and_each_alias() {
+        let db = source_access_db();
+        let sources = [
+            ("SOURCEONERECORD1".into(), None),
+            ("sourceonerecord1".into(), Some("first".into())),
+            ("sourceonerecord1".into(), Some("FIRST".into())),
+            ("sourceonerecord1".into(), Some("alias".into())),
+        ];
+        assert_eq!(
+            record_source_accesses(&db, &sources, source_access_log(), true, true).unwrap(),
+            ProfileAccessOutcome::Allowed
+        );
+        for code in ["first", "alias"] {
+            let link = db.get_short_link_by_code(code).unwrap().unwrap();
+            assert_eq!(link.access_count, 1);
+            assert_eq!(link.last_accessed_at, Some(200));
+            assert_eq!(link.expires_at, 200 + 86_400_000);
+        }
+        let stats: (i64, i64) = db
+            .with_conn(|conn| {
+                conn.query_row(
+                    "SELECT access_count, (SELECT COUNT(*) FROM agg_access_logs
+                     WHERE via = 'short_link' AND short_code = 'first')
+                     FROM agg_profiles WHERE name = 'one'",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+            })
+            .unwrap();
+        assert_eq!(stats, (1, 1));
+    }
+
+    #[test]
+    fn source_access_rolls_back_on_target_change_or_browser_block() {
+        let db = source_access_db();
+        let first = ("sourceonerecord1".into(), Some("first".into()));
+        for code in [Some("alias".into()), None] {
+            let browser = code.is_none();
+            let sources = [first.clone(), ("sourcetworecord2".into(), code)];
+            assert_eq!(
+                record_source_accesses(&db, &sources, source_access_log(), true, browser).unwrap(),
+                ProfileAccessOutcome::NotFound
+            );
+        }
+        for code in ["first", "alias"] {
+            let link = db.get_short_link_by_code(code).unwrap().unwrap();
+            assert_eq!(link.access_count, 0);
+            assert_eq!(link.last_accessed_at, None);
+            assert_eq!(link.expires_at, 1000);
+        }
+        assert!(list_profiles(&db).unwrap().iter().all(|p| p.access_count == 0));
+        let logs: i64 = db
+            .with_conn(|conn| conn.query_row("SELECT COUNT(*) FROM agg_access_logs", [], |r| r.get(0)))
+            .unwrap();
+        assert_eq!(logs, 0);
+    }
+
+    #[test]
+    fn source_access_concurrent_limits_roll_back_the_entire_request() {
+        for limit in [
+            "UPDATE agg_profiles SET max_access_count = 2 WHERE name = 'two'",
+            "UPDATE short_links SET max_access_count = 2 WHERE code = 'first'",
+        ] {
+            let db = source_access_db();
+            db.with_conn(|conn| conn.execute(limit, [])).unwrap();
+            let barrier = std::sync::Barrier::new(8);
+            let sources = [
+                ("sourceonerecord1".into(), Some("first".into())),
+                ("sourceonerecord1".into(), Some("alias".into())),
+                ("sourcetworecord2".into(), None),
+            ];
+            std::thread::scope(|scope| {
+                let handles: Vec<_> = (0..8)
+                    .map(|_| {
+                        scope.spawn(|| {
+                            barrier.wait();
+                            record_source_accesses(&db, &sources, source_access_log(), false, false)
+                                .unwrap()
+                        })
+                    })
+                    .collect();
+                let mut allowed = 0;
+                for handle in handles {
+                    match handle.join().unwrap() {
+                        ProfileAccessOutcome::Allowed => allowed += 1,
+                        ProfileAccessOutcome::LimitReached => {}
+                        ProfileAccessOutcome::NotFound => panic!("unexpected NotFound"),
+                    }
+                }
+                assert_eq!(allowed, 2);
+            });
+            for code in ["first", "alias"] {
+                let link = db.get_short_link_by_code(code).unwrap().unwrap();
+                assert_eq!(link.access_count, 2);
+                assert_eq!(link.expires_at, 1000);
+            }
+            for profile in list_profiles(&db).unwrap() {
+                assert_eq!(profile.access_count, 2);
+                let logs: i64 = db
+                    .with_conn(|conn| {
+                        conn.query_row(
+                            "SELECT COUNT(*) FROM agg_access_logs WHERE profile_id = ?1",
+                            [profile.id],
+                            |r| r.get(0),
+                        )
+                    })
+                    .unwrap();
+                assert_eq!(logs, 2);
+            }
+        }
     }
 
     #[test]

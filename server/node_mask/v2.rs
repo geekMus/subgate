@@ -21,6 +21,7 @@ pub fn validate_v2_options(query_raw: &str) -> Result<(), Failure> {
         .map_err(|_| Failure::new(400, "invalid_filter", false))
 }
 
+#[cfg(test)]
 pub async fn prepare_v2_snapshot(
     state: &AppState,
     query_raw: &str,
@@ -28,8 +29,22 @@ pub async fn prepare_v2_snapshot(
     short_code: Option<&str>,
     aggregate: Option<&[u8]>,
 ) -> Result<MaskedRequest, MaskedRequestError> {
+    prepare_snapshot_with_sources(state, query_raw, headers, short_code, aggregate, None).await
+}
+
+pub(crate) async fn prepare_snapshot_with_sources(
+    state: &AppState,
+    query_raw: &str,
+    headers: &HeaderMap,
+    short_code: Option<&str>,
+    aggregate: Option<&[u8]>,
+    sources: Option<&Sources>,
+) -> Result<MaskedRequest, MaskedRequestError> {
     let options = Options::parse(query_raw).map_err(MaskedRequestError::bad_request)?;
-    prepare_sources(state, query_raw, headers, short_code, aggregate, options).await
+    prepare_sources(
+        state, query_raw, headers, short_code, aggregate, options, sources,
+    )
+    .await
 }
 
 impl MaskedRequest {

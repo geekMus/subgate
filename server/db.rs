@@ -2688,7 +2688,16 @@ impl GuardDatabase {
         now: i64,
         renew: bool,
     ) -> rusqlite::Result<ShortLinkTouchOutcome> {
-        let conn = self.write_guard();
+        self.touch_short_link_access_conn(&self.write_guard(), code, now, renew)
+    }
+
+    pub(crate) fn touch_short_link_access_conn(
+        &self,
+        conn: &Connection,
+        code: &str,
+        now: i64,
+        renew: bool,
+    ) -> rusqlite::Result<ShortLinkTouchOutcome> {
         let changed = conn
             .prepare_cached(
                 "UPDATE short_links

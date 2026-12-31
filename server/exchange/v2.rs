@@ -338,6 +338,7 @@ mod tests {
             query,
             headers: &headers,
             aggregate: Some(SOURCE),
+            sources: None,
             canonical: None,
             short_code: None,
             ini: None,

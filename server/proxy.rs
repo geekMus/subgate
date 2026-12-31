@@ -1,3 +1,5 @@
+pub(crate) mod aggregate_sources;
+
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -624,7 +626,7 @@ async fn write_log(state: &AppState, meta: &RequestMeta<'_>, details: LogDetails
         query_raw: public_log_query(meta.origin_query),
         request_url: public_log_url(meta.request_url),
         target: meta.parsed.target.clone(),
-        config_url: sanitized_config_url.clone(),
+        config_url: sanitized_config_url,
         sub_urls: confirmed.sub_urls,
         sub_domains: confirmed.sub_domains,
         sub_ids: confirmed.sub_ids,
@@ -651,59 +653,6 @@ async fn write_log(state: &AppState, meta: &RequestMeta<'_>, details: LogDetails
     });
     if let Ok(log) = state.log_writer.write(prepared).await {
         let _ = state.log_tx.send(log);
-    }
-    if details.status_code < 500 && !meta.parsed.sub_urls.is_empty() {
-        let mut seen_tokens = std::collections::HashSet::new();
-        let mut access_tasks = Vec::new();
-        for sub_url in &meta.parsed.sub_urls {
-            if is_internal_callback_url(sub_url) {
-                continue;
-            }
-            if let Some(token) = crate::short_links::extract_direct_agg_token(sub_url)
-                && seen_tokens.insert(token.clone())
-            {
-                let via = if meta.short_code.is_some() {
-                    "short_link"
-                } else {
-                    "convert"
-                };
-                access_tasks.push((
-                    token,
-                    meta.client_ip.to_string(),
-                    meta.user_agent.to_string(),
-                    meta.parsed.target.clone(),
-                    via,
-                    meta.short_code.unwrap_or("").to_string(),
-                    sanitized_config_url.clone(),
-                    confirmed.node_count.unwrap_or(0) as usize,
-                    details.status_code,
-                    meta.ts,
-                ));
-            }
-        }
-        if !access_tasks.is_empty() {
-            let db = Arc::clone(&state.db);
-            let _ = tokio::task::spawn_blocking(move || {
-                for (token, client_ip, user_agent, format, via, short_code, rule_url, node_count, status, ts) in access_tasks {
-                    crate::aggregation::record_profile_access_by_token(
-                        &db,
-                        &token,
-                        crate::aggregation::AggAccessLogInput {
-                            client_ip: &client_ip,
-                            user_agent: &user_agent,
-                            format: &format,
-                            via,
-                            short_code: &short_code,
-                            rule_url: &rule_url,
-                            node_count,
-                            status,
-                            ts,
-                        },
-                    );
-                }
-            })
-            .await;
-        }
     }
     let _ = meta.query_raw;
 }
@@ -1842,6 +1791,7 @@ async fn dispatch_with_optional_mask(
     builtin: Option<&'static crate::builtin_rules::BuiltinRule>,
     dynamic: Option<crate::rule_center::DynamicRule>,
     aggregate: Option<&crate::aggregation::PreparedAggProfile>,
+    sources: Option<&aggregate_sources::Sources>,
 ) -> DispatchResult {
     use crate::exchange::{Failure, Job};
     let target = effective_output_target(query_raw, headers);
@@ -1851,8 +1801,8 @@ async fn dispatch_with_optional_mask(
         dynamic: dynamic.as_ref(),
     };
     let mask = settings.node_mask_enabled && path == crate::node_mask::MASK_SUPPORTED_PATH;
-    let protected =
-        mask || aggregate.is_some() || (path == "/sub" && crate::exchange::requires_native(state));
+    let protected = mask || aggregate.is_some() || sources.is_some_and(|s| !s.is_empty())
+        || (path == "/sub" && crate::exchange::requires_native(state));
     if let Err(e) = plan.check(parsed, &target, query_raw) {
         return DispatchResult::rejected(e);
     }
@@ -1864,6 +1814,7 @@ async fn dispatch_with_optional_mask(
                 target: &target,
                 query: query_raw,
                 headers,
+                sources,
                 aggregate: aggregate.map(|a| a.output.body.as_bytes()),
                 canonical: aggregate.and_then(|a| a.canonical.as_ref()),
                 short_code,
@@ -2055,8 +2006,8 @@ fn validate_guarded_execution(
     parsed: &ParsedSubRequest,
     has_internal_rule_config: bool,
     peer_trusted_proxy: bool,
-    preflight:bool,
-) -> Result<SelectionContext, GuardedReject> {
+    preflight: bool,
+) -> Result<(SelectionContext, aggregate_sources::Sources), GuardedReject> {
     if headers.contains_key("x-subgate-executor") {
         let code = crate::public_error::PublicErrorCode::Forbidden;
         return Err(GuardedReject::Block(StatusCode::FORBIDDEN,code,code.default_message().into()));
@@ -2083,10 +2034,24 @@ fn validate_guarded_execution(
     } else {
         parsed.config_url.as_str()
     };
+    let specs = if path == "/sub" && !parsed.sub_urls.is_empty() {
+        crate::node_mask::parse_url_sources(query_raw).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let sources = aggregate_sources::Sources::inspect(
+        state, settings, headers, peer_trusted_proxy, &specs, preflight,
+    )?;
+    // The general request parser decodes inner escapes (e.g. an encoded config).
+    // For protected aggregate jobs validate the exact URLs the downloader will use.
+    let checked_urls = if sources.is_empty() {
+        Cow::Borrowed(parsed.sub_urls.as_slice())
+    } else {
+        Cow::Owned(specs.into_iter().map(|s| s.source)
+            .filter(|source| sources.needs_validation(source)).collect::<Vec<_>>())
+    };
     if let Err(err) = crate::net_guard::validate_forward_targets(
-        &parsed.sub_urls,
-        config_for_validation,
-        state.outbound.policy(),
+        &checked_urls, config_for_validation, state.outbound.policy(),
     ) {
         let (status, code, msg) = crate::public_error::from_outbound_error(err);
         return Err(GuardedReject::Block(status, code, msg.to_string()));
@@ -2119,7 +2084,7 @@ fn validate_guarded_execution(
         ));
     }
 
-    if settings.node_mask_enabled {
+    if settings.node_mask_enabled || !sources.is_empty() {
         if crate::node_mask::is_unsupported_path_in_mask_mode(path) {
             return Err(GuardedReject::Block(
                 StatusCode::FORBIDDEN,
@@ -2140,7 +2105,7 @@ fn validate_guarded_execution(
         }
     }
 
-    Ok(SelectionContext {
+    let context = SelectionContext {
         client_ip: client_ip.to_string(),
         sub_id: parsed.sub_ids.first().cloned(),
         sticky_url: if !parsed.sub_urls.is_empty() {
@@ -2148,7 +2113,8 @@ fn validate_guarded_execution(
         } else {
             parsed.config_url.clone()
         },
-    })
+    };
+    Ok((context, sources))
 }
 
 /// Plan only: no subscription downloads, admission counters or short-link access records.
@@ -2178,7 +2144,7 @@ pub(crate) async fn preflight(
         &parsed,
         peer_trusted_proxy,
     );
-    validate_guarded_execution(
+    let (_, sources) = validate_guarded_execution(
         state,
         &settings,
         headers,
@@ -2205,7 +2171,7 @@ pub(crate) async fn preflight(
         dynamic: dynamic.as_ref(),
     };
     plan.check(&parsed, &target, upstream)?;
-    let protected = settings.node_mask_enabled || exchange::requires_native(state);
+    let protected = settings.node_mask_enabled || exchange::requires_native(state) || !sources.is_empty();
     let ini = plan.snapshot(upstream, protected);
     if !state.pool.backends().iter().any(|b| b.enabled && !b.drain) && !protected {
         return Err(Failure::UNAVAILABLE);
@@ -2219,6 +2185,7 @@ pub(crate) async fn preflight(
             target: &target,
             query: upstream,
             headers,
+            sources: Some(&sources),
             aggregate: None,
             canonical: None,
             short_code: None,
@@ -2263,7 +2230,7 @@ pub async fn handle_guarded_preview(
         );
     let upstream_query = upstream_query_owned.as_deref().unwrap_or(query_raw);
 
-    let sel_ctx = match validate_guarded_execution(
+    let (sel_ctx, sources) = match validate_guarded_execution(
         state,
         &settings,
         headers,
@@ -2322,6 +2289,7 @@ pub async fn handle_guarded_preview(
         },
         dynamic_config_rule,
         None,
+        Some(&sources),
     )
     .await;
 
@@ -2961,7 +2929,7 @@ async fn handle_guarded_request(
         parsed: &parsed,
     };
 
-    let sel_ctx = match validate_guarded_execution(
+    let (sel_ctx, sources) = match validate_guarded_execution(
         state,
         &settings,
         headers,
@@ -3048,7 +3016,7 @@ async fn handle_guarded_request(
         })
     };
     let cache_eligible =
-        routing.cache_enabled && method == Method::GET && body_bytes.is_empty();
+        sources.is_empty() && routing.cache_enabled && method == Method::GET && body_bytes.is_empty();
     if cache_eligible {
         let cache_key = cache_key_for(path, query_raw, headers, policy_fingerprint.as_deref());
         if let Some(hit) = state.cache.get_fresh(&cache_key) {
@@ -3093,6 +3061,7 @@ async fn handle_guarded_request(
                             None
                         },
                         dynamic_config_rule.clone(),
+                        None,
                         None,
                     )
                     .await;
@@ -3254,7 +3223,7 @@ async fn handle_guarded_request(
         }
     }
 
-    let result = dispatch_with_optional_mask(
+    let mut result = dispatch_with_optional_mask(
         state,
         &method,
         path,
@@ -3274,8 +3243,18 @@ async fn handle_guarded_request(
         },
         dynamic_config_rule,
         None,
+        Some(&sources),
     )
     .await;
+    if !sources.is_empty() && method != Method::HEAD && result.from_upstream
+        && (200..300).contains(&result.response.status)
+    {
+        let body = result.canonical.as_ref().unwrap_or(&result.response.body);
+        let count = extract_node_count(&result.response.headers, body).unwrap_or_default() as usize;
+        if let Err(err) = sources.charge(state, &meta, is_browser_request(headers), count, result.response.status).await {
+            result = DispatchResult::rejected(err);
+        }
+    }
     let mut response = finish_dispatch_response(state, &meta, result).await;
     apply_default_subscription_filename(state, &mut response, path, query_raw, headers);
     response
@@ -3442,6 +3421,7 @@ pub async fn handle_agg_rule_conversion(
         },
         dynamic_config_rule,
         Some(&prepared),
+        None,
     )
     .await;
 
