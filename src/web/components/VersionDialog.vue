@@ -1,7 +1,13 @@
 <script setup lang="ts">
 import { locale, t } from "@shared/i18n";
-import type { VersionCheckResponse } from "@shared/types";
+import type {
+  ReleaseNoteItem,
+  VersionCheckResponse,
+  VersionNotesMode,
+  VersionNotesResponse,
+} from "@shared/types";
 import {
+  AlertTriangle,
   ArrowRight,
   Bug,
   CheckCircle2,
@@ -18,9 +24,9 @@ import { computed, ref } from "vue";
 import { branding } from "../branding";
 import { formatTime } from "../format";
 import { formatVersionLabel } from "../project";
+import ReleaseNotesView from "./ReleaseNotesView.vue";
 import SelfUpdatePanel from "./SelfUpdatePanel.vue";
 import BrandMark from "./ui/BrandMark.vue";
-import CodeViewer from "./ui/CodeViewer.vue";
 import UiButton from "./ui/UiButton.vue";
 import UiDialog from "./ui/UiDialog.vue";
 
@@ -34,8 +40,9 @@ const props = withDefaults(
     info: VersionCheckResponse | null;
     loading: boolean;
     backendCount?: number;
+    initialNotesMode?: VersionNotesMode | null;
   }>(),
-  { backendCount: 0 },
+  { backendCount: 0, initialNotesMode: null },
 );
 
 const emit = defineEmits<{
@@ -45,7 +52,27 @@ const emit = defineEmits<{
   notify: [msg: string, tone?: "ok" | "err"];
 }>();
 
-const notesExpanded = ref(false);
+const cachedPendingNotes = ref<ReleaseNoteItem[]>([]);
+const cachedPendingTotal = ref(0);
+const cachedPendingBreaking = ref(false);
+
+function handleNotesLoaded(payload: VersionNotesResponse) {
+  const pending = (payload.releases ?? []).filter((item) => item.pending);
+  if (pending.length > 0) {
+    cachedPendingNotes.value = pending;
+    cachedPendingTotal.value =
+      payload.fromVersion && payload.toVersion ? payload.total : pending.length;
+    cachedPendingBreaking.value = pending.some((item) => item.hasBreaking);
+  }
+}
+
+const pendingReleaseCount = computed(() =>
+  Math.max(props.info?.pendingReleaseCount ?? 0, cachedPendingTotal.value),
+);
+
+const hasPendingBreaking = computed(() =>
+  Boolean(props.info?.hasBreakingChanges || cachedPendingBreaking.value),
+);
 
 const currentLabel = computed(() => formatVersionLabel(props.info?.current ?? ""));
 const latestLabel = computed(() => (props.info?.latest ? formatVersionLabel(props.info.latest) : ""));
@@ -203,6 +230,13 @@ const reportIssueUrl = computed(() => {
         <p class="st-ver-callout-title">
           {{ info.checkBasis === "digest" ? t("shell.imageUpdateAvailable") : t("shell.updateAvailable") }}
           <span v-if="info.checkBasis !== 'digest' && latestLabel" class="mono">{{ latestLabel }}</span>
+          <span v-if="pendingReleaseCount > 1" class="st-ver-callout-badge">
+            {{ t("shell.notesSpanBadge", { count: pendingReleaseCount }) }}
+          </span>
+          <span v-if="hasPendingBreaking" class="st-ver-callout-badge is-breaking">
+            <AlertTriangle class="h-3 w-3 shrink-0" aria-hidden="true" />
+            {{ t("shell.notesBreakingBadge") }}
+          </span>
         </p>
         <p class="st-ver-callout-text">
           {{
@@ -220,46 +254,29 @@ const reportIssueUrl = computed(() => {
       </div>
     </div>
 
-    <div v-if="info?.releaseNotes" class="st-version-notes-wrap">
-      <CodeViewer
-        :code="info.releaseNotes"
-        language="changelog"
-        :title="info.releaseTitle || t('shell.releaseNotes')"
-        :show-line-numbers="false"
-        hide-count
-        wrap-default
-        height-mode="capped"
-        :max-height="notesExpanded ? '420px' : '200px'"
-        @copied="emit('notify', t('admin.copiedClipboard'), 'ok')"
-        @copy-error="emit('notify', t('common.copyFailed'), 'err')"
-      >
-        <template #head-actions>
-          <button
-            type="button"
-            class="st-version-notes-toggle"
-            @click="notesExpanded = !notesExpanded"
-          >
-            {{ notesExpanded ? t("common.collapse") : t("common.expand") }}
-          </button>
-          <a
-            v-if="info.releaseUrl"
-            :href="info.releaseUrl"
-            target="_blank"
-            rel="noopener noreferrer"
-            class="st-version-notes-link"
-          >
-            {{ t("shell.fullNotes") }}
-            <ExternalLink class="h-3 w-3" />
-          </a>
-        </template>
-      </CodeViewer>
-    </div>
+    <ReleaseNotesView
+      :open="open"
+      :current-version="info?.current ?? null"
+      :latest-version="info?.latest ?? null"
+      :update-available="Boolean(info?.updateAvailable)"
+      :upgraded-from="info?.upgradedFrom ?? null"
+      :initial-mode="initialNotesMode"
+      :fallback-notes="info?.releaseNotes ?? null"
+      :fallback-title="info?.releaseTitle ?? null"
+      :fallback-url="info?.releaseUrl ?? null"
+      :repo-url="repoUrl"
+      @loaded="handleNotesLoaded"
+    />
 
     <SelfUpdatePanel
       :open="open"
       :current-version="info?.current ?? null"
       :latest-version="info?.latest ?? null"
       :update-available="Boolean(info?.updateAvailable)"
+      :pending-notes="cachedPendingNotes"
+      :pending-total="cachedPendingTotal"
+      :has-breaking-changes="hasPendingBreaking"
+      :repo-url="repoUrl"
       @notify="(msg, tone) => emit('notify', msg, tone)"
       @updated="emit('refresh')"
       @refresh="emit('refresh')"
@@ -595,9 +612,33 @@ const reportIssueUrl = computed(() => {
 }
 
 .st-ver-callout-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
   margin: 0;
   color: var(--st-brand-text);
   font-weight: 600;
+}
+
+.st-ver-callout-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 19px;
+  padding: 0 7px;
+  border: 1px solid var(--st-brand-line);
+  border-radius: 999px;
+  background: var(--st-bg);
+  color: var(--st-brand-text);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.st-ver-callout-badge.is-breaking {
+  border-color: color-mix(in srgb, var(--st-warn) 40%, var(--st-line));
+  background: var(--st-warn-soft);
+  color: var(--st-warn);
 }
 
 .st-ver-callout-text {

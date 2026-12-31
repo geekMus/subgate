@@ -62,6 +62,12 @@
   "updatedVersionRefreshingVersionInfo": "Updated to {version}; refreshing version info",
   "updatingContainer": "Updating container…",
   "updatingImage": "Updating container to {image}{version}. The database will be backed up automatically first; the console and subscription gateway will briefly disconnect during cutover and auto-roll back if health checks fail.",
+  "upgradeSummaryBreaking": "{count} breaking change|{count} breaking changes",
+  "upgradeSummaryCount": "{count} change|{count} changes",
+  "upgradeSummaryLoading": "Loading changes for this update…",
+  "upgradeSummaryShowAll": "Show all {count}",
+  "upgradeSummaryShowLess": "Show fewer",
+  "upgradeSummaryTitle": "Changes in this update",
   "version": "Version",
   "waitingNewContainer": "Waiting for new container…"
 }

@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { t } from "@shared/i18n";
-import type { SelfUpdateCapability, SelfUpdateStatus } from "@shared/types";
+import { locale, t } from "@shared/i18n";
+import type { ReleaseNoteItem, SelfUpdateCapability, SelfUpdateStatus } from "@shared/types";
 import {
+  AlertTriangle,
   CheckCircle2,
   ChevronDown,
   Loader2,
@@ -15,7 +16,9 @@ import {
 import { computed, onUnmounted, ref, watch } from "vue";
 import { ApiError, api } from "../api";
 import { formatVersionLabel } from "../project";
+import { buildUpdateSummary, DEFAULT_REPO_URL } from "../utils/releaseNotes";
 import DockerSocketGuide from "./DockerSocketGuide.vue";
+import ReleaseInlineTokens from "./ReleaseInlineTokens.vue";
 import CodeViewer from "./ui/CodeViewer.vue";
 import ConfirmDialog from "./ui/ConfirmDialog.vue";
 import UiButton from "./ui/UiButton.vue";
@@ -30,11 +33,19 @@ const props = withDefaults(
     currentVersion?: string | null;
     latestVersion?: string | null;
     updateAvailable?: boolean;
+    pendingNotes?: readonly ReleaseNoteItem[] | null;
+    pendingTotal?: number;
+    hasBreakingChanges?: boolean;
+    repoUrl?: string;
   }>(),
   {
     currentVersion: null,
     latestVersion: null,
     updateAvailable: false,
+    pendingNotes: null,
+    pendingTotal: 0,
+    hasBreakingChanges: false,
+    repoUrl: DEFAULT_REPO_URL,
   },
 );
 
@@ -59,6 +70,10 @@ const detailsExpanded = ref(false);
 
 const confirmOpen = ref(false);
 const confirmStep = ref<1 | 2>(1);
+const confirmNotesLoading = ref(false);
+const confirmNotesExpanded = ref(false);
+const fetchedPendingNotes = ref<ReleaseNoteItem[] | null>(null);
+const fetchedPendingTotal = ref(0);
 
 const nowTick = ref(Date.now());
 let pollTimer: number | null = null;
@@ -287,6 +302,45 @@ const hasSecondaryDetails = computed(() => {
   );
 });
 
+const effectivePendingNotes = computed<readonly ReleaseNoteItem[]>(() => {
+  if (props.pendingNotes && props.pendingNotes.length > 0) return props.pendingNotes;
+  return fetchedPendingNotes.value ?? [];
+});
+
+const effectivePendingTotal = computed(() => {
+  if (props.pendingNotes && props.pendingNotes.length > 0) {
+    return props.pendingTotal || props.pendingNotes.length;
+  }
+  return fetchedPendingTotal.value || effectivePendingNotes.value.length;
+});
+
+const updateSummary = computed(() => {
+  if (effectivePendingNotes.value.length === 0) return null;
+  return buildUpdateSummary(
+    effectivePendingNotes.value,
+    effectivePendingTotal.value,
+    props.repoUrl,
+    5,
+  );
+});
+
+const summaryDisplayItems = computed(() => {
+  if (!updateSummary.value) return [];
+  return confirmNotesExpanded.value
+    ? updateSummary.value.allItems
+    : updateSummary.value.items;
+});
+
+const showConfirmNotes = computed(
+  () =>
+    confirmStep.value === 1 &&
+    (confirmNotesLoading.value || Boolean(updateSummary.value && updateSummary.value.totalItems > 0)),
+);
+
+const confirmDialogSize = computed<"sm" | "md">(() =>
+  showConfirmNotes.value ? "md" : "sm",
+);
+
 const confirmTitle = computed(() => {
   if (confirmStep.value === 2) {
     return t("updates.confirmComposeImageTagSync");
@@ -488,11 +542,33 @@ async function probe(showLoading = true) {
   }
 }
 
+async function loadConfirmNotesFallback() {
+  if (props.pendingNotes && props.pendingNotes.length > 0) return;
+  if (fetchedPendingNotes.value !== null || confirmNotesLoading.value) return;
+  confirmNotesLoading.value = true;
+  try {
+    const res = await api.getVersionNotes({
+      mode: "pending",
+      limit: 20,
+      lang: locale.value,
+    });
+    fetchedPendingNotes.value = res.releases ?? [];
+    fetchedPendingTotal.value = res.total ?? res.releases?.length ?? 0;
+  } catch {
+    fetchedPendingNotes.value = [];
+    fetchedPendingTotal.value = 0;
+  } finally {
+    confirmNotesLoading.value = false;
+  }
+}
+
 function openConfirm() {
   if (!canStartUpdate.value) return;
   startError.value = "";
   confirmStep.value = 1;
+  confirmNotesExpanded.value = false;
   confirmOpen.value = true;
+  void loadConfirmNotesFallback();
 }
 
 async function handleConfirmUpdate() {
@@ -873,13 +949,179 @@ onUnmounted(() => {
     :message="confirmMessage"
     :confirm-label="confirmButtonLabel"
     :loading="starting"
+    :size="confirmDialogSize"
     tone="primary"
     @update:open="confirmOpen = $event"
     @confirm="handleConfirmUpdate"
-  />
+  >
+    <div v-if="showConfirmNotes" class="st-su-confirm-notes">
+      <div v-if="confirmNotesLoading && !updateSummary" class="st-su-confirm-loading">
+        <Loader2 class="h-3.5 w-3.5 animate-spin shrink-0" aria-hidden="true" />
+        <span>{{ t("updates.upgradeSummaryLoading") }}</span>
+      </div>
+      <template v-else-if="updateSummary">
+        <div class="st-su-confirm-head">
+          <span class="st-su-confirm-title">{{ t("updates.upgradeSummaryTitle") }}</span>
+          <div class="st-su-confirm-badges">
+            <span
+              v-if="updateSummary.breakingCount > 0 || hasBreakingChanges"
+              class="st-su-confirm-badge is-breaking"
+            >
+              <AlertTriangle class="h-3 w-3 shrink-0" aria-hidden="true" />
+              {{ t("updates.upgradeSummaryBreaking", { count: Math.max(1, updateSummary.breakingCount) }) }}
+            </span>
+            <span class="st-su-confirm-badge">
+              {{ t("updates.upgradeSummaryCount", { count: updateSummary.totalItems }) }}
+            </span>
+          </div>
+        </div>
+        <ul class="st-su-confirm-list">
+          <li
+            v-for="(item, idx) in summaryDisplayItems"
+            :key="`${item.version}:${idx}`"
+            class="st-su-confirm-item"
+            :class="{ 'is-breaking': item.group === 'breaking' }"
+          >
+            <span class="st-su-confirm-item-text">
+              <ReleaseInlineTokens :tokens="item.tokens" />
+            </span>
+            <span class="st-su-confirm-ver mono">{{ formatVersionLabel(item.version) }}</span>
+          </li>
+        </ul>
+        <button
+          v-if="updateSummary.allItems.length > updateSummary.items.length"
+          type="button"
+          class="st-su-confirm-toggle"
+          @click="confirmNotesExpanded = !confirmNotesExpanded"
+        >
+          {{
+            confirmNotesExpanded
+              ? t("updates.upgradeSummaryShowLess")
+              : t("updates.upgradeSummaryShowAll", { count: updateSummary.allItems.length })
+          }}
+        </button>
+      </template>
+    </div>
+  </ConfirmDialog>
 </template>
 
 <style scoped>
+.st-su-confirm-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--st-line);
+  border-radius: 10px;
+  background: var(--st-bg-soft);
+}
+
+.st-su-confirm-loading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--st-ink-3);
+  font-size: 12px;
+}
+
+.st-su-confirm-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.st-su-confirm-title {
+  color: var(--st-ink);
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.st-su-confirm-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.st-su-confirm-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 19px;
+  padding: 0 7px;
+  border: 1px solid var(--st-line);
+  border-radius: 999px;
+  background: var(--st-bg);
+  color: var(--st-ink-3);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.st-su-confirm-badge.is-breaking {
+  border-color: color-mix(in srgb, var(--st-warn) 38%, var(--st-line));
+  background: var(--st-warn-soft);
+  color: var(--st-warn);
+}
+
+.st-su-confirm-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 220px;
+  margin: 0;
+  padding-left: 16px;
+  overflow-y: auto;
+  color: var(--st-ink-2);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.st-su-confirm-item.is-breaking {
+  color: var(--st-warn);
+  font-weight: 500;
+}
+
+.st-su-confirm-item-text {
+  word-break: break-word;
+}
+
+.st-su-confirm-ver {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+  padding: 0 5px;
+  height: 16px;
+  border: 1px solid var(--st-line);
+  border-radius: 999px;
+  background: var(--st-bg);
+  color: var(--st-ink-3);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.st-su-confirm-toggle {
+  align-self: flex-start;
+  min-height: 26px;
+  padding: 2px 8px;
+  border: 1px solid var(--st-line);
+  border-radius: 6px;
+  background: var(--st-bg);
+  color: var(--st-brand-text);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+@media (max-width: 639px) {
+  .st-su-confirm-toggle {
+    min-height: 34px;
+    padding: 4px 10px;
+  }
+}
+
 .st-self-update-card {
   position: relative;
   margin-top: 12px;

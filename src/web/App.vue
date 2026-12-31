@@ -10,6 +10,7 @@ import type {
   RequestLogRecord,
   SubscriptionInsight,
   VersionCheckResponse,
+  VersionNotesMode,
 } from "@shared/types";
 import {
   Activity,
@@ -36,6 +37,7 @@ import {
   ShieldAlert,
   ShieldBan,
   ShieldCheck,
+  Sparkles,
   Wrench,
   X,
   Zap,
@@ -195,6 +197,8 @@ const authRequired = ref(false);
 const usingDefaultPassword = ref(false);
 const appVersion = ref("");
 const versionDialogOpen = ref(false);
+const versionDialogNotesMode = ref<VersionNotesMode | null>(null);
+const upgradeBannerDismissed = ref(false);
 const versionCheckLoading = ref(false);
 const versionCheckInfo = ref<VersionCheckResponse | null>(null);
 
@@ -295,6 +299,30 @@ function applyVersion(version: string | undefined) {
 }
 
 const hasVersionUpdate = computed(() => Boolean(versionCheckInfo.value?.updateAvailable));
+const upgradedFromVersion = computed(() => {
+  if (!authenticated.value || upgradeBannerDismissed.value) return "";
+  return versionCheckInfo.value?.upgradedFrom?.trim() || "";
+});
+const showUpgradeBanner = computed(() =>
+  Boolean(upgradedFromVersion.value && appVersion.value),
+);
+
+function dismissUpgradeNotice() {
+  upgradeBannerDismissed.value = true;
+  if (versionCheckInfo.value?.upgradedFrom) {
+    versionCheckInfo.value = { ...versionCheckInfo.value, upgradedFrom: null };
+  }
+  void api.ackWhatsNew().catch(() => {
+    // 静默忽略确认失败，不打断用户当前操作
+  });
+}
+
+function openWhatsNewFromBanner() {
+  versionDialogNotesMode.value = "since_last";
+  versionDialogOpen.value = true;
+  dismissUpgradeNotice();
+  ensureVersionCheck();
+}
 
 async function refreshVersionCheck() {
   if (versionCheckLoading.value) return;
@@ -351,8 +379,16 @@ function ensureVersionCheck() {
 }
 
 function openVersionDialog() {
+  versionDialogNotesMode.value = null;
   versionDialogOpen.value = true;
   ensureVersionCheck();
+}
+
+function handleVersionDialogOpenChange(open: boolean) {
+  versionDialogOpen.value = open;
+  if (!open) {
+    versionDialogNotesMode.value = null;
+  }
 }
 
 function handleDirtyChange(tab: TabKey, dirty: boolean, count = 0) {
@@ -778,6 +814,26 @@ onBeforeUnmount(() => {
         </UiButton>
       </div>
 
+      <div v-if="showUpgradeBanner" class="st-upgrade-banner" role="status">
+        <Sparkles class="h-4 w-4 shrink-0" aria-hidden="true" />
+        <span class="st-upgrade-banner-text">
+          {{
+            t("shell.upgradedBannerText", {
+              from: formatVersionLabel(upgradedFromVersion),
+              current: versionLabel,
+            })
+          }}
+        </span>
+        <div class="st-upgrade-banner-actions">
+          <UiButton variant="primary" size="sm" @click="openWhatsNewFromBanner">
+            {{ t("shell.viewWhatsNew") }}
+          </UiButton>
+          <UiButton variant="quiet" size="sm" @click="dismissUpgradeNotice">
+            {{ t("shell.dismissUpgradeNotice") }}
+          </UiButton>
+        </div>
+      </div>
+
       <UiScrollArea ref="mainRef" as="main" class="st-main" axis="y">
         <TabPanelTransition>
           <OverviewView
@@ -994,9 +1050,10 @@ onBeforeUnmount(() => {
       :info="versionCheckInfo"
       :loading="versionCheckLoading"
       :backend-count="pool?.items.length ?? 0"
-      @update:open="versionDialogOpen = $event"
+      :initial-notes-mode="versionDialogNotesMode"
+      @update:open="handleVersionDialogOpenChange"
       @refresh="handleVersionRefresh"
-      @open-network="versionDialogOpen = false; selectTab('network')"
+      @open-network="handleVersionDialogOpenChange(false); selectTab('network')"
       @notify="notify"
     />
 

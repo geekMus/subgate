@@ -25,9 +25,7 @@ const MANIFEST_ACCEPT_HEADER: &str = concat!(
     "application/vnd.docker.distribution.manifest.v1+prettyjws, ",
     "application/vnd.docker.distribution.manifest.v1+json"
 );
-const GITHUB_RELEASES_API: &str = "https://api.github.com/repos/geekMus/subgate/releases";
-const RELEASE_NOTES_MAX_CHARS: usize = 1200;
-const RELEASE_TIMEOUT_SECS: u64 = 4;
+const RELEASE_NOTES_MAX_CHARS: usize = 4000;
 const USER_AGENT: &str = concat!("Subgate/", env!("SUBGATE_VERSION"));
 
 #[derive(Debug, Clone, Default)]
@@ -36,6 +34,14 @@ struct ReleaseSummary {
     notes: Option<String>,
     url: Option<String>,
     published_at: Option<String>,
+}
+
+/// 与更新内容相关的附加字段（待更新版本数量、破坏性变更、升级来源）。
+#[derive(Debug, Clone, Default)]
+struct ReleaseExtras {
+    pending_release_count: usize,
+    has_breaking_changes: bool,
+    upgraded_from: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,7 +81,7 @@ struct UpdateEvaluation {
     remote_digest: Option<String>,
 }
 
-fn parse_version_tuple(raw: &str) -> Option<[u64; 4]> {
+pub(crate) fn parse_version_tuple(raw: &str) -> Option<[u64; 4]> {
     let trimmed = raw.trim().trim_start_matches('v');
     let core = trimmed.split(['+', '-']).next().unwrap_or("");
     let parts: Vec<&str> = core.split('.').collect();
@@ -270,92 +276,29 @@ fn normalize_release_notes(raw: &str) -> Option<String> {
     if trimmed.is_empty() {
         return None;
     }
-    let count = trimmed.chars().count();
-    if count <= RELEASE_NOTES_MAX_CHARS {
-        return Some(trimmed.to_string());
-    }
-    let truncated: String = trimmed.chars().take(RELEASE_NOTES_MAX_CHARS).collect();
-    Some(format!("{}…", truncated.trim_end()))
+    Some(crate::release_notes::clamp_note_chars(
+        trimmed,
+        RELEASE_NOTES_MAX_CHARS,
+    ))
 }
 
-fn parse_release_summary(payload: &Value) -> Option<ReleaseSummary> {
-    let title = payload
-        .get("name")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string);
-    let notes = payload
-        .get("body")
-        .and_then(Value::as_str)
-        .and_then(normalize_release_notes);
-    let url = payload
-        .get("html_url")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| value.starts_with("https://"))
-        .map(str::to_string);
-    let published_at = payload
-        .get("published_at")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string);
-    if title.is_none() && notes.is_none() && url.is_none() {
-        return None;
+/// 把缓存中的 release 转换为版本弹窗摘要：按语言裁剪并剥离安装段落。
+fn release_summary_from(
+    release: &crate::release_notes::RawGitHubRelease,
+    lang: &str,
+) -> ReleaseSummary {
+    let localized = crate::release_notes::extract_lang(&release.body, lang);
+    let cleaned = crate::release_notes::strip_install_section(&localized);
+    ReleaseSummary {
+        title: Some(release.title.trim())
+            .filter(|value| !value.is_empty())
+            .map(str::to_string),
+        notes: normalize_release_notes(&cleaned),
+        url: Some(release.url.trim())
+            .filter(|value| !value.is_empty())
+            .map(str::to_string),
+        published_at: release.published_at.clone(),
     }
-    Some(ReleaseSummary {
-        title,
-        notes,
-        url,
-        published_at,
-    })
-}
-
-async fn fetch_release_json(
-    client: &reqwest::Client,
-    url: &str,
-    github_token: Option<&str>,
-) -> Option<Value> {
-    let mut req = client
-        .get(url)
-        .header("Accept", "application/vnd.github+json")
-        .header("User-Agent", USER_AGENT)
-        .timeout(Duration::from_secs(RELEASE_TIMEOUT_SECS));
-    if let Some(token) = github_token.filter(|value| !value.is_empty()) {
-        req = req.bearer_auth(token);
-    }
-    let res = req.send().await.ok()?;
-    if !res.status().is_success() {
-        return None;
-    }
-    res.json::<Value>().await.ok()
-}
-
-/// 最佳努力读取 Release Notes 摘要：失败静默返回 None，绝不影响 GHCR 版本检查结果。
-async fn fetch_release_summary(
-    client: &reqwest::Client,
-    tag: Option<&str>,
-    github_token: Option<&str>,
-) -> Option<ReleaseSummary> {
-    if let Some(tag) = tag.map(str::trim).filter(|value| !value.is_empty()) {
-        let bare = tag.trim_start_matches('v');
-        let candidates = [
-            format!("{GITHUB_RELEASES_API}/tags/{bare}"),
-            format!("{GITHUB_RELEASES_API}/tags/v{bare}"),
-        ];
-        for url in candidates {
-            if let Some(payload) = fetch_release_json(client, &url, github_token).await
-                && let Some(summary) = parse_release_summary(&payload)
-            {
-                return Some(summary);
-            }
-        }
-    }
-    let latest_url = format!("{GITHUB_RELEASES_API}/latest");
-    fetch_release_json(client, &latest_url, github_token)
-        .await
-        .and_then(|payload| parse_release_summary(&payload))
 }
 
 fn build_payload_with_release(
@@ -364,6 +307,7 @@ fn build_payload_with_release(
     error: Option<String>,
     release: Option<ReleaseSummary>,
     eval: &UpdateEvaluation,
+    extras: &ReleaseExtras,
 ) -> Value {
     let release = release.unwrap_or_default();
     json!({
@@ -391,6 +335,9 @@ fn build_payload_with_release(
         "releaseNotes": release.notes,
         "releaseUrl": release.url,
         "publishedAt": release.published_at,
+        "pendingReleaseCount": extras.pending_release_count,
+        "hasBreakingChanges": extras.has_breaking_changes,
+        "upgradedFrom": extras.upgraded_from,
     })
 }
 
@@ -401,7 +348,7 @@ fn build_payload(current: &str, latest: Option<String>, error: Option<String>) -
         ..DigestProbe::default()
     };
     let eval = evaluate_version_update(current, latest.as_deref(), &probe);
-    build_payload_with_release(current, latest, error, None, &eval)
+    build_payload_with_release(current, latest, error, None, &eval, &ReleaseExtras::default())
 }
 
 async fn fetch_ghcr_token(client: &reqwest::Client) -> Result<String, String> {
@@ -510,7 +457,7 @@ pub(crate) async fn fetch_latest_official_tag(state: &AppState) -> Result<String
     latest_release_tag(&tags).ok_or_else(|| "镜像仓库中未找到日期版本标签".to_string())
 }
 
-pub async fn fetch_version_check(state: &AppState) -> Value {
+pub async fn fetch_version_check(state: &AppState, lang: &str) -> Value {
     let current = env!("SUBGATE_VERSION").to_string();
     let http = state.http.current();
 
@@ -572,10 +519,45 @@ pub async fn fetch_version_check(state: &AppState) -> Value {
     };
 
     let eval = evaluate_version_update(&current, latest.as_deref(), &probe);
-    let release = if latest.is_some() {
-        fetch_release_summary(&http, latest.as_deref(), None).await
-    } else {
-        None
+
+    // 复用 ReleaseNotesService 的缓存，失败只影响说明文本，绝不影响 GHCR 判定。
+    let snapshot = state.release_notes.snapshot(false).await;
+    let summary_release = latest
+        .as_deref()
+        .and_then(|tag| {
+            snapshot
+                .releases
+                .iter()
+                .find(|item| crate::release_notes::same_version(&item.version, tag))
+        })
+        .or_else(|| snapshot.releases.first())
+        .cloned();
+    let release = summary_release
+        .as_ref()
+        .map(|item| release_summary_from(item, lang));
+
+    let (pending_release_count, has_breaking_changes) = match (eval.update_available, latest.as_deref())
+    {
+        (true, Some(target)) => {
+            let (items, total) = crate::release_notes::filter_releases_between(
+                &snapshot.releases,
+                Some(&current),
+                Some(target),
+                crate::release_notes::MAX_RELEASES,
+            );
+            let breaking = items.iter().any(|item| {
+                crate::release_notes::detect_breaking_changes(&crate::release_notes::extract_lang(
+                    &item.body, lang,
+                ))
+            });
+            (total, breaking)
+        }
+        _ => (0, false),
+    };
+    let extras = ReleaseExtras {
+        pending_release_count,
+        has_breaking_changes,
+        upgraded_from: crate::release_notes::pending_upgraded_from(&state.db, &current),
     };
 
     let error = match eval.check_basis {
@@ -583,14 +565,15 @@ pub async fn fetch_version_check(state: &AppState) -> Value {
         CheckBasis::Unknown => tags_err.or_else(|| eval.fallback_reason.clone()),
     };
 
-    build_payload_with_release(&current, latest, error, release, &eval)
+    build_payload_with_release(&current, latest, error, release, &eval, &extras)
 }
 
 pub async fn check_version_handler(State(state): State<AppState>, headers: HeaderMap) -> Response {
     if let Some(r) = crate::admin::require_auth(&headers, &state) {
         return r;
     }
-    let payload = fetch_version_check(&state).await;
+    let lang = crate::release_notes::resolve_lang(&headers, None);
+    let payload = fetch_version_check(&state, &lang).await;
     (StatusCode::OK, Json(payload)).into_response()
 }
 
@@ -793,20 +776,54 @@ mod tests {
     }
 
     #[test]
-    fn release_summary_parses_fields_safely() {
-        let payload = json!({
-            "name": "2026.12.26",
-            "body": "### Highlights\n- Improved Star verification",
-            "html_url": "https://github.com/geekMus/subgate/releases/tag/2026.12.26",
-            "published_at": "2026-12-26T00:00:00Z"
-        });
-        let summary = parse_release_summary(&payload).unwrap();
+    fn release_summary_strips_install_section_and_keeps_safe_fields() {
+        let release = crate::release_notes::RawGitHubRelease {
+            version: "2026.12.26".into(),
+            title: "2026.12.26".into(),
+            body: "### Highlights\n- Improved Star verification\n\n### 镜像与安装\n- 镜像：`x`".into(),
+            url: "https://github.com/geekMus/subgate/releases/tag/2026.12.26".into(),
+            published_at: Some("2026-12-26T00:00:00Z".into()),
+        };
+        let summary = release_summary_from(&release, "zh");
         assert_eq!(summary.title.as_deref(), Some("2026.12.26"));
-        assert!(summary.notes.unwrap().contains("Improved Star verification"));
+        let notes = summary.notes.unwrap();
+        assert!(notes.contains("Improved Star verification"));
+        assert!(!notes.contains("镜像与安装"));
         assert_eq!(
             summary.url.as_deref(),
             Some("https://github.com/geekMus/subgate/releases/tag/2026.12.26")
         );
-        assert!(parse_release_summary(&json!({ "html_url": "javascript:alert(1)" })).is_none());
+        assert!(crate::release_notes::RawGitHubRelease::from_api(&json!({ "tag_name": "main" })).is_none());
+    }
+
+    #[test]
+    fn payload_reports_pending_count_breaking_flag_and_upgrade_source() {
+        let probe = DigestProbe {
+            unavailable_reason: Some("未在容器环境中运行".into()),
+            ..DigestProbe::default()
+        };
+        let eval = evaluate_version_update("2026.12.30", Some("2026.12.31"), &probe);
+        let extras = ReleaseExtras {
+            pending_release_count: 2,
+            has_breaking_changes: true,
+            upgraded_from: Some("2026.12.29".into()),
+        };
+        let payload = build_payload_with_release(
+            "2026.12.30",
+            Some("2026.12.31".into()),
+            None,
+            None,
+            &eval,
+            &extras,
+        );
+        assert_eq!(payload["pendingReleaseCount"], 2);
+        assert_eq!(payload["hasBreakingChanges"], true);
+        assert_eq!(payload["upgradedFrom"], "2026.12.29");
+        assert_eq!(payload["updateAvailable"], true);
+
+        let baseline = build_payload("2026.12.30", None, None);
+        assert_eq!(baseline["pendingReleaseCount"], 0);
+        assert_eq!(baseline["hasBreakingChanges"], false);
+        assert!(baseline["upgradedFrom"].is_null());
     }
 }

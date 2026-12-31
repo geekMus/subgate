@@ -1011,6 +1011,34 @@ export interface VersionCheckResponse {
   releaseNotes?: string | null;
   releaseUrl?: string | null;
   publishedAt?: string | null;
+  pendingReleaseCount?: number;
+  hasBreakingChanges?: boolean;
+  upgradedFrom?: string | null;
+}
+
+export type VersionNotesMode = "pending" | "since_last" | "recent";
+
+export interface ReleaseNoteItem {
+  version: string;
+  title: string;
+  notes: string;
+  url: string;
+  publishedAt: string | null;
+  pending: boolean;
+  hasBreaking: boolean;
+}
+
+export interface VersionNotesResponse {
+  ok: boolean;
+  current: string;
+  latest: string | null;
+  fromVersion: string | null;
+  toVersion: string | null;
+  total: number;
+  releases: ReleaseNoteItem[];
+  cachedAt: number;
+  stale: boolean;
+  error: string | null;
 }
 
 export type SelfUpdateMode = "standalone" | "compose" | "swarm" | "k8s" | "container" | "host";

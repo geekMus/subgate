@@ -170,6 +170,7 @@ pub struct AppState {
     pub sessions: Arc<SessionStore>,
     pub converters: Arc<crate::converters::ConverterService>,
     pub node_mask: Arc<crate::node_mask::NodeMaskService>,
+    pub release_notes: Arc<crate::release_notes::ReleaseNotesService>,
     admin_auth: Arc<RwLock<AdminCredential>>,
     settings: Arc<RwLock<Arc<RuntimeSettings>>>,
     settings_revision: Arc<AtomicU64>,
@@ -223,6 +224,10 @@ impl AppState {
         ));
 
         let log_writer = LogBatchWriter::spawn(Arc::clone(&db));
+        let release_notes = Arc::new(crate::release_notes::ReleaseNotesService::new(
+            Arc::clone(&db),
+            http.clone(),
+        ));
         Ok(Self {
             exchange: Arc::new(crate::exchange::Exchange::new(&db)),
             config: Arc::new(config),
@@ -242,6 +247,7 @@ impl AppState {
             sessions: Arc::new(SessionStore::new()),
             converters: Arc::new(crate::converters::ConverterService::new()),
             node_mask: Arc::new(crate::node_mask::NodeMaskService::new()),
+            release_notes,
             admin_auth: Arc::new(RwLock::new(admin_auth)),
             settings: Arc::new(RwLock::new(Arc::new(initial_settings))),
             settings_revision: Arc::new(AtomicU64::new(1)),
@@ -2994,6 +3000,14 @@ pub fn build_admin_router(state: AppState) -> Router {
         .route(
             "/api/admin/version/check",
             get(crate::version_check::check_version_handler),
+        )
+        .route(
+            "/api/admin/version/notes",
+            get(crate::release_notes::notes_handler),
+        )
+        .route(
+            "/api/admin/version/whats-new/ack",
+            post(crate::release_notes::ack_whats_new_handler),
         )
         .route(
             "/api/admin/version/self-update/capability",

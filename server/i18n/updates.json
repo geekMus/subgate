@@ -57,5 +57,12 @@
   { "zh": "数据库备份路径非法（仅允许数据目录内的普通备份文件），已拒绝恢复", "en": "Invalid database backup path (only regular backup files inside the data directory are allowed); restore refused" },
   { "zh": "数据库备份路径越界，已拒绝从数据目录外部恢复", "en": "Database backup path escapes data directory; restore refused" },
   { "zh": "数据库备份文件名不符合规范，已拒绝恢复", "en": "Database backup filename does not match expected pattern; restore refused" },
-  { "zh": "数据库备份路径不能与目标数据库文件相同", "en": "Database backup path cannot be the same as the target database file" }
+  { "zh": "数据库备份路径不能与目标数据库文件相同", "en": "Database backup path cannot be the same as the target database file" },
+  { "zh": "无法读取 GitHub Releases：{}", "en": "Unable to read GitHub Releases: {}" },
+  { "zh": "GitHub Releases 返回 HTTP {}", "en": "GitHub Releases returned HTTP {}" },
+  { "zh": "GitHub Releases 响应格式无效", "en": "GitHub Releases response format is invalid" },
+  { "zh": "安装", "en": "Install" },
+  { "zh": "镜像与安装", "en": "Images and installation" },
+  { "zh": "升级方式", "en": "Upgrade method" },
+  { "zh": "破坏性", "en": "Breaking" }
 ]

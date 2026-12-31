@@ -1,25 +1,34 @@
+# GitHub 网页端「自动生成 Release Notes」的兜底配置：仅在手动创建 Release 时生效。
+# 正式发布由 .github/workflows/publish-image.yml 的 release 阶段调用
+# scripts/generate-release-notes.ts 确定性生成，分组标题与顺序必须与本文件保持一致：
+# ⚠️ 重要与破坏性变更 → ✨ 新功能 → ⚡ 性能改进 → 🐛 问题修复 → 🛠️ 优化与改进。
 changelog:
   exclude:
     labels:
       - ignore-for-release
   categories:
-    - title: 🚀 新功能
+    - title: ⚠️ 重要与破坏性变更
+      labels:
+        - breaking
+        - breaking-change
+    - title: ✨ 新功能
       labels:
         - enhancement
         - feature
-    - title: 🐛 Bug 修复
+        - feat
+    - title: ⚡ 性能改进
+      labels:
+        - performance
+        - perf
+    - title: 🐛 问题修复
       labels:
         - bug
         - fix
-    - title: 🛠️ 维护与重构
+    - title: 🛠️ 优化与改进
       labels:
         - maintenance
         - refactor
-    - title: 📚 文档与其他
-      labels:
-        - documentation
-        - docs
-        - dependencies
+        - style
     - title: 其他变更
       labels:
         - "*"

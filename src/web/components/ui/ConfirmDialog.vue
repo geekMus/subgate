@@ -13,8 +13,9 @@ const props = withDefaults(
     cancelLabel?: string;
     loading?: boolean;
     tone?: "danger" | "primary";
+    size?: "sm" | "md" | "lg";
   }>(),
-  { confirmLabel: "", cancelLabel: "", loading: false, tone: "danger" },
+  { confirmLabel: "", cancelLabel: "", loading: false, tone: "danger", size: "sm" },
 );
 
 const emit = defineEmits<{
@@ -43,11 +44,12 @@ watch(
   <UiDialog
     :open="open"
     :title="title"
-    size="sm"
+    :size="size"
     @update:open="emit('update:open', $event)"
     @closed="emit('closed')"
   >
     <p class="st-dialog-message">{{ displayMessage }}</p>
+    <slot />
     <template #footer>
       <UiButton
         variant="quiet"
