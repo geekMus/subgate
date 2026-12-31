@@ -242,7 +242,7 @@
   "tagPreview": "标签预览",
   "takesEffectImmediatelyAfterSaving": "保存后立即生效",
   "takesEffectImmediatelyAfterSavingPress": "保存后立即生效，支持 Ctrl/⌘ + S 快捷保存",
-  "testChannel": "测试版",
+  "testChannel": "开发版",
   "time": "时间",
   "timeRange": "时间范围",
   "times": "{count} 次",

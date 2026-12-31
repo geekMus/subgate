@@ -94,7 +94,7 @@
 
 **常用细节**：
 - **默认订阅命名**：模板默认 `{date}-{time}`（`Asia/Shanghai` 实时计算，可选 `{brand}` 占位符），可在「公开服务配置 → 站点品牌」修改；订阅响应不附加扩展名，统一写入 `content-disposition` 与 `profile-title`，聚合分组直接使用分组名。
-- **规则管理**首次部署时提供分流规则 `cm-online-full-cf` 和规则集 `cn-game-cdn-direct`。可导入项目预设、远程地址或本地文件。分流规则导入后进入草稿，自动补齐缺失的同通道规则集。发布后可独立开启分享，引用的规则集需先公开。新建或导入的自定义规则集可按需开启分享。导出支持 Subconverter INI、Clash / Mihomo YAML、Subgate JSON 备份。CM/ACL 静态包可在「公开服务配置 → 导入规则配置」选择。详见 [RULE_ENGINE.md](RULE_ENGINE.md) 和[预设维护指南](../rules/README.md)。
+- **规则管理**首次部署时提供分流规则 `cm-online-full-cf` 和规则集 `cn-game-cdn-direct`。可导入项目预设、远程地址或本地文件。分流规则导入后进入草稿，自动补齐缺失的同通道规则集。发布后可单独开启分享。直链依赖的规则集可在同一弹窗中逐个开启分享，再返回分流规则复制链接。新建或导入的自定义规则集可按需开启分享。导出支持 Subconverter INI、Clash / Mihomo YAML、Subgate JSON 备份。CM/ACL 静态包可在「公开服务配置 → 导入规则配置」选择。详见 [RULE_ENGINE.md](RULE_ENGINE.md) 和[预设维护指南](../rules/README.md)。
 - **公开页快检与本地预设**：生成前可「先检查」上游连通性、节点数、协议分布、策略组/规则数与样本；结果只在本页展示，不落库。预设与最近记录仅保存在浏览器 localStorage，不包含订阅源链接。
 - **规则版本历史**：每次发布或恢复前自动保存快照，每个规则最多保留 20 版；可查看行级差异并恢复为草稿，恢复后需重新发布。
 - **OpenClash / Mihomo 代理提供者**：更新整份订阅后，可在支持 `Inline` 的面板查看与最终节点列表一致的集合。聚合使用公开分组名，普通订阅使用 `filename` 或 `Subgate`。若下载器使用通用 UA，请显式使用 `target=mihomo`。集合不含上游订阅地址，不能单独远程更新；流量、到期时间仍由订阅响应头提供，不保证在仅展示 HTTP 提供者的面板中显示。

@@ -90,7 +90,7 @@
   "selectPublishedRulesChooseRuleConfig": "选择已发布的规则并指定规则配置分组；规则地址由规则管理生成，保存公开服务配置后生效。",
   "selectValidColor": "请选择有效的颜色",
   "someRuleConfigItemsFailValidation": "存在校验未通过的规则配置，修复后才能保存。",
-  "stableChannel": "正式版",
+  "stableChannel": "稳定版",
   "tagColorMustRrggbbFormat": "标签颜色需为 #RRGGBB 格式",
   "tagIndexColor": "标签 {index} 颜色",
   "tagIndexText": "标签 {index} 文字",

@@ -242,7 +242,7 @@
   "tagPreview": "Tag preview",
   "takesEffectImmediatelyAfterSaving": "Takes effect immediately after saving",
   "takesEffectImmediatelyAfterSavingPress": "Takes effect immediately after saving. Press Ctrl/⌘ + S to save quickly.",
-  "testChannel": "Test channel",
+  "testChannel": "Development",
   "time": "Time",
   "timeRange": "Time Range",
   "times": "{count} time|{count} times",

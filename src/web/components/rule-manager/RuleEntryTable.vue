@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { t } from "@shared/i18n";
+import { ruleSetBehaviorLabel } from "./ruleLibrary";
 import type { RuleEntrySpec, RuleGroupSpec, RuleIssue, RuleSetSummary } from "@shared/types";
 import {
   Check,
@@ -77,12 +78,12 @@ const ruleSetOptions = computed(() =>
     value: rs.id,
   })),
 );
-const ruleSetMap = computed(() => {
-  const map = new Map<string, RuleSetSummary>();
-  for (const rs of props.ruleSets) map.set(rs.id.toLowerCase(), rs);
-  return map;
-});
-function lookupRuleSet(id: string): RuleSetSummary | undefined {
+const ruleSetMap = computed(() => new Map(props.ruleSets.map((set) => {
+  const type = ruleSetBehaviorLabel(set.behavior);
+  const count = t("rules.ruleSetEntriesCount", { count: set.ruleCount });
+  return [set.id.toLowerCase(), { name: set.name, summary: `${type} · ${count}` }] as const;
+})));
+function lookupRuleSet(id: string) {
   return ruleSetMap.value.get(id.trim().toLowerCase());
 }
 const selectedIds = ref<string[]>([]);
@@ -707,8 +708,8 @@ function handleRestoreAllPresets() {
                 :aria-label="t('rules.localRuleSets')"
                 @update:model-value="(val) => emit('updateEntry', index, { value: String(val ?? '') })"
               />
-              <span v-if="lookupRuleSet(entry.value)" class="text-[11px] text-ink-3 mono">
-                {{ lookupRuleSet(entry.value)?.behavior }} · {{ lookupRuleSet(entry.value)?.ruleCount }}
+              <span v-if="lookupRuleSet(entry.value)" class="text-[11px] text-ink-3">
+                {{ lookupRuleSet(entry.value)?.summary }}
               </span>
               <span v-else class="text-[11px] text-danger">
                 {{ t("rules.ruleSetMissing") }}
