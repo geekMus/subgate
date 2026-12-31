@@ -125,7 +125,7 @@ async fn serve(router: Router) -> String {
 struct Gateways {
     a: AppState,
     b: AppState,
-    target: &'static str,
+    mode: Mode,
     public: String,
     public_b: String,
     admin_b: String,
@@ -247,7 +247,7 @@ impl Gateways {
         Self {
             a,
             b,
-            target,
+            mode,
             public,
             public_b,
             admin_b,
@@ -261,9 +261,9 @@ impl Gateways {
 
     fn query(&self, advanced: bool) -> String {
         let mut query = url::form_urlencoded::Serializer::new(String::new());
-        query.append_pair("target", self.target);
-        if self.target == "surge" {
-            query.append_pair("ver", "5");
+        query.append_pair("target", self.mode.target());
+        if let Some(ver) = self.mode.version() {
+            query.append_pair("ver", ver);
         }
         if advanced {
             query
@@ -286,7 +286,7 @@ impl Gateways {
         .await;
         assert_eq!(
             info,
-            json!({"ok":true,"target":self.target,"transport":"native_push"})
+            json!({"ok":true,"target":self.mode.target(),"transport":"native_push"})
         );
         assert_eq!(self.reads.load(Ordering::Relaxed), 0);
         self.assert_callbacks(0);
@@ -605,6 +605,250 @@ async fn preflight_rejects_policy_conflicts_and_has_an_independent_budget() {
             .contains("[Proxy]")
     );
     app.assert_callbacks(1);
+}
+
+#[tokio::test]
+async fn auto_node_clients_skip_rules_without_changing_the_shared_link() {
+    for (target, ua, scheme) in [
+        ("mixed", "Shadowrocket/2.2", "vless://"),
+        ("v2ray", "v2rayNG/1.9", "vmess://"),
+    ] {
+        // Only the Clash client of the shared link should submit a conversion.
+        let mode = Mode::V2(if target == "mixed" { "clash" } else { target });
+        let app = Gateways::new(mode, true).await;
+        let query =
+            app.query(true)
+                .replacen(&format!("target={}", mode.target()), "target=auto", 1);
+        let post = |endpoint: &str, query: &str| {
+            app.http
+                .post(format!("{}/api/public/{endpoint}", app.public))
+                .header(header::USER_AGENT, ua)
+                .json(&json!({"path":"/sub","query":query}))
+        };
+        let info = ok_json(post("preflight", &query)).await;
+        assert_eq!(info, json!({"ok":true,"target":target,"transport":"local"}));
+        assert_eq!(app.reads.load(Ordering::Relaxed), 0);
+        let preview = ok_json(post("preview", &query)).await;
+        assert_eq!(preview["ok"], true);
+        assert_eq!(preview["format"], "base64");
+        assert_eq!(preview["nodeCount"], 1);
+        assert_eq!(preview["sample"][0]["name"], "Shown-A");
+        assert!(preview["ruleCount"].is_null() && preview["groupCount"].is_null());
+        let path = format!("/sub?{query}");
+        let short = ok_json(
+            app.http
+                .post(format!("{}/api/public/short-links", app.public))
+                .json(&json!({"targetPath":path})),
+        )
+        .await;
+        let short = short["path"].as_str().unwrap();
+        // The external config cannot be downloaded; node-only requests must never try.
+        let external = format!(
+            "/sub?target=auto&url={}&config=https://cfg.example.test/offline.ini",
+            app.source
+        );
+        let builtin = format!(
+            "/sub?target=auto&url={}&config={}",
+            app.source,
+            crate::builtin_rules::all()[0].route_path()
+        );
+        for link in [path.as_str(), short, &external, &builtin] {
+            let res = send(
+                app.http
+                    .get(format!("{}{link}", app.public))
+                    .header(header::USER_AGENT, ua),
+            )
+            .await;
+            assert_eq!(res.status(), StatusCode::OK, "{target}");
+            let body = crate::parser::decode_base64_loose(&res.text().await.unwrap()).unwrap();
+            assert!(body.starts_with(scheme.as_bytes()));
+        }
+        app.assert_callbacks(0);
+        if target == "mixed" {
+            assert_rule(&app.get(short).await, "Shown-A");
+            app.assert_callbacks(1);
+        }
+    }
+}
+
+#[tokio::test]
+async fn auto_node_clients_keep_config_guards_and_explicit_conflicts() {
+    let app = Gateways::new(Mode::V2("mixed"), true).await;
+    for (params, reason) in [
+        (
+            "target=auto&config=http://169.254.169.254/latest",
+            "ssrf_metadata_blocked",
+        ),
+        (
+            "target=auto&config=https://a.example.test&CONFIG=https://b.example.test",
+            "multiple_config_params",
+        ),
+        (
+            "target=auto&list=true&config=/__sg/rules/dyn-offline.ini",
+            "rule_not_representable",
+        ),
+        (
+            "target=mixed&config=/__sg/rules/dyn-offline.ini",
+            "rule_not_representable",
+        ),
+        (
+            "target=v2ray&config=https://cfg.example.test/offline.ini",
+            "rule_not_representable",
+        ),
+        (
+            "target=clash&list=true&config=/__sg/rules/dyn-offline.ini",
+            "rule_not_representable",
+        ),
+    ] {
+        let query = format!("{params}&url={}", app.source);
+        let res = send(
+            app.http
+                .post(format!("{}/api/public/preflight", app.public))
+                .header(header::USER_AGENT, "Shadowrocket/2.2")
+                .json(&json!({"path":"/sub","query":query})),
+        )
+        .await;
+        assert!(res.status().is_client_error());
+        assert_eq!(res.json::<Value>().await.unwrap()["reason"], reason);
+    }
+    assert_eq!(app.reads.load(Ordering::Relaxed), 0);
+    app.assert_callbacks(0);
+}
+
+#[tokio::test]
+async fn every_rule_target_renders_the_requested_domain_policy() {
+    use crate::exchange::formats;
+    for &target in formats::TARGETS {
+        if formats::node_only(target) {
+            continue;
+        }
+        let modes = if target == "surge" {
+            ["2", "3", "4", "5", "6"].map(Mode::Surge).to_vec()
+        } else {
+            vec![Mode::V2(target)]
+        };
+        for mode in modes {
+            let app = Gateways::new(mode, false).await;
+            if matches!(target, "quan" | "mellow") {
+                let mut settings = (*app.a.get_settings()).clone();
+                let rule = settings
+                    .dynamic_rules
+                    .iter_mut()
+                    .find(|r| r.id == "dyn-offline")
+                    .unwrap();
+                // Neither client can express the automatic latency-based fallback group.
+                rule.profile.region_fallback_enabled = false;
+                if target == "mellow" {
+                    // Mellow has no manual selector. Use a genuine group-free policy.
+                    rule.spec = crate::rule_center::parse_ini_content(
+                        "[custom]\nruleset=REJECT,[]DOMAIN-SUFFIX,route.example.test\nruleset=DIRECT,[]FINAL\n",
+                    ).unwrap();
+                }
+                app.a.set_settings(settings);
+            }
+            let query = app.query(true);
+            app.preflight(&query).await;
+            let text = app.text(&format!("/sub?{query}")).await;
+            match target {
+                "clash" | "clashr" | "mihomo" => {
+                    assert_rule(&serde_yaml::from_str(&text).unwrap(), "Shown-A")
+                }
+                "singbox" => {
+                    let doc: Value = serde_json::from_str(&text).unwrap();
+                    assert!(doc["route"]["rules"].as_array().unwrap().iter().any(|r| {
+                        r["domain_suffix"] == json!(["route.example.test"])
+                            && r["outbound"] == "LocalChoice"
+                    }));
+                }
+                "quan" | "quanx" => assert!(
+                    text.ends_with("HOST-SUFFIX,route.example.test,LocalChoice\nFINAL,direct\n"),
+                    "{target}"
+                ),
+                "mellow" => assert!(text.ends_with(
+                    "[RoutingRule]\nDOMAIN-SUFFIX,route.example.test,REJECT\nFINAL,DIRECT\n"
+                )),
+                "surge" | "loon" | "surfboard" => assert!(
+                    text.ends_with(
+                        "[Rule]\nDOMAIN-SUFFIX,route.example.test,LocalChoice\nFINAL,DIRECT\n"
+                    ),
+                    "{target}"
+                ),
+                _ => panic!("missing rule assertion for {target}"),
+            }
+            app.assert_callbacks(1);
+        }
+    }
+}
+
+#[tokio::test]
+async fn list_mode_exports_only_nodes_or_rejects_unsupported_mellow() {
+    use crate::exchange::formats;
+    for &target in formats::TARGETS {
+        let app = Gateways::new(Mode::V2(target), false).await;
+        let query = format!("{}&list=true", app.query(false));
+        let check = send(
+            app.http
+                .post(format!("{}/api/public/preflight", app.public))
+                .json(&json!({"path":"/sub", "query":query})),
+        )
+        .await;
+        assert_eq!(app.reads.load(Ordering::Relaxed), 0);
+        let res = send(app.http.get(format!("{}/sub?{query}", app.public))).await;
+        if target == "mellow" {
+            for response in [check, res] {
+                assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+                assert_eq!(
+                    response.json::<Value>().await.unwrap()["reason"],
+                    "unsupported_options"
+                );
+            }
+            assert_eq!(app.reads.load(Ordering::Relaxed), 0);
+            app.assert_callbacks(0);
+            continue;
+        }
+        assert_eq!(check.status(), StatusCode::OK, "{target}");
+        assert_eq!(res.status(), StatusCode::OK, "{target}");
+        let text = res.text().await.unwrap();
+        let valid = match target {
+            "clash" | "clashr" | "mihomo" | "singbox" | "sssub" => {
+                let doc: Value = serde_yaml::from_str(&text).unwrap();
+                let key = match target {
+                    "singbox" => "outbounds",
+                    "sssub" => "servers",
+                    _ => "proxies",
+                };
+                doc[key][0].get("server").is_some()
+                    && doc.get("rules").is_none()
+                    && doc.get("route").is_none()
+                    && doc.get("proxy-groups").is_none()
+            }
+            "ssd" => text.starts_with("ssd://"),
+            "uri" | "mixed" => text.starts_with("vless://"),
+            "v2ray" => text.starts_with("vmess://"),
+            "ss" | "ssr" | "trojan" => text.starts_with(&format!("{target}://")),
+            "quan" => crate::parser::decode_base64_loose(&text)
+                .unwrap()
+                .starts_with(b"socks://"),
+            "surge" | "loon" | "surfboard" | "quanx" => {
+                text.lines().count() == 1 && text.contains("alpha.example.test")
+            }
+            _ => false,
+        };
+        assert!(valid, "{target}");
+        if matches!(target, "mixed" | "v2ray") {
+            let preview = ok_json(
+                app.http
+                    .post(format!("{}/api/public/preview", app.public))
+                    .json(&json!({"path":"/sub","query":query})),
+            )
+            .await;
+            assert_eq!(preview["format"], "uri_list");
+            assert_eq!(preview["nodeCount"], text.lines().count());
+        }
+        app.assert_callbacks(usize::from(
+            !formats::node_only(target) && target != "singbox",
+        ));
+    }
 }
 
 #[tokio::test]

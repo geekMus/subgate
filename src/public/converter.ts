@@ -37,8 +37,6 @@ export interface TargetOption {
   label: string;
   target: string;
   ver?: string;
-  /** 其他指向同一选项的 ver 值（如 Surge 6 沿用 ver=5 的输出格式）。 */
-  altVers?: string[];
   group: TargetGroupKey;
   /** 可选彩色标签，样式与规则配置标签一致。 */
   tags?: RemoteConfigTag[];
@@ -56,7 +54,8 @@ export const TARGET_OPTIONS: TargetOption[] = [
     target: "auto",
     group: "popular",
   },
-  { key: "clash", label: "Clash / Mihomo / Verge / Stash", target: "clash", group: "popular" },
+  { key: "clash", label: "Clash / Verge / Stash", target: "clash", group: "popular" },
+  { key: "mihomo", label: "Mihomo (Clash Meta)", target: "mihomo", group: "popular" },
   { key: "singbox", label: "Sing-Box / Hiddify / Karing", target: "singbox", group: "popular" },
   {
     key: "mixed",
@@ -66,8 +65,9 @@ export const TARGET_OPTIONS: TargetOption[] = [
     target: "mixed",
     group: "popular",
   },
-  { key: "v2ray", label: "V2Ray / v2rayN / v2rayNG", target: "v2ray", group: "popular" },
-  { key: "surge5", label: "Surge 5 / 6", target: "surge", ver: "5", altVers: ["6"], group: "popular" },
+  { key: "v2ray", label: "V2Ray / v2rayN / v2rayNG (VMess)", target: "v2ray", group: "popular" },
+  { key: "surge6", label: "Surge 6", target: "surge", ver: "6", group: "popular" },
+  { key: "surge5", label: "Surge 5", target: "surge", ver: "5", group: "popular" },
   { key: "loon", label: "Loon", target: "loon", group: "popular" },
   { key: "quanx", label: "Quantumult X", target: "quanx", group: "popular" },
   { key: "surfboard", label: "Surfboard", target: "surfboard", group: "popular" },
@@ -122,6 +122,7 @@ export const TARGET_OPTIONS: TargetOption[] = [
     ver: "2",
     group: "legacy",
   },
+  { key: "uri", get label() { return t("converter.plainUri"); }, target: "uri", group: "format" },
   { key: "ss", label: "Shadowsocks (SIP002)", target: "ss", group: "format" },
   { key: "sssub", label: "Shadowsocks Android (SIP008)", target: "sssub", group: "format" },
   { key: "ssr", label: "ShadowsocksR", target: "ssr", group: "format" },
@@ -183,13 +184,28 @@ export function targetOptionByKey(key: string): TargetOption {
   return TARGET_OPTIONS.find((option) => option.key === key) ?? TARGET_OPTIONS[0]!;
 }
 
-const NODE_ONLY_TARGETS = new Set(["mixed", "v2ray", "ss", "sssub", "ssr", "ssd", "trojan"]);
+const NODE_ONLY_TARGETS = new Set(["mixed", "uri", "v2ray", "ss", "sssub", "ssr", "ssd", "trojan"]);
 
 export function isNodeOnlyTarget(key: string): boolean {
   return NODE_ONLY_TARGETS.has(key);
 }
 
+export function outputCapabilities({ targetKey, nodeList }: ConverterForm) {
+  const rules = !nodeList && !isNodeOnlyTarget(targetKey);
+  const clash = ["clash", "clashr", "mihomo"].includes(targetKey);
+  return {
+    rules,
+    list: targetKey !== "mellow",
+    clash,
+    clashDoh: rules && clash,
+    surgeDoh: rules && ["surge4", "surge5", "surge6"].includes(targetKey),
+    singboxIpv6: rules && targetKey === "singbox",
+    deviceId: rules && targetKey === "quanx",
+  };
+}
+
 export function effectiveRule(form: ConverterForm, defaultRule: string): string {
+  if (!outputCapabilities(form).rules) return "";
   return form.remoteConfig.trim() || defaultRule.trim();
 }
 
@@ -211,15 +227,17 @@ export function validateConverterForm(form: ConverterForm, defaultRule = ""): Fo
   if (!form.sourceSubUrl.trim()) {
     errors.sourceSubUrl = t("converter.enterSubscriptionUrlSingleNodeLink");
   }
-  if (!form.targetKey) {
+  const caps = outputCapabilities(form);
+  if (!TARGET_OPTIONS.some((option) => option.key === form.targetKey)) {
     errors.targetKey = t("converter.outputRequired");
+  } else if (form.nodeList && !caps.list) {
+    errors.targetKey = t("converter.listUnsupported");
   }
-  if (form.nodeList || isNodeOnlyTarget(form.targetKey)) {
-    errors.targetKey = t("converter.ruleIncompatibleTarget");
+  if (caps.rules) {
+    const rule = effectiveRule(form, defaultRule);
+    if (!rule) errors.remoteConfig = t("publicTools.chooseRuleConfigEnterRuleUrl");
+    else if (!isRuleUrl(rule)) errors.remoteConfig = t("publicErrors.invalidConfigUrl");
   }
-  const rule = effectiveRule(form, defaultRule);
-  if (!rule) errors.remoteConfig = t("publicTools.chooseRuleConfigEnterRuleUrl");
-  else if (!isRuleUrl(rule)) errors.remoteConfig = t("publicErrors.invalidConfigUrl");
   const interval = form.interval.trim();
   if (interval && (!/^[1-9]\d*$/.test(interval) || Number(interval) > 3650)) {
     errors.interval = t("converter.updateIntervalMustInteger13650");
@@ -233,19 +251,20 @@ export function sourceUrlsForForm(raw: string, preferredBaseUrl?: string): strin
 
 /** Build a same-site /sub?... link; the backend is always the current gateway. */
 export function buildSubPath(form: ConverterForm, preferredBaseUrl?: string, defaultRule = ""): string {
+  const option = TARGET_OPTIONS.find((item) => item.key === form.targetKey);
+  const caps = outputCapabilities(form);
   const config = effectiveRule(form, defaultRule);
-  if (form.nodeList || isNodeOnlyTarget(form.targetKey) || !isRuleUrl(config)) return "";
-  const option = targetOptionByKey(form.targetKey);
+  if (!option || (form.nodeList && !caps.list) || (caps.rules && !isRuleUrl(config))) return "";
   const params: Array<[string, string]> = [["target", option.target]];
   if (option.ver) params.push(["ver", option.ver]);
   params.push(["url", sourceUrlsForForm(form.sourceSubUrl, preferredBaseUrl)]);
 
-  params.push(["config", config]);
+  if (config) params.push(["config", config]);
   if (form.excludeRemarks.trim()) params.push(["exclude", form.excludeRemarks.trim()]);
   if (form.includeRemarks.trim()) params.push(["include", form.includeRemarks.trim()]);
   if (form.filename.trim()) params.push(["filename", form.filename.trim()]);
   if (form.rename.trim()) params.push(["rename", form.rename.trim()]);
-  if (form.devid.trim()) params.push(["dev_id", form.devid.trim()]);
+  if (caps.deviceId && form.devid.trim()) params.push(["dev_id", form.devid.trim()]);
   if (form.interval.trim()) {
     params.push(["interval", String(Number(form.interval.trim()) * 86400)]);
   }
@@ -257,22 +276,17 @@ export function buildSubPath(form: ConverterForm, preferredBaseUrl?: string, def
   if (form.xudp) params.push(["xudp", "true"]);
   if (form.udp) params.push(["udp", "true"]);
   if (form.tfo) params.push(["tfo", "true"]);
-  params.push(["expand", String(form.expand)]);
+  if (caps.rules) params.push(["expand", String(form.expand)]);
   if (form.scv) params.push(["scv", "true"]);
   params.push(["fdn", String(form.fdn)]);
   if (form.appendType) params.push(["append_type", "true"]);
   if (form.tls13) params.push(["tls13", "true"]);
   if (form.sort) params.push(["sort", "true"]);
 
-  const isClash = option.target === "clash" || option.target === "clashr";
-  if (isClash) {
-    params.push(["new_name", String(form.newName)]);
-    if (form.clashDoh) params.push(["clash.doh", "true"]);
-  }
-  if (option.target === "surge" && form.surgeDoh) {
-    params.push(["surge.doh", "true"]);
-  }
-  if (option.target === "singbox" && form.singboxIpv6) {
+  if (caps.clash) params.push(["new_name", String(form.newName)]);
+  if (caps.clashDoh && form.clashDoh) params.push(["clash.doh", "true"]);
+  if (caps.surgeDoh && form.surgeDoh) params.push(["surge.doh", "true"]);
+  if (caps.singboxIpv6 && form.singboxIpv6) {
     params.push(["singbox.ipv6", "1"]);
   }
 
@@ -311,17 +325,12 @@ export function parseSubPath(raw: string): ConverterForm {
   const params = parsed.searchParams;
   const targetRaw = (params.get("target") ?? "").trim().toLowerCase();
   if (!targetRaw) throw new Error(t("converter.linkMissingTargetParameter"));
-  const candidates = TARGET_OPTIONS.filter((option) => option.target === targetRaw);
-  const first = candidates[0];
-  if (!first) throw new Error(t("converter.outputTypeNotSupportedParsingYet", { target: targetRaw }));
   const ver = (params.get("ver") ?? "").trim();
-  let option = first;
-  if (targetRaw === "surge") {
-    const matched = ver
-      ? candidates.find((item) => item.ver === ver || item.altVers?.includes(ver))
-      : candidates.find((item) => item.ver === "3");
-    option = matched ?? first;
-  }
+  const option = TARGET_OPTIONS.find((item) => item.target === targetRaw &&
+    (targetRaw !== "surge" || item.ver === (ver || "3")));
+  if (!option) throw new Error(t("converter.outputTypeNotSupportedParsingYet", {
+    target: ver ? `${targetRaw} ${ver}` : targetRaw,
+  }));
 
   const urlValue = params.get("url");
   if (!urlValue || !urlValue.trim()) throw new Error(t("converter.linkMissingUrlParameter"));

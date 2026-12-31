@@ -1688,13 +1688,14 @@ struct RuleExecutionPlan<'a> {
 }
 
 impl RuleExecutionPlan<'_> {
-    fn check(
-        &self,
+    fn prepare<'q>(
+        mut self,
+        path: &str,
         parsed: &ParsedSubRequest,
         target: &str,
-        query: &str,
-    ) -> Result<(), crate::exchange::Failure> {
-        use crate::exchange::Failure;
+        query: &'q str,
+    ) -> Result<(Self, Cow<'q, str>), crate::exchange::Failure> {
+        use crate::exchange::{Failure, formats};
         if (self.dynamic.is_none()
             && crate::rule_center::dynamic_rule_id_from_config_url(&parsed.config_url).is_some())
             || (self.builtin.is_none()
@@ -1709,18 +1710,36 @@ impl RuleExecutionPlan<'_> {
             || (self.builtin.is_some_and(|b| b.has_region_policy())
                 && self.settings.rule_postprocess.prevent_dns_leak))
         {
-            return Err(crate::exchange::formats::UNREPRESENTABLE);
+            return Err(formats::UNREPRESENTABLE);
         }
-        if self.dynamic.is_some() && !crate::exchange::formats::TARGETS.contains(&target) {
+        if self.dynamic.is_some() && !formats::TARGETS.contains(&target) {
             return Err(Failure::TARGET);
         }
-        if self.dynamic.is_some()
-            && (crate::exchange::formats::node_only(target)
-                || crate::exchange::formats::flag(query, "list"))
+        let node_only = formats::node_only(target);
+        let list = formats::flag(query, "list");
+        if path == "/sub"
+            && parsed.target == "auto"
+            && node_only
+            && !list
+            && !parsed.config_url.is_empty()
         {
-            return Err(crate::exchange::formats::UNREPRESENTABLE);
+            // Keep the original config for guards and other clients of this link.
+            // The UA selected a node format: neither fetch nor apply the rule.
+            self.builtin = None;
+            self.dynamic = None;
+            let nodes = form_urlencoded::Serializer::new(String::with_capacity(query.len()))
+                .extend_pairs(
+                    form_urlencoded::parse(query.as_bytes()).filter(|(key, _)| {
+                        !key.eq_ignore_ascii_case("config") && !key.eq_ignore_ascii_case("expand")
+                    }),
+                )
+                .finish();
+            return Ok((self, Cow::Owned(nodes)));
         }
-        Ok(())
+        if self.dynamic.is_some() && (node_only || list) {
+            return Err(formats::UNREPRESENTABLE);
+        }
+        Ok((self, Cow::Borrowed(query)))
     }
 
     fn snapshot(&self, query: &str, protected: bool) -> Option<String> {
@@ -1803,9 +1822,11 @@ async fn dispatch_with_optional_mask(
     let mask = settings.node_mask_enabled && path == crate::node_mask::MASK_SUPPORTED_PATH;
     let protected = mask || aggregate.is_some() || sources.is_some_and(|s| !s.is_empty())
         || (path == "/sub" && crate::exchange::requires_native(state));
-    if let Err(e) = plan.check(parsed, &target, query_raw) {
-        return DispatchResult::rejected(e);
-    }
+    let (plan, query) = match plan.prepare(path, parsed, &target, query_raw) {
+        Ok(prepared) => prepared,
+        Err(e) => return DispatchResult::rejected(e),
+    };
+    let query_raw = query.as_ref();
     let ini = plan.snapshot(query_raw, protected);
     let mut result = if path == "/sub" && (protected || ini.is_some()) {
         crate::exchange::execute(
@@ -2170,7 +2191,8 @@ pub(crate) async fn preflight(
         builtin: builtin.filter(|_| settings.builtin_rules_enabled),
         dynamic: dynamic.as_ref(),
     };
-    plan.check(&parsed, &target, upstream)?;
+    let (plan, prepared_query) = plan.prepare("/sub", &parsed, &target, upstream)?;
+    let upstream = prepared_query.as_ref();
     let protected = settings.node_mask_enabled || exchange::requires_native(state) || !sources.is_empty();
     let ini = plan.snapshot(upstream, protected);
     if !state.pool.backends().iter().any(|b| b.enabled && !b.drain) && !protected {
@@ -2325,6 +2347,7 @@ pub async fn handle_guarded_preview(
         preview.format = match effective_target.as_str() {
             "clash" | "clashr" | "mihomo" => "clash_yaml",
             "singbox" => "singbox_json",
+            "mixed" | "v2ray" if crate::exchange::formats::flag(upstream_query, "list") => "uri_list",
             "mixed" | "v2ray" => "base64",
             other => other,
         }

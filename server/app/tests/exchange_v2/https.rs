@@ -26,6 +26,7 @@ impl axum::serve::Listener for TlsListener {
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Mode {
     V2(&'static str),
+    Surge(&'static str),
     Missing,
     BadReceipt,
     WrongVersion,
@@ -35,7 +36,16 @@ impl Mode {
     pub(super) fn target(self) -> &'static str {
         match self {
             Self::V2(target) => target,
+            Self::Surge(_) => "surge",
             Self::Missing | Self::WrongVersion | Self::BadReceipt => "clash",
+        }
+    }
+
+    pub(super) fn version(self) -> Option<&'static str> {
+        match self {
+            Self::Surge(ver) => Some(ver),
+            Self::V2("surge") => Some("5"),
+            _ => None,
         }
     }
 }
@@ -105,7 +115,7 @@ async fn relay(
     );
     assert_eq!(task["cascade"]["via"].as_array().unwrap().len(), 1);
     assert!(task["cascade"]["budgetMs"].as_u64().unwrap() > 0);
-    let target_version = (target == "surge").then_some("5");
+    let target_version = peer.mode.version();
     assert!(
         task == json!({
             "version": 2, "requestId": task["requestId"], "target": target,

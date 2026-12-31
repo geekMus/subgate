@@ -1,16 +1,18 @@
 <script setup lang="ts">
 import { ChevronDown, SlidersHorizontal } from "lucide-vue-next";
 import { t } from "@shared/i18n";
-import type { ConverterForm } from "./converter";
+import { computed } from "vue";
+import { outputCapabilities, type ConverterForm } from "./converter";
 import PubHelp from "./PubHelp.vue";
 import PubTextarea from "./PubTextarea.vue";
 
 const advancedOpen = defineModel<boolean>("open", { required: true });
-defineProps<{
+const props = defineProps<{
   form: Readonly<ConverterForm>;
   advancedActiveCount: number;
   intervalError?: string;
 }>();
+const caps = computed(() => outputCapabilities(props.form));
 const emit = defineEmits<{ patch: [changes: Partial<ConverterForm>] }>();
 </script>
 
@@ -141,10 +143,10 @@ const emit = defineEmits<{ patch: [changes: Partial<ConverterForm>] }>();
             </div>
             <div class="pub-option-grid">
               <div class="pub-option">
-                <el-checkbox :disabled="!form.nodeList" :model-value="form.nodeList" @update:model-value="emit('patch', { nodeList: Boolean($event) })" class="pub-check">{{ t("advanced.outputNodeListOnly") }}</el-checkbox>
+                <el-checkbox :disabled="!caps.list && !form.nodeList" :model-value="form.nodeList" @update:model-value="emit('patch', { nodeList: Boolean($event) })" class="pub-check">{{ t("advanced.outputNodeListOnly") }}</el-checkbox>
                 <PubHelp
                   :title="t('advanced.outputNodeListOnly')"
-                  :desc="t('advanced.generateOnlyNodeListWithoutProxy')"
+                  :desc="caps.list ? t('advanced.generateOnlyNodeListWithoutProxy') : t('converter.listUnsupported')"
                   :example="t('advanced.ruleOutputExample')"
                 />
               </div>
@@ -249,7 +251,7 @@ const emit = defineEmits<{ patch: [changes: Partial<ConverterForm>] }>();
                   {{ intervalError }}
                 </el-text>
               </div>
-              <div class="pub-field pub-field--compact">
+              <div v-if="caps.deviceId" class="pub-field pub-field--compact">
                 <div class="pub-field-label-row">
                   <label for="devid">{{ t("advanced.remoteDevice") }}</label>
                   <PubHelp
@@ -287,7 +289,7 @@ const emit = defineEmits<{ patch: [changes: Partial<ConverterForm>] }>();
                 />
               </div>
               <div class="pub-option">
-                <el-checkbox :model-value="form.expand" @update:model-value="emit('patch', { expand: Boolean($event) })" class="pub-check">{{ t("advanced.expandFullRules") }}</el-checkbox>
+                <el-checkbox :disabled="!caps.rules" :model-value="caps.rules && form.expand" @update:model-value="emit('patch', { expand: Boolean($event) })" class="pub-check">{{ t("advanced.expandFullRules") }}</el-checkbox>
                 <PubHelp
                   :title="t('advanced.expandFullRules')"
                   :desc="t('advanced.expandRemoteRulesetsIntoFullRules')"
@@ -303,7 +305,7 @@ const emit = defineEmits<{ patch: [changes: Partial<ConverterForm>] }>();
                 />
               </div>
               <div class="pub-option">
-                <el-checkbox :model-value="form.newName" @update:model-value="emit('patch', { newName: Boolean($event) })" class="pub-check">{{ t("advanced.newClashFieldNames") }}</el-checkbox>
+                <el-checkbox :disabled="!caps.clash" :model-value="caps.clash && form.newName" @update:model-value="emit('patch', { newName: Boolean($event) })" class="pub-check">{{ t("advanced.newClashFieldNames") }}</el-checkbox>
                 <PubHelp
                   :title="t('advanced.newClashFieldNames')"
                   :desc="t('advanced.useNewClashFieldNamesProxies')"
@@ -311,7 +313,7 @@ const emit = defineEmits<{ patch: [changes: Partial<ConverterForm>] }>();
                 />
               </div>
               <div class="pub-option">
-                <el-checkbox :model-value="form.clashDoh" @update:model-value="emit('patch', { clashDoh: Boolean($event) })" class="pub-check">Clash.DoH</el-checkbox>
+                <el-checkbox :disabled="!caps.clashDoh" :model-value="caps.clashDoh && form.clashDoh" @update:model-value="emit('patch', { clashDoh: Boolean($event) })" class="pub-check">Clash.DoH</el-checkbox>
                 <PubHelp
                   title="Clash.DoH"
                   :desc="t('advanced.clashDohHint')"
@@ -319,7 +321,7 @@ const emit = defineEmits<{ patch: [changes: Partial<ConverterForm>] }>();
                 />
               </div>
               <div class="pub-option">
-                <el-checkbox :model-value="form.surgeDoh" @update:model-value="emit('patch', { surgeDoh: Boolean($event) })" class="pub-check">Surge.DoH</el-checkbox>
+                <el-checkbox :disabled="!caps.surgeDoh" :model-value="caps.surgeDoh && form.surgeDoh" @update:model-value="emit('patch', { surgeDoh: Boolean($event) })" class="pub-check">Surge.DoH</el-checkbox>
                 <PubHelp
                   title="Surge.DoH"
                   :desc="t('converter.surgeDohHint')"
@@ -327,7 +329,7 @@ const emit = defineEmits<{ patch: [changes: Partial<ConverterForm>] }>();
                 />
               </div>
               <div class="pub-option">
-                <el-checkbox :model-value="form.singboxIpv6" @update:model-value="emit('patch', { singboxIpv6: Boolean($event) })" class="pub-check">Sing-Box IPv6</el-checkbox>
+                <el-checkbox :disabled="!caps.singboxIpv6" :model-value="caps.singboxIpv6 && form.singboxIpv6" @update:model-value="emit('patch', { singboxIpv6: Boolean($event) })" class="pub-check">Sing-Box IPv6</el-checkbox>
                 <PubHelp
                   title="Sing-Box IPv6"
                   :desc="t('converter.allowSingBoxResolveConnectVia')"

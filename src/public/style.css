@@ -1229,6 +1229,18 @@ html.pub-textarea-resizing body {
   overflow-wrap: anywhere;
 }
 
+.pub-node-only-notice {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 8px 14px;
+  border-radius: 10px;
+  background: var(--pub-field-bg);
+  color: var(--pub-muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
 .pub-node-only-label {
   flex-shrink: 0;
   font-size: 12px;
@@ -2252,6 +2264,10 @@ html.pub-textarea-resizing body {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
+}
+
+.pub-import-btn:only-child {
+  grid-column: 1 / -1;
 }
 
 .pub-import-btn:disabled {
