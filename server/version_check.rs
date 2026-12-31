@@ -282,6 +282,17 @@ fn normalize_release_notes(raw: &str) -> Option<String> {
     ))
 }
 
+/// 仅返回与目标镜像标签严格一致的 Release；缺失时不回退到更早版本，避免说明错位。
+fn find_release_for_tag<'a>(
+    releases: &'a [crate::release_notes::RawGitHubRelease],
+    latest: Option<&str>,
+) -> Option<&'a crate::release_notes::RawGitHubRelease> {
+    let tag = latest?;
+    releases
+        .iter()
+        .find(|item| crate::release_notes::same_version(&item.version, tag))
+}
+
 /// 把缓存中的 release 转换为版本弹窗摘要：按语言裁剪并剥离安装段落。
 fn release_summary_from(
     release: &crate::release_notes::RawGitHubRelease,
@@ -522,16 +533,7 @@ pub async fn fetch_version_check(state: &AppState, lang: &str) -> Value {
 
     // 复用 ReleaseNotesService 的缓存，失败只影响说明文本，绝不影响 GHCR 判定。
     let snapshot = state.release_notes.snapshot(false).await;
-    let summary_release = latest
-        .as_deref()
-        .and_then(|tag| {
-            snapshot
-                .releases
-                .iter()
-                .find(|item| crate::release_notes::same_version(&item.version, tag))
-        })
-        .or_else(|| snapshot.releases.first())
-        .cloned();
+    let summary_release = find_release_for_tag(&snapshot.releases, latest.as_deref()).cloned();
     let release = summary_release
         .as_ref()
         .map(|item| release_summary_from(item, lang));
@@ -825,5 +827,26 @@ mod tests {
         assert_eq!(baseline["pendingReleaseCount"], 0);
         assert_eq!(baseline["hasBreakingChanges"], false);
         assert!(baseline["upgradedFrom"].is_null());
+    }
+
+    #[test]
+    fn find_release_for_tag_requires_exact_version_match() {
+        let releases = vec![crate::release_notes::RawGitHubRelease {
+            version: "2026.12.30".into(),
+            title: "v2026.12.30".into(),
+            body: "## ✨ 新功能\n- 旧版本说明".into(),
+            url: "https://github.com/geekMus/subgate/releases/tag/2026.12.30".into(),
+            published_at: None,
+        }];
+        assert_eq!(
+            find_release_for_tag(&releases, Some("2026.12.30")).map(|item| item.version.as_str()),
+            Some("2026.12.30")
+        );
+        assert_eq!(
+            find_release_for_tag(&releases, Some("v2026.12.30")).map(|item| item.version.as_str()),
+            Some("2026.12.30")
+        );
+        assert!(find_release_for_tag(&releases, Some("2026.12.31")).is_none());
+        assert!(find_release_for_tag(&releases, None).is_none());
     }
 }

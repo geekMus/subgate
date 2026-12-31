@@ -174,5 +174,11 @@ describe("classification and mergeReleaseNotes", () => {
     expect(summary.items[0].group).toBe("breaking");
     expect(summary.items[1].group).toBe("breaking");
     expect(summary.items[2].group).toBe("feature");
+    expect(summary.breakingItems.map((item) => item.text)).toEqual(["破坏性一", "破坏性二"]);
+    expect(summary.otherItems.map((item) => item.text)).toEqual(["新一", "新二", "修一"]);
+    expect(summary.groupCounts).toEqual([
+      { key: "feature", count: 2 },
+      { key: "fix", count: 1 },
+    ]);
   });
 });

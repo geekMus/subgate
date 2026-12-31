@@ -3,6 +3,7 @@ import { locale, t } from "@shared/i18n";
 import type { ReleaseNoteItem, SelfUpdateCapability, SelfUpdateStatus } from "@shared/types";
 import {
   AlertTriangle,
+  ArrowRight,
   CheckCircle2,
   ChevronDown,
   Loader2,
@@ -16,7 +17,11 @@ import {
 import { computed, onUnmounted, ref, watch } from "vue";
 import { ApiError, api } from "../api";
 import { formatVersionLabel } from "../project";
-import { buildUpdateSummary, DEFAULT_REPO_URL } from "../utils/releaseNotes";
+import {
+  buildUpdateSummary,
+  DEFAULT_REPO_URL,
+  type ReleaseGroupKey,
+} from "../utils/releaseNotes";
 import DockerSocketGuide from "./DockerSocketGuide.vue";
 import ReleaseInlineTokens from "./ReleaseInlineTokens.vue";
 import CodeViewer from "./ui/CodeViewer.vue";
@@ -53,6 +58,7 @@ const emit = defineEmits<{
   notify: [msg: string, tone?: "ok" | "err"];
   updated: [];
   refresh: [];
+  openChangelog: [];
 }>();
 
 const loading = ref(false);
@@ -324,17 +330,36 @@ const updateSummary = computed(() => {
   );
 });
 
-const summaryDisplayItems = computed(() => {
-  if (!updateSummary.value) return [];
-  return confirmNotesExpanded.value
-    ? updateSummary.value.allItems
-    : updateSummary.value.items;
-});
+function summaryGroupLabel(key: Exclude<ReleaseGroupKey, "breaking">): string {
+  switch (key) {
+    case "feature":
+      return t("shell.notesGroupFeature");
+    case "perf":
+      return t("shell.notesGroupPerf");
+    case "fix":
+      return t("shell.notesGroupFix");
+    case "improvement":
+      return t("shell.notesGroupImprovement");
+    default:
+      return t("shell.notesGroupOther");
+  }
+}
 
 const showConfirmNotes = computed(
   () =>
     confirmStep.value === 1 &&
     (confirmNotesLoading.value || Boolean(updateSummary.value && updateSummary.value.totalItems > 0)),
+);
+
+const confirmBreakingItems = computed(() => updateSummary.value?.breakingItems ?? []);
+const confirmOtherItems = computed(() => updateSummary.value?.otherItems ?? []);
+const confirmGroupCounts = computed(() => updateSummary.value?.groupCounts ?? []);
+const confirmVisibleOtherItems = computed(() => {
+  if (confirmNotesExpanded.value) return confirmOtherItems.value;
+  return confirmBreakingItems.value.length > 0 ? [] : confirmOtherItems.value.slice(0, 3);
+});
+const hasExpandableOtherItems = computed(
+  () => confirmOtherItems.value.length > (confirmBreakingItems.value.length > 0 ? 0 : 3),
 );
 
 const confirmDialogSize = computed<"sm" | "md">(() =>
@@ -960,46 +985,94 @@ onUnmounted(() => {
         <span>{{ t("updates.upgradeSummaryLoading") }}</span>
       </div>
       <template v-else-if="updateSummary">
-        <div class="st-su-confirm-head">
-          <span class="st-su-confirm-title">{{ t("updates.upgradeSummaryTitle") }}</span>
-          <div class="st-su-confirm-badges">
-            <span
-              v-if="updateSummary.breakingCount > 0 || hasBreakingChanges"
-              class="st-su-confirm-badge is-breaking"
-            >
-              <AlertTriangle class="h-3 w-3 shrink-0" aria-hidden="true" />
-              {{ t("updates.upgradeSummaryBreaking", { count: Math.max(1, updateSummary.breakingCount) }) }}
+        <div
+          v-if="confirmBreakingItems.length > 0 || hasBreakingChanges"
+          class="st-su-breaking-box"
+        >
+          <div class="st-su-breaking-head">
+            <AlertTriangle class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>
+              {{
+                t("updates.upgradeSummaryBreaking", {
+                  count: Math.max(1, confirmBreakingItems.length),
+                })
+              }}
             </span>
-            <span class="st-su-confirm-badge">
+          </div>
+          <ul v-if="confirmBreakingItems.length > 0" class="st-su-confirm-list is-breaking">
+            <li
+              v-for="(item, idx) in confirmBreakingItems"
+              :key="`brk:${item.version}:${idx}`"
+              class="st-su-confirm-item is-breaking"
+            >
+              <span class="st-su-confirm-item-text">
+                <ReleaseInlineTokens :tokens="item.tokens" />
+              </span>
+              <span v-if="updateSummary.shownCount > 1" class="st-su-confirm-ver mono">
+                {{ formatVersionLabel(item.version) }}
+              </span>
+            </li>
+          </ul>
+        </div>
+
+        <div class="st-su-confirm-summary-bar">
+          <div class="st-su-confirm-head">
+            <span class="st-su-confirm-title">{{ t("updates.upgradeSummaryTitle") }}</span>
+            <span class="st-su-confirm-total mono">
               {{ t("updates.upgradeSummaryCount", { count: updateSummary.totalItems }) }}
             </span>
           </div>
-        </div>
-        <ul class="st-su-confirm-list">
-          <li
-            v-for="(item, idx) in summaryDisplayItems"
-            :key="`${item.version}:${idx}`"
-            class="st-su-confirm-item"
-            :class="{ 'is-breaking': item.group === 'breaking' }"
-          >
-            <span class="st-su-confirm-item-text">
-              <ReleaseInlineTokens :tokens="item.tokens" />
+
+          <div v-if="confirmGroupCounts.length > 0" class="st-su-counts-row">
+            <span
+              v-for="entry in confirmGroupCounts"
+              :key="entry.key"
+              class="st-su-count-pill"
+            >
+              <span class="st-su-count-dot" :class="`is-${entry.key}`" aria-hidden="true" />
+              <span>{{ summaryGroupLabel(entry.key) }}</span>
+              <span class="st-su-count-num mono">{{ entry.count }}</span>
             </span>
-            <span class="st-su-confirm-ver mono">{{ formatVersionLabel(item.version) }}</span>
-          </li>
-        </ul>
-        <button
-          v-if="updateSummary.allItems.length > updateSummary.items.length"
-          type="button"
-          class="st-su-confirm-toggle"
-          @click="confirmNotesExpanded = !confirmNotesExpanded"
-        >
-          {{
-            confirmNotesExpanded
-              ? t("updates.upgradeSummaryShowLess")
-              : t("updates.upgradeSummaryShowAll", { count: updateSummary.allItems.length })
-          }}
-        </button>
+          </div>
+
+          <ul v-if="confirmVisibleOtherItems.length > 0" class="st-su-confirm-list">
+            <li
+              v-for="(item, idx) in confirmVisibleOtherItems"
+              :key="`oth:${item.version}:${idx}`"
+              class="st-su-confirm-item"
+            >
+              <span class="st-su-confirm-item-text">
+                <ReleaseInlineTokens :tokens="item.tokens" />
+              </span>
+              <span v-if="updateSummary.shownCount > 1" class="st-su-confirm-ver mono">
+                {{ formatVersionLabel(item.version) }}
+              </span>
+            </li>
+          </ul>
+
+          <div class="st-su-confirm-actions">
+            <button
+              v-if="hasExpandableOtherItems"
+              type="button"
+              class="st-su-confirm-link"
+              @click="confirmNotesExpanded = !confirmNotesExpanded"
+            >
+              {{
+                confirmNotesExpanded
+                  ? t("updates.upgradeSummaryShowLess")
+                  : t("updates.upgradeSummaryShowAll", { count: confirmOtherItems.length })
+              }}
+            </button>
+            <button
+              type="button"
+              class="st-su-confirm-link is-primary"
+              @click="emit('openChangelog')"
+            >
+              <span>{{ t("shell.viewFullChangelog") }}</span>
+              <ArrowRight class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
       </template>
     </div>
   </ConfirmDialog>
@@ -1009,26 +1082,55 @@ onUnmounted(() => {
 .st-su-confirm-notes {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
   margin-top: 12px;
-  padding: 10px 12px;
-  border: 1px solid var(--st-line);
-  border-radius: 10px;
-  background: var(--st-bg-soft);
 }
 
 .st-su-confirm-loading {
   display: flex;
   align-items: center;
   gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--st-line);
+  border-radius: 10px;
+  background: var(--st-bg-soft);
   color: var(--st-ink-3);
   font-size: 12px;
+}
+
+.st-su-breaking-box {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 12px;
+  border-left: 3px solid var(--st-warn);
+  border-radius: 0 8px 8px 0;
+  background: color-mix(in srgb, var(--st-warn) 8%, var(--st-bg));
+}
+
+.st-su-breaking-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--st-warn);
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.st-su-confirm-summary-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--st-line);
+  border-radius: 10px;
+  background: var(--st-bg-soft);
 }
 
 .st-su-confirm-head {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
+  align-items: baseline;
   justify-content: space-between;
   gap: 6px;
 }
@@ -1039,86 +1141,146 @@ onUnmounted(() => {
   font-weight: 650;
 }
 
-.st-su-confirm-badges {
+.st-su-confirm-total {
+  color: var(--st-ink-3);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.st-su-counts-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
 }
 
-.st-su-confirm-badge {
+.st-su-count-pill {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  height: 19px;
-  padding: 0 7px;
-  border: 1px solid var(--st-line);
+  gap: 5px;
+  padding: 2px 8px;
   border-radius: 999px;
   background: var(--st-bg);
-  color: var(--st-ink-3);
-  font-size: 10.5px;
-  font-weight: 600;
+  color: var(--st-ink-2);
+  font-size: 11.5px;
+  font-weight: 500;
 }
 
-.st-su-confirm-badge.is-breaking {
-  border-color: color-mix(in srgb, var(--st-warn) 38%, var(--st-line));
-  background: var(--st-warn-soft);
-  color: var(--st-warn);
+.st-su-count-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--st-ink-3);
+}
+
+.st-su-count-dot.is-feature {
+  background: var(--st-ok);
+}
+
+.st-su-count-dot.is-perf {
+  background: var(--st-brand);
+}
+
+.st-su-count-dot.is-fix {
+  background: var(--st-danger);
+}
+
+.st-su-count-num {
+  color: var(--st-ink-3);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
 }
 
 .st-su-confirm-list {
   display: flex;
   flex-direction: column;
   gap: 5px;
-  max-height: 220px;
+  max-height: 200px;
   margin: 0;
-  padding-left: 16px;
+  padding: 0;
+  list-style: none;
   overflow-y: auto;
   color: var(--st-ink-2);
   font-size: 12px;
-  line-height: 1.45;
+  line-height: 1.5;
+}
+
+.st-su-confirm-item {
+  position: relative;
+  padding-left: 13px;
+  overflow-wrap: anywhere;
+}
+
+.st-su-confirm-item::before {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 0.65em;
+  width: 4.5px;
+  height: 4.5px;
+  border-radius: 999px;
+  background: var(--st-ink-3);
+  opacity: 0.6;
 }
 
 .st-su-confirm-item.is-breaking {
-  color: var(--st-warn);
-  font-weight: 500;
+  color: var(--st-ink);
 }
 
-.st-su-confirm-item-text {
-  word-break: break-word;
+.st-su-confirm-item.is-breaking::before {
+  background: var(--st-warn);
+  opacity: 0.9;
 }
 
 .st-su-confirm-ver {
-  display: inline-flex;
-  align-items: center;
   margin-left: 6px;
-  padding: 0 5px;
-  height: 16px;
-  border: 1px solid var(--st-line);
-  border-radius: 999px;
-  background: var(--st-bg);
   color: var(--st-ink-3);
-  font-size: 10px;
+  font-size: 10.5px;
+  opacity: 0.72;
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
-.st-su-confirm-toggle {
-  align-self: flex-start;
+.st-su-confirm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.st-su-confirm-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   min-height: 26px;
-  padding: 2px 8px;
-  border: 1px solid var(--st-line);
-  border-radius: 6px;
-  background: var(--st-bg);
-  color: var(--st-brand-text);
+  padding: 0 4px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--st-ink-3);
   font-size: 11.5px;
   font-weight: 500;
   cursor: pointer;
 }
 
+.st-su-confirm-link:hover {
+  color: var(--st-ink);
+}
+
+.st-su-confirm-link.is-primary {
+  margin-left: auto;
+  color: var(--st-brand-text);
+}
+
+.st-su-confirm-link.is-primary:hover {
+  background: color-mix(in srgb, var(--st-brand) 8%, transparent);
+}
+
 @media (max-width: 639px) {
-  .st-su-confirm-toggle {
+  .st-su-confirm-link {
     min-height: 34px;
-    padding: 4px 10px;
+    padding: 0 8px;
   }
 }
 

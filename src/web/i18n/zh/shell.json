@@ -1,6 +1,8 @@
 {
   "blacklist": "黑名单",
   "blacklistRuleAddedPattern": "已添加黑名单规则：{pattern}",
+  "changelogDialogSubtitle": "按版本与模块整理的更新记录",
+  "changelogPreviewTitle": "更新摘要",
   "changeNow": "去修改",
   "checkBasis": "检测依据",
   "checkFailed": "检查失败",
@@ -52,10 +54,7 @@
   "notesAreaSecurity": "安全防护与脱敏",
   "notesAreaUi": "界面与交互",
   "notesBreakingBadge": "含破坏性变更",
-  "notesBreakingWarning": "本次变更包含重要或破坏性变更，升级前请仔细核对。",
-  "notesCollapseHeight": "收起高度",
   "notesEmpty": "当前范围暂无已发布的更新说明。",
-  "notesExpandHeight": "展开更多",
   "notesGroupBreaking": "重要与破坏性变更",
   "notesGroupFeature": "新功能",
   "notesGroupFix": "问题修复",
@@ -84,6 +83,7 @@
   "otpPlaceholder": "6 位验证码",
   "protectionLogs": "防护与日志",
   "publicServiceSettings": "公开服务配置",
+  "recentChangelogTitle": "最近更新",
   "releaseNotes": "更新说明",
   "remote": "远端",
   "reportIssueRedacted": "反馈问题（已脱敏）",
@@ -111,5 +111,6 @@
   "versionInformation": "版本信息",
   "versionTagComparisonFallback": "版本号比对（回退）",
   "viewCurrentVersionCheckUpdatesOpen": "查看当前版本、检查更新与仓库地址",
+  "viewFullChangelog": "查看完整日志",
   "viewWhatsNew": "查看更新内容"
 }

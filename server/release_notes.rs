@@ -33,12 +33,13 @@ pub const LAST_RUNNING_KEY: &str = "version.last_running";
 pub const UPGRADED_FROM_KEY: &str = "version.upgraded_from";
 pub const WHATS_NEW_DISMISSED_KEY: &str = "version.whats_new_dismissed";
 
-const INSTALL_HEADINGS: [&str; 6] = [
+const INSTALL_HEADINGS: [&str; 7] = [
     "install",
     "installation",
     "docker image",
     "安装",
     "镜像与安装",
+    "镜像与校验",
     "升级方式",
 ];
 
@@ -784,6 +785,7 @@ mod tests {
     fn strip_install_section_matches_common_aliases_and_emoji() {
         for heading in [
             "### 镜像与安装",
+            "### 镜像与校验",
             "### 🐳 Docker Image",
             "## INSTALLATION",
             "#### 安装",

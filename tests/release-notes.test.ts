@@ -92,10 +92,19 @@ describe("resolveArea", () => {
     expect(resolveArea("public")).toBe("公开服务与短链");
   });
 
-  test("未命中或空 scope 归入其他", () => {
+  test("未命中或空 scope 且无关键词时归入其他", () => {
     expect(resolveArea(null)).toBe(FALLBACK_AREA);
     expect(resolveArea("")).toBe(FALLBACK_AREA);
     expect(resolveArea("something-else")).toBe(FALLBACK_AREA);
+    expect(resolveArea(null, "普通调整")).toBe(FALLBACK_AREA);
+  });
+
+  test("scope 缺失或未命中时按描述关键词兜底分类", () => {
+    expect(resolveArea(null, "默认启用节点脱敏")).toBe("安全防护与脱敏");
+    expect(resolveArea(null, "恢复 OpenClash 规则输出")).toBe("规则管理");
+    expect(resolveArea("misc", "优化自更新缓存回滚流程")).toBe("更新与运维");
+    expect(resolveArea(null, "调整弹窗按钮间距")).toBe("界面与交互");
+    expect(resolveArea("rules", "优化弹窗按钮间距")).toBe("规则管理");
   });
 
   test("模块顺序与需求一致", () => {
@@ -229,7 +238,7 @@ describe("formatReleaseNotesMarkdown", () => {
         "### 后端池与交换",
         "- 修复探活超时 (#13)",
         "",
-        "### 镜像与安装",
+        "### 镜像与校验",
         "- 镜像：`ghcr.io/geekmus/subgate:2026.12.31.2`（同时更新 `latest`）",
         "- 架构：`linux/amd64`、`linux/arm64`、`linux/386`、`linux/arm/v7`",
         "- 升级方式：后台「版本信息」一键容器自更新，或执行 `docker compose pull && docker compose up -d`",
@@ -246,14 +255,40 @@ describe("formatReleaseNotesMarkdown", () => {
     expect(markdown).toStartWith("## 🛠️ 优化与改进\n\n### 其他\n- 常规维护与稳定性改进。");
   });
 
-  test("安装区块按 prevTag 追加对比链接", () => {
-    const base = { version: "2026.12.31", repoUrl: DEFAULT_REPO_URL, groups: [] };
+  test("镜像与校验区块支持摘要、提交链接、prevTag 与 sinceCommit 对比", () => {
+    const digest = `sha256:${"a".repeat(64)}`;
+    const sha = "1234567abcdef1234567abcdef1234567abcdef1";
+    const base = {
+      version: "2026.12.31",
+      sinceCommit: null,
+      manifestDigest: null,
+      commit: null,
+      repoUrl: DEFAULT_REPO_URL,
+      groups: [],
+    };
     const withoutPrev = buildInstallSection({ ...base, prevTag: null });
     expect(withoutPrev.split("\n")).toHaveLength(4);
+    expect(withoutPrev).toContain("### 镜像与校验");
     expect(withoutPrev).toContain(`- 镜像：\`${IMAGE_NAME}:2026.12.31\`（同时更新 \`latest\`）`);
-    const withPrev = buildInstallSection({ ...base, prevTag: "v2026.12.30" });
+    const withPrev = buildInstallSection({
+      ...base,
+      prevTag: "v2026.12.30",
+      manifestDigest: digest,
+      commit: sha,
+    });
+    expect(withPrev).toContain(`- 多架构摘要：\`${digest}\``);
+    expect(withPrev).toContain(`- 对应提交：[\`1234567\`](${DEFAULT_REPO_URL}/commit/${sha})`);
     expect(withPrev).toContain(
       "- 完整变更对比：https://github.com/geekMus/subgate/compare/v2026.12.30...2026.12.31",
+    );
+    const withSince = buildInstallSection({
+      ...base,
+      prevTag: null,
+      sinceCommit: "deadbeef",
+      commit: sha,
+    });
+    expect(withSince).toContain(
+      `- 完整变更对比：https://github.com/geekMus/subgate/compare/deadbeef...${sha}`,
     );
   });
 });
@@ -267,10 +302,11 @@ describe("git 采集辅助函数", () => {
     expect(commits[1]).toEqual({ hash: "def", subject: "fix: 修复", body: "" });
   });
 
-  test("detectPreviousTag 只接受日期版本并排除当前版本", () => {
-    const tags = ["main", "latest", "v2026.12.20", "2026.12.30", "2026.12.31", "2026.12.31.2", "2026.9.99"];
+  test("detectPreviousTag 只接受严格早于当前版本的日期版本", () => {
+    const tags = ["main", "latest", "v2026.12.20", "2026.12.30", "2026.12.31", "2026.12.31.2", "2026.12.31.5", "2026.9.99"];
     const prev = detectPreviousTag("2026.12.31.2", () => tags.join("\n"));
     expect(prev).toBe("2026.12.31");
+    expect(detectPreviousTag("2026.12.30", () => "2026.12.31\n2026.12.30")).toBeNull();
     expect(detectPreviousTag("2026.12.31.2", () => "")).toBeNull();
     expect(detectPreviousTag("2026.12.31.2", () => null)).toBeNull();
   });
@@ -283,14 +319,33 @@ describe("git 采集辅助函数", () => {
     expect(versionTuple("main")).toBeNull();
   });
 
-  test("parseCliArgs 校验版本号与提交上限", () => {
-    const options = parseCliArgs(["--version", "2026.12.31", "--prev-tag", "2026.12.30", "--max-commits", "5"]);
+  test("parseCliArgs 校验版本号、提交上限、摘要与提交 SHA", () => {
+    const digest = `SHA256:${"B".repeat(64)}`;
+    const options = parseCliArgs([
+      "--version",
+      "2026.12.31",
+      "--prev-tag",
+      "2026.12.30",
+      "--since-commit",
+      "43fcfc8",
+      "--manifest-digest",
+      digest,
+      "--commit",
+      "ABCDEF1234567",
+      "--max-commits",
+      "5",
+    ]);
     expect(options.version).toBe("2026.12.31");
     expect(options.prevTag).toBe("2026.12.30");
+    expect(options.sinceCommit).toBe("43fcfc8");
+    expect(options.manifestDigest).toBe(digest.toLowerCase());
+    expect(options.commit).toBe("abcdef1234567");
     expect(options.maxCommits).toBe(5);
     expect(options.repoUrl).toBe(DEFAULT_REPO_URL);
     expect(() => parseCliArgs([])).toThrow();
     expect(() => parseCliArgs(["--version", "dev"])).toThrow();
+    expect(() => parseCliArgs(["--version", "2026.12.31", "--manifest-digest", "sha256:bad"])).toThrow();
+    expect(() => parseCliArgs(["--version", "2026.12.31", "--commit", "not-a-sha!"])).toThrow();
     expect(() => parseCliArgs(["--version", "2026.12.31", "--max-commits", "0"])).toThrow();
     expect(() => parseCliArgs(["--version", "2026.12.31", "--unknown", "x"])).toThrow();
   });

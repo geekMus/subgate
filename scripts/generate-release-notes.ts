@@ -9,6 +9,7 @@
  *
  * 用法：
  *   bun run scripts/generate-release-notes.ts --version <VERSION> [--prev-tag <TAG>]
+ *     [--since-commit <REF>] [--manifest-digest <sha256:...>] [--commit <SHA>]
  *     [--repo-url <URL>] [--output <PATH>] [--max-commits <N>]
  */
 import { spawnSync } from "node:child_process";
@@ -17,8 +18,10 @@ import { dirname } from "node:path";
 
 export const DEFAULT_REPO_URL = "https://github.com/geekMus/subgate";
 export const IMAGE_NAME = "ghcr.io/geekmus/subgate";
-export const DEFAULT_MAX_COMMITS = 30;
+export const DEFAULT_MAX_COMMITS = 20;
 export const DATE_TAG_PATTERN = /^v?\d{4}\.\d{2}\.\d{2}(\.[1-9]\d*)?$/;
+export const DIGEST_PATTERN = /^sha256:[0-9a-f]{64}$/i;
+export const COMMIT_SHA_PATTERN = /^[0-9a-f]{7,40}$/i;
 export const FALLBACK_AREA = "其他";
 export const FALLBACK_ITEM = "常规维护与稳定性改进。";
 
@@ -99,6 +102,42 @@ export const AREAS: { name: string; scopes: string[] }[] = [
   },
 ];
 
+/** 描述关键词兜底映射：仅当 scope 缺失或未命中时启用，减少「其他」堆积。 */
+export const AREA_KEYWORDS: { name: string; pattern: RegExp }[] = [
+  {
+    name: "订阅与聚合",
+    pattern: /订阅源|订阅分组|聚合|aggregation|\bsources?\b/i,
+  },
+  {
+    name: "规则管理",
+    pattern: /规则|地区|分组|openclash|mihomo|\bacl\b|\bregions?\b|\brules?\b|分流/i,
+  },
+  {
+    name: "后端池与交换",
+    pattern: /后端|交换|转换器|探活|中继|原生转换|converter|backend|exchange|relay/i,
+  },
+  {
+    name: "公开服务与短链",
+    pattern: /公开页|短链|short-?links?|预检|分享链接/i,
+  },
+  {
+    name: "安全防护与脱敏",
+    pattern: /脱敏|黑名单|\bstar\b|认证|登录|密码|\btotp\b|鉴权|限速|防护|隐私|\bssrf\b/i,
+  },
+  {
+    name: "网络与代理",
+    pattern: /代理|\bdns\b|fake-ip|geoip|网卡|出站|回读|\bproxy\b|\bnetwork\b/i,
+  },
+  {
+    name: "更新与运维",
+    pattern: /自更新|更新说明|更新日志|镜像|docker|缓存|日志|版本|发布|备份|回滚|审计|存储|数据库|\brelease\b|\bimage\b|\bversion\b/i,
+  },
+  {
+    name: "界面与交互",
+    pattern: /弹窗|按钮|布局|主题|暗色|亮色|移动端|平板|桌面|界面|国际化|翻译|列表|表格|滚动|折叠|下拉|卡片|间距|样式|提醒条|\bi18n\b|\bui\b/i,
+  },
+];
+
 /** 仅内部维护、默认不出现在发布说明中的提交类型。 */
 export const INTERNAL_TYPES = new Set(["chore", "ci", "build", "test", "docs"]);
 
@@ -143,6 +182,9 @@ export interface ReleaseNoteGroup {
 export interface ReleaseNotesModel {
   version: string;
   prevTag: string | null;
+  sinceCommit: string | null;
+  manifestDigest: string | null;
+  commit: string | null;
   repoUrl: string;
   groups: ReleaseNoteGroup[];
 }
@@ -150,6 +192,9 @@ export interface ReleaseNotesModel {
 export interface BuildReleaseNotesInput {
   version: string;
   prevTag?: string | null;
+  sinceCommit?: string | null;
+  manifestDigest?: string | null;
+  commit?: string | null;
   repoUrl?: string | null;
   commits: RawCommit[];
 }
@@ -198,14 +243,21 @@ function clipNote(note: string): string {
   return chars.slice(0, MAX_BREAKING_NOTE_CHARS).join("").trimEnd() + "…";
 }
 
-/** 由 scope 确定性映射到功能模块，未命中归入「其他」。 */
-export function resolveArea(scope: string | null | undefined): string {
-  if (!scope) return FALLBACK_AREA;
-  for (const token of scope.split(/[,/]/)) {
-    const normalized = token.trim().toLowerCase();
-    if (!normalized) continue;
-    for (const area of AREAS) {
-      if (area.scopes.includes(normalized)) return area.name;
+/** 由 scope 确定性映射到功能模块，未命中时再按描述关键词兜底，最后归入「其他」。 */
+export function resolveArea(scope: string | null | undefined, description?: string | null): string {
+  if (scope) {
+    for (const token of scope.split(/[,/]/)) {
+      const normalized = token.trim().toLowerCase();
+      if (!normalized) continue;
+      for (const area of AREAS) {
+        if (area.scopes.includes(normalized)) return area.name;
+      }
+    }
+  }
+  const text = (description ?? "").trim();
+  if (text) {
+    for (const rule of AREA_KEYWORDS) {
+      if (rule.pattern.test(text)) return rule.name;
     }
   }
   return FALLBACK_AREA;
@@ -230,19 +282,24 @@ export function formatItemText(parsed: ParsedCommit): string {
 export function buildReleaseNotes(input: BuildReleaseNotesInput): ReleaseNotesModel {
   const version = input.version.trim();
   const prevTag = input.prevTag?.trim() || null;
+  const sinceCommit = input.sinceCommit?.trim() || null;
+  const rawDigest = input.manifestDigest?.trim().toLowerCase() || "";
+  const manifestDigest = rawDigest && DIGEST_PATTERN.test(rawDigest) ? rawDigest : null;
+  const rawCommit = input.commit?.trim().toLowerCase() || "";
+  const commit = rawCommit && COMMIT_SHA_PATTERN.test(rawCommit) ? rawCommit : null;
   const repoUrl = (input.repoUrl?.trim() || DEFAULT_REPO_URL).replace(/\/+$/, "");
   const seen = new Set<string>();
   const collected = new Map<ReleaseGroupId, Map<string, string[]>>();
 
-  for (const commit of input.commits) {
-    const parsed = parseConventionalCommit(commit);
+  for (const entry of input.commits) {
+    const parsed = parseConventionalCommit(entry);
     if (!parsed) continue;
     const group = classifyCommit(parsed);
     if (!group) continue;
     const text = formatItemText(parsed);
     if (seen.has(text)) continue;
     seen.add(text);
-    const area = resolveArea(parsed.scope);
+    const area = resolveArea(parsed.scope, parsed.description);
     const areas = collected.get(group) ?? new Map<string, string[]>();
     const items = areas.get(area) ?? [];
     items.push(text);
@@ -264,7 +321,7 @@ export function buildReleaseNotes(input: BuildReleaseNotesInput): ReleaseNotesMo
     });
   }
 
-  return { version, prevTag, repoUrl, groups };
+  return { version, prevTag, sinceCommit, manifestDigest, commit, repoUrl, groups };
 }
 
 function orderAreas(areas: Map<string, string[]>): ReleaseNoteArea[] {
@@ -286,13 +343,21 @@ function orderAreas(areas: Map<string, string[]>): ReleaseNoteArea[] {
 
 export function buildInstallSection(model: ReleaseNotesModel): string {
   const lines = [
-    "### 镜像与安装",
+    "### 镜像与校验",
     `- 镜像：\`${IMAGE_NAME}:${model.version}\`（同时更新 \`latest\`）`,
-    "- 架构：`linux/amd64`、`linux/arm64`、`linux/386`、`linux/arm/v7`",
-    "- 升级方式：后台「版本信息」一键容器自更新，或执行 `docker compose pull && docker compose up -d`",
   ];
+  if (model.manifestDigest) {
+    lines.push(`- 多架构摘要：\`${model.manifestDigest}\``);
+  }
+  if (model.commit) {
+    lines.push(`- 对应提交：[\`${model.commit.slice(0, 7)}\`](${model.repoUrl}/commit/${model.commit})`);
+  }
+  lines.push("- 架构：`linux/amd64`、`linux/arm64`、`linux/386`、`linux/arm/v7`");
+  lines.push("- 升级方式：后台「版本信息」一键容器自更新，或执行 `docker compose pull && docker compose up -d`");
   if (model.prevTag) {
     lines.push(`- 完整变更对比：${model.repoUrl}/compare/${model.prevTag}...${model.version}`);
+  } else if (model.sinceCommit) {
+    lines.push(`- 完整变更对比：${model.repoUrl}/compare/${model.sinceCommit}...${model.commit || model.version}`);
   }
   return lines.join("\n");
 }
@@ -360,18 +425,18 @@ export function parseGitLog(raw: string): RawCommit[] {
   return commits;
 }
 
-/** 查找上一个日期版本 tag（排除与当前版本相同的 tag）。 */
+/** 查找严格早于当前版本的最新日期版本 tag。 */
 export function detectPreviousTag(version: string, listTags: () => string | null): string | null {
   const raw = listTags();
   if (!raw) return null;
-  const current = version.trim().replace(/^v/, "");
+  const currentTuple = versionTuple(version);
+  if (!currentTuple) return null;
   let best: { tag: string; tuple: [number, number, number, number] } | null = null;
   for (const line of raw.split(/\r?\n/)) {
     const tag = line.trim();
     if (!tag || !DATE_TAG_PATTERN.test(tag)) continue;
-    if (tag.replace(/^v/, "") === current) continue;
     const tuple = versionTuple(tag);
-    if (!tuple) continue;
+    if (!tuple || compareTuples(tuple, currentTuple) >= 0) continue;
     if (!best || compareTuples(tuple, best.tuple) > 0) best = { tag, tuple };
   }
   return best?.tag ?? null;
@@ -381,10 +446,10 @@ function refExists(ref: string): boolean {
   return runGit(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]) !== null;
 }
 
-export function collectCommits(prevTag: string | null, maxCommits: number): RawCommit[] {
+export function collectCommits(baseRef: string | null, maxCommits: number): RawCommit[] {
   const format = "--format=%H%x1f%s%x1f%b%x1e";
-  const args = prevTag
-    ? ["log", `${prevTag}..HEAD`, "--no-merges", format]
+  const args = baseRef
+    ? ["log", `${baseRef}..HEAD`, "--no-merges", format]
     : ["log", "--no-merges", `-n${Math.max(1, maxCommits)}`, format];
   const raw = runGit(args);
   return raw ? parseGitLog(raw) : [];
@@ -393,6 +458,9 @@ export function collectCommits(prevTag: string | null, maxCommits: number): RawC
 export interface CliOptions {
   version: string;
   prevTag: string | null;
+  sinceCommit: string | null;
+  manifestDigest: string | null;
+  commit: string | null;
   repoUrl: string;
   output: string | null;
   maxCommits: number;
@@ -400,7 +468,16 @@ export interface CliOptions {
 
 export function parseCliArgs(argv: string[]): CliOptions {
   const values = new Map<string, string>();
-  const flags = new Set(["--version", "--prev-tag", "--repo-url", "--output", "--max-commits"]);
+  const flags = new Set([
+    "--version",
+    "--prev-tag",
+    "--since-commit",
+    "--manifest-digest",
+    "--commit",
+    "--repo-url",
+    "--output",
+    "--max-commits",
+  ]);
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (!arg.startsWith("--")) {
@@ -422,6 +499,20 @@ export function parseCliArgs(argv: string[]): CliOptions {
   if (!version) throw new Error("必须提供 --version");
   if (!DATE_TAG_PATTERN.test(version)) throw new Error(`版本号格式无效：${version}`);
 
+  const rawDigest = values.get("--manifest-digest")?.trim();
+  let manifestDigest: string | null = null;
+  if (rawDigest) {
+    if (!DIGEST_PATTERN.test(rawDigest)) throw new Error(`--manifest-digest 格式无效：${rawDigest}`);
+    manifestDigest = rawDigest.toLowerCase();
+  }
+
+  const rawCommit = values.get("--commit")?.trim();
+  let commit: string | null = null;
+  if (rawCommit) {
+    if (!COMMIT_SHA_PATTERN.test(rawCommit)) throw new Error(`--commit 格式无效：${rawCommit}`);
+    commit = rawCommit.toLowerCase();
+  }
+
   const rawMax = values.get("--max-commits");
   let maxCommits = DEFAULT_MAX_COMMITS;
   if (rawMax !== undefined) {
@@ -433,6 +524,9 @@ export function parseCliArgs(argv: string[]): CliOptions {
   return {
     version,
     prevTag: values.get("--prev-tag")?.trim() || null,
+    sinceCommit: values.get("--since-commit")?.trim() || null,
+    manifestDigest,
+    commit,
     repoUrl: values.get("--repo-url")?.trim() || DEFAULT_REPO_URL,
     output: values.get("--output")?.trim() || null,
     maxCommits,
@@ -442,6 +536,19 @@ export function parseCliArgs(argv: string[]): CliOptions {
 export function resolvePrevTag(options: Pick<CliOptions, "version" | "prevTag">): string | null {
   if (options.prevTag && refExists(options.prevTag)) return options.prevTag;
   return detectPreviousTag(options.version, () => runGit(["tag", "--list"]));
+}
+
+export function resolveBaseRange(options: Pick<CliOptions, "version" | "prevTag" | "sinceCommit">): {
+  prevTag: string | null;
+  sinceCommit: string | null;
+  baseRef: string | null;
+} {
+  const prevTag = resolvePrevTag(options);
+  if (prevTag) return { prevTag, sinceCommit: null, baseRef: prevTag };
+  if (options.sinceCommit && refExists(options.sinceCommit)) {
+    return { prevTag: null, sinceCommit: options.sinceCommit, baseRef: options.sinceCommit };
+  }
+  return { prevTag: null, sinceCommit: null, baseRef: null };
 }
 
 function main(): void {
@@ -454,11 +561,14 @@ function main(): void {
     return;
   }
 
-  const prevTag = resolvePrevTag(options);
-  const commits = collectCommits(prevTag, options.maxCommits);
+  const { prevTag, sinceCommit, baseRef } = resolveBaseRange(options);
+  const commits = collectCommits(baseRef, options.maxCommits);
   const model = buildReleaseNotes({
     version: options.version,
     prevTag,
+    sinceCommit,
+    manifestDigest: options.manifestDigest,
+    commit: options.commit,
     repoUrl: options.repoUrl,
     commits,
   });
@@ -468,7 +578,7 @@ function main(): void {
     mkdirSync(dirname(options.output), { recursive: true });
     writeFileSync(options.output, markdown, "utf8");
     console.log(
-      `已生成 ${options.output}：版本 ${model.version}，上一个版本 ${prevTag ?? "无"}，${model.groups.length} 个分组。`,
+      `已生成 ${options.output}：版本 ${model.version}，起点 ${baseRef ?? `最近 ${options.maxCommits} 条提交`}，${model.groups.length} 个分组。`,
     );
     return;
   }

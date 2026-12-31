@@ -92,6 +92,11 @@ export interface UpdateSummaryItem {
   version: string;
 }
 
+export interface UpdateSummaryGroupCount {
+  key: Exclude<ReleaseGroupKey, "breaking">;
+  count: number;
+}
+
 export interface UpdateSummary {
   fromVersion: string | null;
   toVersion: string | null;
@@ -101,6 +106,9 @@ export interface UpdateSummary {
   totalItems: number;
   items: UpdateSummaryItem[];
   allItems: UpdateSummaryItem[];
+  breakingItems: UpdateSummaryItem[];
+  otherItems: UpdateSummaryItem[];
+  groupCounts: UpdateSummaryGroupCount[];
 }
 
 export function sanitizeHttpUrl(raw: string): string | null {
@@ -628,16 +636,26 @@ export function buildUpdateSummary(
       }
     }
   }
-  const breakingCount = allItems.filter((item) => item.group === "breaking").length;
+  const breakingItems = allItems.filter((item) => item.group === "breaking");
+  const otherItems = allItems.filter((item) => item.group !== "breaking");
+  const groupCounts: UpdateSummaryGroupCount[] = [];
+  for (const key of RELEASE_GROUP_ORDER) {
+    if (key === "breaking") continue;
+    const count = otherItems.filter((item) => item.group === key).length;
+    if (count > 0) groupCounts.push({ key, count });
+  }
   const limit = Math.max(1, maxItems);
   return {
     fromVersion: merged.span.from,
     toVersion: merged.span.to,
     shownCount: merged.span.shownCount,
     totalCount: merged.span.totalCount,
-    breakingCount,
+    breakingCount: breakingItems.length,
     totalItems: allItems.length,
     items: allItems.slice(0, limit),
     allItems,
+    breakingItems,
+    otherItems,
+    groupCounts,
   };
 }

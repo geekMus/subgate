@@ -1,6 +1,8 @@
 {
   "blacklist": "Blacklist",
   "blacklistRuleAddedPattern": "Blacklist rule added: {pattern}",
+  "changelogDialogSubtitle": "Structured release history by version and area",
+  "changelogPreviewTitle": "Release highlights",
   "changeNow": "Change Now",
   "checkBasis": "Check Basis",
   "checkFailed": "Check failed",
@@ -52,10 +54,7 @@
   "notesAreaSecurity": "Security & Masking",
   "notesAreaUi": "Interface & UX",
   "notesBreakingBadge": "Breaking changes",
-  "notesBreakingWarning": "Includes important or breaking changes. Review carefully before upgrading.",
-  "notesCollapseHeight": "Show less",
   "notesEmpty": "No published release notes found for this range.",
-  "notesExpandHeight": "Show more",
   "notesGroupBreaking": "Important & Breaking",
   "notesGroupFeature": "Features",
   "notesGroupFix": "Bug Fixes",
@@ -84,6 +83,7 @@
   "otpPlaceholder": "6-digit code",
   "protectionLogs": "Protection & Logs",
   "publicServiceSettings": "Public Service Settings",
+  "recentChangelogTitle": "Recent changes",
   "releaseNotes": "Release notes",
   "remote": "Remote",
   "reportIssueRedacted": "Report issue (redacted)",
@@ -111,5 +111,6 @@
   "versionInformation": "Version Information",
   "versionTagComparisonFallback": "Version tag comparison (fallback)",
   "viewCurrentVersionCheckUpdatesOpen": "View the current version, check for updates, and open repository links",
+  "viewFullChangelog": "Full changelog",
   "viewWhatsNew": "View changes"
 }

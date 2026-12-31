@@ -17,6 +17,7 @@ defineProps<{
     <a
       v-else-if="token.type === 'link'"
       class="st-rn-link"
+      :class="{ 'is-pr': token.text.startsWith('#') }"
       :href="token.href"
       target="_blank"
       rel="noopener noreferrer"

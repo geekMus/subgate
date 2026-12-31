@@ -63,6 +63,7 @@
   { "zh": "GitHub Releases 响应格式无效", "en": "GitHub Releases response format is invalid" },
   { "zh": "安装", "en": "Install" },
   { "zh": "镜像与安装", "en": "Images and installation" },
+  { "zh": "镜像与校验", "en": "Image and verification" },
   { "zh": "升级方式", "en": "Upgrade method" },
   { "zh": "破坏性", "en": "Breaking" }
 ]
