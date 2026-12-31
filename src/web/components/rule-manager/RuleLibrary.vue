@@ -10,6 +10,8 @@ import UiPageLoading from "../ui/UiPageLoading.vue";
 import UiPagination from "../ui/UiPagination.vue";
 import UiScrollArea from "../ui/UiScrollArea.vue";
 import UiSelect from "../ui/UiSelect.vue";
+import RuleTabs from "./RuleTabs.vue";
+import { vRuleReveal } from "./ruleMotion";
 import RuleLibraryCard from "./RuleLibraryCard.vue";
 import RuleSetDialogs from "./RuleSetDialogs.vue";
 import {
@@ -56,7 +58,7 @@ const activeFilters = computed(() =>
 const kindOptions = computed(() => routing.value ? [
   { value: "all", label: t("rules.allStatuses") },
   { value: "published", label: t("inspection.published") },
-  { value: "draft", label: t("rules.draft") },
+  { value: "draft", label: t("inspection.drafts") },
 ] : [{ value: "all", label: t("rules.allBehaviors") }, ...ruleSetBehaviors()]);
 const visibilityOptions = computed(() => {
   const options = [
@@ -118,16 +120,16 @@ const visibleItems = computed(() => {
   return filtered.value.slice(start, start + pageSize.value);
 });
 
-watch(() => [current.value.query, current.value.kind, current.value.visibility, current.value.sort],
-  () => {
-    current.value.page = 1;
-    scroller.value?.scrollToTop();
-  },
-);
-watch(() => filtered.value.length, (total) => {
+for (const key of ["rules", "sets"] as const) {
+  watch(() => [filters[key].query, filters[key].kind, filters[key].visibility, filters[key].sort], () => {
+    filters[key].page = 1;
+    if (tab.value === key) scroller.value?.scrollToTop();
+  });
+}
+watch([tab, () => filtered.value.length], ([, total]) => {
   current.value.page = Math.min(current.value.page, Math.max(1, Math.ceil(total / pageSize.value)));
 });
-watch(() => current.value.page, () => {
+watch([tab, () => current.value.page], () => {
   const list = scroller.value?.element;
   if (list && list.getBoundingClientRect().top < 0) {
     list.scrollIntoView({ block: "start" });
@@ -135,7 +137,10 @@ watch(() => current.value.page, () => {
     scroller.value?.scrollToTop();
   }
 });
-watch(pageSize, () => { current.value.page = 1; });
+watch(pageSize, () => {
+  filters.rules.page = 1;
+  filters.sets.page = 1;
+});
 
 function runAction(command: LibraryAction, item: LibraryItem) {
   if (command === "share") {
@@ -156,11 +161,12 @@ function runAction(command: LibraryAction, item: LibraryItem) {
   <section class="sg-library" :aria-label="t('rules.library')">
     <div class="st-card sg-library-header">
       <div class="sg-library-nav">
-        <div class="sg-center-tabs" role="tablist" :aria-label="t('rules.library')">
+        <RuleTabs class="sg-center-tabs" :class="{ 'is-sets': !routing }" :aria-label="t('rules.library')">
           <button
             type="button"
             role="tab"
             class="sg-center-tab"
+            :tabindex="routing ? 0 : -1"
             :aria-selected="routing"
             @click="tab = 'rules'"
           >
@@ -170,17 +176,18 @@ function runAction(command: LibraryAction, item: LibraryItem) {
             type="button"
             role="tab"
             class="sg-center-tab"
+            :tabindex="routing ? -1 : 0"
             :aria-selected="!routing"
             @click="tab = 'sets'"
           >
             <Layers class="h-4 w-4" />{{ t("rules.localRuleSets") }}<span>{{ ruleSets.length }}</span>
           </button>
-        </div>
+        </RuleTabs>
         <div class="st-page-intro-actions">
-          <UiButton @click="routing ? emit('importRule') : setDialogs?.openImport()">
+          <UiButton size="sm" @click="routing ? emit('importRule') : setDialogs?.openImport()">
             <Upload class="h-4 w-4" />{{ t("ruleHistory.import") }}
           </UiButton>
-          <UiButton variant="primary" @click="routing ? emit('createRule') : setDialogs?.openCreate()">
+          <UiButton size="sm" variant="primary" @click="routing ? emit('createRule') : setDialogs?.openCreate()">
             <Plus class="h-4 w-4 shrink-0" />{{ routing ? t("rules.newRule") : t("rules.newRuleSet") }}
           </UiButton>
         </div>
@@ -231,7 +238,7 @@ function runAction(command: LibraryAction, item: LibraryItem) {
       </div>
     </div>
 
-    <UiScrollArea ref="scroller" class="sg-library-list" role="tabpanel" :aria-busy="loading">
+    <UiScrollArea ref="scroller" v-rule-reveal="tab" class="sg-library-list" role="tabpanel" :aria-busy="loading">
       <UiPageLoading v-if="loading && !items.length" :label="routing ? t('rules.loadingRules') : t('rules.loadingRuleSets')" />
       <EmptyState v-else-if="errors[tab]" :icon="CircleAlert" :title="t('rules.failedLoadRules')" :description="errors[tab]">
         <template #action><UiButton @click="emit('refresh')">{{ t("common.reload") }}</UiButton></template>
@@ -291,62 +298,46 @@ function runAction(command: LibraryAction, item: LibraryItem) {
 .sg-library-header {
   container-type: inline-size;
 }
-.sg-library-nav,
-.sg-center-tabs,
-.sg-center-tab {
+.sg-library-nav {
   display: flex;
   align-items: center;
-}
-.sg-library-nav {
   justify-content: space-between;
   gap: 12px;
-  padding-inline: 18px;
+  padding: 10px 16px;
   border-bottom: 1px solid var(--st-line);
 }
 .sg-center-tabs {
-  gap: 22px;
+  flex: 0 1 320px;
 }
-.sg-center-tab {
-  position: relative;
-  justify-content: center;
+.sg-center-tabs.is-sets {
+  --tab-color: var(--st-violet);
+}
+.sg-center-tabs .sg-center-tab {
+  min-height: 32px;
   gap: 7px;
-  min-height: 60px;
-  color: var(--st-ink-2);
-  font-size: 14px;
-  font-weight: 550;
+  font-size: 13px;
 }
 .sg-center-tab span {
-  min-width: 22px;
-  padding: 1px 6px;
+  min-width: 21px;
+  padding-inline: 5px;
   color: var(--st-ink-3);
-  background: var(--st-bg-soft);
-  border-radius: 6px;
-  font-size: 11.5px;
+  background: var(--st-bg-sink);
+  border-radius: 5px;
+  font-size: 11px;
   line-height: 18px;
   font-variant-numeric: tabular-nums;
-}
-.sg-center-tab[aria-selected="true"],
-.sg-center-tab:hover {
-  color: var(--st-brand-text);
+  transition: background-color var(--st-t), color var(--st-t);
 }
 .sg-center-tab[aria-selected="true"] span {
-  background: var(--st-brand-soft);
-  color: inherit;
-}
-.sg-center-tab[aria-selected="true"]::after {
-  content: "";
-  position: absolute;
-  inset: auto 0 -1px;
-  height: 3px;
-  border-radius: 3px 3px 0 0;
-  background: var(--st-brand);
+  background: color-mix(in srgb, var(--tab-color) 10%, transparent);
+  color: var(--tab-color);
 }
 .sg-library-bar {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 136px 158px 152px auto;
   align-items: center;
   gap: 8px;
-  padding: 13px 18px;
+  padding: 10px 16px;
 }
 .sg-library-bar :deep(.el-select),
 .sg-library-bar :deep(.el-input) {
@@ -394,6 +385,7 @@ function runAction(command: LibraryAction, item: LibraryItem) {
   }
 }
 @media (max-width: 1023px), (pointer: coarse) {
+  .sg-library-header .sg-center-tab,
   .sg-library-header :deep(.el-button),
   .sg-library-header :deep(.el-input__wrapper),
   .sg-library-header :deep(.el-select__wrapper) {
@@ -419,25 +411,17 @@ function runAction(command: LibraryAction, item: LibraryItem) {
     flex-direction: column;
     align-items: stretch;
     gap: 10px;
-    padding-inline: 12px;
+    padding: 10px 12px 0;
     border: none;
   }
-  .sg-center-tabs {
-    gap: 14px;
-    border-bottom: 1px solid var(--st-line);
-  }
-  .sg-center-tab {
-    flex: 1 1 0;
-    min-height: 46px;
-    font-size: 13px;
-    gap: 6px;
-  }
+  .sg-center-tabs { flex: none; }
+  .sg-center-tabs .sg-center-tab { gap: 5px; }
   .st-page-intro-actions {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
   }
   .sg-library-bar {
-    padding: 8px 12px 12px;
+    padding: 8px 12px 10px;
     grid-template-columns: minmax(0, 1fr) auto auto;
     row-gap: 0;
   }
@@ -466,6 +450,10 @@ function runAction(command: LibraryAction, item: LibraryItem) {
   }
   .st-page-intro-actions :deep(.el-button) {
     padding-inline: 8px;
+  }
+  .sg-center-tabs .sg-center-tab {
+    font-size: 12px;
+    gap: 4px;
   }
   .sg-center-tab svg,
   .st-page-intro-actions :deep(svg) {

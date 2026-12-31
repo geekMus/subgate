@@ -14,7 +14,6 @@
   "diffDirectionCurrentRuleSelectedSnapshot": "Diff direction: current rule (-) -> selected snapshot (+)",
   "diffSnapshotId": "Diff for snapshot #{id}",
   "draftMatchesSavedVersion": "Draft matches saved version",
-  "dynamicRegions": "Dynamic regions",
   "errorsErrorsWarningsWarnings": "{errors} errors · {warnings} warnings",
   "expand": "Expand",
   "failedLoadRevisionHistoryError": "Failed to load revision history: {error}",

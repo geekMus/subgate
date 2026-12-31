@@ -4,6 +4,7 @@ import { buildAbsolutePublicUrl } from "@shared/urlScheme";
 import { computed, ref } from "vue";
 import { copyToClipboard } from "../../clipboard";
 import { useCopyFeedback } from "../../composables/useCopyFeedback";
+import RuleTabs from "./RuleTabs.vue";
 import AggUrlPreviewBar from "../AggUrlPreviewBar.vue";
 import { isRoutingRule, type LibraryItem } from "./ruleLibrary";
 
@@ -45,7 +46,7 @@ async function copyLink() {
     @copy="copyLink"
   >
     <template v-if="!isRoutingRule(item)" #actions>
-      <div class="sg-file-formats" role="group" :aria-label="t('rules.linkFormat')">
+      <RuleTabs class="sg-file-formats" role="group" :aria-label="t('rules.linkFormat')">
         <button
           v-for="ext in (['list', 'yaml'] as const)"
           :key="ext"
@@ -54,37 +55,29 @@ async function copyLink() {
           :aria-pressed="format === ext"
           @click="format = ext"
         >.{{ ext }}</button>
-      </div>
+      </RuleTabs>
     </template>
   </AggUrlPreviewBar>
 </template>
 
 <style scoped>
-.sg-file-formats {
-  display: flex;
-  gap: 2px;
+.sg-file-formats.sg-rule-tabs {
+  --tab-gap: 2px;
   padding: 2px;
-  border: 1px solid var(--st-line);
+  background: var(--st-bg-sink);
   border-radius: var(--st-r-md);
-  background: var(--st-bg);
 }
-.sg-file-formats button {
+.sg-file-formats.sg-rule-tabs button {
   padding: 3px 7px;
-  border-radius: 5px;
-  color: var(--st-ink-2);
+  min-height: 24px;
   font-size: 11px;
   line-height: 1.5;
-}
-.sg-file-formats button[aria-pressed="true"] {
-  color: var(--st-brand-text);
-  font-weight: 600;
-  background: var(--st-brand-soft);
 }
 .sg-file-link :deep(.st-agg-url-bar__url) {
   user-select: all;
 }
 @media (max-width: 1023px), (pointer: coarse) {
-  .sg-file-formats button,
+  .sg-file-formats.sg-rule-tabs button,
   .sg-file-link :deep(.st-agg-url-bar__copy) {
     min-height: 36px;
   }

@@ -3,11 +3,53 @@ import type {
   RuleEntrySpec,
   RuleGroupSpec,
   RulePostprocessProfile,
+  RuleSetSummary,
   RuleSpec,
 } from "@shared/types";
+import { buildAbsolutePublicUrl } from "@shared/urlScheme";
 import { isFinalEntry } from "../../ruleGroups";
 
-export type RuleKindFilter = "all" | "inline" | "url" | "ruleset";
+export type RuleKindFilter = "all" | "inline" | "ruleset";
+
+export function matchesRuleGroup(entry: RuleEntrySpec, group: string): boolean {
+  if (group === "__all__") return true;
+  if (group === "__final__") return isFinalEntry(entry);
+  return entry.target.trim() === group;
+}
+
+export function matchesRuleKind(entry: RuleEntrySpec, filter: RuleKindFilter): boolean {
+  if (filter === "all") return true;
+  if (filter === "ruleset") return entry.kind === "url" || entry.kind === "ruleset";
+  return entry.kind === "inline";
+}
+
+export function remoteRuleSetName(value: string): string {
+  try {
+    const url = new URL(value);
+    const file = url.pathname.split("/").filter(Boolean).pop();
+    return file ? decodeURIComponent(file) : url.hostname;
+  } catch {
+    return "";
+  }
+}
+
+export function editorRuleSets(sets: RuleSetSummary[], baseUrl: string): Map<string, RuleSetSummary> {
+  const result = new Map<string, RuleSetSummary>();
+  for (const item of sets) {
+    const url = buildAbsolutePublicUrl(item.iniUrl, baseUrl, "");
+    const iniUrl = /^https?:\/\//i.test(url) ? url : "";
+    result.set(item.id.toLowerCase(), { ...item, iniUrl });
+  }
+  return result;
+}
+
+// Only the rendered view uses public addresses. Editing, inspection and backups need the original IDs.
+export function previewIni(ini: string, sets: ReadonlyMap<string, RuleSetSummary>): string {
+  return ini.replace(/^(ruleset=[^,\r\n]*,)ruleset:([^\r\n]+)$/gm, (line, prefix: string, id: string) => {
+    const url = sets.get(id.trim().toLowerCase())?.iniUrl;
+    return url ? prefix + url : line;
+  });
+}
 
 export interface RuleDraftSnapshot {
   name: string;
@@ -227,8 +269,9 @@ export function createEmptyGroup(name = ""): RuleGroupSpec {
 export function insertEntriesBeforeFinal(
   entries: RuleEntrySpec[],
   incoming: RuleEntrySpec[],
+  legacy: ReturnType<typeof expandLegacyEntries> = null,
 ): number {
-  const at = insertIndexBeforeFinal(entries);
+  const at = legacyBlockStart(entries, legacy) ?? insertIndexBeforeFinal(entries);
   entries.splice(at, 0, ...incoming);
   return at;
 }
@@ -248,41 +291,37 @@ export function parseBulkRuleText(
     let line = rawLine.trim();
     if (!line || line.startsWith("#") || line.startsWith(";")) continue;
 
-    // Handle subconverter ruleset=TARGET,VALUE
-    if (/^ruleset\s*=/i.test(line)) {
-      const rest = line.slice(line.indexOf("=") + 1).trim();
-      const comma = rest.indexOf(",");
-      if (comma <= 0) {
-        skipped += 1;
-        continue;
+    // Accept both INI references and bare rule set addresses or local IDs.
+    const ini = /^ruleset\s*=/i.test(line);
+    if (ini || /^(?:https?:\/\/|ruleset:)/i.test(line)) {
+      let target = defaultTarget;
+      let value = line;
+      if (ini) {
+        const rest = line.slice(line.indexOf("=") + 1).trim();
+        const comma = rest.indexOf(",");
+        if (comma <= 0) {
+          skipped += 1;
+          continue;
+        }
+        target = rest.slice(0, comma).trim() || defaultTarget;
+        value = rest.slice(comma + 1).trim();
       }
-      const target = rest.slice(0, comma).trim() || defaultTarget;
-      const value = rest.slice(comma + 1).trim();
-      const kind: "url" | "inline" = /^https?:\/\//i.test(value) ? "url" : "inline";
-      const cleanVal = kind === "inline" ? value.replace(/^\[\]/, "") : value;
-      if (!cleanVal) {
-        skipped += 1;
-        continue;
+      let kind = "inline";
+      if (/^https?:\/\//i.test(value)) {
+        kind = "url";
+      } else if (/^ruleset:/i.test(value)) {
+        kind = "ruleset";
+        value = value.slice("ruleset:".length).trim().toLowerCase();
+      } else {
+        value = value.replace(/^\[\]/, "").trim();
       }
-      const key = `${kind}|${target}|${cleanVal}`;
-      if (seen.has(key)) {
-        skipped += 1;
-        continue;
-      }
-      seen.add(key);
-      out.push({ id: createEntryId(kind === "url" ? "rs" : "rule"), target, value: cleanVal, kind, enabled: true });
-      continue;
-    }
-
-    // Handle bare URL as ruleset
-    if (/^https?:\/\//i.test(line)) {
-      const key = `url|${defaultTarget}|${line}`;
-      if (seen.has(key)) {
+      const key = [kind, target, value].join("|");
+      if (!value || seen.has(key)) {
         skipped += 1;
         continue;
       }
       seen.add(key);
-      out.push({ id: createEntryId("rs"), target: defaultTarget, value: line, kind: "url", enabled: true });
+      out.push({ id: createEntryId(kind === "inline" ? "rule" : "rs"), target, value, kind, enabled: true });
       continue;
     }
 
@@ -384,16 +423,22 @@ function insertIndexBeforeFinal(entries: RuleEntrySpec[]) {
   return index < 0 ? entries.length : index;
 }
 
-// Saving unrelated changes must not expose unchanged post-processing rules in the public INI.
+// Static insertions go before the original block, which stays private until edited or reordered.
+function legacyBlockStart(entries: RuleEntrySpec[], legacy: ReturnType<typeof expandLegacyEntries>) {
+  if (!legacy) return null;
+  const start = insertIndexBeforeFinal(entries) - legacy.entries.length;
+  if (start < 0 || legacy.entries.some((entry, index) => !sameEntry(entry, entries[start + index]!))) return null;
+  return start;
+}
+
 export function preserveLegacyEntries(
   spec: RuleSpec,
   profile: RulePostprocessProfile,
   legacy: ReturnType<typeof expandLegacyEntries>,
 ) {
   if (!legacy) return;
-  const end = insertIndexBeforeFinal(spec.entries);
-  const start = end - legacy.entries.length;
-  if (start < 0 || legacy.entries.some((entry, index) => !sameEntry(entry, spec.entries[start + index]!))) return;
+  const start = legacyBlockStart(spec.entries, legacy);
+  if (start === null) return;
   spec.entries.splice(start, legacy.entries.length);
   profile.extraRules = [...legacy.originals];
 }

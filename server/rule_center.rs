@@ -3471,6 +3471,8 @@ pub struct RuleDetail {
     pub rule_set_ids: Vec<String>,
     #[serde(default)]
     pub is_preset: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset_channel: Option<crate::project_rules::Channel>,
     #[serde(default)]
     pub preset_modified: bool,
 }
@@ -3493,6 +3495,8 @@ pub struct RuleSummary {
     pub rule_set_ids: Vec<String>,
     #[serde(default)]
     pub is_preset: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset_channel: Option<crate::project_rules::Channel>,
     #[serde(default)]
     pub preset_modified: bool,
 }
@@ -3553,15 +3557,16 @@ fn enabled_rule_set_ids(spec: &RuleSpec) -> Vec<String> {
 }
 
 fn rule_detail(settings: &RuntimeSettings, rule: &DynamicRule) -> RuleDetail {
-    let is_preset = resolve_rule_preset_target(settings, rule).is_some();
+    let (preset_channel, preset_modified) = rule_preset_status(settings, rule);
     RuleDetail {
         rule: rule.clone(),
         public_groups: rule_public_groups(settings, &rule.id),
         public_url: dynamic_rule_public_url(&rule.id, settings),
         raw_url: raw_rule_url(settings, &rule.id),
         rule_set_ids: enabled_rule_set_ids(&rule.spec),
-        is_preset,
-        preset_modified: is_preset && is_preset_rule_modified(settings, rule),
+        is_preset: preset_channel.is_some(),
+        preset_channel,
+        preset_modified,
     }
 }
 
@@ -3577,26 +3582,32 @@ fn specs_semantically_equal(a: &RuleSpec, b: &RuleSpec) -> bool {
     })
 }
 
-fn is_preset_rule_modified(settings: &RuntimeSettings, rule: &DynamicRule) -> bool {
+fn rule_preset_status(
+    settings: &RuntimeSettings,
+    rule: &DynamicRule,
+) -> (Option<crate::project_rules::Channel>, bool) {
     let Some((preset_id, channel)) = resolve_rule_preset_target(settings, rule) else {
-        return false;
+        return (None, false);
     };
     let Some((item, content)) = crate::project_rules::preset_source(settings, &preset_id, channel) else {
-        return false;
+        return (Some(channel), false);
     };
-    let Ok(spec) = preset_spec(&content, channel) else { return true };
+    let Ok(spec) = preset_spec(&content, channel) else {
+        return (Some(channel), true);
+    };
     let baseline = crate::region_policy::normalize_rule_postprocess(RulePostprocessProfile::default())
         .unwrap_or_default();
     let legacy_description = preset_id == crate::project_rules::legacy::RULE
         && LEGACY_DEFAULT_RULE_DESCRIPTIONS.contains(&rule.description.as_str());
-    rule.name != channel.display_name(&item.label)
+    let modified = rule.name != channel.display_name(&item.label)
         || (rule.description != item.description && !legacy_description)
         || !specs_semantically_equal(&rule.spec, &spec)
-        || rule.profile != baseline
+        || rule.profile != baseline;
+    (Some(channel), modified)
 }
 
 fn rule_summary(settings: &RuntimeSettings, rule: &DynamicRule) -> RuleSummary {
-    let is_preset = resolve_rule_preset_target(settings, rule).is_some();
+    let (preset_channel, preset_modified) = rule_preset_status(settings, rule);
     RuleSummary {
         id: rule.id.clone(),
         name: rule.name.clone(),
@@ -3611,8 +3622,9 @@ fn rule_summary(settings: &RuntimeSettings, rule: &DynamicRule) -> RuleSummary {
         public_url: dynamic_rule_public_url(&rule.id, settings),
         raw_url: raw_rule_url(settings, &rule.id),
         rule_set_ids: enabled_rule_set_ids(&rule.spec),
-        is_preset,
-        preset_modified: is_preset && is_preset_rule_modified(settings, rule),
+        is_preset: preset_channel.is_some(),
+        preset_channel,
+        preset_modified,
     }
 }
 
@@ -6602,6 +6614,12 @@ mod tests {
             ))
         );
 
+        preset_legacy.source.url = "/__sg/rules/subgate-default--dev.ini".into();
+        assert_eq!(
+            rule_summary(&settings, &preset_legacy).preset_channel,
+            Some(crate::project_rules::Channel::Test)
+        );
+
         let mut remote_rule = default_rule.clone();
         remote_rule.id = "third-party".into();
         remote_rule.source.url = "https://example.com/rules/custom.ini".into();
@@ -6615,6 +6633,7 @@ mod tests {
 
         let summary = rule_summary(&settings, &remote_rule);
         assert!(!summary.is_preset);
+        assert_eq!(summary.preset_channel, None);
         assert!(!summary.preset_modified);
         let detail = rule_detail(&settings, &manual_rule);
         assert!(!detail.is_preset);
@@ -6635,12 +6654,14 @@ mod tests {
         if let Some(first) = migrated_ids.spec.entries.first_mut() {
             first.id = "migrated-entry-id".into();
         }
-        assert!(!is_preset_rule_modified(&settings, &migrated_ids));
+        assert!(!rule_summary(&settings, &migrated_ids).preset_modified);
 
         // 关闭开发通道时，开发版预设不可重置
         let mut no_test = settings.clone();
         no_test.project_rules_include_test = false;
-        assert!(!is_preset_rule_modified(&no_test, &test_preset));
+        let detail = rule_detail(&no_test, &test_preset);
+        assert_eq!(detail.preset_channel, Some(crate::project_rules::Channel::Test));
+        assert!(!detail.preset_modified);
     }
 
     #[test]

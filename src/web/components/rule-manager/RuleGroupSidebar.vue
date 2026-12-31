@@ -3,7 +3,7 @@ import { t } from "@shared/i18n";
 import type { RuleEntrySpec, RuleGroupSpec } from "@shared/types";
 import {
   GripVertical,
-  Layers,
+  Network,
   ListFilter,
   Pencil,
   Plus,
@@ -283,8 +283,8 @@ function selectFilter(key: GroupFilterKey) {
   <aside class="sg-group-sidebar" :aria-label="t('ruleEditor.policyGroupNavigation')">
     <div class="sg-sidebar-head">
       <div class="sg-sidebar-title">
-        <Layers class="h-3.5 w-3.5 shrink-0" />
-        <span class="truncate">{{ t("common.policyGroups") }}</span>
+        <span class="st-head-icon st-head-icon--teal"><Network class="h-3.5 w-3.5" /></span>
+        <span>{{ t("common.policyGroups") }}</span>
         <span class="sg-chip-count">{{ groups.length }}</span>
       </div>
       <UiButton
@@ -298,7 +298,7 @@ function selectFilter(key: GroupFilterKey) {
         @click="openCreateDialog"
       >
         <Plus class="h-3.5 w-3.5" />
-        <span>{{ t("ruleEditor.new") }}</span>
+        <span class="sg-group-add-label">{{ t("ruleEditor.new") }}</span>
       </UiButton>
     </div>
 
@@ -314,7 +314,7 @@ function selectFilter(key: GroupFilterKey) {
         <span class="sg-chip-count">{{ entries.length }}</span>
       </button>
       <button
-        v-if="finalCount > 0"
+        v-if="finalCount > 0 || !disabled"
         type="button"
         class="sg-nav-item"
         :class="{ 'is-active': selectedFilter === '__final__' }"
@@ -353,47 +353,46 @@ function selectFilter(key: GroupFilterKey) {
           'is-active': selectedFilter === group.name,
           'is-drag-ghost': groupDrag.dragFrom.value === visIdx,
         }"
-        @click="selectFilter(group.name)"
       >
-        <div class="sg-group-card-top">
-          <span
-            v-if="canDragGroup"
-            class="sg-drag-handle"
-            :title="t('admin.dragReorder')"
-            :aria-label="t('admin.dragReorder')"
-            @click.stop
-            @pointerdown="onGroupHandlePointerDown(visIdx, $event)"
-          >
-            <GripVertical class="h-4 w-4" />
+        <span
+          v-if="canDragGroup"
+          class="sg-drag-handle"
+          :title="t('admin.dragReorder')"
+          :aria-label="t('admin.dragReorder')"
+          @pointerdown="onGroupHandlePointerDown(visIdx, $event)"
+        >
+          <GripVertical class="h-4 w-4" />
+        </span>
+        <button
+          type="button"
+          class="sg-group-card-info"
+          :aria-pressed="selectedFilter === group.name"
+          @click="selectFilter(group.name)"
+        >
+          <span class="sg-group-card-name">{{ group.name }}</span>
+          <span class="sg-group-card-meta">
+            <span class="sg-group-type mono" :data-kind="group.kind">{{ group.kind }}</span>
+            <span>{{ t("common.countRules", { count: groupCounts.get(group.name) ?? 0 }) }}</span>
           </span>
-          <div class="sg-group-card-info">
-            <div class="sg-group-card-name-row">
-              <span class="sg-group-card-name" :title="group.name">{{ group.name }}</span>
-            </div>
-            <div class="sg-group-card-meta">
-              <span class="mono">{{ group.kind }}</span>
-              <span>·</span>
-              <span>{{ t("common.countRules", { count: groupCounts.get(group.name) ?? 0 }) }}</span>
-            </div>
-          </div>
-        </div>
-
-        <div v-if="!disabled" class="sg-group-card-foot" @click.stop>
+        </button>
+        <div v-if="!disabled" class="sg-group-card-foot">
           <button
             type="button"
             class="sg-card-action"
+            :aria-label="t('admin.edit')"
+            :title="t('admin.edit')"
             @click="openEditDialog(group)"
           >
-            <Pencil class="h-3 w-3" />
-            <span>{{ t("admin.edit") }}</span>
+            <Pencil class="h-3.5 w-3.5" />
           </button>
           <button
             type="button"
             class="sg-card-action sg-card-action--danger"
+            :aria-label="t('admin.delete')"
+            :title="t('admin.delete')"
             @click="emit('requestRemoveGroup', group)"
           >
-            <Trash2 class="h-3 w-3" />
-            <span>{{ t("admin.delete") }}</span>
+            <Trash2 class="h-3.5 w-3.5" />
           </button>
         </div>
       </article>
@@ -483,12 +482,12 @@ function selectFilter(key: GroupFilterKey) {
               <span class="mono text-xs truncate flex-1">{{ groupMemberLabel(item.value) }}</span>
               <button
                 type="button"
-                class="sg-card-action sg-card-action--danger sg-card-action--compact"
+                class="sg-card-action sg-card-action--danger"
+                :title="t('admin.remove')"
                 :aria-label="t('admin.remove')"
                 @click="removeMemberAt(item.index)"
               >
                 <Trash2 class="h-3.5 w-3.5" />
-                <span>{{ t("admin.remove") }}</span>
               </button>
             </div>
           </div>
@@ -536,6 +535,7 @@ function selectFilter(key: GroupFilterKey) {
 
 <style scoped>
 .sg-group-sidebar {
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -545,7 +545,7 @@ function selectFilter(key: GroupFilterKey) {
   border: 1px solid var(--st-line);
   border-radius: var(--st-r-xl);
   background: var(--st-bg);
-  padding: 12px 12px 10px;
+  padding: 10px 10px 0;
   box-shadow: var(--st-shadow-1);
   overflow: hidden;
 }
@@ -567,6 +567,11 @@ function selectFilter(key: GroupFilterKey) {
   font-size: 13px;
   font-weight: 600;
   color: var(--st-ink);
+}
+
+.sg-sidebar-title .st-head-icon {
+  width: 24px;
+  height: 24px;
 }
 
 .sg-sidebar-add {
@@ -622,10 +627,9 @@ function selectFilter(key: GroupFilterKey) {
   display: flex;
   flex-direction: column;
   flex: 1 1 0%;
-  gap: 8px;
   min-height: 0;
-  overflow-y: auto;
-  padding-right: 4px;
+  margin-inline: -10px;
+  border-top: 1px solid var(--st-line);
 }
 
 .sg-empty-tip {
@@ -637,24 +641,23 @@ function selectFilter(key: GroupFilterKey) {
 
 .sg-group-card {
   display: flex;
-  flex-direction: column;
-  flex-shrink: 0;
+  align-items: center;
+  padding: 0 6px;
+  gap: 3px;
+  flex: none;
   content-visibility: auto;
-  contain-intrinsic-size: auto 84px;
-  border: 1px solid var(--st-line);
-  border-radius: var(--st-r-lg);
-  background: var(--st-bg-soft);
-  overflow: hidden;
-  cursor: pointer;
-  transition: border-color var(--st-t-fast) var(--st-ease), background var(--st-t-fast) var(--st-ease), opacity var(--st-t-fast) var(--st-ease);
+  contain-intrinsic-block-size: auto 54px;
+  border-bottom: 1px solid var(--st-line);
+  transition: background var(--st-t-fast), opacity var(--st-t-fast);
 }
 
-.sg-group-card:hover {
-  border-color: var(--st-line-2);
+.sg-group-card:hover,
+.sg-group-card:focus-within {
+  background: var(--st-bg-soft);
 }
 
 .sg-group-card.is-active {
-  border-color: var(--st-brand-line);
+  box-shadow: inset 3px 0 var(--st-brand);
   background: var(--st-brand-soft);
 }
 
@@ -666,13 +669,6 @@ function selectFilter(key: GroupFilterKey) {
   filter: saturate(0.65);
 }
 
-.sg-group-card-top {
-  display: flex;
-  align-items: flex-start;
-  gap: 6px;
-  padding: 9px 10px 8px;
-}
-
 .sg-drag-handle {
   display: inline-flex;
   align-items: center;
@@ -680,8 +676,6 @@ function selectFilter(key: GroupFilterKey) {
   flex-shrink: 0;
   width: 24px;
   height: 24px;
-  margin-left: -4px;
-  margin-top: -1px;
   border-radius: var(--st-r-sm);
   color: var(--st-ink-3);
   cursor: grab;
@@ -706,78 +700,68 @@ function selectFilter(key: GroupFilterKey) {
 .sg-group-card-info {
   min-width: 0;
   flex: 1;
-}
-
-.sg-group-card-name-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
+  padding: 7px 0;
+  text-align: left;
+  overflow-wrap: anywhere;
 }
 
 .sg-group-card-name {
-  min-width: 0;
-  flex: 1;
-  font-size: 13px;
+  display: block;
+  font-size: 12.5px;
   font-weight: 600;
   color: var(--st-ink);
-  word-break: break-word;
-  line-height: 1.35;
+  line-height: 1.45;
 }
 
 .sg-group-card-meta {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
-  gap: 5px;
+  gap: 1px 5px;
   margin-top: 3px;
-  font-size: 11px;
   color: var(--st-ink-3);
+  font-size: 11px;
+  line-height: 1.45;
 }
+
+.sg-group-type {
+  font-size: 10px;
+  line-height: 15px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--st-bg-soft);
+  color: var(--st-ink-2);
+}
+.sg-group-type[data-kind="url-test"] { background: var(--st-teal-soft); color: var(--st-teal); }
+.sg-group-type[data-kind="load-balance"] { background: var(--st-violet-soft); color: var(--st-violet); }
+.sg-group-type[data-kind="fallback"] { background: var(--st-warn-soft); color: var(--st-warn); }
 
 .sg-group-card-foot {
   display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 10px;
-  border-top: 1px solid var(--st-line);
-  background: var(--st-bg);
+  flex-shrink: 0;
+  gap: 2px;
 }
 
 .sg-card-action {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  flex: 1;
-  min-height: 30px;
-  padding: 0 8px;
-  border: 1px solid var(--st-line);
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 26px;
+  height: 28px;
   border-radius: var(--st-r-sm);
-  background: var(--st-bg-soft);
-  color: var(--st-ink-2);
-  font-size: 11.5px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: all var(--st-t-fast) var(--st-ease);
+  color: var(--st-ink-3);
+  transition: color var(--st-t-fast), background var(--st-t-fast);
 }
 
-.sg-card-action:hover {
-  border-color: var(--st-line-2);
-  color: var(--st-ink);
+.sg-card-action:hover,
+.sg-card-action:focus-visible {
+  color: var(--st-brand-text);
+  background: var(--st-brand-soft);
 }
 
-.sg-card-action--danger:hover {
-  border-color: var(--st-danger);
+.sg-card-action--danger:hover,
+.sg-card-action--danger:focus-visible {
   background: var(--st-danger-soft);
   color: var(--st-danger);
-}
-
-.sg-card-action--compact {
-  flex: 0 0 auto;
-  width: 28px;
-  min-height: 28px;
-  padding: 0;
 }
 
 .sg-chip-count {
@@ -841,14 +825,36 @@ function selectFilter(key: GroupFilterKey) {
   border-top: 1px solid var(--st-line);
 }
 
+@container (max-width: 221px) {
+  .sg-sidebar-title { gap: 4px; font-size: 12.5px; }
+  .sg-sidebar-head .sg-sidebar-add {
+    flex: none;
+    width: 32px;
+    padding: 0;
+  }
+  .sg-group-add-label {
+    display: none;
+  }
+}
+
 @media (max-width: 1023px) {
   .sg-sidebar-list {
+    flex: none;
     max-height: none;
   }
-
+  .sg-group-card {
+    gap: 6px;
+  }
+  .sg-group-card-name {
+    font-size: 13px;
+  }
+  .sg-sidebar-search :deep(.el-input__wrapper),
+  .sg-sidebar-head .sg-sidebar-add,
+  .sg-nav-item,
+  .sg-drag-handle,
   .sg-card-action {
     min-height: 36px;
-    font-size: 12px;
+    min-width: 36px;
   }
 }
 </style>

@@ -268,9 +268,11 @@ export interface RuleSetSummary {
   behavior: RuleSetBehavior | string;
   publicEnabled: boolean;
   isPreset?: boolean;
+  presetChannel?: "stable" | "test";
   presetModified?: boolean;
   ruleCount: number;
   referencedBy: RuleSetRef[];
+  iniUrl: string;
   publicListUrl: string;
   publicYamlUrl: string;
   createdAt: number;
@@ -495,6 +497,7 @@ export interface RuleDetail extends DynamicRule {
   rawUrl: string;
   ruleSetIds: string[];
   isPreset?: boolean;
+  presetChannel?: "stable" | "test";
   presetModified?: boolean;
 }
 
@@ -529,6 +532,7 @@ export interface RuleSummary {
   rawUrl: string;
   ruleSetIds: string[];
   isPreset?: boolean;
+  presetChannel?: "stable" | "test";
   presetModified?: boolean;
 }
 

@@ -4,6 +4,7 @@ import { Check, Copy, Download, Layers, LoaderCircle, Pencil, RefreshCw, Route }
 import { computed, reactive } from "vue";
 import { copyToClipboard } from "../../clipboard";
 import { useCopyFeedback } from "../../composables/useCopyFeedback";
+import RuleTabs from "./RuleTabs.vue";
 import UiButton from "../ui/UiButton.vue";
 import { presetName, type MergedPresetCard, type PresetChannel, type PresetReport } from "./presetMatch";
 import { ruleSetBehaviorLabel } from "./ruleLibrary";
@@ -111,7 +112,7 @@ async function copySource(url: string) {
               </span>
             </div>
             <div class="sg-preset-actions">
-              <div v-if="row.hasChoice" class="sg-versions" role="group" :aria-label="t('rules.presetEdition')">
+              <RuleTabs v-if="row.hasChoice" class="sg-versions" role="group" :aria-label="t('rules.presetEdition')">
                 <button
                   v-for="version in versions"
                   :key="version.value"
@@ -120,8 +121,8 @@ async function copySource(url: string) {
                   :disabled="Boolean(busyKey) || loading"
                   @click="selected.set(row.id, version.value); emit('select')"
                 >{{ version.label }}</button>
-              </div>
-              <span v-else class="sg-edition">{{ row.channel === "test" ? t("admin.testChannel") : t("remoteConfig.stableChannel") }}</span>
+              </RuleTabs>
+              <span v-else class="sg-edition" :class="{ 'is-dev': row.channel === 'test' }">{{ row.channel === "test" ? t("admin.testChannel") : t("remoteConfig.stableChannel") }}</span>
               <UiButton
                 v-if="row.existingId"
                 variant="quiet"
@@ -159,8 +160,7 @@ async function copySource(url: string) {
 .sg-preset-actions,
 .sg-preset-loading,
 .sg-preset-meta,
-.sg-preset-present,
-.sg-versions {
+.sg-preset-present {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -195,7 +195,7 @@ async function copySource(url: string) {
 }
 .sg-preset-head h3 {
   color: var(--st-ink);
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 650;
 }
 .sg-preset-head code {
@@ -224,32 +224,28 @@ async function copySource(url: string) {
   flex-wrap: wrap;
   padding-top: 4px;
 }
-.sg-versions {
-  padding: 3px;
-  border: 1px solid var(--st-line);
-  border-radius: var(--st-r-lg);
-  background: var(--st-bg-soft);
-  gap: 2px;
-}
-.sg-versions button,
-.sg-edition {
+.sg-versions.sg-rule-tabs button {
   font-size: 12px;
-  font-weight: 550;
-  color: var(--st-ink-2);
-}
-.sg-versions button {
   min-height: 30px;
-  padding: 0 10px;
-  border-radius: var(--st-r-md);
+  padding-inline: 10px;
 }
-.sg-versions button[aria-pressed="true"] {
-  background: var(--st-bg);
+.sg-versions:has(:last-child[aria-pressed="true"]) { --tab-color: var(--st-warn); }
+.sg-edition {
+  font-size: 11.5px;
+  line-height: 1.4;
+  border-radius: 5px;
+  font-weight: 550;
+  padding: 3px 7px;
   color: var(--st-brand-text);
-  box-shadow: var(--st-shadow-1);
+  background: var(--st-brand-soft);
+}
+.sg-edition.is-dev {
+  color: var(--st-warn);
+  background: var(--st-warn-soft);
 }
 @media (max-width: 1023px), (pointer: coarse) {
   .sg-presets :deep(.el-button),
-  .sg-versions button {
+  .sg-versions.sg-rule-tabs button {
     min-height: 36px;
     min-width: 36px;
   }
@@ -258,9 +254,6 @@ async function copySource(url: string) {
   .sg-versions,
   .sg-versions + :deep(.el-button) {
     width: 100%;
-  }
-  .sg-versions button {
-    flex: 1;
   }
 }
 </style>

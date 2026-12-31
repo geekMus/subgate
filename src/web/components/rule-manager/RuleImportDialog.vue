@@ -8,6 +8,8 @@ import UiButton from "../ui/UiButton.vue";
 import UiCheckbox from "../ui/UiCheckbox.vue";
 import UiDialog from "../ui/UiDialog.vue";
 import UiSelect from "../ui/UiSelect.vue";
+import RuleTabs from "./RuleTabs.vue";
+import { vRuleReveal } from "./ruleMotion";
 import ProjectPresetImportList from "./ProjectPresetImportList.vue";
 import { buildMergedPresetCards, findExistingPresetRule, type PresetChannel, type PresetReport } from "./presetMatch";
 import { ruleSetBehaviors } from "./ruleLibrary";
@@ -176,21 +178,22 @@ async function submit(presetId?: string, channel?: PresetChannel) {
     <template #icon>
       <span class="st-head-icon st-head-icon--blue" aria-hidden="true"><Upload class="h-4 w-4" /></span>
     </template>
-    <div class="sg-imp-tabs" role="tablist" :aria-label="t('admin.importMethod')">
+    <RuleTabs class="sg-imp-tabs" :aria-label="t('admin.importMethod')">
       <button
         v-for="tab in tabs"
         :key="tab.id"
         type="button"
         role="tab"
         class="sg-imp-tab"
+        :tabindex="activeTab === tab.id ? 0 : -1"
         :aria-selected="activeTab === tab.id"
         :disabled="Boolean(busyKey)"
         @click="selectTab(tab.id)"
       >
         <component :is="tab.icon" class="h-4 w-4" aria-hidden="true" />{{ tab.label }}
       </button>
-    </div>
-    <div class="sg-imp-panel" role="tabpanel">
+    </RuleTabs>
+    <div v-rule-reveal="activeTab" class="sg-imp-panel" role="tabpanel">
       <ProjectPresetImportList
         v-show="activeTab === 'preset'"
         :report="report"
@@ -278,30 +281,9 @@ async function submit(presetId?: string, channel?: PresetChannel) {
 </template>
 
 <style scoped>
-.sg-imp-tabs {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 3px;
-  padding: 4px;
-  border-radius: var(--st-r-lg);
-  background: var(--st-bg-soft);
-  border: 1px solid var(--st-line);
-}
-.sg-imp-tab {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
+.sg-imp-tabs .sg-imp-tab {
   min-height: 36px;
-  color: var(--st-ink-2);
-  border-radius: var(--st-r-md);
   font-size: 13px;
-  font-weight: 550;
-}
-.sg-imp-tab[aria-selected="true"] {
-  color: var(--st-brand-text);
-  background: var(--st-bg);
-  box-shadow: var(--st-shadow-1);
 }
 .sg-imp-panel {
   display: grid;
@@ -364,8 +346,8 @@ async function submit(presetId?: string, channel?: PresetChannel) {
   .sg-imp-options {
     grid-template-columns: minmax(0, 1fr);
   }
-  .sg-imp-tab {
-    font-size: 12.5px;
+  .sg-imp-tabs .sg-imp-tab {
+    font-size: 12px;
   }
   .sg-imp-tab svg {
     display: none;

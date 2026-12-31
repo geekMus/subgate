@@ -4,7 +4,7 @@ import type {
   RuleGroupSpec,
   RulePostprocessProfile,
 } from "@shared/types";
-import { ChevronDown, ChevronUp, Plus, Trash2 } from "lucide-vue-next";
+import { ChevronDown, EyeOff, Gauge, MapPin, Network, Plus, Trash2, Zap } from "lucide-vue-next";
 import { computed, ref } from "vue";
 import { formatRegionPreview } from "./ruleStudio";
 import UiButton from "../ui/UiButton.vue";
@@ -233,9 +233,12 @@ const toleranceValue = computed<string>({
 <template>
   <div class="sg-dyn">
     <section class="sg-dyn-card">
-      <h4 class="st-settings-block-title">{{ t("inspection.dynamicPolicy") }}</h4>
+      <h4 class="st-settings-block-title">
+        <span class="st-head-icon st-head-icon--teal"><Zap class="h-3.5 w-3.5" /></span>
+        {{ t("inspection.dynamicPolicy") }}
+      </h4>
       <p class="st-settings-block-desc">{{ t("ruleEditor.dynamicPolicyScope") }}</p>
-      <div class="sg-dyn-grid mt-3 gap-2.5">
+      <div class="sg-dyn-grid mt-3 gap-2">
         <div class="sg-dyn-switch-row">
           <div class="min-w-0">
             <div class="flex items-center gap-1">
@@ -370,7 +373,10 @@ const toleranceValue = computed<string>({
     <section class="sg-dyn-card">
       <div class="flex items-start justify-between gap-2">
         <div>
-          <h4 class="st-settings-block-title">{{ t("ruleEditor.hideProxyGroups") }}</h4>
+          <h4 class="st-settings-block-title">
+            <span class="st-head-icon st-head-icon--rose"><EyeOff class="h-3.5 w-3.5" /></span>
+            {{ t("ruleEditor.hideProxyGroups") }}
+          </h4>
           <p class="st-settings-block-desc">
             {{ t("ruleEditor.clickGroupChipsBelowToggleHiding") }}
           </p>
@@ -387,6 +393,7 @@ const toleranceValue = computed<string>({
           type="button"
           class="sg-toggle-chip"
           :class="{ 'is-danger': isGroupRemoved(name) }"
+          :aria-pressed="isGroupRemoved(name)"
           :disabled="disabled"
           @click="toggleRemovedGroup(name)"
         >
@@ -403,8 +410,7 @@ const toleranceValue = computed<string>({
           @click="advancedRemovedOpen = !advancedRemovedOpen"
         >
           <span class="text-xs font-medium text-ink-2">{{ t("ruleEditor.hideCustomNameWildcard") }}</span>
-          <ChevronUp v-if="advancedRemovedOpen" class="h-3.5 w-3.5 shrink-0 text-ink-3" />
-          <ChevronDown v-else class="h-3.5 w-3.5 shrink-0 text-ink-3" />
+          <ChevronDown class="sg-toggle-caret h-3.5 w-3.5 shrink-0 text-ink-3" />
         </button>
         <UiCollapse :open="advancedRemovedOpen">
           <div class="space-y-2 pt-2">
@@ -444,7 +450,10 @@ const toleranceValue = computed<string>({
     <!-- 3. Region naming & preview -->
     <section class="sg-dyn-card">
       <div>
-        <h4 class="st-settings-block-title">{{ t("ruleEditor.regionGroupNamingPreview") }}</h4>
+        <h4 class="st-settings-block-title">
+          <span class="st-head-icon st-head-icon--blue"><MapPin class="h-3.5 w-3.5" /></span>
+          {{ t("ruleEditor.regionGroupNamingPreview") }}
+        </h4>
         <p class="st-settings-block-desc">
           {{ t("ruleEditor.serverGeoOnly") }}
         </p>
@@ -493,7 +502,10 @@ const toleranceValue = computed<string>({
       >
         <div class="min-w-0">
           <div class="flex flex-wrap items-center gap-2">
-            <h4 class="st-settings-block-title">{{ t("ruleEditor.advancedRegionGroupAssignment") }}</h4>
+            <h4 class="st-settings-block-title">
+              <span class="st-head-icon st-head-icon--violet"><Network class="h-3.5 w-3.5" /></span>
+              {{ t("ruleEditor.advancedRegionGroupAssignment") }}
+            </h4>
             <span v-if="configuredSelectorCount" class="st-pill st-pill--compact">
               {{ t("ruleEditor.countCustomized", { count: configuredSelectorCount }) }}
             </span>
@@ -502,8 +514,7 @@ const toleranceValue = computed<string>({
             {{ t("ruleEditor.controlWhichProxyGroupsReceiveDynamic") }}
           </p>
         </div>
-        <ChevronUp v-if="selectorsOpen" class="h-4 w-4 shrink-0 text-ink-3" />
-        <ChevronDown v-else class="h-4 w-4 shrink-0 text-ink-3" />
+        <ChevronDown class="sg-toggle-caret h-4 w-4 shrink-0 text-ink-3" />
       </button>
 
       <UiCollapse :open="selectorsOpen">
@@ -585,11 +596,13 @@ const toleranceValue = computed<string>({
     <section class="sg-dyn-card">
       <button type="button" class="sg-collapse-head" :aria-expanded="templateOpen" @click="templateOpen = !templateOpen">
         <div>
-          <h4 class="st-settings-block-title">{{ t("ruleEditor.advancedRegionGroupSpeedTestTemplate") }}</h4>
+          <h4 class="st-settings-block-title">
+            <span class="st-head-icon st-head-icon--amber"><Gauge class="h-3.5 w-3.5" /></span>
+            {{ t("ruleEditor.advancedRegionGroupSpeedTestTemplate") }}
+          </h4>
           <p class="st-settings-block-desc">{{ t("ruleEditor.configureTestTypeUrlIntervalDynamic") }}</p>
         </div>
-        <ChevronUp v-if="templateOpen" class="h-4 w-4 shrink-0 text-ink-3" />
-        <ChevronDown v-else class="h-4 w-4 shrink-0 text-ink-3" />
+        <ChevronDown class="sg-toggle-caret h-4 w-4 shrink-0 text-ink-3" />
       </button>
       <UiCollapse :open="templateOpen">
         <div class="sg-dyn-grid gap-3 pt-3">
@@ -640,6 +653,22 @@ const toleranceValue = computed<string>({
   padding: 2px;
 }
 
+.sg-dyn-card .st-settings-block-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  line-height: 1.4;
+}
+.sg-dyn-card .st-head-icon {
+  width: 24px;
+  height: 24px;
+  border-radius: var(--st-r-sm);
+}
+.sg-dyn-card .st-settings-block-desc {
+  margin-top: 4px;
+  font-size: 12px;
+}
 .sg-dyn-card + .sg-dyn-card {
   border-top: 1px solid var(--st-line);
   margin-top: 16px;
@@ -651,7 +680,7 @@ const toleranceValue = computed<string>({
   grid-template-columns: minmax(0, 1fr);
 }
 
-@container (min-width: 560px) {
+@container (min-width: 510px) {
   .sg-dyn-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -673,11 +702,18 @@ const toleranceValue = computed<string>({
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 10px 12px;
-  border-radius: var(--st-r-lg);
+  padding: 8px 10px;
+  border-radius: var(--st-r-md);
   border: 1px solid var(--st-line);
   background: var(--st-bg-soft);
+  transition: background-color var(--st-t), border-color var(--st-t);
 }
+.sg-dyn-switch-row:has(.is-checked:not(.is-disabled)) {
+  border-color: color-mix(in srgb, var(--st-brand) 14%, var(--st-line));
+  background: color-mix(in srgb, var(--st-brand) 4%, var(--st-bg));
+}
+.sg-toggle-caret { transition: transform var(--st-t-slow) var(--st-ease); }
+.sg-collapse-head[aria-expanded="true"] .sg-toggle-caret { transform: rotate(180deg); }
 
 .sg-toggle-chip {
   max-width: 100%;
@@ -692,7 +728,7 @@ const toleranceValue = computed<string>({
   color: var(--st-ink-2);
   font-size: 12px;
   cursor: pointer;
-  transition: all var(--st-t-fast) var(--st-ease);
+  transition: color var(--st-t), border-color var(--st-t), background-color var(--st-t);
 }
 
 .sg-toggle-chip--sm {

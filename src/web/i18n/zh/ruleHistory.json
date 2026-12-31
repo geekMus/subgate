@@ -14,7 +14,6 @@
   "diffDirectionCurrentRuleSelectedSnapshot": "对比方向：当前规则（-）→ 所选快照（+）",
   "diffSnapshotId": "快照 #{id} 差异对比",
   "draftMatchesSavedVersion": "当前草稿与已保存版本一致",
-  "dynamicRegions": "动态地区",
   "errorsErrorsWarningsWarnings": "{errors} 个错误 · {warnings} 个警告",
   "expand": "放大查看",
   "failedLoadRevisionHistoryError": "加载历史版本失败：{error}",

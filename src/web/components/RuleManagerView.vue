@@ -14,19 +14,23 @@ import type {
   RulePreview,
   RuleSetSummary,
   RuleSpec,
-  RuleStats,
   RuleSummary,
   RuleValidation,
 } from "@shared/types";
 import {
+  Activity,
   ArrowLeft,
+  Braces,
   Download,
   Eye,
   FileText,
   Globe,
   History,
+  Layers,
+  ListOrdered,
   Lock,
   MoreHorizontal,
+  Network,
   PanelRightClose,
   PanelRightOpen,
   Pencil,
@@ -37,6 +41,7 @@ import {
   Share2,
   Trash2,
   Upload,
+  Zap,
 } from "lucide-vue-next";
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import RuleSourceDialog from "./rule-manager/RuleSourceDialog.vue";
@@ -44,16 +49,19 @@ import { api } from "../api";
 import { copyToClipboard } from "../clipboard";
 import { useCopyFeedback } from "../composables/useCopyFeedback";
 import { POPUP_OFFSET } from "../popupOffset";
-import { planGroupRemoval, type GroupRemovalStrategy } from "../ruleGroups";
+import { isFinalEntry, planGroupRemoval, type GroupRemovalStrategy } from "../ruleGroups";
 import { ruleStatusLabel } from "../ruleCenterUi";
 import {
   BUILTIN_GROUP_TARGETS,
   cloneData,
   computeRuleDiff,
-  createEmptyEntry,
+  editorRuleSets,
   expandLegacyEntries,
   insertEntriesBeforeFinal,
+  matchesRuleGroup,
+  matchesRuleKind,
   preserveLegacyEntries,
+  previewIni,
   renameGroupInSpec,
   type RuleDiffItem,
   type RuleDraftSnapshot,
@@ -67,6 +75,7 @@ import RuleExportDialog from "./rule-manager/RuleExportDialog.vue";
 import RuleGroupSidebar, { type GroupFilterKey } from "./rule-manager/RuleGroupSidebar.vue";
 import RuleImportDialog from "./rule-manager/RuleImportDialog.vue";
 import RuleRevisionDialog from "./rule-manager/RuleRevisionDialog.vue";
+import RuleTabs from "./rule-manager/RuleTabs.vue";
 import RuleLibrary from "./rule-manager/RuleLibrary.vue";
 import RuleShareDialog from "./rule-manager/RuleShareDialog.vue";
 import { isRoutingRule, type LibraryAction, type LibraryItem } from "./rule-manager/ruleLibrary";
@@ -99,13 +108,13 @@ type MobilePane = "rules" | "groups" | "dynamic" | "diag";
 
 const view = ref<ViewMode>("library");
 const mobilePane = ref<MobilePane>("rules");
-const diagOpen = ref(true);
+const diagOpen = ref(false);
 const kindFilter = ref<RuleKindFilter>("all");
-const kindTabs = computed(() => [
-  { value: "all", label: t("admin.all") },
-  { value: "inline", label: t("ruleEditor.inline") },
-  { value: "url", label: t("ruleEditor.remoteRuleset") },
-  { value: "ruleset", label: t("rules.localRuleSetTag") },
+const mobileTabs = computed(() => [
+  { value: "rules", label: t("rules.mobileRules"), icon: ListOrdered },
+  { value: "groups", label: t("rules.mobileGroups"), icon: Network },
+  { value: "dynamic", label: t("admin.dynamic"), icon: Zap },
+  { value: "diag", label: t("rules.diagnosticsLabel"), icon: Activity },
 ] as const);
 const revisionDialogOpen = ref(false);
 const selectedGroupFilter = ref<GroupFilterKey>("__all__");
@@ -119,6 +128,7 @@ const pendingFocusEntryId = ref("");
 const rules = ref<RuleSummary[]>([]);
 const ruleSets = ref<RuleSetSummary[]>([]);
 const publicBaseUrl = ref("");
+const localSets = computed(() => editorRuleSets(ruleSets.value, publicBaseUrl.value));
 const defaultRuleGroup = ref("");
 const loadingLibrary = ref(true);
 const libraryErrors = reactive({ rules: "", sets: "" });
@@ -202,9 +212,22 @@ const sourceDialogOpen = ref(false);
 
 const readOnlyMode = ref(false);
 const draft = ref<DynamicRule>(emptyDraft());
+const kindTabs = computed(() => {
+  const entries = draft.value.spec.entries.filter((entry) => matchesRuleGroup(entry, selectedGroupFilter.value));
+  const inline = entries.filter((entry) => matchesRuleKind(entry, "inline")).length;
+  return [
+    { value: "all", label: t("admin.all"), icon: ListOrdered, count: entries.length },
+    { value: "inline", label: t("common.inlineRules"), icon: Braces, count: inline },
+    { value: "ruleset", label: t("rules.localRuleSets"), icon: Layers, count: entries.length - inline },
+  ] as const;
+});
 const savedSnapshot = ref<RuleDraftSnapshot | null>(null);
 const savedSignature = ref("");
 const publicGroups = ref<string[]>([]);
+const showSource = computed(() => {
+  const { source } = draft.value;
+  return !publicGroups.value.length && Boolean(source.label && (source.group || source.url || readOnlyMode.value));
+});
 const currentIsPreset = ref(false);
 const currentPresetModifiedFlag = ref(false);
 const errorsName = ref("");
@@ -367,10 +390,7 @@ function setDetail(detail: RuleDetail) {
 
 function handleRevisionRestored(detail: RuleDetail) {
   setDetail(detail);
-  validation.value = null;
-  preview.value = null;
   errorsName.value = "";
-  void runValidate();
   void loadLibrary();
   emit("notify", t("rules.restoredRevisionDraftReviewRepublishReady"), "ok");
 }
@@ -426,11 +446,8 @@ function handleRuleImported(detail: RuleDetail): void {
   setDetail(detail);
   readOnlyMode.value = false;
   selectGroup("__all__");
-  validation.value = null;
-  preview.value = null;
   errorsName.value = "";
   view.value = "workspace";
-  void runValidate();
   void loadLibrary();
   emit("notify", t("rules.importedNewDraftReviewBeforePublishing"), "ok");
 }
@@ -454,12 +471,9 @@ function enterNewDraft(response: RuleParseResponse) {
   currentPresetModifiedFlag.value = false;
   readOnlyMode.value = false;
   selectGroup("__all__");
-  validation.value = response.validation ?? null;
-  preview.value = null;
   errorsName.value = "";
   applyBaseline();
   view.value = "workspace";
-  void runValidate();
 }
 
 async function openRule(rule: Pick<RuleSummary, "id">, readOnly = false) {
@@ -468,11 +482,8 @@ async function openRule(rule: Pick<RuleSummary, "id">, readOnly = false) {
     setDetail(detail);
     readOnlyMode.value = readOnly;
     selectGroup("__all__");
-    validation.value = null;
-    preview.value = null;
     errorsName.value = "";
     view.value = "workspace";
-    void runValidate();
   } catch (err) {
     emit("notify", err instanceof Error ? err.message : t("common.unknownError"), "err");
   }
@@ -567,7 +578,7 @@ function selectGroup(key: GroupFilterKey) {
 }
 
 function selectKind(kind: RuleKindFilter) {
-  if (selectedGroupFilter.value === "__final__" && (kind === "url" || kind === "ruleset")) {
+  if (selectedGroupFilter.value === "__final__" && kind === "ruleset") {
     selectedGroupFilter.value = "__all__";
   }
   kindFilter.value = kind;
@@ -609,7 +620,6 @@ async function handleIncomingFork(payload: RuleForkPayload) {
       readOnlyMode.value = false;
       selectGroup("__all__");
       view.value = "workspace";
-      void runValidate();
       emit("notify", t("rules.ruleOpenedEditing"), "ok");
       return;
     }
@@ -643,35 +653,52 @@ const validation = ref<RuleValidation | null>(null);
 const validating = ref(false);
 const validationError = ref("");
 const preview = ref<RulePreview | null>(null);
+const displayedPreview = computed(() => {
+  const current = preview.value;
+  return current ? { ...current, renderedIni: previewIni(current.renderedIni, localSets.value) } : null;
+});
+const diagnostics = ref<InstanceType<typeof RuleDiagnosticsPanel> | null>(null);
 const previewLoading = ref(false);
 const routeTesting = ref(false);
 const routeTestInput = ref("");
 
-let validateSeq = 0;
-let previewSeq = 0;
+// Preview also returns validation. Only the latest request for the current draft may update either pane.
+let checkSequence = 0;
+let pendingPreview: Promise<boolean> | null = null;
 let validateTimer: ReturnType<typeof setTimeout> | null = null;
 
 const issues = computed<RuleIssue[]>(() => validation.value?.issues ?? []);
 const errorCount = computed(() => issues.value.filter((i) => i.severity === "error").length);
 
-async function runValidate() {
-  if (view.value !== "workspace") return;
-  const seq = ++validateSeq;
+function invalidateChecks() {
+  checkSequence++;
+  pendingPreview = null;
+  validating.value = false;
+  previewLoading.value = false;
+  routeTesting.value = false;
+}
+
+async function runValidate(name = draft.value.name): Promise<RuleValidation | null> {
+  if (view.value !== "workspace") return null;
+  cancelScheduledValidate();
+  invalidateChecks();
+  const seq = checkSequence;
   validating.value = true;
   validationError.value = "";
   try {
     const result = await api.validateRule({
-      name: draft.value.name,
+      name,
       spec: cloneData(draft.value.spec),
       profile: cloneData(draft.value.profile),
     });
-    if (seq !== validateSeq) return;
+    if (seq !== checkSequence) return null;
     validation.value = result;
+    return result;
   } catch (err) {
-    if (seq !== validateSeq) return;
-    validationError.value = err instanceof Error ? err.message : t("common.unknownError");
+    if (seq === checkSequence) validationError.value = err instanceof Error ? err.message : t("common.unknownError");
+    return null;
   } finally {
-    if (seq === validateSeq) validating.value = false;
+    if (seq === checkSequence) validating.value = false;
   }
 }
 
@@ -682,36 +709,49 @@ function cancelScheduledValidate() {
   }
 }
 
-function scheduleValidate(delay = 350) {
-  if (view.value !== "workspace") return;
-  cancelScheduledValidate();
-  validateTimer = setTimeout(() => {
-    validateTimer = null;
-    void runValidate();
-  }, delay);
+function refreshDiagnostics() {
+  if (diagnostics.value?.iniActive) void fetchPreview();
+  else void runValidate();
 }
 
-async function fetchPreview(options: { routeTest?: boolean } = {}) {
-  if (view.value !== "workspace") return;
-  const seq = ++previewSeq;
-  if (options.routeTest) routeTesting.value = true;
-  else previewLoading.value = true;
+function scheduleValidate(delay = 350) {
+  if (view.value !== "workspace" || pendingPreview) return;
+  cancelScheduledValidate();
+  validateTimer = setTimeout(refreshDiagnostics, delay);
+}
+
+function fetchPreview(routeTest = false) {
+  cancelScheduledValidate();
+  invalidateChecks();
+  previewLoading.value = true;
+  routeTesting.value = routeTest;
+  pendingPreview = loadPreview(checkSequence);
+  return pendingPreview;
+}
+
+async function loadPreview(seq: number): Promise<boolean> {
   try {
+    const { name, spec, profile } = draftPayload();
     const result = await api.previewRule({
-      name: draft.value.name,
-      spec: cloneData(draft.value.spec),
-      profile: cloneData(draft.value.profile),
+      name,
+      spec,
+      profile,
       routeTest: routeTestInput.value.trim() || undefined,
     });
-    if (seq !== previewSeq) return;
+    if (seq !== checkSequence) return false;
     preview.value = result;
-    if (result.validation) validation.value = result.validation;
+    validationError.value = "";
+    validation.value = result.validation;
+    return true;
   } catch (err) {
-    if (seq === previewSeq) {
+    if (seq === checkSequence) {
+      preview.value = null;
       emit("notify", err instanceof Error ? err.message : t("common.unknownError"), "err");
     }
+    return false;
   } finally {
-    if (seq === previewSeq) {
+    if (seq === checkSequence) {
+      pendingPreview = null;
       previewLoading.value = false;
       routeTesting.value = false;
     }
@@ -720,7 +760,7 @@ async function fetchPreview(options: { routeTest?: boolean } = {}) {
 
 function runRouteTest() {
   if (routeTesting.value) return;
-  void fetchPreview({ routeTest: true });
+  void fetchPreview(true);
 }
 
 function flashHighlight(entryId: string) {
@@ -741,15 +781,16 @@ function locateIssue(issue: RuleIssue) {
 }
 
 const INI_COPY_KEY = "rule-ini";
-const { isCopied, markCopied } = useCopyFeedback();
+const { isCopied, markCopied, clearCopyFeedback } = useCopyFeedback();
 
 async function copyRenderedIni() {
-  if (!preview.value?.renderedIni) {
-    await fetchPreview();
+  if (pendingPreview || validateTimer || !displayedPreview.value?.renderedIni) {
+    const ready = await (pendingPreview ?? fetchPreview());
+    if (!ready) return;
   }
-  if (!preview.value?.renderedIni) return;
+  if (!displayedPreview.value?.renderedIni) return;
   try {
-    await copyToClipboard(preview.value.renderedIni);
+    await copyToClipboard(displayedPreview.value.renderedIni);
     markCopied(INI_COPY_KEY);
     emit("notify", t("rules.iniContentCopied"), "ok");
   } catch {
@@ -758,10 +799,21 @@ async function copyRenderedIni() {
 }
 
 watch(
-  draft,
-  () => {
-    if (view.value !== "workspace") return;
+  [view, draft],
+  ([mode, current], [, previous]) => {
+    invalidateChecks();
+    clearCopyFeedback();
+    if (mode === "library" || current !== previous) {
+      cancelScheduledValidate();
+      preview.value = null;
+      validation.value = null;
+      validationError.value = "";
+      if (mode === "workspace") refreshDiagnostics();
+      return;
+    }
     scheduleDirtyCheck();
+    if (diagnostics.value?.iniActive) scheduleValidate();
+    else preview.value = null;
   },
   { deep: true },
 );
@@ -770,33 +822,14 @@ watch(
 // Entry & group mutations
 // ---------------------------------------------------------------------------
 
-function onAddEntry(kind: "inline" | "url" | "ruleset" | "final", target?: string) {
+function onAddEntry(entry: RuleEntrySpec) {
   if (readOnlyMode.value) return;
   cancelScheduledValidate();
-  const resolvedTarget = target || draft.value.spec.groups[0]?.name || "DIRECT";
-  if (kind === "final") {
-    const entry = createEmptyEntry("inline", resolvedTarget);
-    entry.value = "FINAL";
-    draft.value.spec.entries.push(entry);
-    flashHighlight(entry.id);
-    scheduleValidate(180);
-    return;
-  }
-  if (kind === "ruleset") {
-    const firstId = ruleSets.value[0]?.id ?? "";
-    const entry = createEmptyEntry("ruleset", resolvedTarget);
-    entry.value = firstId;
-    draft.value.spec.entries.unshift(entry);
-    flashHighlight(entry.id);
-    scheduleValidate(180);
-    return;
-  }
-  const entry = createEmptyEntry(kind, resolvedTarget);
-  // Insert single manually added rules at the top so the new card appears
-  // immediately in front of the user (and has top priority in Clash matching).
-  draft.value.spec.entries.unshift(entry);
+  if (isFinalEntry(entry)) draft.value.spec.entries.push(entry);
+  else draft.value.spec.entries.unshift(entry);
   flashHighlight(entry.id);
-  pendingFocusEntryId.value = entry.id;
+  if (entry.value) scheduleValidate(180);
+  else pendingFocusEntryId.value = entry.id;
 }
 
 function onRemoveEntry(index: number) {
@@ -830,10 +863,10 @@ function onBulkInsert(incoming: RuleEntrySpec[]) {
   if (readOnlyMode.value || !incoming.length) return;
   if (incoming.some((entry) => entry.target !== selectedGroupFilter.value) && selectedGroupFilter.value !== "__all__") {
     selectGroup("__all__");
-  } else if (incoming.some((entry) => entry.kind !== kindFilter.value)) {
+  } else if (incoming.some((entry) => !matchesRuleKind(entry, kindFilter.value))) {
     selectKind("all");
   }
-  insertEntriesBeforeFinal(draft.value.spec.entries, incoming);
+  insertEntriesBeforeFinal(draft.value.spec.entries, incoming, legacyEntries);
   if (incoming[0]) flashHighlight(incoming[0].id);
   emit("notify", t("rules.insertedCountRules", { count: incoming.length }), "ok");
   scheduleValidate(180);
@@ -974,14 +1007,22 @@ async function saveDraft(): Promise<RuleDetail | null> {
   errorsName.value = "";
   savingDraft.value = true;
   try {
+    const submittedDraft = draft.value;
+    const submitted = stableSerialize(submittedDraft);
     const payload = draftPayload();
     const detail = currentRuleId.value
       ? await api.updateRule(currentRuleId.value, payload)
       : await api.createRule(payload);
-    setDetail(detail);
-    emit("notify", isPublished.value ? t("rules.ruleSaved") : t("rules.draftSaved"), "ok");
-    void runValidate();
     void loadLibrary();
+    if (view.value !== "workspace" || draft.value !== submittedDraft) return detail;
+    // Rebase edits made during the request onto the saved revision, including a newly assigned ID.
+    const edits = stableSerialize(submittedDraft) !== submitted ? makeSnapshot(submittedDraft) : null;
+    setDetail(detail);
+    if (edits) {
+      applySnapshot(edits);
+      recomputeDirtyNow();
+    }
+    emit("notify", isPublished.value ? t("rules.ruleSaved") : t("rules.draftSaved"), "ok");
     return detail;
   } catch (err) {
     const message = err instanceof Error ? err.message : t("common.unknownError");
@@ -1047,38 +1088,6 @@ function resolvedPublishGroup(): string {
     : publishForm.group.trim();
 }
 
-async function runValidationBlocking(nameOverride?: string): Promise<RuleValidation> {
-  validating.value = true;
-  validationError.value = "";
-  try {
-    const result = await api.validateRule({
-      name: nameOverride ?? draft.value.name,
-      spec: cloneData(draft.value.spec),
-      profile: cloneData(draft.value.profile),
-    });
-    validation.value = result;
-    return result;
-  } catch (err) {
-    validationError.value = err instanceof Error ? err.message : t("common.unknownError");
-    return { ok: false, issues: [], stats: draftStatsFallback() };
-  } finally {
-    validating.value = false;
-  }
-}
-
-function draftStatsFallback(): RuleStats {
-  const entries = draft.value.spec.entries;
-  const enabled = entries.filter((entry) => entry.enabled);
-  return {
-    entryCount: entries.length,
-    enabledEntries: enabled.length,
-    urlEntries: enabled.filter((entry) => entry.kind === "url").length,
-    inlineEntries: enabled.filter((entry) => entry.kind === "inline").length,
-    groupCount: draft.value.spec.groups.length,
-    extraRules: draft.value.profile.extraRules.length,
-  };
-}
-
 async function submitPublish() {
   if (publishing.value) return;
   publishError.value = "";
@@ -1092,15 +1101,15 @@ async function submitPublish() {
     publishError.value = t("rules.selectEnterRuleConfigGroup");
     return;
   }
-  const latest = await runValidationBlocking(name);
-  if (!latest.ok) {
-    publishError.value = t("rules.validationFailed");
-    diagOpen.value = true;
-    mobilePane.value = "diag";
-    return;
-  }
   publishing.value = true;
   try {
+    const latest = await runValidate(name);
+    if (!latest?.ok) {
+      publishError.value = validationError.value || t("rules.validationFailed");
+      diagOpen.value = true;
+      mobilePane.value = "diag";
+      return;
+    }
     const payload = draftPayload();
     payload.name = name;
     payload.description = publishForm.description.trim();
@@ -1264,10 +1273,7 @@ function requestResetRule(target: {
         const detail = await api.resetRule(target.id);
         if (view.value === "workspace" && currentRuleId.value === target.id) {
           setDetail(detail);
-          validation.value = null;
-          preview.value = null;
           errorsName.value = "";
-          void runValidate();
         }
         emit("notify", t("rules.presetRuleRestored"), "ok");
         await loadLibrary();
@@ -1307,8 +1313,6 @@ function requestDeleteRule(rule: Pick<RuleSummary, "id" | "name" | "isPreset">) 
         emit("notify", t("rules.deletedRuleName", { name: rule.name }), "ok");
         if (view.value === "workspace" && currentRuleId.value === rule.id) {
           view.value = "library";
-          validation.value = null;
-          preview.value = null;
         }
         void loadLibrary();
       } catch (err) {
@@ -1336,6 +1340,7 @@ const inspectingKey = ref("");
 
 async function inspectCurrent() {
   if (inspectingKey.value) return;
+  recomputeDirtyNow();
   inspectingKey.value = "__current__";
   try {
     if (currentRuleId.value && !workspaceDirty.value) {
@@ -1346,7 +1351,6 @@ async function inspectCurrent() {
         spec: cloneData(draft.value.spec),
         profile: cloneData(draft.value.profile),
       });
-      preview.value = prev;
       inspectReport.value = await api.inspectRule({
         content: prev.renderedIni,
         name: draft.value.name.trim() || undefined,
@@ -1454,8 +1458,9 @@ watch(
 );
 
 function onKeydown(event: KeyboardEvent) {
-  if (view.value !== "workspace" || !workspaceDirty.value) return;
+  if (view.value !== "workspace" || readOnlyMode.value) return;
   if (
+    (event.target instanceof Element && event.target.closest(".el-dialog")) ||
     importDialogOpen.value ||
     publishDialogOpen.value ||
     publicDialogOpen.value ||
@@ -1469,11 +1474,13 @@ function onKeydown(event: KeyboardEvent) {
   if (!mod || event.altKey || event.defaultPrevented) return;
   if (event.key.toLowerCase() === "s") {
     event.preventDefault();
-    void saveDraft();
+    recomputeDirtyNow();
+    if (workspaceDirty.value || !currentRuleId.value) void saveDraft();
   }
 }
 
 function onBeforeUnload(event: BeforeUnloadEvent) {
+  if (dirtyTimer) recomputeDirtyNow();
   if (view.value === "workspace" && workspaceDirty.value) {
     event.preventDefault();
     event.returnValue = "";
@@ -1498,7 +1505,8 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
-  if (validateTimer) clearTimeout(validateTimer);
+  cancelScheduledValidate();
+  invalidateChecks();
   if (dirtyTimer) clearTimeout(dirtyTimer);
   window.removeEventListener("beforeunload", onBeforeUnload);
   window.removeEventListener("keydown", onKeydown);
@@ -1590,7 +1598,9 @@ onBeforeUnmount(() => {
                 size="sm"
                 :loading="inspectingKey === '__current__'"
                 :disabled="Boolean(inspectingKey) && inspectingKey !== '__current__'"
+                class="sg-head-inspect"
                 :title="t('common.ruleInspector')"
+                :aria-label="t('common.ruleInspector')"
                 @click="inspectCurrent"
               >
                 <ScanSearch class="h-3.5 w-3.5" />
@@ -1602,6 +1612,7 @@ onBeforeUnmount(() => {
                 size="sm"
                 class="sg-desktop-only-btn"
                 :class="{ 'is-toggle-active': diagOpen }"
+                :aria-expanded="diagOpen"
                 :aria-pressed="diagOpen"
                 @click="diagOpen = !diagOpen"
               >
@@ -1624,13 +1635,22 @@ onBeforeUnmount(() => {
                 >
                   <span v-if="workspaceDirty && !savingDraft" class="sg-dirty-dot" aria-hidden="true" />
                   <Save class="h-3.5 w-3.5" />
-                  <span>{{ isPublished ? t("admin.saveEdits") : t("rules.saveDraft") }}</span>
+                  <span class="sg-save-long">{{ isPublished ? t("admin.saveEdits") : t("rules.saveDraft") }}</span>
+                  <span class="sg-save-short">{{ t("common.save") }}</span>
                 </UiButton>
-                <UiButton v-if="!isPublished" type="button" variant="primary" size="sm" @click="openPublishDialog">
+                <UiButton v-if="!isPublished" type="button" variant="primary" size="sm" :disabled="savingDraft" @click="openPublishDialog">
                   <Send class="h-3.5 w-3.5" />
                   <span>{{ t("rules.publish") }}</span>
                 </UiButton>
-                <UiButton v-else type="button" variant="primary" size="sm" class="sg-head-config" :aria-label="t('rules.publicPageGroup')" :title="t('rules.publicPageGroup')" @click="openPublicDialog({ id: currentRuleId, publicGroups })">
+                <UiButton
+                  v-else
+                  variant="primary"
+                  size="sm"
+                  class="sg-head-config"
+                  :aria-label="t('rules.publicPageGroup')"
+                  :title="publicGroups.length ? t('rules.publicGroupNames', { names: publicGroups.join(' / ') }) : t('rules.publicPageGroup')"
+                  @click="openPublicDialog({ id: currentRuleId, publicGroups })"
+                >
                   <Globe class="h-3.5 w-3.5" />
                   <span>{{ t("rules.publicPageGroup") }}</span>
                 </UiButton>
@@ -1721,17 +1741,17 @@ onBeforeUnmount(() => {
         </div>
 
         <div
-          v-if="(!readOnlyMode && errorsName) || publicGroups.length || draft.source.label"
+          v-if="(!readOnlyMode && errorsName) || (readOnlyMode && publicGroups.length) || showSource"
           class="sg-head-meta"
         >
           <p v-if="!readOnlyMode && errorsName" class="st-field-error text-xs m-0">{{ errorsName }}</p>
-          <div v-if="publicGroups.length" class="sg-head-meta-row">
+          <div v-if="readOnlyMode && publicGroups.length" class="sg-head-meta-row">
             <div class="sg-head-meta-groups">
               <Globe class="h-3.5 w-3.5 shrink-0" />
               <span v-for="group in publicGroups" :key="group" class="st-rule-chip">{{ group }}</span>
             </div>
           </div>
-          <div v-else-if="draft.source.label" class="sg-head-meta-row">
+          <div v-else-if="showSource" class="sg-head-meta-row">
             <FileText class="h-3.5 w-3.5 shrink-0" />
             <span class="truncate">{{ draft.source.label }}</span>
             <span v-if="draft.source.group" class="st-rule-chip">{{ draft.source.group }}</span>
@@ -1747,23 +1767,22 @@ onBeforeUnmount(() => {
       </header>
 
       <!-- Mobile pane switcher -->
-      <div class="sg-mobile-tabs" role="tablist">
-        <button type="button" role="tab" :aria-selected="mobilePane === 'rules'" :class="{ 'is-active': mobilePane === 'rules' }" @click="mobilePane = 'rules'">
-          {{ t("common.rule") }}
+      <RuleTabs class="sg-mobile-tabs" :aria-label="t('shell.ruleManagement')">
+        <button
+          v-for="tab in mobileTabs"
+          :key="tab.value"
+          type="button"
+          role="tab"
+          :tabindex="mobilePane === tab.value ? 0 : -1"
+          :aria-selected="mobilePane === tab.value"
+          @click="mobilePane = tab.value"
+        >
+          <component :is="tab.icon" class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />{{ tab.label }}
         </button>
-        <button type="button" role="tab" :aria-selected="mobilePane === 'groups'" :class="{ 'is-active': mobilePane === 'groups' }" @click="mobilePane = 'groups'">
-          {{ t("common.policyGroups") }}
-        </button>
-        <button type="button" role="tab" :aria-selected="mobilePane === 'dynamic'" :class="{ 'is-active': mobilePane === 'dynamic' }" @click="mobilePane = 'dynamic'">
-          {{ t("admin.dynamic") }}
-        </button>
-        <button type="button" role="tab" :aria-selected="mobilePane === 'diag'" :class="{ 'is-active': mobilePane === 'diag' }" @click="mobilePane = 'diag'">
-          {{ t("rules.diagnosticsLabel") }}
-        </button>
-      </div>
+      </RuleTabs>
 
       <!-- Studio main workspace -->
-      <div class="sg-studio-grid" :class="{ 'has-diag': diagOpen }">
+      <div class="sg-studio-grid" :class="{ 'has-diag': diagOpen, 'has-save-bar': workspaceDirty }">
         <RuleGroupSidebar
           class="sg-studio-sidebar"
           :class="{ 'is-mobile-visible': mobilePane === 'groups' }"
@@ -1779,40 +1798,49 @@ onBeforeUnmount(() => {
         />
 
         <div class="sg-studio-center" :class="{ 'is-mobile-visible': mobilePane === 'rules' || mobilePane === 'dynamic' }">
-          <div class="sg-kind-tabs" :class="{ 'is-dynamic': mobilePane === 'dynamic' }" role="tablist" :aria-label="t('ruleEditor.filterRuleType')">
+          <RuleTabs
+            class="sg-kind-tabs"
+            :class="{ 'is-dynamic': mobilePane === 'dynamic' }"
+            :aria-label="t('ruleEditor.filterRuleType')"
+          >
             <button
               v-for="tab in kindTabs"
               :key="tab.value"
               type="button"
               role="tab"
+              :tabindex="mobilePane !== 'dynamic' && kindFilter === tab.value ? 0 : -1"
               :aria-selected="mobilePane !== 'dynamic' && kindFilter === tab.value"
               @click="selectKind(tab.value)"
             >
-              {{ tab.label }}
+              <component :is="tab.icon" class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              {{ tab.label }}<span class="sg-tab-count">{{ tab.count }}</span>
             </button>
             <button
               type="button"
               role="tab"
               class="sg-kind-dynamic"
+              :tabindex="mobilePane === 'dynamic' ? 0 : -1"
               :aria-selected="mobilePane === 'dynamic'"
               @click="mobilePane = 'dynamic'"
             >
-              {{ t("admin.dynamic") }}
+              <Zap class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />{{ t("admin.dynamic") }}
             </button>
-          </div>
+          </RuleTabs>
           <RuleEntryTable
             v-show="mobilePane !== 'dynamic'"
             :key="currentRuleId"
             :kind-filter="kindFilter"
             :entries="draft.spec.entries"
             :groups="draft.spec.groups"
-            :rule-sets="ruleSets"
+            :local-sets="localSets"
             :selected-filter="selectedGroupFilter"
             :target-options="targetOptions"
             :issues="issues"
             :highlighted-entry-id="highlightedEntryId"
             :focus-entry-id="pendingFocusEntryId"
             :disabled="readOnlyMode"
+            @copy-error="emit('notify', t('common.copyFailed'), 'err')"
+            @clear-group="selectedGroupFilter = '__all__'"
             @add-entry="onAddEntry"
             @remove-entry="onRemoveEntry"
             @move-entry="onMoveEntry"
@@ -1824,24 +1852,27 @@ onBeforeUnmount(() => {
             @focus-consumed="pendingFocusEntryId = ''"
             @validate="scheduleValidate(180)"
           />
-          <UiScrollArea v-if="mobilePane === 'dynamic'" class="sg-policy-scroll">
-            <RuleDynamicPanel
-              :model-value="draft.profile"
-              :groups="draft.spec.groups"
-              :disabled="readOnlyMode"
-              @validate="scheduleValidate(180)"
-            />
-          </UiScrollArea>
+          <KeepAlive :key="'policy:' + currentRuleId">
+            <UiScrollArea v-if="mobilePane === 'dynamic'" class="sg-policy-scroll">
+              <RuleDynamicPanel
+                :model-value="draft.profile"
+                :groups="draft.spec.groups"
+                :disabled="readOnlyMode"
+                @validate="scheduleValidate(180)"
+              />
+            </UiScrollArea>
+          </KeepAlive>
         </div>
 
         <RuleDiagnosticsPanel
           v-if="diagOpen || mobilePane === 'diag'"
+          ref="diagnostics"
           class="sg-studio-diag"
           :class="{ 'is-mobile-visible': mobilePane === 'diag' }"
           :validation="validation"
           :validating="validating"
           :validation-error="validationError"
-          :preview="preview"
+          :preview="displayedPreview"
           :preview-loading="previewLoading"
           :ini-copied="isCopied(INI_COPY_KEY)"
           :route-testing="routeTesting"
@@ -1851,7 +1882,7 @@ onBeforeUnmount(() => {
           :disabled="readOnlyMode"
           @update:route-test-input="(v) => (routeTestInput = v)"
           @run-route-test="runRouteTest"
-          @run-validate="runValidate"
+          @run-validate="runValidate()"
           @refresh-preview="fetchPreview()"
           @locate-issue="locateIssue"
           @locate-policy="mobilePane = 'dynamic'"
@@ -2105,15 +2136,14 @@ onBeforeUnmount(() => {
   color: var(--st-ok);
 }
 
-.st-rule-badge--draft,
+.st-rule-badge--draft {
+  background: var(--st-warn-soft);
+  color: var(--st-warn);
+}
+
 .st-rule-badge--muted {
   background: var(--st-bg-soft);
   color: var(--st-ink-3);
-}
-
-.st-rule-badge--public {
-  background: var(--st-brand-soft);
-  color: var(--st-brand-text);
 }
 
 .st-rule-badge--err {
@@ -2146,37 +2176,14 @@ onBeforeUnmount(() => {
   }
 }
 
-.sg-mobile-tabs {
+.sg-mobile-tabs.sg-rule-tabs,
+.sg-save-short {
   display: none;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 4px;
-  padding: 4px;
-  border-radius: var(--st-r-lg);
-  border: 1px solid var(--st-line);
-  background: var(--st-bg);
-}
-
-.sg-mobile-tabs button {
-  min-height: 36px;
-  border: 0;
-  border-radius: var(--st-r-md);
-  background: transparent;
-  color: var(--st-ink-3);
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-}
-
-.sg-mobile-tabs button.is-active {
-  background: var(--st-brand-soft);
-  color: var(--st-brand-text);
-  font-weight: 600;
 }
 
 .st-rule-page--studio {
-  flex: 1 1 0%;
+  flex: 1 0 auto;
   min-height: 0;
-  overflow: hidden;
 }
 
 .sg-studio-header {
@@ -2195,8 +2202,8 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px 14px;
-  padding: 10px 14px;
+  gap: 8px 12px;
+  padding: 10px 12px;
 }
 
 .sg-head-identity {
@@ -2249,6 +2256,17 @@ onBeforeUnmount(() => {
   flex: 1 1 180px;
   min-width: 140px;
   max-width: 340px;
+}
+
+.sg-head-name-input :deep(.el-input__inner) {
+  font-size: 14px;
+  font-weight: 630;
+  color: var(--st-ink);
+}
+
+.sg-head-name-input :deep(.el-input__wrapper:not(:hover, .is-focus)) {
+  box-shadow: none;
+  background: var(--st-bg-soft);
 }
 
 .sg-head-title {
@@ -2330,10 +2348,12 @@ onBeforeUnmount(() => {
 }
 
 .sg-head-meta-groups {
-  display: inline-flex;
+  display: flex;
   align-items: center;
+  min-width: 0;
   gap: 6px;
-  flex-shrink: 0;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
 }
 
 .sg-head-meta-url {
@@ -2399,9 +2419,10 @@ onBeforeUnmount(() => {
 }
 
 .sg-studio-grid {
-  flex: 1 1 0%;
+  flex: 1 0 460px;
   min-height: 460px;
   display: grid;
+  grid-template-rows: minmax(0, 1fr);
   grid-template-columns: 248px minmax(0, 1fr);
   gap: 12px;
   align-items: stretch;
@@ -2421,6 +2442,8 @@ onBeforeUnmount(() => {
 }
 
 .sg-studio-center {
+  container-type: inline-size;
+  box-shadow: var(--st-shadow-1);
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -2432,34 +2455,51 @@ onBeforeUnmount(() => {
   background: var(--st-bg);
 }
 
-.sg-kind-tabs {
-  display: flex;
+.sg-kind-tabs.sg-rule-tabs {
   flex: none;
-  flex-wrap: wrap;
-  gap: 2px;
-  padding: 6px 8px;
-  border-bottom: 1px solid var(--st-line);
+  margin: 10px 12px 2px;
 }
 
-.sg-kind-tabs button {
-  flex: 1 0 auto;
-  border-radius: var(--st-r-md);
-  padding: 6px 8px;
-  min-height: 32px;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--st-ink-2);
-  cursor: pointer;
+.sg-kind-tabs:has(.sg-kind-dynamic[aria-selected="true"]) {
+  --tab-color: var(--st-teal);
 }
 
-.sg-kind-tabs button:hover {
-  background: var(--st-bg-soft);
+.sg-tab-count {
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--st-bg-sink);
+  color: var(--st-ink-3);
+  font-family: var(--st-font-mono);
+  font-size: 10.5px;
+  font-weight: 550;
+  transition: color var(--st-t), background-color var(--st-t);
 }
 
-.sg-kind-tabs button[aria-selected="true"] {
-  background: var(--st-brand-soft);
+[aria-selected="true"] .sg-tab-count {
   color: var(--st-brand-text);
-  font-weight: 600;
+  background: var(--st-brand-soft);
+}
+
+@container (max-width: 565px) {
+  .sg-kind-tabs.sg-rule-tabs button { padding-inline: 3px; gap: 4px; }
+  .sg-kind-tabs svg { display: none; }
+}
+@container (max-width: 465px) {
+  .sg-kind-tabs.sg-rule-tabs { margin: 8px 10px 0; }
+  .sg-kind-tabs .sg-tab-count { display: none; }
+}
+
+@keyframes sg-studio-enter {
+  from { opacity: .48; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .sg-studio-header,
+  .sg-studio-sidebar,
+  .sg-studio-diag,
+  .sg-policy-scroll,
+  .sg-entry-panel { animation: sg-studio-enter 240ms var(--st-ease); }
 }
 
 .sg-policy-scroll {
@@ -2496,52 +2536,47 @@ onBeforeUnmount(() => {
   }
 }
 
-@media (max-width: 1159px) {
-  .st-rule-page--studio {
-    flex: 1 0 auto;
-    overflow: visible;
-  }
-
-  .sg-studio-grid {
-    flex: 1 1 auto;
-    min-height: 480px;
-  }
-
+@media (min-width: 1024px) and (max-width: 1159px) {
   .sg-studio-grid.has-diag {
+    flex-basis: auto;
     grid-template-columns: 220px minmax(0, 1fr);
-    grid-template-rows: minmax(460px, calc(100dvh - 220px)) auto;
+    grid-template-rows: minmax(460px, calc(100dvh - 350px)) auto;
   }
 
-  .sg-studio-diag {
+  .sg-studio-grid .sg-studio-diag {
     grid-column: 1 / -1;
     height: auto;
     max-height: 440px;
   }
 }
 
+/* The last row must scroll clear of the floating save control. */
+@media (min-width: 1024px) {
+  .sg-studio-grid.has-save-bar:not(.has-diag) :deep(.sg-entry-scroll),
+  .sg-studio-grid.has-save-bar:not(.has-diag) .sg-policy-scroll,
+  .sg-studio-grid.has-save-bar :deep(.sg-diag-body) { padding-bottom: 68px; }
+  .sg-studio-grid:not(.has-diag) .sg-studio-diag { display: none; }
+}
+
 @media (max-width: 1023px) {
-  .st-rule-page--studio {
-    flex: none;
-    overflow: visible;
-  }
+  .st-rule-page--studio { flex: none; }
 
   .sg-desktop-only-btn,
   .sg-head-sep--actions {
     display: none !important;
   }
 
-  .sg-mobile-tabs {
+  .sg-mobile-tabs.sg-rule-tabs {
+    --tab-bg: var(--st-brand);
+    --active-tab-text: var(--st-brand-ink);
     display: grid;
+    box-shadow: var(--st-shadow-1), inset 0 0 0 1px var(--st-line);
+    padding: 4px;
   }
 
   .sg-kind-tabs.is-dynamic,
-  .sg-kind-dynamic {
+  .sg-kind-tabs.sg-rule-tabs .sg-kind-dynamic {
     display: none;
-  }
-
-  .sg-kind-tabs button {
-    min-height: 36px;
-    padding-inline: 6px;
   }
 
   .sg-policy-scroll {
@@ -2557,6 +2592,8 @@ onBeforeUnmount(() => {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto;
   }
+
+  .sg-studio-grid.has-save-bar { padding-bottom: 58px; }
 
   .sg-studio-sidebar,
   .sg-studio-center,
@@ -2575,17 +2612,34 @@ onBeforeUnmount(() => {
   }
 }
 
-@media (max-width: 639px) {
+@media (max-width: 1023px), (pointer: coarse) {
+  .sg-head-actions :deep(.el-button),
+  .sg-head-name-input :deep(.el-input__wrapper),
+  .sg-back-btn {
+    min-height: 36px;
+  }
 
+  .sg-head-actions .sg-rule-more-btn.el-button {
+    width: 36px;
+    min-width: 36px;
+    height: 36px;
+    min-height: 36px;
+  }
+}
+
+@media (max-width: 639px) {
   .sg-head-main {
-    padding: 10px 12px;
+    padding: 8px 10px;
   }
 
   .sg-head-identity {
     flex: 1 1 100%;
+    gap: 6px;
   }
 
   .sg-head-name-input {
+    flex: 1 1 110px;
+    min-width: 0;
     max-width: none;
   }
 
@@ -2601,32 +2655,48 @@ onBeforeUnmount(() => {
     margin-left: auto;
   }
 
-  .sg-head-actions :deep(.el-button) {
-    min-height: 36px;
-  }
-
-  .sg-head-actions .sg-rule-more-btn.el-button {
-    width: 36px;
-    min-width: 36px;
-    height: 36px;
-    min-height: 36px;
-  }
-
   .sg-head-sep {
     display: none;
   }
 }
 
+@media (max-width: 469px) {
+  .sg-mobile-tabs svg { display: none; }
+}
+
 @media (max-width: 419px) {
+  .sg-head-primary {
+    gap: 6px;
+  }
+
+  .sg-head-inspect.el-button,
+  .sg-back-btn {
+    width: 36px;
+    min-width: 36px;
+    justify-content: center;
+    padding: 0;
+  }
+
+  .sg-head-inspect svg + span,
+  .sg-back-label {
+    display: none;
+  }
+}
+
+@media (max-width: 385px) {
   .sg-head-config.el-button {
     width: 36px;
     min-width: 36px;
     padding: 0;
   }
+  .sg-head-config svg + span { display: none; }
+}
 
-  .sg-head-config svg + span {
-    display: none;
-  }
+@media (max-width: 359px) {
+  .sg-head-primary .sg-save-long { display: none; }
+  .sg-head-primary .sg-save-short { display: inline; }
+  .sg-head-primary :deep(.el-button:not(.sg-rule-more-btn, .sg-head-config)) { padding-inline: 8px; }
+  .sg-head-actions, .sg-head-primary { gap: 4px; }
 }
 
 </style>

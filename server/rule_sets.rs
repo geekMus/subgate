@@ -120,9 +120,12 @@ pub struct RuleSetSummary {
     pub behavior: String,
     pub public_enabled: bool,
     pub is_preset: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset_channel: Option<crate::project_rules::Channel>,
     pub preset_modified: bool,
     pub rule_count: usize,
     pub referenced_by: Vec<RuleSetRef>,
+    pub ini_url: String,
     pub public_list_url: String,
     pub public_yaml_url: String,
     pub created_at: i64,
@@ -132,20 +135,9 @@ pub struct RuleSetSummary {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct RuleSetDetail {
-    pub id: String,
-    pub name: String,
-    pub description: String,
-    pub behavior: String,
+    #[serde(flatten)]
+    pub summary: RuleSetSummary,
     pub content: String,
-    pub public_enabled: bool,
-    pub is_preset: bool,
-    pub preset_modified: bool,
-    pub rule_count: usize,
-    pub referenced_by: Vec<RuleSetRef>,
-    pub public_list_url: String,
-    pub public_yaml_url: String,
-    pub created_at: i64,
-    pub updated_at: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -497,17 +489,9 @@ pub fn to_classical_lines(rs: &RuleSetRecord) -> Vec<String> {
     }
 }
 
-pub fn public_urls(settings: &RuntimeSettings, id: &str) -> (String, String) {
-    let base = settings.public_base_url.trim().trim_end_matches('/');
-    let prefix = if !base.is_empty()
-        && url::Url::parse(base)
-            .is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some())
-    {
-        format!("{base}{RULE_SET_ROUTE_PREFIX}")
-    } else {
-        RULE_SET_ROUTE_PREFIX.to_string()
-    };
-    (format!("{prefix}{id}.list"), format!("{prefix}{id}.yaml"))
+fn public_urls(base: &str, id: &str) -> (String, String) {
+    let prefix = format!("{base}{RULE_SET_ROUTE_PREFIX}{id}");
+    (format!("{prefix}.list"), format!("{prefix}.yaml"))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -554,20 +538,23 @@ fn references_for(settings: &RuntimeSettings, id: &str) -> Vec<RuleSetRef> {
 }
 
 fn to_summary(settings: &RuntimeSettings, record: &RuleSetRecord) -> RuleSetSummary {
-    let (public_list_url, public_yaml_url) = public_urls(settings, &record.id);
-    let is_preset = resolve_rule_set_preset_target(settings, &record.id).is_some()
-        || crate::project_rules::split_rule_set_route_id(&record.id)
-            .is_some_and(|(base, _)| is_preset_rule_set_id(&base));
+    let base = crate::rule_center::valid_public_base(settings).unwrap_or_default();
+    let (public_list_url, public_yaml_url) = public_urls(base, &record.id);
+    let preset_channel = crate::project_rules::split_rule_set_route_id(&record.id)
+        .filter(|(base, _)| is_preset_rule_set_id(base))
+        .map(|(_, channel)| channel);
     RuleSetSummary {
         id: record.id.clone(),
         name: record.name.clone(),
         description: record.description.clone(),
         behavior: record.behavior.clone(),
         public_enabled: record.public_enabled,
-        is_preset,
+        is_preset: preset_channel.is_some(),
+        preset_channel,
         preset_modified: is_preset_modified(settings, record),
         rule_count: clean_entries(&record.content).len(),
         referenced_by: references_for(settings, &record.id),
+        ini_url: ini_rule_set_url(base, &record.id, &record.behavior),
         public_list_url,
         public_yaml_url,
         created_at: record.created_at,
@@ -576,25 +563,9 @@ fn to_summary(settings: &RuntimeSettings, record: &RuleSetRecord) -> RuleSetSumm
 }
 
 fn to_detail(settings: &RuntimeSettings, record: &RuleSetRecord) -> RuleSetDetail {
-    let (public_list_url, public_yaml_url) = public_urls(settings, &record.id);
-    let is_preset = resolve_rule_set_preset_target(settings, &record.id).is_some()
-        || crate::project_rules::split_rule_set_route_id(&record.id)
-            .is_some_and(|(base, _)| is_preset_rule_set_id(&base));
     RuleSetDetail {
-        id: record.id.clone(),
-        name: record.name.clone(),
-        description: record.description.clone(),
-        behavior: record.behavior.clone(),
+        summary: to_summary(settings, record),
         content: record.content.clone(),
-        public_enabled: record.public_enabled,
-        is_preset,
-        preset_modified: is_preset_modified(settings, record),
-        rule_count: clean_entries(&record.content).len(),
-        referenced_by: references_for(settings, &record.id),
-        public_list_url,
-        public_yaml_url,
-        created_at: record.created_at,
-        updated_at: record.updated_at,
     }
 }
 
@@ -879,6 +850,7 @@ fn build_rule_set_presets_report(
     settings: &RuntimeSettings,
     existing_records: &[RuleSetRecord],
 ) -> serde_json::Value {
+    let base = crate::rule_center::valid_public_base(settings).unwrap_or_default();
     let raw_channels = crate::project_rules::rule_set_channel_snapshots(settings);
     let mut channels = Vec::with_capacity(raw_channels.len());
     for snap in raw_channels {
@@ -889,7 +861,7 @@ fn build_rule_set_presets_report(
             .iter()
             .map(|item| {
                 let route_id = crate::project_rules::route_id(&item.id, ch);
-                let (public_list_url, public_yaml_url) = public_urls(settings, &route_id);
+                let (public_list_url, public_yaml_url) = public_urls(base, &route_id);
                 let existing = existing_records.iter().find(|r| r.id == route_id);
                 let rule_count =
                     crate::project_rules::resolve_rule_set_or_embedded(settings, &route_id)
@@ -925,7 +897,7 @@ fn build_rule_set_presets_report(
     let presets: Vec<RuleSetPresetItem> = stable_items
         .iter()
         .map(|item| {
-            let (public_list_url, public_yaml_url) = public_urls(settings, &item.id);
+            let (public_list_url, public_yaml_url) = public_urls(base, &item.id);
             let existing = existing_records.iter().find(|r| r.id == item.id);
             let rule_count =
                 crate::project_rules::resolve_rule_set_or_embedded(settings, &item.id)
@@ -1695,6 +1667,10 @@ mod tests {
         assert!(entries.contains(&"DOMAIN-SUFFIX,aki-game.com".to_string()));
         let settings = RuntimeSettings::default();
         assert!(!is_preset_modified(&settings, &preset));
+        assert_eq!(
+            to_summary(&settings, &preset).preset_channel,
+            Some(crate::project_rules::Channel::Stable)
+        );
         assert_eq!(
             resolve_rule_set_preset_target(&settings, "subgate-direct"),
             Some(("cn-game-cdn-direct".into(), crate::project_rules::Channel::Stable))
