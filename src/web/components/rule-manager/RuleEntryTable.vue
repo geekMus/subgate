@@ -819,7 +819,7 @@ function handleRestoreAllPresets() {
           :class="{ 'is-active': kindFilter === 'url' }"
           @click="kindFilter = 'url'"
         >
-          {{ t("inspection.rulesets") }}
+          {{ t("ruleEditor.remoteRuleset") }}
         </button>
         <button
           type="button"
@@ -1040,7 +1040,7 @@ function handleRestoreAllPresets() {
               class="sg-badge"
               :class="entry.kind === 'url' ? 'sg-badge--url' : entry.kind === 'ruleset' ? 'sg-badge--localset' : 'sg-badge--inline'"
             >
-              {{ entry.kind === "url" ? t("inspection.rulesets") : entry.kind === "ruleset" ? t("rules.localRuleSetTag") : t("ruleEditor.inline") }}
+              {{ entry.kind === "url" ? t("ruleEditor.remoteRuleset") : entry.kind === "ruleset" ? t("rules.localRuleSetTag") : t("ruleEditor.inline") }}
             </span>
             <div v-if="entry.kind === 'ruleset'" class="flex min-w-0 flex-1 flex-wrap items-center gap-2">
               <UiSelect

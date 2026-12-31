@@ -2,13 +2,14 @@
 import { t } from "@shared/i18n";
 import type {
   RuleSetBehavior,
+  RuleSetDetail,
   RuleSetSummary,
   RuleSetValidation,
 } from "@shared/types";
+import { buildAbsolutePublicUrl, normalizeBaseUrl } from "@shared/urlScheme";
 import {
-  Check,
-  Copy,
   Globe,
+  KeyRound,
   Layers,
   Lock,
   Pencil,
@@ -16,11 +17,14 @@ import {
   RefreshCw,
   Search,
   Trash2,
+  Upload,
 } from "lucide-vue-next";
-import { computed, reactive, ref } from "vue";
+import { computed, nextTick, reactive, ref } from "vue";
 import { api, ApiError } from "../../api";
 import { copyToClipboard } from "../../clipboard";
+import { useCopyFeedback } from "../../composables/useCopyFeedback";
 import { formatTime } from "../../format";
+import AggUrlPreviewBar from "../AggUrlPreviewBar.vue";
 import ConfirmDialog from "../ui/ConfirmDialog.vue";
 import EmptyState from "../ui/EmptyState.vue";
 import UiButton from "../ui/UiButton.vue";
@@ -28,12 +32,18 @@ import UiDialog from "../ui/UiDialog.vue";
 import UiPageLoading from "../ui/UiPageLoading.vue";
 import UiSelect from "../ui/UiSelect.vue";
 import UiSwitch from "../ui/UiSwitch.vue";
+import RuleSetCodeEditor from "./RuleSetCodeEditor.vue";
+import RuleSetImportDialog from "./RuleSetImportDialog.vue";
 
-const props = defineProps<{
-  ruleSets: RuleSetSummary[];
-  loading: boolean;
-  loaded: boolean;
-}>();
+const props = withDefaults(
+  defineProps<{
+    ruleSets: RuleSetSummary[];
+    loading: boolean;
+    loaded: boolean;
+    publicBaseUrl?: string;
+  }>(),
+  { publicBaseUrl: "" },
+);
 
 const emit = defineEmits<{
   refresh: [];
@@ -44,7 +54,10 @@ const emit = defineEmits<{
 const searchQuery = ref("");
 const behaviorFilter = ref<"all" | RuleSetBehavior>("all");
 const visibilityFilter = ref<"all" | "public" | "private">("all");
-const copiedKey = ref("");
+const urlFormats = reactive<Record<string, "list" | "yaml">>({});
+const { isCopied, markCopied } = useCopyFeedback();
+
+const normalizedBaseUrl = computed(() => normalizeBaseUrl(props.publicBaseUrl));
 
 const behaviorOptions = computed(() => [
   { value: "all", label: t("rules.allBehaviors") },
@@ -76,24 +89,59 @@ const filtered = computed(() => {
   });
 });
 
-function fullPublicUrl(raw: string): string {
-  if (!raw) return "";
-  if (/^https?:\/\//i.test(raw)) return raw;
-  return `${window.location.origin}${raw}`;
+function cardFormat(id: string): "list" | "yaml" {
+  return urlFormats[id] === "yaml" ? "yaml" : "list";
+}
+
+function setCardFormat(id: string, fmt: "list" | "yaml"): void {
+  urlFormats[id] = fmt;
+}
+
+function activeCardUrl(item: RuleSetSummary): string {
+  const raw = cardFormat(item.id) === "yaml" ? item.publicYamlUrl : item.publicListUrl;
+  return buildAbsolutePublicUrl(raw, props.publicBaseUrl);
 }
 
 async function copyUrl(key: string, url: string) {
+  if (!url) return;
   try {
-    await copyToClipboard(fullPublicUrl(url));
+    await copyToClipboard(url);
   } catch {
     emit("notify", t("common.copyFailed"), "err");
     return;
   }
-  copiedKey.value = key;
+  markCopied(key);
   emit("notify", t("common.copied"), "ok");
-  setTimeout(() => {
-    if (copiedKey.value === key) copiedKey.value = "";
-  }, 1800);
+}
+
+// Import dialog state
+const importOpen = ref(false);
+
+function openImport() {
+  importOpen.value = true;
+}
+
+function onImported(
+  detail: RuleSetDetail,
+  info: { behavior: string; skipped: number; overwritten: boolean },
+) {
+  const bLabel = behaviorLabel(info.behavior);
+  if (info.overwritten) {
+    emit("notify", t("rules.ruleSetPresetReset", { name: detail.name }), "ok");
+  } else if (info.skipped > 0) {
+    emit(
+      "notify",
+      t("rules.ruleSetImportedWithSkipped", {
+        name: detail.name,
+        behavior: bLabel,
+        count: info.skipped,
+      }),
+      "ok",
+    );
+  } else {
+    emit("notify", t("rules.ruleSetImported", { name: detail.name, behavior: bLabel }), "ok");
+  }
+  emit("changed");
 }
 
 // Editor dialog state
@@ -104,6 +152,9 @@ const loadingDetail = ref(false);
 const validating = ref(false);
 const validation = ref<RuleSetValidation | null>(null);
 const formError = ref("");
+const formUrlFormat = ref<"list" | "yaml">("list");
+const codeEditorRef = ref<InstanceType<typeof RuleSetCodeEditor> | null>(null);
+const validationBoxRef = ref<HTMLElement | null>(null);
 
 const form = reactive({
   id: "",
@@ -120,6 +171,18 @@ const contentPlaceholder = computed(() => {
   return "DOMAIN-SUFFIX,aki-game.com\nDOMAIN,api.example.com\nIP-CIDR,192.0.2.0/24,no-resolve";
 });
 
+const effectivePreviewSlug = computed(() => (editingId.value || form.id.trim().toLowerCase()));
+
+const formPreviewUrl = computed(() => {
+  const slug = effectivePreviewSlug.value;
+  if (!slug || !form.publicEnabled) return "";
+  return buildAbsolutePublicUrl(`/rulesets/${slug}.${formUrlFormat.value}`, props.publicBaseUrl);
+});
+
+const previewOriginPrefix = computed(() =>
+  normalizedBaseUrl.value || (typeof window !== "undefined" ? window.location.origin : ""),
+);
+
 function openCreate() {
   editingId.value = "";
   form.id = "";
@@ -128,9 +191,44 @@ function openCreate() {
   form.behavior = "classical";
   form.content = "";
   form.publicEnabled = true;
+  formUrlFormat.value = "list";
   validation.value = null;
   formError.value = "";
   editorOpen.value = true;
+}
+
+async function openEditById(id: string) {
+  const existing = props.ruleSets.find((r) => r.id === id);
+  if (existing) {
+    await openEdit(existing);
+    return;
+  }
+  editingId.value = id;
+  form.id = id;
+  form.name = "";
+  form.description = "";
+  form.behavior = "classical";
+  form.content = "";
+  form.publicEnabled = true;
+  formUrlFormat.value = "list";
+  validation.value = null;
+  formError.value = "";
+  loadingDetail.value = true;
+  editorOpen.value = true;
+  try {
+    const detail = await api.ruleSet(id);
+    form.name = detail.name;
+    form.description = detail.description;
+    form.behavior = (detail.behavior === "domain" || detail.behavior === "ipcidr"
+      ? detail.behavior
+      : "classical");
+    form.content = detail.content;
+    form.publicEnabled = detail.publicEnabled;
+  } catch (err) {
+    formError.value = err instanceof Error ? err.message : t("common.unknownError");
+  } finally {
+    loadingDetail.value = false;
+  }
 }
 
 async function openEdit(item: RuleSetSummary) {
@@ -143,6 +241,7 @@ async function openEdit(item: RuleSetSummary) {
     : "classical");
   form.content = "";
   form.publicEnabled = item.publicEnabled;
+  formUrlFormat.value = cardFormat(item.id);
   validation.value = null;
   formError.value = "";
   loadingDetail.value = true;
@@ -188,11 +287,21 @@ async function runValidate() {
       behavior: form.behavior,
       content: form.content,
     });
+    if (!validation.value.ok && validation.value.issues.length) {
+      const firstLine = validation.value.issues[0]?.line ?? 0;
+      await nextTick();
+      if (firstLine > 0) codeEditorRef.value?.scrollToLine(firstLine);
+      validationBoxRef.value?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    }
   } catch (err) {
     formError.value = err instanceof Error ? err.message : t("common.unknownError");
   } finally {
     validating.value = false;
   }
+}
+
+function locateIssueLine(line: number) {
+  codeEditorRef.value?.scrollToLine(line);
 }
 
 async function saveRuleSet() {
@@ -264,6 +373,8 @@ function behaviorLabel(behavior: string): string {
   if (behavior === "ipcidr") return "IP-CIDR";
   return "Classical";
 }
+
+defineExpose({ openCreate, openImport });
 </script>
 
 <template>
@@ -298,16 +409,13 @@ function behaviorLabel(behavior: string): string {
           type="button"
           variant="quiet"
           size="sm"
+          class="sg-rs-refresh"
           :disabled="loading"
           :title="t('admin.refresh')"
           :aria-label="t('admin.refresh')"
           @click="emit('refresh')"
         >
           <RefreshCw class="h-3.5 w-3.5" :class="{ 'animate-spin': loading }" />
-        </UiButton>
-        <UiButton type="button" variant="primary" size="sm" @click="openCreate">
-          <Plus class="h-3.5 w-3.5" />
-          {{ t("rules.newRuleSet") }}
         </UiButton>
       </div>
     </div>
@@ -321,10 +429,16 @@ function behaviorLabel(behavior: string): string {
         :description="t('rules.noRuleSetsHint')"
       >
         <template #action>
-          <UiButton type="button" variant="primary" size="sm" @click="openCreate">
-            <Plus class="h-3.5 w-3.5" />
-            {{ t("rules.newRuleSet") }}
-          </UiButton>
+          <div class="flex flex-wrap items-center justify-center gap-2">
+            <UiButton type="button" variant="quiet" size="sm" @click="openImport">
+              <Upload class="h-3.5 w-3.5" />
+              {{ t("rules.importRuleSet") }}
+            </UiButton>
+            <UiButton type="button" variant="primary" size="sm" @click="openCreate">
+              <Plus class="h-3.5 w-3.5" />
+              {{ t("rules.newRuleSet") }}
+            </UiButton>
+          </div>
         </template>
       </EmptyState>
       <EmptyState
@@ -333,73 +447,106 @@ function behaviorLabel(behavior: string): string {
         :title="t('rules.noRuleSetsMatchFilter')"
         :description="t('rules.emptyHint')"
       />
-      <ul v-else class="sg-rs-list" role="list">
-        <li v-for="item in filtered" :key="item.id" class="sg-rs-row">
-          <div class="min-w-0 flex-1 space-y-1.5">
-            <div class="flex flex-wrap items-center gap-2">
+      <div v-else class="sg-rs-grid">
+        <article
+          v-for="item in filtered"
+          :key="item.id"
+          class="sg-rs-item"
+          :class="{ 'is-private': !item.publicEnabled }"
+        >
+          <div class="sg-rs-item__body">
+            <div class="flex flex-wrap items-center gap-1.5">
               <button type="button" class="sg-rs-name" @click="openEdit(item)">
                 {{ item.name }}
               </button>
               <span class="st-pill st-pill--compact mono">{{ item.id }}</span>
               <span class="st-pill st-pill--accent st-pill--compact">{{ behaviorLabel(item.behavior) }}</span>
+              <span v-if="item.isPreset" class="sg-rs-badge-preset">{{ t("rules.ruleSetPresetBadge") }}</span>
+              <span v-if="item.presetModified" class="st-pill st-pill--warn st-pill--compact">{{ t("rules.ruleSetPresetModified") }}</span>
               <span class="st-pill st-pill--compact" :class="item.publicEnabled ? 'st-pill--ok' : ''">
                 <Globe v-if="item.publicEnabled" class="h-3 w-3" aria-hidden="true" />
                 <Lock v-else class="h-3 w-3" aria-hidden="true" />
                 {{ item.publicEnabled ? t("rules.publicRuleSet") : t("rules.privateRuleSet") }}
               </span>
             </div>
-            <p v-if="item.description.trim()" class="text-xs text-ink-2">{{ item.description }}</p>
-            <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-ink-3">
+            <p v-if="item.description.trim()" class="sg-rs-desc">{{ item.description }}</p>
+            <div class="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-xs text-ink-3">
               <span>{{ t("rules.ruleSetEntriesCount", { count: item.ruleCount }) }}</span>
               <span>{{ t("rules.ruleSetRefCount", { count: item.referencedBy.length }) }}</span>
               <span>{{ t("rules.updatedTime", { time: formatTime(item.updatedAt) }) }}</span>
             </div>
-            <div v-if="item.publicEnabled" class="sg-rs-urls">
-              <button
-                type="button"
-                class="sg-rs-url-btn mono"
-                :title="fullPublicUrl(item.publicListUrl)"
-                @click="copyUrl(`${item.id}:list`, item.publicListUrl)"
+
+            <div class="mt-auto pt-3">
+              <AggUrlPreviewBar
+                v-if="item.publicEnabled"
+                :label="t('rules.ruleSetAccessUrl')"
+                :url="activeCardUrl(item)"
+                :copied="isCopied(`rs:${item.id}:${cardFormat(item.id)}`)"
+                single-line
+                @copy="copyUrl(`rs:${item.id}:${cardFormat(item.id)}`, activeCardUrl(item))"
               >
-                <Check v-if="copiedKey === `${item.id}:list`" class="h-3 w-3 shrink-0" />
-                <Copy v-else class="h-3 w-3 shrink-0" />
-                <span>.list</span>
-              </button>
-              <button
-                type="button"
-                class="sg-rs-url-btn mono"
-                :title="fullPublicUrl(item.publicYamlUrl)"
-                @click="copyUrl(`${item.id}:yaml`, item.publicYamlUrl)"
-              >
-                <Check v-if="copiedKey === `${item.id}:yaml`" class="h-3 w-3 shrink-0" />
-                <Copy v-else class="h-3 w-3 shrink-0" />
-                <span>.yaml</span>
-              </button>
+                <template #actions>
+                  <div class="sg-rs-fmt" role="group">
+                    <button
+                      type="button"
+                      class="sg-rs-fmt-btn mono"
+                      :class="{ 'is-active': cardFormat(item.id) === 'list' }"
+                      :aria-pressed="cardFormat(item.id) === 'list'"
+                      @click="setCardFormat(item.id, 'list')"
+                    >
+                      .list
+                    </button>
+                    <button
+                      type="button"
+                      class="sg-rs-fmt-btn mono"
+                      :class="{ 'is-active': cardFormat(item.id) === 'yaml' }"
+                      :aria-pressed="cardFormat(item.id) === 'yaml'"
+                      @click="setCardFormat(item.id, 'yaml')"
+                    >
+                      .yaml
+                    </button>
+                  </div>
+                </template>
+              </AggUrlPreviewBar>
+              <p v-else class="sg-rs-private-bar">
+                <Lock class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>{{ t("rules.ruleSetPrivateHint") }}</span>
+              </p>
             </div>
           </div>
-          <div class="sg-rs-actions">
-            <UiButton type="button" variant="quiet" size="sm" @click="openEdit(item)">
-              <Pencil class="h-3.5 w-3.5" />
-              {{ t("admin.edit") }}
-            </UiButton>
-            <UiButton
-              type="button"
-              variant="danger-quiet"
-              size="sm"
-              :title="t('admin.delete')"
-              :aria-label="t('admin.delete')"
-              @click="requestDelete(item)"
-            >
-              <Trash2 class="h-3.5 w-3.5" />
-            </UiButton>
-          </div>
-        </li>
-      </ul>
+
+          <footer class="sg-rs-item__foot">
+            <div class="flex min-w-0 flex-wrap items-center gap-1.5 text-[11px] text-ink-3">
+              <span v-if="item.referencedBy.length" class="truncate">
+                {{ item.referencedBy.map((r) => r.ruleName).join(" · ") }}
+              </span>
+            </div>
+            <div class="flex shrink-0 items-center gap-1">
+              <UiButton type="button" variant="ghost" size="sm" @click="openEdit(item)">
+                <Pencil class="h-3.5 w-3.5" />
+                <span>{{ t("admin.edit") }}</span>
+              </UiButton>
+              <UiButton
+                type="button"
+                variant="ghost"
+                size="sm"
+                class="text-danger hover:text-danger"
+                :title="t('admin.delete')"
+                :aria-label="t('admin.delete')"
+                @click="requestDelete(item)"
+              >
+                <Trash2 class="h-3.5 w-3.5" />
+                <span>{{ t("admin.delete") }}</span>
+              </UiButton>
+            </div>
+          </footer>
+        </article>
+      </div>
     </div>
 
     <UiDialog
       :open="editorOpen"
-      size="lg"
+      size="xl"
       :title="editingId ? t('rules.editRuleSet') : t('rules.newRuleSet')"
       :description="t('rules.ruleSetDialogDesc')"
       @update:open="(val) => { if (!val && !saving) editorOpen = false; }"
@@ -412,62 +559,123 @@ function behaviorLabel(behavior: string): string {
             <el-input v-model="form.name" maxlength="120" :placeholder="t('rules.ruleSetNamePlaceholder')" />
           </div>
           <div>
-            <label class="st-label">{{ t("rules.ruleSetId") }}</label>
-            <el-input
-              v-model="form.id"
-              class="mono"
-              :disabled="Boolean(editingId)"
-              maxlength="64"
-              :placeholder="t('rules.ruleSetIdPlaceholder')"
-            />
-          </div>
-        </div>
-        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div>
             <label class="st-label">{{ t("rules.ruleSetBehavior") }}</label>
             <UiSelect v-model="form.behavior" :options="editBehaviorOptions" :aria-label="t('rules.ruleSetBehavior')" />
           </div>
-          <div class="sg-rs-switch-box">
-            <div class="min-w-0">
-              <p class="text-xs font-medium text-ink">{{ t("rules.exposePublicRuleSet") }}</p>
-              <p class="text-[11px] text-ink-3">{{ t("rules.exposePublicRuleSetHint") }}</p>
-            </div>
-            <UiSwitch v-model="form.publicEnabled" :label="t('rules.exposePublicRuleSet')" />
-          </div>
         </div>
+
+        <div class="sg-rs-id-card">
+          <div class="sg-rs-id-card__head">
+            <div class="flex min-w-0 flex-wrap items-center gap-2">
+              <span class="st-head-icon st-head-icon--violet sg-rs-id-icon" aria-hidden="true">
+                <KeyRound class="h-3.5 w-3.5" />
+              </span>
+              <label class="sg-rs-id-card__label">{{ t("rules.ruleSetId") }}</label>
+              <span
+                v-if="!editingId && !form.id.trim()"
+                class="st-pill st-pill--compact"
+              >
+                {{ t("profiles.auto") }}
+              </span>
+              <span
+                v-else-if="!editingId && form.id.trim()"
+                class="st-pill st-pill--accent st-pill--compact"
+              >
+                {{ t("profiles.customId") }}
+              </span>
+            </div>
+            <div class="flex items-center gap-2">
+              <span class="text-xs font-medium text-ink-2">{{ t("rules.exposePublicRuleSet") }}</span>
+              <UiSwitch v-model="form.publicEnabled" :label="t('rules.exposePublicRuleSet')" />
+            </div>
+          </div>
+
+          <el-input
+            v-model="form.id"
+            class="mono"
+            :disabled="Boolean(editingId)"
+            maxlength="64"
+            :placeholder="t('rules.ruleSetIdPlaceholder')"
+          >
+            <template #prepend>/rulesets/</template>
+          </el-input>
+
+          <AggUrlPreviewBar
+            v-if="form.publicEnabled"
+            :label="t('rules.ruleSetAccessUrl')"
+            :url="formPreviewUrl"
+            :copied="isCopied('rs:form-preview')"
+            surface="base"
+            :disabled="!formPreviewUrl"
+            @copy="copyUrl('rs:form-preview', formPreviewUrl)"
+          >
+            <template v-if="!formPreviewUrl" #url>
+              {{ previewOriginPrefix }}/rulesets/<span class="sg-rs-url-placeholder">&lt;{{ t("profiles.autoGenerated") }}&gt;</span>.{{ formUrlFormat }}
+            </template>
+            <template #actions>
+              <div class="sg-rs-fmt" role="group">
+                <button
+                  type="button"
+                  class="sg-rs-fmt-btn mono"
+                  :class="{ 'is-active': formUrlFormat === 'list' }"
+                  :aria-pressed="formUrlFormat === 'list'"
+                  @click="formUrlFormat = 'list'"
+                >
+                  .list
+                </button>
+                <button
+                  type="button"
+                  class="sg-rs-fmt-btn mono"
+                  :class="{ 'is-active': formUrlFormat === 'yaml' }"
+                  :aria-pressed="formUrlFormat === 'yaml'"
+                  @click="formUrlFormat = 'yaml'"
+                >
+                  .yaml
+                </button>
+              </div>
+            </template>
+          </AggUrlPreviewBar>
+          <p v-else class="sg-rs-private-bar !min-h-[38px]">
+            <Lock class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>{{ t("rules.ruleSetPrivateHint") }}</span>
+          </p>
+          <p class="sg-rs-id-card__hint">{{ t("rules.exposePublicRuleSetHint") }}</p>
+        </div>
+
         <div>
           <label class="st-label">{{ t("settings.description") }}</label>
           <el-input v-model="form.description" maxlength="240" :placeholder="t('rules.ruleSetDescriptionPlaceholder')" />
         </div>
+
         <div>
-          <div class="flex flex-wrap items-center justify-between gap-2 mb-1">
-            <label class="st-label mb-0">{{ t("rules.ruleSetContent") }}</label>
-            <div class="flex items-center gap-1.5">
-              <UiButton type="button" variant="quiet" size="sm" @click="dedupeContent">
-                {{ t("rules.dedupeLines") }}
-              </UiButton>
-              <UiButton type="button" variant="quiet" size="sm" :loading="validating" @click="runValidate">
-                {{ t("rules.validateContent") }}
-              </UiButton>
-            </div>
-          </div>
-          <el-input
+          <RuleSetCodeEditor
+            ref="codeEditorRef"
             v-model="form.content"
-            type="textarea"
-            :rows="10"
-            class="mono sg-rs-textarea"
+            :behavior="form.behavior"
+            :issues="validation?.issues ?? []"
             :placeholder="contentPlaceholder"
-            spellcheck="false"
+            :validating="validating"
+            :title="t('rules.ruleSetContent')"
+            @dedupe="dedupeContent"
+            @validate="runValidate"
+            @copy-error="emit('notify', t('common.copyFailed'), 'err')"
           />
           <p class="st-hint mt-1">{{ t("rules.ruleSetContentHint") }}</p>
         </div>
-        <div v-if="validation" class="sg-rs-validation" :class="validation.ok ? 'is-ok' : 'is-err'">
+
+        <div v-if="validation" ref="validationBoxRef" class="sg-rs-validation" :class="validation.ok ? 'is-ok' : 'is-err'">
           <p class="text-xs font-medium">
             {{ validation.ok ? t("rules.ruleSetValidSummary", { count: validation.count }) : t("rules.ruleSetInvalidSummary", { count: validation.issues.length }) }}
           </p>
           <ul v-if="validation.issues.length" class="mt-1.5 space-y-1 text-xs mono">
-            <li v-for="(iss, idx) in validation.issues.slice(0, 8)" :key="idx">
-              L{{ iss.line }}: {{ iss.message }} ({{ iss.sample }})
+            <li v-for="(iss, idx) in validation.issues.slice(0, 12)" :key="idx">
+              <button
+                type="button"
+                class="sg-rs-issue-btn"
+                @click="locateIssueLine(iss.line)"
+              >
+                L{{ iss.line }}: {{ iss.message }}<span v-if="iss.sample"> ({{ iss.sample }})</span>
+              </button>
             </li>
           </ul>
         </div>
@@ -482,6 +690,15 @@ function behaviorLabel(behavior: string): string {
         </UiButton>
       </template>
     </UiDialog>
+
+    <RuleSetImportDialog
+      :open="importOpen"
+      :public-base-url="publicBaseUrl"
+      @update:open="(val) => (importOpen = val)"
+      @imported="onImported"
+      @open-existing="openEditById"
+      @notify="(msg, tone) => emit('notify', msg, tone)"
+    />
 
     <ConfirmDialog
       :open="Boolean(deleteTarget)"
@@ -527,32 +744,52 @@ function behaviorLabel(behavior: string): string {
   width: 132px;
 }
 
-.sg-rs-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
+.sg-rs-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(380px, 1fr));
+  gap: 12px;
 }
 
-.sg-rs-row {
+.sg-rs-item {
   display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 12px 14px;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
   border: 1px solid var(--st-line);
   border-radius: 12px;
-  background: var(--st-bg-soft);
+  background: var(--st-bg);
+  box-shadow: var(--st-shadow-1);
+}
+
+.sg-rs-item.is-private {
+  background: color-mix(in srgb, var(--st-bg-soft) 55%, var(--st-bg));
+}
+
+.sg-rs-item__body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 14px 16px 12px;
+}
+
+.sg-rs-item__foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  padding: 8px 12px 8px 16px;
+  border-top: 1px solid var(--st-line);
+  background: color-mix(in srgb, var(--st-bg-soft) 55%, var(--st-bg));
 }
 
 .sg-rs-name {
   border: 0;
   padding: 0;
   background: transparent;
-  font-size: 14px;
+  font-size: 14.5px;
   font-weight: 600;
   color: var(--st-ink);
   cursor: pointer;
@@ -563,47 +800,113 @@ function behaviorLabel(behavior: string): string {
   color: var(--st-brand-text);
 }
 
-.sg-rs-urls {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
+.sg-rs-desc {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--st-ink-2);
 }
 
-.sg-rs-url-btn {
+.sg-rs-badge-preset {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  min-height: 26px;
-  padding: 0 8px;
+  height: 19px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--st-brand-text, var(--st-brand));
+  background: var(--st-brand-soft);
+  border: 1px solid var(--st-brand-line);
+}
+
+.sg-rs-fmt {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  padding: 2px;
   border: 1px solid var(--st-line);
   border-radius: 6px;
   background: var(--st-bg);
-  color: var(--st-ink-2);
-  font-size: 11px;
+}
+
+.sg-rs-fmt-btn {
+  height: 22px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--st-ink-3);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1;
   cursor: pointer;
+  white-space: nowrap;
 }
 
-.sg-rs-url-btn:hover {
-  border-color: var(--st-brand);
+.sg-rs-fmt-btn.is-active {
+  background: var(--st-brand-soft);
   color: var(--st-brand-text);
+  font-weight: 600;
 }
 
-.sg-rs-actions {
+.sg-rs-private-bar {
   display: flex;
   align-items: center;
   gap: 6px;
-  flex-shrink: 0;
+  min-height: 42px;
+  margin: 0;
+  padding: 6px 10px;
+  border: 1px dashed var(--st-line);
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--st-bg-soft) 72%, var(--st-bg));
+  color: var(--st-ink-3);
+  font-size: 11.5px;
+  line-height: 1.4;
 }
 
-.sg-rs-switch-box {
+.sg-rs-id-card {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 8px 12px;
+  flex-direction: column;
+  gap: 9px;
+  min-width: 0;
+  padding: 11px 12px;
   border: 1px solid var(--st-line);
   border-radius: 10px;
-  background: var(--st-bg-soft);
+  background: color-mix(in srgb, var(--st-bg-soft) 72%, var(--st-bg));
+}
+
+.sg-rs-id-card__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.sg-rs-id-icon {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+}
+
+.sg-rs-id-card__label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--st-ink);
+}
+
+.sg-rs-id-card__hint {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--st-ink-3);
+}
+
+.sg-rs-url-placeholder {
+  color: var(--st-ink-3);
+  font-style: italic;
 }
 
 .sg-rs-validation {
@@ -624,19 +927,58 @@ function behaviorLabel(behavior: string): string {
   color: var(--st-danger);
 }
 
+.sg-rs-issue-btn {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-underline-offset: 2px;
+}
+
 @media (max-width: 639px) {
   .sg-rs-card {
     padding: 12px;
   }
 
-  .sg-rs-select {
-    flex: 1 1 120px;
-    width: auto;
+  .sg-rs-controls {
+    display: contents;
   }
 
-  .sg-rs-actions {
-    width: 100%;
-    justify-content: flex-end;
+  .sg-rs-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .sg-rs-search {
+    order: 1;
+    flex: 1 1 calc(100% - 48px);
+    min-width: 0;
+  }
+
+  .sg-rs-refresh {
+    order: 1;
+    flex: none;
+  }
+
+  .sg-rs-select {
+    order: 2;
+    flex: 1 1 calc(50% - 4px);
+    width: auto;
+    min-width: 0;
+  }
+
+  .sg-rs-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .sg-rs-item__foot {
+    padding: 8px 12px;
   }
 }
 </style>

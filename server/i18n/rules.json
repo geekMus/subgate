@@ -151,5 +151,19 @@
   { "zh": "已在 GEOIP,CN 前注入 MetaCubeX geosite-cn（.mrs）规则提供者", "en": "Injected MetaCubeX geosite-cn (.mrs) provider before GEOIP,CN" },
   { "zh": "已将 {} 个自建规则集内联写入 rule-providers", "en": "Inlined {} custom rule sets into rule-providers" },
   { "zh": "已引用 {} 个公开自建规则集链接", "en": "Referenced {} public custom rule set URLs" },
-  { "zh": "🌐 节点", "en": "🌐 Node" }
+  { "zh": "🌐 节点", "en": "🌐 Node" },
+  { "zh": "🎯 全球直连", "en": "🎯 Direct" },
+  { "zh": "默认直连规则集", "en": "Default Direct Rule Set" },
+  { "zh": "内置国内游戏与资源 CDN 直连域名规则集，默认供预设分流规则引用，可自由编辑、删除或重新导入", "en": "Built-in domestic game and resource CDN direct domain rule set, referenced by the preset routing rule by default; edit, delete or re-import it anytime" },
+  { "zh": "导入规则集", "en": "Imported Rule Set" },
+  { "zh": "未找到符合当前类型的有效规则条目", "en": "No valid rule entries found for the selected behavior" },
+  { "zh": "拉取远程规则集失败：{}", "en": "Failed to fetch remote rule set: {}" },
+  { "zh": "远程规则集服务器返回 HTTP {}", "en": "Remote rule set server returned HTTP {}" },
+  { "zh": "读取远程规则集失败：{}", "en": "Failed to read remote rule set: {}" },
+  { "zh": "请选择要导入的预设规则集", "en": "Select a preset rule set to import" },
+  { "zh": "预设规则集不存在", "en": "Preset rule set not found" },
+  { "zh": "该预设规则集已存在", "en": "This preset rule set already exists" },
+  { "zh": "请填写远程规则集地址", "en": "Enter a remote rule set URL" },
+  { "zh": "导入文件内容为空", "en": "Imported file is empty" },
+  { "zh": "导入来源无效（仅支持 preset / url / file）", "en": "Invalid import source (only preset, url, and file are supported)" }
 ]

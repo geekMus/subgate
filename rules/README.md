@@ -8,6 +8,7 @@
 rules/
   catalog.json                 结构化清单（唯一入口）
   presets/*.ini                规则本体（subconverter 的 [custom] 段静态基座）
+  rulesets/*.list              内置默认规则集（编译期内嵌，首次迁移写入 rule_sets 表，如 subgate-direct.list）
   cm-acl-rule-configs.json     可选导入的第三方 CM / ACL 静态规则包（subgate.remote-configs 格式，由后台 `/api/admin/remote-config-presets` 以仓库 RAW 地址暴露给公开服务配置导入下拉，不参与 catalog.json 自动同步）
 ```
 

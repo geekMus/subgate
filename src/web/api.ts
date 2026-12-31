@@ -425,6 +425,13 @@ export const api = {
     }),
   ruleSets: () =>
     request<{ ruleSets: import("@shared/types").RuleSetSummary[] }>("/api/admin/rule-sets"),
+  ruleSetPresets: () =>
+    request<{ presets: import("@shared/types").RuleSetPresetItem[] }>("/api/admin/rule-sets/presets"),
+  importRuleSet: (body: import("@shared/types").RuleSetImportInput) =>
+    request<import("@shared/types").RuleSetImportResponse>("/api/admin/rule-sets/import", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
   ruleSet: (id: string) =>
     request<import("@shared/types").RuleSetDetail>(
       `/api/admin/rule-sets/${encodeURIComponent(id)}`,

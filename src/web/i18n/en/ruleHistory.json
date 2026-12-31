@@ -27,6 +27,7 @@
   "generatingPreview": "Generating preview…",
   "globalSearch": "Global search",
   "import": "Import",
+  "importTest": "Import Test",
   "importedRuleFileCannotExceed2": "Imported rule file cannot exceed 2 MB",
   "importedRuleMustJsonObject": "Imported rule must be a JSON object",
   "importing": "Importing…",

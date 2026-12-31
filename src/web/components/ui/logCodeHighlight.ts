@@ -46,7 +46,7 @@ const LEADING_TS_RE =
   /^(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)\s+(.*)$/;
 
 const RULE_TOKEN_RE =
-  /(https?:\/\/[^\s"'<>)\],]+)|(\b(?:DOMAIN-SUFFIX|DOMAIN-KEYWORD|DOMAIN-REGEX|DOMAIN-SET|DOMAIN|IP-CIDR6|IP-CIDR|IP-ASN|SRC-IP-CIDR|SRC-PORT|DST-PORT|PROCESS-NAME|PROCESS-PATH|GEOIP|GEOSITE|RULE-SET|RULESET|USER-AGENT|URL-REGEX|AND|OR|NOT|FINAL|MATCH|SUB-RULE|IN-TYPE|IN-PORT|IN-NAME|NETWORK)\b)|(\b(?:no-resolve|force-remote-dns|extended-matching|pre-matching)\b)|((?:\b\d{1,3}(?:\.\d{1,3}){3}(?:\/\d{1,2})?\b)|(?:\b\d+(?:\.\d+)?\b))|([,=])/g;
+  /(https?:\/\/[^\s"'<>)\],]+)|(\b(?:DOMAIN-SUFFIX|DOMAIN-KEYWORD|DOMAIN-REGEX|DOMAIN-WILDCARD|DOMAIN-SET|DOMAIN|IP-CIDR6|IP-CIDR|IP6-CIDR|IP-ASN|SRC-IP-CIDR|SRC-GEOIP|SRC-IP|SRC-PORT|DST-PORT|PROCESS-NAME-REGEX|PROCESS-NAME|PROCESS-PATH-REGEX|PROCESS-PATH|GEOIP|GEOSITE|RULE-SET|RULESET|USER-AGENT|URL-REGEX|AND|OR|NOT|FINAL|MATCH|SUB-RULE|IN-TYPE|IN-PORT|IN-NAME|NETWORK)\b)|(\b(?:no-resolve|force-remote-dns|extended-matching|pre-matching)\b)|((?:\b\d{1,3}(?:\.\d{1,3}){3}(?:\/\d{1,2})?\b)|(?:\b\d+(?:\.\d+)?\b))|([,=])/g;
 
 const JSON_TOKEN_RE =
   /("(?:\\.|[^"\\])*")(\s*:)?|(\b(?:true|false|null)\b)|(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)|([{}[\],:])/g;
@@ -333,6 +333,54 @@ function tokenizeChangelogInline(text: string): CodeToken[] {
   }
 
   if (cursor < text.length) pushPlain(tokens, text.slice(cursor));
+  return tokens;
+}
+
+export function tokenizeRuleSetLine(
+  text: string,
+  behavior: "classical" | "domain" | "ipcidr",
+): CodeToken[] {
+  if (!text) return [];
+  const trimmedStart = text.trimStart();
+  if (
+    trimmedStart.startsWith("#") ||
+    trimmedStart.startsWith(";") ||
+    trimmedStart.startsWith("//")
+  ) {
+    return [{ kind: "comment", text }];
+  }
+  const commentIdx = text.indexOf(" #");
+  const codePart = commentIdx >= 0 ? text.slice(0, commentIdx) : text;
+  const commentPart = commentIdx >= 0 ? text.slice(commentIdx) : "";
+  const tokens: CodeToken[] = [];
+
+  if (behavior === "domain") {
+    const match = /^(\s*)(\+\.|\*\.|\.)?(.*)$/.exec(codePart);
+    if (match) {
+      if (match[1]) tokens.push({ kind: "plain", text: match[1] });
+      if (match[2]) tokens.push({ kind: "flag", text: match[2] });
+      if (match[3]) tokens.push({ kind: "url", text: match[3] });
+    } else {
+      pushPlain(tokens, codePart);
+    }
+  } else if (behavior === "ipcidr") {
+    const slashIdx = codePart.indexOf("/");
+    if (slashIdx >= 0) {
+      const ipPart = codePart.slice(0, slashIdx);
+      const maskPart = codePart.slice(slashIdx + 1);
+      tokens.push({ kind: "number", text: ipPart });
+      tokens.push({ kind: "operator", text: "/" });
+      tokens.push({ kind: "flag", text: maskPart });
+    } else {
+      tokens.push({ kind: "number", text: codePart });
+    }
+  } else {
+    tokens.push(...tokenizeRuleLine(codePart));
+  }
+
+  if (commentPart) {
+    tokens.push({ kind: "comment", text: commentPart });
+  }
   return tokens;
 }
 

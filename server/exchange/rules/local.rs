@@ -469,18 +469,24 @@ mod tests {
     fn default_dynamic_clash_keeps_supported_rules_in_mixed_lists() {
         let ini = crate::rule_center::render_ini(&crate::rule_center::default_dynamic_rule());
         let template = LocalTemplate::parse(&ini, "clash").unwrap();
-        let plan = Plan::parse(&template.ini).unwrap();
+        let mut plan = Plan::parse(&template.ini).unwrap();
         let mut docs = vec!["DOMAIN,example.org\n".to_owned(); plan.lists.len()];
         docs[0] =
             "DOMAIN,first.test\nURL-REGEX,^https?://example.org/\nDOMAIN-SUFFIX,last.test\n".into();
         docs[1].push_str("URL-REGEX,(Subject|HELO)\n");
-        assert_eq!(
-            Plan::parse(&template.ini)
-                .unwrap()
-                .finish(docs.clone())
-                .err(),
-            Some(unsupported())
-        );
+        plan.resolve_local_sets_with(&mut docs, |id| {
+            crate::rule_sets::preset_rule_set_by_id(id).ok_or(Failure::RULE)
+        })
+        .unwrap();
+        let mut strict_plan = Plan::parse(&template.ini).unwrap();
+        let mut strict_docs = docs.clone();
+        strict_docs.truncate(strict_plan.lists.len());
+        strict_plan
+            .resolve_local_sets_with(&mut strict_docs, |id| {
+                crate::rule_sets::preset_rule_set_by_id(id).ok_or(Failure::RULE)
+            })
+            .unwrap();
+        assert_eq!(strict_plan.finish(strict_docs).err(), Some(unsupported()));
         let (snapshot, skipped_url_regex) = plan.finish_for(docs, true).unwrap();
         assert_eq!(skipped_url_regex, 2);
         let rule = LocalRule {
@@ -595,15 +601,26 @@ mod tests {
             assert!(item.get("path").is_none());
         }
         assert!(providers.len() >= 40);
+        let direct_provider = providers
+            .get("subgate-direct")
+            .expect("missing subgate-direct provider");
+        assert_eq!(direct_provider["behavior"], "classical");
+        let direct_payload: Vec<&str> = direct_provider["payload"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert!(direct_payload.contains(&"DOMAIN-SUFFIX,aki-game.com"));
+        assert!(direct_payload.contains(&"DOMAIN-SUFFIX,kurogame.com"));
+        assert!(!direct_payload.contains(&"DOMAIN-SUFFIX,weixinbridge.com"));
         let rules: Vec<&str> = doc["rules"]
             .as_sequence()
             .unwrap()
             .iter()
             .map(|v| v.as_str().unwrap())
             .collect();
-        assert!(rules.contains(&"DOMAIN-SUFFIX,aki-game.com,🎯 全球直连"));
-        assert!(rules.contains(&"DOMAIN-SUFFIX,kurogame.com,🎯 全球直连"));
-        assert!(!rules.contains(&"DOMAIN-SUFFIX,weixinbridge.com,🎯 全球直连"));
+        assert!(rules.contains(&"RULE-SET,subgate-direct,🎯 全球直连"));
         assert!(rules.contains(&"RULE-SET,China,🎯 全球直连"));
         assert!(rules.contains(&"RULE-SET,GameDownloadCN,🎯 全球直连"));
         assert!(rules.contains(&"GEOIP,CN,🎯 全球直连"));

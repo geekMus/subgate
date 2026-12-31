@@ -1,7 +1,7 @@
 {
   "addFallbackRule": "Add fallback rule",
   "addInlineRule": "Add inline rule",
-  "addRuleset": "Add Ruleset",
+  "addRuleset": "Add Remote Ruleset",
   "ads": "Ad",
   "advancedRegionGroupAssignment": "Advanced · Region Group Assignment",
   "advancedRegionGroupSpeedTestTemplate": "Advanced · Region group speed-test template",
@@ -166,7 +166,8 @@
   "toleranceMs": "Tolerance (ms)",
   "unitedStates": "United States",
   "whetherUseVirtualNicTunSystem": "Whether you use a virtual NIC (TUN) or the system proxy, enable strict-route in your client. To prevent browser WebRTC leaks, pair with an extension that disables non-proxied UDP.",
-  "addLocalRuleSet": "Add rule set",
+  "addLocalRuleSet": "Reference Rule Set",
+  "remoteRuleset": "Remote",
   "autoRenameExample": "🇭🇰 Hong Kong 01 · Residential · Fast",
   "autoRenameFallbackExample": "🌐 Node 01 (unrecognized)",
   "autoRenameNodes": "Auto-rename nodes by real IP",

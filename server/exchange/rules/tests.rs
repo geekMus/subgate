@@ -26,19 +26,28 @@ mod snapshot {
             crate::builtin_rules::all()[0].static_config,
             dynamic.as_str(),
         ] {
-            let plan = Plan::parse(ini).unwrap();
-            let count = plan.lists.len();
-            assert!(count > 40);
-            let snapshot = plan
-                .finish(vec!["DOMAIN,example.com\n".into(); count])
-                .unwrap();
+            let mut plan = Plan::parse(ini).unwrap();
+            let remote_count = plan.lists.len();
+            let local_count = plan.local_sets.len();
+            assert!(remote_count > 40);
+            assert_eq!(local_count, 1);
+            let mut docs = vec!["DOMAIN,example.com\n".into(); remote_count];
+            plan.resolve_local_sets_with(&mut docs, |id| {
+                crate::rule_sets::preset_rule_set_by_id(id).ok_or(Failure::RULE)
+            })
+            .unwrap();
+            let total_count = remote_count + local_count;
+            let snapshot = plan.finish(docs).unwrap();
             let encoded = serde_json::to_string(&snapshot).unwrap();
             assert!(!encoded.contains("://") && !encoded.contains("profile"));
             let decoded: RuleSnapshot = serde_json::from_str(&encoded).unwrap();
             let rendered = decoded
                 .render(|_| Ok("http://private.test/temp".into()))
                 .unwrap();
-            assert_eq!(rendered.matches("http://private.test/temp").count(), count);
+            assert_eq!(
+                rendered.matches("http://private.test/temp").count(),
+                total_count
+            );
             assert!(rendered.contains("ruleset=🐟 漏网之鱼,[]FINAL\n"));
             assert!(rendered.contains("`url-test`.*`http://www.gstatic.com/generate_204`300,,50"));
             assert!(rendered.contains("`load-balance`(官方|防"));

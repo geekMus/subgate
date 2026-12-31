@@ -131,6 +131,8 @@ const ruleSets = ref<RuleSetSummary[]>([]);
 const loadingRuleSets = ref(false);
 const ruleSetsLoaded = ref(false);
 const libraryTab = ref<"rules" | "rulesets">("rules");
+const ruleSetPanelRef = ref<InstanceType<typeof RuleSetPanel> | null>(null);
+const publicBaseUrl = ref("");
 const loadingRules = ref(true);
 const rulesLoaded = ref(false);
 const rulesError = ref("");
@@ -1571,10 +1573,20 @@ function onBeforeUnload(event: BeforeUnloadEvent) {
   }
 }
 
+async function loadLinkBaseUrl() {
+  try {
+    const links = await api.getLinkSettings();
+    publicBaseUrl.value = links.baseUrl;
+  } catch {
+    // Keep fallback origin if settings call fails
+  }
+}
+
 onMounted(() => {
   void loadRules();
   void loadRuleSets();
   void loadDefaultGroup();
+  void loadLinkBaseUrl();
   window.addEventListener("beforeunload", onBeforeUnload);
   window.addEventListener("keydown", onKeydown);
 });
@@ -1607,14 +1619,26 @@ onBeforeUnmount(() => {
           </div>
         </div>
         <div class="st-page-intro-actions">
-          <UiButton type="button" variant="quiet" size="sm" @click="importDialogOpen = true">
-            <Upload class="h-3.5 w-3.5" />
-            {{ t("admin.importRule") }}
-          </UiButton>
-          <UiButton type="button" variant="primary" size="sm" @click="sourceDialogOpen = true">
-            <Plus class="h-3.5 w-3.5" />
-            {{ t("rules.newRule") }}
-          </UiButton>
+          <template v-if="libraryTab === 'rulesets'">
+            <UiButton type="button" variant="quiet" size="sm" @click="ruleSetPanelRef?.openImport()">
+              <Upload class="h-3.5 w-3.5" />
+              {{ t("rules.importRuleSet") }}
+            </UiButton>
+            <UiButton type="button" variant="primary" size="sm" @click="ruleSetPanelRef?.openCreate()">
+              <Plus class="h-3.5 w-3.5" />
+              {{ t("rules.newRuleSet") }}
+            </UiButton>
+          </template>
+          <template v-else>
+            <UiButton type="button" variant="quiet" size="sm" @click="importDialogOpen = true">
+              <Upload class="h-3.5 w-3.5" />
+              {{ t("admin.importRule") }}
+            </UiButton>
+            <UiButton type="button" variant="primary" size="sm" @click="sourceDialogOpen = true">
+              <Plus class="h-3.5 w-3.5" />
+              {{ t("rules.newRule") }}
+            </UiButton>
+          </template>
         </div>
       </section>
 
@@ -1666,9 +1690,11 @@ onBeforeUnmount(() => {
 
       <RuleSetPanel
         v-if="libraryTab === 'rulesets'"
+        ref="ruleSetPanelRef"
         :rule-sets="ruleSets"
         :loading="loadingRuleSets"
         :loaded="ruleSetsLoaded"
+        :public-base-url="publicBaseUrl"
         @refresh="loadRuleSets"
         @changed="() => { void loadRuleSets(); void loadRules(); }"
         @notify="(msg, tone) => emit('notify', msg, tone)"

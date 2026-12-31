@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::time::Duration;
 
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -19,6 +20,82 @@ pub const MAX_RULE_SET_NAME_CHARS: usize = 120;
 pub const MAX_RULE_SET_DESC_CHARS: usize = 240;
 pub const MAX_RULE_SET_CONTENT_BYTES: usize = 1_048_576;
 pub const MAX_RULE_SET_LINES: usize = 20_000;
+
+pub const DEFAULT_DIRECT_RULE_SET_ID: &str = "subgate-direct";
+pub const DEFAULT_DIRECT_RULE_SET_NAME: &str = "默认直连规则集";
+pub const DEFAULT_DIRECT_RULE_SET_DESCRIPTION: &str =
+    "内置国内游戏与资源 CDN 直连域名规则集，默认供预设分流规则引用，可自由编辑、删除或重新导入";
+const EMBEDDED_SUBGATE_DIRECT_LIST: &str = include_str!("../rules/rulesets/subgate-direct.list");
+
+#[derive(Debug, Clone, Copy)]
+pub struct PresetRuleSetDef {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub description: &'static str,
+    pub behavior: &'static str,
+    pub content: &'static str,
+}
+
+const PRESET_RULE_SETS: &[PresetRuleSetDef] = &[PresetRuleSetDef {
+    id: DEFAULT_DIRECT_RULE_SET_ID,
+    name: DEFAULT_DIRECT_RULE_SET_NAME,
+    description: DEFAULT_DIRECT_RULE_SET_DESCRIPTION,
+    behavior: "classical",
+    content: EMBEDDED_SUBGATE_DIRECT_LIST,
+}];
+
+pub fn preset_rule_sets() -> &'static [PresetRuleSetDef] {
+    PRESET_RULE_SETS
+}
+
+pub fn preset_rule_set_by_id(id: &str) -> Option<RuleSetRecord> {
+    let target = id.trim().to_ascii_lowercase();
+    let def = PRESET_RULE_SETS.iter().find(|item| item.id == target)?;
+    let now = now_ms();
+    Some(RuleSetRecord {
+        id: def.id.to_string(),
+        name: def.name.to_string(),
+        description: def.description.to_string(),
+        behavior: def.behavior.to_string(),
+        content: normalize_content_text(def.content),
+        public_enabled: true,
+        created_at: now,
+        updated_at: now,
+    })
+}
+
+pub fn is_preset_rule_set_id(id: &str) -> bool {
+    let target = id.trim().to_ascii_lowercase();
+    PRESET_RULE_SETS.iter().any(|item| item.id == target)
+}
+
+pub fn is_preset_modified(record: &RuleSetRecord) -> bool {
+    let target = record.id.trim().to_ascii_lowercase();
+    let Some(def) = PRESET_RULE_SETS.iter().find(|item| item.id == target) else {
+        return false;
+    };
+    !record.behavior.eq_ignore_ascii_case(def.behavior)
+        || clean_entries(&record.content) != clean_entries(def.content)
+}
+
+pub fn ensure_preset_rule_set_in_db(
+    db: &crate::db::GuardDatabase,
+    id: &str,
+) -> Result<bool, String> {
+    let target = id.trim().to_ascii_lowercase();
+    let Some(record) = preset_rule_set_by_id(&target) else {
+        return Ok(false);
+    };
+    if db
+        .get_rule_set(&target)
+        .map_err(|err| err.to_string())?
+        .is_some()
+    {
+        return Ok(false);
+    }
+    db.upsert_rule_set(&record).map_err(|err| err.to_string())?;
+    Ok(true)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -48,6 +125,8 @@ pub struct RuleSetSummary {
     pub description: String,
     pub behavior: String,
     pub public_enabled: bool,
+    pub is_preset: bool,
+    pub preset_modified: bool,
     pub rule_count: usize,
     pub referenced_by: Vec<RuleSetRef>,
     pub public_list_url: String,
@@ -65,12 +144,54 @@ pub struct RuleSetDetail {
     pub behavior: String,
     pub content: String,
     pub public_enabled: bool,
+    pub is_preset: bool,
+    pub preset_modified: bool,
     pub rule_count: usize,
     pub referenced_by: Vec<RuleSetRef>,
     pub public_list_url: String,
     pub public_yaml_url: String,
     pub created_at: i64,
     pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RuleSetPresetItem {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub behavior: String,
+    pub rule_count: usize,
+    pub exists: bool,
+    pub modified: bool,
+    pub public_list_url: String,
+    pub public_yaml_url: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RuleSetImportInput {
+    pub kind: String,
+    pub preset_id: Option<String>,
+    pub overwrite: Option<bool>,
+    pub url: Option<String>,
+    pub filename: Option<String>,
+    pub content: Option<String>,
+    pub id: Option<String>,
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub behavior: Option<String>,
+    pub public_enabled: Option<bool>,
+    pub skip_invalid: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RuleSetImportResponse {
+    pub rule_set: RuleSetDetail,
+    pub detected_behavior: String,
+    pub skipped_count: usize,
+    pub overwritten: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -444,6 +565,8 @@ fn to_summary(settings: &RuntimeSettings, record: &RuleSetRecord) -> RuleSetSumm
         description: record.description.clone(),
         behavior: record.behavior.clone(),
         public_enabled: record.public_enabled,
+        is_preset: is_preset_rule_set_id(&record.id),
+        preset_modified: is_preset_modified(record),
         rule_count: clean_entries(&record.content).len(),
         referenced_by: references_for(settings, &record.id),
         public_list_url,
@@ -462,6 +585,8 @@ fn to_detail(settings: &RuntimeSettings, record: &RuleSetRecord) -> RuleSetDetai
         behavior: record.behavior.clone(),
         content: record.content.clone(),
         public_enabled: record.public_enabled,
+        is_preset: is_preset_rule_set_id(&record.id),
+        preset_modified: is_preset_modified(record),
         rule_count: clean_entries(&record.content).len(),
         referenced_by: references_for(settings, &record.id),
         public_list_url,
@@ -476,6 +601,535 @@ fn normalize_content_text(content: &str) -> String {
         .trim_start_matches('\u{feff}')
         .replace("\r\n", "\n")
         .replace('\r', "\n")
+}
+
+struct ParsedImportPayload {
+    content: String,
+    detected_behavior: String,
+    skipped_count: usize,
+    meta_name: Option<String>,
+    meta_description: Option<String>,
+}
+
+fn strip_known_rule_set_ext(raw: &str) -> &str {
+    for ext in [".list", ".txt", ".yaml", ".yml", ".json"] {
+        if let Some(stem) = raw.strip_suffix(ext)
+            && !stem.is_empty()
+        {
+            return stem;
+        }
+        if raw.len() > ext.len()
+            && raw[raw.len() - ext.len()..].eq_ignore_ascii_case(ext)
+        {
+            return &raw[..raw.len() - ext.len()];
+        }
+    }
+    raw
+}
+
+fn derive_name_from_source(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return "导入规则集".into();
+    }
+    let last_segment = if let Ok(parsed) = url::Url::parse(trimmed) {
+        parsed
+            .path_segments()
+            .and_then(|mut segs| segs.next_back())
+            .unwrap_or("")
+            .to_string()
+    } else {
+        trimmed
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or(trimmed)
+            .to_string()
+    };
+    let stem = strip_known_rule_set_ext(last_segment.trim())
+        .trim()
+        .replace(['_', '-'], " ");
+    let collapsed = stem.split_whitespace().collect::<Vec<_>>().join(" ");
+    let result = if collapsed.is_empty() {
+        "导入规则集".to_string()
+    } else {
+        collapsed
+    };
+    result.chars().take(MAX_RULE_SET_NAME_CHARS).collect()
+}
+
+fn detect_behavior(content: &str) -> &'static str {
+    let sample: Vec<String> = clean_entries(content).into_iter().take(300).collect();
+    if sample.is_empty() {
+        return "classical";
+    }
+    if sample.iter().all(|line| line.parse::<ipnet::IpNet>().is_ok()) {
+        return "ipcidr";
+    }
+    if sample
+        .iter()
+        .all(|line| !line.contains(',') && is_valid_domain_pattern(line))
+    {
+        return "domain";
+    }
+    "classical"
+}
+
+fn extract_yaml_payload(normalized: &str) -> Option<String> {
+    if !normalized.contains("payload:") {
+        return None;
+    }
+    let doc: serde_yaml::Value = serde_yaml::from_str(normalized).ok()?;
+    let map = doc.as_mapping()?;
+    let payload = map.get(serde_yaml::Value::String("payload".into()))?;
+    let seq = payload.as_sequence()?;
+    let mut lines = Vec::with_capacity(seq.len());
+    for item in seq {
+        if let Some(text) = item.as_str() {
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                lines.push(trimmed.to_string());
+            }
+        }
+    }
+    let mut out = lines.join("\n");
+    if !out.is_empty() {
+        out.push('\n');
+    }
+    Some(out)
+}
+
+fn is_single_line_valid(mode: &str, line: &str) -> bool {
+    match mode {
+        "domain" => is_valid_domain_pattern(line),
+        "ipcidr" => line.parse::<ipnet::IpNet>().is_ok(),
+        _ => {
+            let upper = line.to_ascii_uppercase();
+            !(matches!(upper.as_str(), "MATCH" | "FINAL")
+                || upper.starts_with("RULE-SET,")
+                || upper.starts_with("SCRIPT,")
+                || upper.starts_with("SUB-RULE,"))
+                && crate::exchange::rules::valid_rule(line)
+        }
+    }
+}
+
+fn parse_and_detect_rule_set(
+    raw: &str,
+    requested_behavior: Option<&str>,
+    skip_invalid: bool,
+) -> Result<ParsedImportPayload, String> {
+    let normalized = normalize_content_text(raw);
+    if normalized.len() > MAX_RULE_SET_CONTENT_BYTES {
+        return Err("规则集内容不能超过 1 MB".into());
+    }
+    let mut meta_name = None;
+    let mut meta_description = None;
+    let mut meta_behavior = None;
+    let mut text = normalized.clone();
+
+    let trimmed_start = normalized.trim_start();
+    if trimmed_start.starts_with('{')
+        && let Ok(json_val) = serde_json::from_str::<serde_json::Value>(trimmed_start)
+        && let Some(obj) = json_val.as_object()
+    {
+        if let Some(content) = obj.get("content").and_then(serde_json::Value::as_str) {
+            text = normalize_content_text(content);
+            meta_name = obj
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            meta_description = obj
+                .get("description")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            meta_behavior = obj
+                .get("behavior")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_ascii_lowercase());
+        } else if let Some(arr) = obj.get("payload").and_then(serde_json::Value::as_array) {
+            let mut lines = Vec::with_capacity(arr.len());
+            for item in arr {
+                if let Some(s) = item.as_str() {
+                    let line = s.trim();
+                    if !line.is_empty() {
+                        lines.push(line.to_string());
+                    }
+                }
+            }
+            text = if lines.is_empty() {
+                String::new()
+            } else {
+                format!("{}\n", lines.join("\n"))
+            };
+        }
+    } else if let Some(extracted) = extract_yaml_payload(&normalized) {
+        text = extracted;
+    }
+
+    if text.len() > MAX_RULE_SET_CONTENT_BYTES {
+        return Err("规则集内容不能超过 1 MB".into());
+    }
+
+    let req_clean = requested_behavior
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty() && s != "auto");
+    let detected_behavior = if let Some(explicit) = req_clean {
+        normalize_behavior(&explicit)?
+    } else if let Some(from_meta) = meta_behavior {
+        if matches!(from_meta.as_str(), "classical" | "domain" | "ipcidr") {
+            from_meta
+        } else {
+            detect_behavior(&text).to_string()
+        }
+    } else {
+        detect_behavior(&text).to_string()
+    };
+
+    let mut skipped_count = 0usize;
+    let final_content = if skip_invalid {
+        let mut kept_lines = Vec::new();
+        let mut valid_count = 0usize;
+        for raw_line in text.lines() {
+            let Some(cleaned) = strip_comment(raw_line) else {
+                kept_lines.push(raw_line.to_string());
+                continue;
+            };
+            if is_single_line_valid(&detected_behavior, cleaned) {
+                if valid_count >= MAX_RULE_SET_LINES {
+                    skipped_count += 1;
+                    continue;
+                }
+                valid_count += 1;
+                kept_lines.push(raw_line.to_string());
+            } else {
+                skipped_count += 1;
+            }
+        }
+        if valid_count == 0 && !clean_entries(&text).is_empty() {
+            return Err("未找到符合当前类型的有效规则条目".into());
+        }
+        let mut out = kept_lines.join("\n");
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out
+    } else {
+        let validation = validate_rule_set_content(&detected_behavior, &text);
+        if !validation.ok {
+            let first = validation
+                .issues
+                .first()
+                .map(|i| format!("第 {} 行：{}", i.line, i.message))
+                .unwrap_or_else(|| "规则集校验未通过".into());
+            return Err(first);
+        }
+        text
+    };
+
+    Ok(ParsedImportPayload {
+        content: final_content,
+        detected_behavior,
+        skipped_count,
+        meta_name,
+        meta_description,
+    })
+}
+
+async fn fetch_remote_rule_set_text(state: &AppState, raw_url: &str) -> Result<String, String> {
+    let url = state
+        .outbound
+        .validate_target(raw_url)
+        .map_err(|err| err.message().to_string())?;
+    state
+        .outbound
+        .check_resolved(&url)
+        .await
+        .map_err(|err| err.message().to_string())?;
+    let mut attempts = 0;
+    let response = loop {
+        attempts += 1;
+        match state
+            .outbound
+            .get(&url)
+            .map_err(|err| err.message().to_string())?
+            .timeout(Duration::from_secs(8))
+            .send()
+            .await
+        {
+            Ok(resp) => break resp,
+            Err(_) if attempts < 2 => continue,
+            Err(err) => return Err(format!("拉取远程规则集失败：{}", err)),
+        }
+    };
+    if !response.status().is_success() {
+        return Err(format!(
+            "远程规则集服务器返回 HTTP {}",
+            response.status().as_u16()
+        ));
+    }
+    if let Some(len) = response.content_length()
+        && len as usize > MAX_RULE_SET_CONTENT_BYTES
+    {
+        return Err("规则集内容不能超过 1 MB".into());
+    }
+    let bytes = crate::net_guard::read_response_bytes_limited(response, MAX_RULE_SET_CONTENT_BYTES)
+        .await
+        .map_err(|err| match err {
+            crate::net_guard::ReadLimitedError::TooLarge => "规则集内容不能超过 1 MB".to_string(),
+            crate::net_guard::ReadLimitedError::Transport(e) => {
+                format!("读取远程规则集失败：{}", e)
+            }
+        })?;
+    Ok(String::from_utf8_lossy(&bytes).to_string())
+}
+
+pub async fn list_rule_set_presets_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    if let Some(res) = crate::admin::require_auth(&headers, &state) {
+        return res;
+    }
+    let settings = state.get_settings();
+    let existing_records = match state.db.list_rule_sets() {
+        Ok(list) => list,
+        Err(err) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+    };
+    let presets: Vec<RuleSetPresetItem> = preset_rule_sets()
+        .iter()
+        .map(|def| {
+            let (public_list_url, public_yaml_url) = public_urls(&settings, def.id);
+            let existing = existing_records.iter().find(|r| r.id == def.id);
+            RuleSetPresetItem {
+                id: def.id.to_string(),
+                name: def.name.to_string(),
+                description: def.description.to_string(),
+                behavior: def.behavior.to_string(),
+                rule_count: clean_entries(def.content).len(),
+                exists: existing.is_some(),
+                modified: existing.is_some_and(is_preset_modified),
+                public_list_url,
+                public_yaml_url,
+            }
+        })
+        .collect();
+    Json(json!({ "presets": presets })).into_response()
+}
+
+pub async fn import_rule_set_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<RuleSetImportInput>,
+) -> Response {
+    if let Some(res) = crate::admin::require_auth(&headers, &state) {
+        return res;
+    }
+    let kind = input.kind.trim().to_ascii_lowercase();
+    let skip_invalid = input.skip_invalid.unwrap_or(false);
+    let existing_list = match state.db.list_rule_sets() {
+        Ok(list) => list,
+        Err(err) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+    };
+    let existing_ids: HashSet<String> = existing_list.iter().map(|r| r.id.clone()).collect();
+
+    if kind == "preset" {
+        let preset_id = input
+            .preset_id
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if preset_id.is_empty() {
+            return err_response(StatusCode::BAD_REQUEST, "请选择要导入的预设规则集");
+        }
+        let Some(mut record) = preset_rule_set_by_id(&preset_id) else {
+            return err_response(StatusCode::NOT_FOUND, "预设规则集不存在");
+        };
+        let existing = existing_list.iter().find(|r| r.id == preset_id);
+        let overwrite = input.overwrite.unwrap_or(false);
+        if existing.is_some() && !overwrite {
+            return (
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error": "该预设规则集已存在",
+                    "existingId": preset_id,
+                })),
+            )
+                .into_response();
+        }
+        if existing.is_none() && existing_list.len() >= MAX_RULE_SETS {
+            return err_response(StatusCode::BAD_REQUEST, "规则集数量已达上限（最多 200 个）");
+        }
+        let now = now_ms();
+        record.created_at = existing.map_or(now, |r| r.created_at);
+        record.updated_at = now;
+        if let Some(pub_flag) = input.public_enabled {
+            record.public_enabled = pub_flag;
+        }
+        if let Err(err) = state.db.upsert_rule_set(&record) {
+            return err_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string());
+        }
+        state.bump_rule_sets_revision();
+        crate::admin::audit(
+            &state,
+            Some(&headers),
+            "",
+            "rule_set_import",
+            &record.id,
+            &format!("kind=preset overwrite={}", existing.is_some()),
+        );
+        let settings = state.get_settings();
+        let status = if existing.is_some() {
+            StatusCode::OK
+        } else {
+            StatusCode::CREATED
+        };
+        return (
+            status,
+            Json(RuleSetImportResponse {
+                detected_behavior: record.behavior.clone(),
+                rule_set: to_detail(&settings, &record),
+                skipped_count: 0,
+                overwritten: existing.is_some(),
+            }),
+        )
+            .into_response();
+    }
+
+    if existing_list.len() >= MAX_RULE_SETS {
+        return err_response(StatusCode::BAD_REQUEST, "规则集数量已达上限（最多 200 个）");
+    }
+
+    let (raw_text, source_hint) = match kind.as_str() {
+        "url" => {
+            let url = input.url.as_deref().map(str::trim).unwrap_or("");
+            if url.is_empty() {
+                return err_response(StatusCode::BAD_REQUEST, "请填写远程规则集地址");
+            }
+            match fetch_remote_rule_set_text(&state, url).await {
+                Ok(text) => (text, url.to_string()),
+                Err(msg) => return err_response(StatusCode::BAD_REQUEST, msg),
+            }
+        }
+        "file" => {
+            let content = input.content.as_deref().unwrap_or("");
+            if content.len() > MAX_RULE_SET_CONTENT_BYTES {
+                return err_response(StatusCode::BAD_REQUEST, "规则集内容不能超过 1 MB");
+            }
+            if content.trim().is_empty() {
+                return err_response(StatusCode::BAD_REQUEST, "导入文件内容为空");
+            }
+            let fname = input.filename.as_deref().unwrap_or("").trim().to_string();
+            (content.to_string(), fname)
+        }
+        _ => {
+            return err_response(
+                StatusCode::BAD_REQUEST,
+                "导入来源无效（仅支持 preset / url / file）",
+            );
+        }
+    };
+
+    let parsed = match parse_and_detect_rule_set(
+        &raw_text,
+        input.behavior.as_deref(),
+        skip_invalid,
+    ) {
+        Ok(p) => p,
+        Err(msg) => return err_response(StatusCode::BAD_REQUEST, msg),
+    };
+
+    let raw_name = input
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or(parsed.meta_name)
+        .unwrap_or_else(|| derive_name_from_source(&source_hint));
+    let name = match normalize_name(&raw_name) {
+        Ok(v) => v,
+        Err(msg) => return err_response(StatusCode::BAD_REQUEST, msg),
+    };
+    let raw_desc = input
+        .description
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or(parsed.meta_description)
+        .unwrap_or_default();
+    let description = match normalize_description(&raw_desc) {
+        Ok(v) => v,
+        Err(msg) => return err_response(StatusCode::BAD_REQUEST, msg),
+    };
+    let id = match input.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => {
+            let clean = raw.to_ascii_lowercase();
+            if !is_valid_rule_set_id(&clean) {
+                return err_response(
+                    StatusCode::BAD_REQUEST,
+                    "规则集标识无效（仅支持小写字母、数字、-、_，且不可为 geosite-cn）",
+                );
+            }
+            if existing_ids.contains(&clean) {
+                return err_response(StatusCode::CONFLICT, "规则集标识已存在");
+            }
+            clean
+        }
+        None => {
+            let seed_name = if !name.is_empty() && name.chars().any(|c| c.is_ascii_alphanumeric()) {
+                name.clone()
+            } else {
+                derive_name_from_source(&source_hint)
+            };
+            slugify_rule_set_id(&seed_name, &existing_ids)
+        }
+    };
+
+    let now = now_ms();
+    let record = RuleSetRecord {
+        id,
+        name,
+        description,
+        behavior: parsed.detected_behavior.clone(),
+        content: parsed.content,
+        public_enabled: input.public_enabled.unwrap_or(default_true()),
+        created_at: now,
+        updated_at: now,
+    };
+    if let Err(err) = state.db.upsert_rule_set(&record) {
+        return err_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string());
+    }
+    state.bump_rule_sets_revision();
+    crate::admin::audit(
+        &state,
+        Some(&headers),
+        "",
+        "rule_set_import",
+        &record.id,
+        &format!(
+            "kind={} behavior={} skipped={}",
+            kind, record.behavior, parsed.skipped_count
+        ),
+    );
+    let settings = state.get_settings();
+    (
+        StatusCode::CREATED,
+        Json(RuleSetImportResponse {
+            detected_behavior: parsed.detected_behavior,
+            rule_set: to_detail(&settings, &record),
+            skipped_count: parsed.skipped_count,
+            overwritten: false,
+        }),
+    )
+        .into_response()
 }
 
 pub async fn list_rule_sets_handler(
@@ -782,6 +1436,9 @@ mod tests {
     #[test]
     fn sqlite_crud_and_route_parsing() {
         let db = GuardDatabase::open(":memory:").unwrap();
+        let initial_count = db.count_rule_sets().unwrap();
+        assert_eq!(initial_count, 1);
+        assert!(db.get_rule_set(DEFAULT_DIRECT_RULE_SET_ID).unwrap().is_some());
         let rec = RuleSetRecord {
             id: "cn-games".into(),
             name: "CN Games".into(),
@@ -793,9 +1450,9 @@ mod tests {
             updated_at: 10,
         };
         db.upsert_rule_set(&rec).unwrap();
-        assert_eq!(db.count_rule_sets().unwrap(), 1);
+        assert_eq!(db.count_rule_sets().unwrap(), initial_count + 1);
         assert_eq!(db.get_rule_set("cn-games").unwrap().unwrap().name, "CN Games");
-        assert_eq!(db.list_rule_sets().unwrap().len(), 1);
+        assert_eq!(db.list_rule_sets().unwrap().len(), initial_count + 1);
         assert_eq!(db.delete_rule_set("cn-games").unwrap(), 1);
         assert!(db.get_rule_set("cn-games").unwrap().is_none());
 
@@ -809,5 +1466,51 @@ mod tests {
         );
         assert!(parse_public_route("/rulesets/a/b.list").is_none());
         assert!(parse_public_route("/rulesets/geosite-cn.list").is_none());
+    }
+
+    #[test]
+    fn preset_registry_and_import_parsers_work() {
+        let preset = preset_rule_set_by_id(DEFAULT_DIRECT_RULE_SET_ID).expect("preset exists");
+        assert_eq!(preset.behavior, "classical");
+        assert!(preset.public_enabled);
+        let entries = clean_entries(&preset.content);
+        assert_eq!(entries.len(), 28);
+        assert!(entries.contains(&"DOMAIN-SUFFIX,aki-game.com".to_string()));
+        assert!(!is_preset_modified(&preset));
+
+        let mut modified = preset.clone();
+        modified.content.push_str("DOMAIN-SUFFIX,extra.cn\n");
+        assert!(is_preset_modified(&modified));
+
+        // YAML payload extraction + auto behavior detection
+        let yaml_domain = "payload:\n  - '+.foo.cn'\n  - 'exact.bar.cn'\n";
+        let p_dom = parse_and_detect_rule_set(yaml_domain, Some("auto"), false).unwrap();
+        assert_eq!(p_dom.detected_behavior, "domain");
+        assert_eq!(clean_entries(&p_dom.content).len(), 2);
+
+        let yaml_ip = "payload:\n  - '192.0.2.0/24'\n  - '2001:db8::/32'\n";
+        let p_ip = parse_and_detect_rule_set(yaml_ip, None, false).unwrap();
+        assert_eq!(p_ip.detected_behavior, "ipcidr");
+        assert_eq!(clean_entries(&p_ip.content).len(), 2);
+
+        // JSON rule set export format
+        let json_rs = r#"{"format":"subgate.ruleset","name":"My List","description":"demo","behavior":"classical","content":"DOMAIN-SUFFIX,example.com\n"}"#;
+        let p_json = parse_and_detect_rule_set(json_rs, Some("auto"), false).unwrap();
+        assert_eq!(p_json.detected_behavior, "classical");
+        assert_eq!(p_json.meta_name.as_deref(), Some("My List"));
+        assert_eq!(p_json.meta_description.as_deref(), Some("demo"));
+
+        // skip_invalid filters incompatible lines and counts them
+        let dirty = "# comment\nDOMAIN-SUFFIX,ok.cn\nMATCH,DIRECT\nRULE-SET,nested\n";
+        assert!(parse_and_detect_rule_set(dirty, Some("classical"), false).is_err());
+        let p_skip = parse_and_detect_rule_set(dirty, Some("classical"), true).unwrap();
+        assert_eq!(p_skip.skipped_count, 2);
+        assert_eq!(clean_entries(&p_skip.content), vec!["DOMAIN-SUFFIX,ok.cn"]);
+
+        assert_eq!(
+            derive_name_from_source("https://example.com/rules/cn_games.yaml"),
+            "cn games"
+        );
+        assert_eq!(derive_name_from_source("my-direct.list"), "my direct");
     }
 }

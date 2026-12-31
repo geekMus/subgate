@@ -2154,7 +2154,13 @@ async fn public_fallback_handler(
             if !settings.builtin_rules_enabled {
                 return public_error_response(&method, &headers, StatusCode::NOT_FOUND, &state);
             }
-            let etag = format!("\"{}\"", crate::builtin_rules::asset_hash(rule));
+            let rendered = crate::rule_center::render_public_ini_text(
+                rule.static_config,
+                &state.db,
+                &settings,
+                true,
+            );
+            let etag = format!("\"{}\"", crate::auth::sha256_hex(&rendered));
             let not_modified = headers
                 .get(header::IF_NONE_MATCH)
                 .and_then(|value| value.to_str().ok())
@@ -2178,7 +2184,7 @@ async fn public_fallback_handler(
                 .body(if head_only {
                     Body::empty()
                 } else {
-                    Body::from(rule.static_config)
+                    Body::from(rendered)
                 })
                 .unwrap();
             apply_security_headers(res.headers_mut(), false);
@@ -2214,7 +2220,13 @@ async fn public_fallback_handler(
                     && let Some(project_rule) =
                         crate::project_rules::resolve_or_embedded(&settings, &id)
                 {
-                    let etag = project_rule.etag.clone();
+                    let content = crate::rule_center::render_public_ini_text(
+                        &project_rule.content,
+                        &state.db,
+                        &settings,
+                        true,
+                    );
+                    let etag = format!("\"{}\"", crate::auth::sha256_hex(&content));
                     let not_modified = headers
                         .get(header::IF_NONE_MATCH)
                         .and_then(|value| value.to_str().ok())
@@ -2238,7 +2250,7 @@ async fn public_fallback_handler(
                         .body(if head_only {
                             Body::empty()
                         } else {
-                            Body::from(project_rule.content)
+                            Body::from(content)
                         })
                         .unwrap();
                     apply_security_headers(res.headers_mut(), false);
@@ -2303,7 +2315,14 @@ async fn public_fallback_handler(
             if !referenced {
                 return public_error_response(&method, &headers, StatusCode::NOT_FOUND, &state);
             }
-            let etag = project_rule.etag.clone();
+            let settings = state.get_settings();
+            let content = crate::rule_center::render_public_ini_text(
+                &project_rule.content,
+                &state.db,
+                &settings,
+                true,
+            );
+            let etag = format!("\"{}\"", crate::auth::sha256_hex(&content));
             let not_modified = headers
                 .get(header::IF_NONE_MATCH)
                 .and_then(|value| value.to_str().ok())
@@ -2327,7 +2346,7 @@ async fn public_fallback_handler(
                 .body(if head_only {
                     Body::empty()
                 } else {
-                    Body::from(project_rule.content)
+                    Body::from(content)
                 })
                 .unwrap();
             apply_security_headers(res.headers_mut(), false);
@@ -3233,6 +3252,14 @@ pub fn build_admin_router(state: AppState) -> Router {
             "/api/admin/rule-sets",
             get(crate::rule_sets::list_rule_sets_handler)
                 .post(crate::rule_sets::create_rule_set_handler),
+        )
+        .route(
+            "/api/admin/rule-sets/presets",
+            get(crate::rule_sets::list_rule_set_presets_handler),
+        )
+        .route(
+            "/api/admin/rule-sets/import",
+            post(crate::rule_sets::import_rule_set_handler),
         )
         .route(
             "/api/admin/rule-sets/validate",

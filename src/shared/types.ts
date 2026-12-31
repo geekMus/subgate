@@ -267,6 +267,8 @@ export interface RuleSetSummary {
   description: string;
   behavior: RuleSetBehavior | string;
   publicEnabled: boolean;
+  isPreset?: boolean;
+  presetModified?: boolean;
   ruleCount: number;
   referencedBy: RuleSetRef[];
   publicListUrl: string;
@@ -277,6 +279,40 @@ export interface RuleSetSummary {
 
 export interface RuleSetDetail extends RuleSetSummary {
   content: string;
+}
+
+export interface RuleSetPresetItem {
+  id: string;
+  name: string;
+  description: string;
+  behavior: RuleSetBehavior | string;
+  ruleCount: number;
+  exists: boolean;
+  modified: boolean;
+  publicListUrl: string;
+  publicYamlUrl: string;
+}
+
+export interface RuleSetImportInput {
+  kind: "preset" | "url" | "file";
+  presetId?: string;
+  overwrite?: boolean;
+  url?: string;
+  filename?: string;
+  content?: string;
+  id?: string;
+  name?: string;
+  description?: string;
+  behavior?: "auto" | RuleSetBehavior | string;
+  publicEnabled?: boolean;
+  skipInvalid?: boolean;
+}
+
+export interface RuleSetImportResponse {
+  ruleSet: RuleSetDetail;
+  detectedBehavior: RuleSetBehavior | string;
+  skippedCount: number;
+  overwritten: boolean;
 }
 
 export interface RuleSetInput {

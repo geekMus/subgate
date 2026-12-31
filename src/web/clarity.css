@@ -705,7 +705,7 @@
   line-height: 1.65;
 }
 
-.st-el-dialog .st-dialog-body pre {
+.st-el-dialog .st-dialog-body pre:not(.sg-ce-backdrop) {
   font-size: 12px;
   line-height: 1.65;
 }

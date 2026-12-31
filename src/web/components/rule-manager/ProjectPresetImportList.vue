@@ -160,7 +160,7 @@ const emit = defineEmits<{
               :loading="busyAction === `${card.id}:test`"
               @click="emit('import', { card, channel: 'test' })"
             >
-              {{ t("admin.testChannel") }}
+              {{ t("ruleHistory.importTest") }}
             </UiButton>
           </template>
           <UiButton

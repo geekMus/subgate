@@ -275,6 +275,45 @@ impl Plan {
             .map(|(snapshot, _)| snapshot)
     }
 
+    fn resolve_local_sets_with(
+        &mut self,
+        documents: &mut Vec<String>,
+        mut load: impl FnMut(&str) -> Result<crate::rule_sets::RuleSetRecord, Failure>,
+    ) -> Result<(), Failure> {
+        if self.local_sets.is_empty() {
+            return Ok(());
+        }
+        for id in &self.local_sets {
+            let record = load(id)?;
+            let lines = crate::rule_sets::to_classical_lines(&record);
+            if lines.is_empty() {
+                return Err(unsupported());
+            }
+            let mut text = lines.join("\n");
+            text.push('\n');
+            documents.push(text);
+        }
+        let local_start = self.lists.len();
+        for entry in &mut self.rules.entries {
+            if let Entry::LocalSet { target, index } = entry {
+                let list_idx = local_start + *index;
+                let target = target.clone();
+                *entry = Entry::List {
+                    target,
+                    index: list_idx,
+                };
+            }
+        }
+        for _ in &self.local_sets {
+            self.lists.push(
+                Url::parse("https://raw.githubusercontent.com/subgate/local/main/set.list")
+                    .expect("static placeholder"),
+            );
+        }
+        self.local_sets.clear();
+        Ok(())
+    }
+
     fn finish_for(
         mut self,
         mut documents: Vec<String>,
@@ -381,41 +420,13 @@ async fn prepare_for(
         } else {
             None
         };
-        if !plan.local_sets.is_empty() {
-            for id in &plan.local_sets {
-                let record = state
-                    .db
-                    .get_rule_set(id)
-                    .map_err(|_| Failure::UNAVAILABLE)?
-                    .ok_or(Failure::RULE)?;
-                let lines = crate::rule_sets::to_classical_lines(&record);
-                if lines.is_empty() {
-                    return Err(unsupported());
-                }
-                let mut text = lines.join("\n");
-                text.push('\n');
-                documents.push(text);
-            }
-            // Rewrite Entry::LocalSet to Entry::List targeting the appended documents.
-            let local_start = plan.lists.len();
-            for entry in &mut plan.rules.entries {
-                if let Entry::LocalSet { target, index } = entry {
-                    let list_idx = local_start + *index;
-                    let target = target.clone();
-                    *entry = Entry::List {
-                        target,
-                        index: list_idx,
-                    };
-                }
-            }
-            for _ in &plan.local_sets {
-                plan.lists.push(
-                    Url::parse("https://raw.githubusercontent.com/subgate/local/main/set.list")
-                        .expect("static placeholder"),
-                );
-            }
-            plan.local_sets.clear();
-        }
+        plan.resolve_local_sets_with(&mut documents, |id| {
+            state
+                .db
+                .get_rule_set(id)
+                .map_err(|_| Failure::UNAVAILABLE)?
+                .ok_or(Failure::RULE)
+        })?;
         if let Some(base) = base_doc {
             documents.push(base);
         }

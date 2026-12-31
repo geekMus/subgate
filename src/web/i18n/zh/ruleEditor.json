@@ -1,7 +1,7 @@
 {
   "addFallbackRule": "添加兜底规则",
   "addInlineRule": "添加内联规则",
-  "addRuleset": "添加规则集",
+  "addRuleset": "添加远程规则",
   "ads": "广告",
   "advancedRegionGroupAssignment": "高级 · 策略组如何引用地区组",
   "advancedRegionGroupSpeedTestTemplate": "高级 · 地区组测速模板",
@@ -166,7 +166,8 @@
   "toleranceMs": "容差（毫秒）",
   "unitedStates": "美国",
   "whetherUseVirtualNicTunSystem": "无论使用虚拟网卡（TUN）还是系统代理，都建议在客户端开启严格路由（strict-route）；浏览器防 WebRTC 泄露建议搭配扩展限制非代理 UDP。",
-  "addLocalRuleSet": "添加规则集",
+  "addLocalRuleSet": "引用规则集",
+  "remoteRuleset": "远程规则",
   "autoRenameExample": "🇭🇰 香港 01 · 家宽 · 高速",
   "autoRenameFallbackExample": "🌐 节点 01（未识别地区）",
   "autoRenameNodes": "按真实地址自动重命名节点",

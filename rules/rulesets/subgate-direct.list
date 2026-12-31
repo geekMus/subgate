@@ -1,0 +1,31 @@
+# Subgate 内置默认直连规则集（国服游戏与资源 CDN 专属域名）
+# 避免 Fake-IP + no-resolve 模式下国内游戏资源流量落入漏网之鱼；不含海外服域名。
+# 可在「规则管理 → 规则集」中自由编辑、删除或重新导入。
+DOMAIN-SUFFIX,aki-game.com
+DOMAIN-SUFFIX,aki-game2.com
+DOMAIN-SUFFIX,kurogame.com
+DOMAIN-SUFFIX,kurogames.com
+DOMAIN-SUFFIX,kurobbs.com
+DOMAIN-SUFFIX,mihoyo.com
+DOMAIN-SUFFIX,yuanshen.com
+DOMAIN-SUFFIX,bhsr.com
+DOMAIN-SUFFIX,bh3.com
+DOMAIN-SUFFIX,hypergryph.com
+DOMAIN-SUFFIX,hypergryph.cn
+DOMAIN-SUFFIX,hypergryph.net
+DOMAIN-SUFFIX,biligame.com
+DOMAIN-SUFFIX,biligame.net
+DOMAIN-SUFFIX,bilibiligame.cn
+DOMAIN-SUFFIX,bilibiligame.net
+DOMAIN-SUFFIX,taptap.cn
+DOMAIN-SUFFIX,taptapdada.com
+DOMAIN-SUFFIX,tapimg.com
+DOMAIN-SUFFIX,tapimg.net
+DOMAIN-SUFFIX,papegames.com
+DOMAIN-SUFFIX,papegames.cn
+DOMAIN-SUFFIX,seasungames.com
+DOMAIN-SUFFIX,xishanju.com
+DOMAIN-SUFFIX,herogame.com
+DOMAIN-SUFFIX,wegameplus.com
+DOMAIN-SUFFIX,tencent-gcloud.com
+DOMAIN-SUFFIX,tencentstart.com

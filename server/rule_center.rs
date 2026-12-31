@@ -4565,6 +4565,7 @@ pub fn render_public_ini(
                 let id = value.to_ascii_lowercase();
                 if let Some(rs) = rs_map.get(&id) {
                     if rs.public_enabled
+                        && rs.behavior.eq_ignore_ascii_case("classical")
                         && let Some(b) = base
                     {
                         out.push_str(&format!("ruleset={target},{b}/rulesets/{}.list\n", rs.id));
@@ -4603,6 +4604,74 @@ pub fn render_public_ini(
         }
     }
     out
+}
+
+/// Rewrite any `ruleset=<target>,ruleset:<id>` lines inside a raw INI string
+/// for external subconverter backends. Classical public rule sets become
+/// hosted `.list` URLs when a valid `public_base_url` is configured; otherwise
+/// entries are expanded inline.
+pub fn render_public_ini_text(
+    raw_ini: &str,
+    db: &crate::db::GuardDatabase,
+    settings: &RuntimeSettings,
+    fallback_preset: bool,
+) -> String {
+    if !raw_ini.contains("ruleset:") {
+        return raw_ini.to_string();
+    }
+    let rs_map = load_rule_set_map(db);
+    let base = valid_public_base(settings);
+    let mut out = String::with_capacity(raw_ini.len());
+    for line in raw_ini.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("ruleset=")
+            && let Some((target_raw, tail_raw)) = rest.split_once(',')
+            && let Some(id_raw) = tail_raw.trim().strip_prefix("ruleset:")
+        {
+            let target = target_raw.trim();
+            let id = id_raw.trim().to_ascii_lowercase();
+            let preset_fallback = if fallback_preset && !rs_map.contains_key(&id) {
+                crate::rule_sets::preset_rule_set_by_id(&id)
+            } else {
+                None
+            };
+            let rs_opt = rs_map.get(&id).or(preset_fallback.as_ref());
+            if let Some(rs) = rs_opt {
+                if rs.public_enabled
+                    && rs.behavior.eq_ignore_ascii_case("classical")
+                    && let Some(b) = base
+                {
+                    out.push_str(&format!("ruleset={target},{b}/rulesets/{}.list\n", rs.id));
+                } else {
+                    for rule_line in crate::rule_sets::to_classical_lines(rs) {
+                        out.push_str(&format!("ruleset={target},[]{rule_line}\n"));
+                    }
+                }
+            }
+            continue;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
+
+fn ensure_referenced_preset_rule_sets(state: &AppState, spec: &RuleSpec) {
+    let mut changed = false;
+    for entry in &spec.entries {
+        if !entry.kind.trim().eq_ignore_ascii_case("ruleset") {
+            continue;
+        }
+        let id = entry.value.trim().to_ascii_lowercase();
+        if crate::rule_sets::is_preset_rule_set_id(&id)
+            && let Ok(true) = crate::rule_sets::ensure_preset_rule_set_in_db(&state.db, &id)
+        {
+            changed = true;
+        }
+    }
+    if changed {
+        state.bump_rule_sets_revision();
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -5432,6 +5501,7 @@ pub async fn import_rule_handler(
         Ok(rule) => rule,
         Err((status, message)) => return err_response(status, &message),
     };
+    ensure_referenced_preset_rule_sets(&state, &rule.spec);
     if let Err(error) = persist_rule_settings(&state, settings.clone()) {
         return err_response(StatusCode::INTERNAL_SERVER_ERROR, &error);
     }
@@ -5901,6 +5971,7 @@ pub async fn restore_preset_rule_handler(
         Ok(rule) => rule,
         Err(message) => return err_response(StatusCode::BAD_REQUEST, &message),
     };
+    ensure_referenced_preset_rule_sets(&state, &rule.spec);
     if let Err(error) = persist_rule_settings(&state, settings.clone()) {
         return err_response(StatusCode::INTERNAL_SERVER_ERROR, &error);
     }
@@ -6073,6 +6144,7 @@ pub async fn reset_rule_handler(
             return err_response(StatusCode::BAD_REQUEST, &message);
         }
     }
+    ensure_referenced_preset_rule_sets(&state, &updated.spec);
     if let Err(error) = persist_rule_settings(&state, settings.clone()) {
         return err_response(StatusCode::INTERNAL_SERVER_ERROR, &error);
     }
