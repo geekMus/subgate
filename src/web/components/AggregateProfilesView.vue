@@ -1286,25 +1286,6 @@ onMounted(() => {
               </div>
               <UiSwitch v-model="form.dedupNodes" :label="t('profiles.smartDedup')" />
             </div>
-
-            <div class="st-agg-toggle-row is-column-desc" :class="{ 'is-active': form.renameNodes }">
-              <div class="min-w-0 flex-1">
-                <div class="flex items-start justify-between gap-3">
-                  <div class="min-w-0 flex-1">
-                    <p class="st-agg-toggle-row__title">{{ t("profiles.autoRenameNodes") }}</p>
-                    <p class="st-agg-toggle-row__desc">
-                      {{ t("profiles.rewritesNodeNamesRegionIndexTrait") }}
-                    </p>
-                  </div>
-                  <UiSwitch v-model="form.renameNodes" :label="t('profiles.autoRenameNodes')" />
-                </div>
-                <div class="st-agg-rename-preview" :class="{ 'is-active': form.renameNodes }">
-                  <span class="st-agg-rename-preview__label">{{ t("profiles.example") }}</span>
-                  <span class="st-agg-rename-preview__chip">{{ t("profiles.hk01ResidentialFast") }}</span>
-                  <span class="st-agg-rename-preview__fallback">{{ t("profiles.shownNode02RegionUnrecognized") }}</span>
-                </div>
-              </div>
-            </div>
           </div>
         </section>
 

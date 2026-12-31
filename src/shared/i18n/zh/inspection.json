@@ -145,6 +145,7 @@
   "undetermined": "未能确定",
   "unknownDefaultPolicy": "未能确定默认分流策略（缺少可用兜底规则或目标信息）",
   "unknownGroupMember": "策略组「{group}」引用了未知成员：{member}",
+  "unknownRuleSet": "第 {index} 条引用的规则集「{value}」不存在或标识无效",
   "unnamedRule": "未命名规则",
   "videoStreaming": "影音与流媒体",
   "viewPolicyGroups": "查看策略组"

@@ -1608,6 +1608,8 @@ async fn apply_region_policy_with_profile(
         removed_groups: profile.removed_groups.clone(),
         drop_direct_only_groups: profile.drop_direct_only_groups,
         prevent_dns_leak: profile.prevent_dns_leak,
+        auto_rename_nodes: profile.auto_rename_nodes,
+        node_rename_keep_traits: profile.node_rename_keep_traits,
     };
     let prepared = crate::region_policy::parse_clash_document(&response.body);
     let mut enrichment = crate::node_geo::GeoEnrichment::default();
@@ -3022,8 +3024,9 @@ async fn handle_guarded_request(
         let base = policy_fingerprint_for(&parsed, &settings, dynamic_config_rule.as_ref())
             .unwrap_or_default();
         let allow_create = is_default_remote_config(&parsed.config_url, &settings.remote_configs);
+        let rs_rev = state.rule_sets_revision();
         let mut extra = format!(
-            "mask={mask_enabled}|ac={allow_create}|name={}|brand={}",
+            "mask={mask_enabled}|ac={allow_create}|rs={rs_rev}|name={}|brand={}",
             settings.default_subscription_name, settings.brand_name
         );
         if upstream_query != query_raw {

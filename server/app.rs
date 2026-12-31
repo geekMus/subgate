@@ -174,6 +174,7 @@ pub struct AppState {
     admin_auth: Arc<RwLock<AdminCredential>>,
     settings: Arc<RwLock<Arc<RuntimeSettings>>>,
     settings_revision: Arc<AtomicU64>,
+    rule_sets_revision: Arc<AtomicU64>,
     trusted_proxies: Arc<RwLock<Arc<TrustedProxySet>>>,
     pending_totp: Arc<Mutex<Option<String>>>,
 }
@@ -251,6 +252,7 @@ impl AppState {
             admin_auth: Arc::new(RwLock::new(admin_auth)),
             settings: Arc::new(RwLock::new(Arc::new(initial_settings))),
             settings_revision: Arc::new(AtomicU64::new(1)),
+            rule_sets_revision: Arc::new(AtomicU64::new(1)),
             trusted_proxies: Arc::new(RwLock::new(Arc::new(initial_trusted_proxies))),
             pending_totp: Arc::new(Mutex::new(None)),
         })
@@ -262,6 +264,14 @@ impl AppState {
 
     pub fn settings_revision(&self) -> u64 {
         self.settings_revision.load(Ordering::Acquire)
+    }
+
+    pub fn rule_sets_revision(&self) -> u64 {
+        self.rule_sets_revision.load(Ordering::Acquire)
+    }
+
+    pub fn bump_rule_sets_revision(&self) {
+        self.rule_sets_revision.fetch_add(1, Ordering::AcqRel);
     }
 
     pub fn set_settings(&self, next: RuntimeSettings) {
@@ -2070,6 +2080,68 @@ async fn public_fallback_handler(
         );
     }
 
+    if path.starts_with(crate::rule_sets::RULE_SET_ROUTE_PREFIX) {
+        if method != Method::GET && method != Method::HEAD {
+            let mut res =
+                public_error_response(&method, &headers, StatusCode::METHOD_NOT_ALLOWED, &state);
+            res.headers_mut()
+                .insert(header::ALLOW, HeaderValue::from_static("GET,HEAD"));
+            return res;
+        }
+        let Some((id, is_yaml)) = crate::rule_sets::parse_public_route(&path) else {
+            return public_error_response(&method, &headers, StatusCode::NOT_FOUND, &state);
+        };
+        let Ok(Some(record)) = state.db.get_rule_set(&id) else {
+            return public_error_response(&method, &headers, StatusCode::NOT_FOUND, &state);
+        };
+        if !record.public_enabled {
+            return public_error_response(&method, &headers, StatusCode::NOT_FOUND, &state);
+        }
+        let (body, content_type) = if is_yaml {
+            (
+                crate::rule_sets::render_yaml_text(&record),
+                "text/yaml; charset=utf-8",
+            )
+        } else {
+            (
+                crate::rule_sets::render_list_text(&record),
+                "text/plain; charset=utf-8",
+            )
+        };
+        let etag = crate::rule_sets::rule_set_etag(&body);
+        let not_modified = headers
+            .get(header::IF_NONE_MATCH)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| {
+                value
+                    .split(',')
+                    .any(|part| part.trim() == etag || part.trim() == "*")
+            });
+        if not_modified {
+            let mut res = Response::builder()
+                .status(StatusCode::NOT_MODIFIED)
+                .header(header::ETAG, etag)
+                .header(header::CACHE_CONTROL, "public, max-age=60")
+                .body(Body::empty())
+                .unwrap();
+            apply_security_headers(res.headers_mut(), false);
+            return res;
+        }
+        let mut res = Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, content_type)
+            .header(header::CACHE_CONTROL, "public, max-age=60")
+            .header(header::ETAG, etag)
+            .body(if method == Method::HEAD {
+                Body::empty()
+            } else {
+                Body::from(body)
+            })
+            .unwrap();
+        apply_security_headers(res.headers_mut(), false);
+        return res;
+    }
+
     if path.starts_with(crate::rule_center::RULE_ROUTE_PREFIX) {
         if method != Method::GET && method != Method::HEAD {
             let mut res = public_error_response(&method, &headers, StatusCode::METHOD_NOT_ALLOWED, &state);
@@ -2172,7 +2244,8 @@ async fn public_fallback_handler(
                     apply_security_headers(res.headers_mut(), false);
                     return res;
                 }
-                let etag = crate::rule_center::rule_ini_etag(rule);
+                let content = crate::rule_center::render_public_ini(rule, &state.db, &settings);
+                let etag = format!("\"{}\"", crate::auth::sha256_hex(&content));
                 let not_modified = headers
                     .get(header::IF_NONE_MATCH)
                     .and_then(|value| value.to_str().ok())
@@ -2187,7 +2260,6 @@ async fn public_fallback_handler(
                     apply_security_headers(res.headers_mut(), false);
                     return res;
                 }
-                let content = crate::rule_center::render_ini(rule);
                 let head_only = method == Method::HEAD;
                 let mut res = Response::builder()
                     .status(StatusCode::OK)
@@ -3152,6 +3224,25 @@ pub fn build_admin_router(state: AppState) -> Router {
         .route(
             "/api/admin/rules/{id}/export",
             get(crate::rule_center::export_rule_handler),
+        )
+        .route(
+            "/api/admin/rules/export-preview",
+            post(crate::rule_center::export_rule_preview_handler),
+        )
+        .route(
+            "/api/admin/rule-sets",
+            get(crate::rule_sets::list_rule_sets_handler)
+                .post(crate::rule_sets::create_rule_set_handler),
+        )
+        .route(
+            "/api/admin/rule-sets/validate",
+            post(crate::rule_sets::validate_rule_set_handler),
+        )
+        .route(
+            "/api/admin/rule-sets/{id}",
+            get(crate::rule_sets::get_rule_set_handler)
+                .put(crate::rule_sets::update_rule_set_handler)
+                .delete(crate::rule_sets::delete_rule_set_handler),
         )
         .route(
             "/api/admin/rules/{id}/reset",

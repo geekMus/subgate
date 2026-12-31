@@ -12,6 +12,7 @@ import type {
   RuleParseResponse,
   RulePostprocessProfile,
   RulePreview,
+  RuleSetSummary,
   RuleSourceInfo,
   RuleSpec,
   RuleStats,
@@ -66,9 +67,11 @@ import {
 import RuleDiagnosticsPanel from "./rule-manager/RuleDiagnosticsPanel.vue";
 import RuleDynamicDrawer from "./rule-manager/RuleDynamicDrawer.vue";
 import RuleEntryTable from "./rule-manager/RuleEntryTable.vue";
+import RuleExportDialog from "./rule-manager/RuleExportDialog.vue";
 import RuleGroupSidebar, { type GroupFilterKey } from "./rule-manager/RuleGroupSidebar.vue";
 import RuleImportDialog from "./rule-manager/RuleImportDialog.vue";
 import RuleRevisionDialog from "./rule-manager/RuleRevisionDialog.vue";
+import RuleSetPanel from "./rule-manager/RuleSetPanel.vue";
 import RuleInspectReportDialog from "./rule-inspect/RuleInspectReportDialog.vue";
 import ConfirmDialog from "./ui/ConfirmDialog.vue";
 import UiConfirmPopover from "./ui/UiConfirmPopover.vue";
@@ -124,6 +127,10 @@ const pendingFocusEntryId = ref("");
 // ---------------------------------------------------------------------------
 
 const rules = ref<RuleSummary[]>([]);
+const ruleSets = ref<RuleSetSummary[]>([]);
+const loadingRuleSets = ref(false);
+const ruleSetsLoaded = ref(false);
+const libraryTab = ref<"rules" | "rulesets">("rules");
 const loadingRules = ref(true);
 const rulesLoaded = ref(false);
 const rulesError = ref("");
@@ -214,6 +221,19 @@ async function loadRules() {
   }
 }
 
+async function loadRuleSets() {
+  loadingRuleSets.value = true;
+  try {
+    const result = await api.ruleSets();
+    ruleSets.value = Array.isArray(result.ruleSets) ? result.ruleSets : [];
+    ruleSetsLoaded.value = true;
+  } catch (err) {
+    emit("notify", err instanceof Error ? err.message : t("common.unknownError"), "err");
+  } finally {
+    loadingRuleSets.value = false;
+  }
+}
+
 async function loadDefaultGroup() {
   if (defaultRuleGroup.value) return;
   try {
@@ -271,6 +291,8 @@ function emptyDraft(): RuleDraft {
       removedGroups: [],
       dropDirectOnlyGroups: true,
       preventDnsLeak: true,
+      autoRenameNodes: false,
+      nodeRenameKeepTraits: true,
     },
     createdAt: 0,
     updatedAt: 0,
@@ -411,69 +433,40 @@ function handleRevisionRestored(detail: RuleDetail) {
 }
 
 const importDialogOpen = ref(false);
+const exportDialogOpen = ref(false);
+const exportTarget = ref<{
+  ruleId: string;
+  name: string;
+  description: string;
+  spec: RuleSpec;
+  profile: RulePostprocessProfile;
+} | null>(null);
 const exportingRule = ref(false);
 
-function buildRuleExportFileName(id: string, name: string): string {
-  const raw = (id || name || "draft").trim();
-  const slug = raw
-    .toLowerCase()
-    .replace(/[^a-z0-9\u4e00-\u9fa5_-]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 48);
-  return `subgate-rule-${slug || "draft"}.json`;
-}
-
-function downloadRuleExportPayload(payload: Record<string, unknown>, id: string, name: string): void {
-  const blob = new Blob([`${JSON.stringify(payload, null, 2)}\n`], {
-    type: "application/json;charset=utf-8",
-  });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = buildRuleExportFileName(id, name);
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  URL.revokeObjectURL(url);
-}
-
 async function exportCurrentRule(): Promise<void> {
-  if (exportingRule.value) return;
-  exportingRule.value = true;
-  try {
-    let payload: Record<string, unknown>;
-    if (currentRuleId.value && !workspaceDirty.value) {
-      payload = await api.exportRule(currentRuleId.value);
-    } else {
-      payload = {
-        format: "subgate.rule",
-        version: 1,
-        exportedAt: Date.now(),
-        id: currentRuleId.value || "",
-        name: draft.value.name.trim() || t("inspection.unnamedRule"),
-        description: draft.value.description,
-        tags: [],
-        source: cloneData(draft.value.source),
-        spec: cloneData(draft.value.spec),
-        profile: cloneData(draft.value.profile),
-      };
-    }
-    downloadRuleExportPayload(payload, currentRuleId.value, draft.value.name);
-    emit("notify", t("rules.ruleExported"), "ok");
-  } catch (err) {
-    emit("notify", err instanceof Error ? err.message : t("rules.failedExportRule"), "err");
-  } finally {
-    exportingRule.value = false;
-  }
+  exportTarget.value = {
+    ruleId: currentRuleId.value || "",
+    name: draft.value.name.trim() || t("inspection.unnamedRule"),
+    description: draft.value.description,
+    spec: cloneData(draft.value.spec),
+    profile: cloneData(draft.value.profile),
+  };
+  exportDialogOpen.value = true;
 }
 
 async function exportRuleBySummary(rule: RuleSummary): Promise<void> {
   if (exportingRule.value) return;
   exportingRule.value = true;
   try {
-    const payload = await api.exportRule(rule.id);
-    downloadRuleExportPayload(payload, rule.id, rule.name);
-    emit("notify", t("rules.ruleExported"), "ok");
+    const detail = await api.ruleDetail(rule.id);
+    exportTarget.value = {
+      ruleId: detail.id,
+      name: detail.name,
+      description: detail.description,
+      spec: cloneData(detail.spec),
+      profile: cloneData(detail.profile),
+    };
+    exportDialogOpen.value = true;
   } catch (err) {
     emit("notify", err instanceof Error ? err.message : t("rules.failedExportRule"), "err");
   } finally {
@@ -857,7 +850,7 @@ watch(
 // Entry & group mutations
 // ---------------------------------------------------------------------------
 
-function onAddEntry(kind: "inline" | "url" | "final", target?: string) {
+function onAddEntry(kind: "inline" | "url" | "ruleset" | "final", target?: string) {
   if (readOnlyMode.value) return;
   cancelScheduledValidate();
   const resolvedTarget = target || draft.value.spec.groups[0]?.name || "DIRECT";
@@ -865,6 +858,15 @@ function onAddEntry(kind: "inline" | "url" | "final", target?: string) {
     const entry = createEmptyEntry("inline", resolvedTarget);
     entry.value = "FINAL";
     draft.value.spec.entries.push(entry);
+    flashHighlight(entry.id);
+    scheduleValidate(180);
+    return;
+  }
+  if (kind === "ruleset") {
+    const firstId = ruleSets.value[0]?.id ?? "";
+    const entry = createEmptyEntry("ruleset", resolvedTarget);
+    entry.value = firstId;
+    draft.value.spec.entries.unshift(entry);
     flashHighlight(entry.id);
     scheduleValidate(180);
     return;
@@ -1571,6 +1573,7 @@ function onBeforeUnload(event: BeforeUnloadEvent) {
 
 onMounted(() => {
   void loadRules();
+  void loadRuleSets();
   void loadDefaultGroup();
   window.addEventListener("beforeunload", onBeforeUnload);
   window.addEventListener("keydown", onKeydown);
@@ -1636,7 +1639,42 @@ onBeforeUnmount(() => {
         </div>
       </section>
 
-      <section class="st-card sg-lib-card">
+      <div class="sg-center-tabs" role="tablist" :aria-label="t('rules.ruleStudio')">
+        <button
+          type="button"
+          role="tab"
+          class="sg-center-tab"
+          :class="{ 'is-active': libraryTab === 'rules' }"
+          :aria-selected="libraryTab === 'rules'"
+          @click="libraryTab = 'rules'"
+        >
+          {{ t("rules.routingRulesTab") }}
+          <span class="sg-lib-tab__count">{{ libraryStats.total }}</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          class="sg-center-tab"
+          :class="{ 'is-active': libraryTab === 'rulesets' }"
+          :aria-selected="libraryTab === 'rulesets'"
+          @click="libraryTab = 'rulesets'"
+        >
+          {{ t("rules.localRuleSets") }}
+          <span class="sg-lib-tab__count">{{ ruleSets.length }}</span>
+        </button>
+      </div>
+
+      <RuleSetPanel
+        v-if="libraryTab === 'rulesets'"
+        :rule-sets="ruleSets"
+        :loading="loadingRuleSets"
+        :loaded="ruleSetsLoaded"
+        @refresh="loadRuleSets"
+        @changed="() => { void loadRuleSets(); void loadRules(); }"
+        @notify="(msg, tone) => emit('notify', msg, tone)"
+      />
+
+      <section v-else class="st-card sg-lib-card">
         <div class="sg-lib-toolbar-wrap">
           <div class="sg-lib-toolbar">
             <div class="sg-lib-search">
@@ -2149,6 +2187,7 @@ onBeforeUnmount(() => {
           <RuleEntryTable
             :entries="draft.spec.entries"
             :groups="draft.spec.groups"
+            :rule-sets="ruleSets"
             :extra-rules="draft.profile.extraRules"
             :selected-filter="selectedGroupFilter"
             :target-options="targetOptions"
@@ -2214,6 +2253,17 @@ onBeforeUnmount(() => {
       :existing-rules="rules"
       @imported="handleRuleImported"
       @open-existing="handleOpenExistingRule"
+      @notify="(msg, tone) => emit('notify', msg, tone)"
+    />
+
+    <RuleExportDialog
+      v-if="exportTarget"
+      v-model:open="exportDialogOpen"
+      :rule-id="exportTarget.ruleId"
+      :name="exportTarget.name"
+      :description="exportTarget.description"
+      :spec="exportTarget.spec"
+      :profile="exportTarget.profile"
       @notify="(msg, tone) => emit('notify', msg, tone)"
     />
 
@@ -3302,5 +3352,40 @@ onBeforeUnmount(() => {
     width: 100%;
   }
 
+}
+
+.sg-center-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--st-line);
+  border-radius: var(--st-r-lg);
+  background: var(--st-bg-soft);
+  width: fit-content;
+  max-width: 100%;
+}
+
+.sg-center-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--st-r-md, 8px);
+  background: transparent;
+  color: var(--st-ink-2);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background var(--st-t-fast) var(--st-ease), color var(--st-t-fast) var(--st-ease);
+}
+
+.sg-center-tab.is-active {
+  background: var(--st-bg);
+  color: var(--st-brand-text);
+  font-weight: 600;
+  box-shadow: var(--st-shadow-1);
 }
 </style>

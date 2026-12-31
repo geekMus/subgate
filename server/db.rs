@@ -1778,6 +1778,17 @@ impl GuardDatabase {
             CREATE INDEX IF NOT EXISTS idx_rule_revisions_rule_created
               ON rule_revisions (rule_id, created_at DESC, id DESC);
 
+            CREATE TABLE IF NOT EXISTS rule_sets (
+              id TEXT PRIMARY KEY,
+              name TEXT NOT NULL,
+              description TEXT NOT NULL DEFAULT '',
+              behavior TEXT NOT NULL DEFAULT 'classical',
+              content TEXT NOT NULL DEFAULT '',
+              public_enabled INTEGER NOT NULL DEFAULT 1,
+              created_at INTEGER NOT NULL,
+              updated_at INTEGER NOT NULL
+            );
+
             DROP TABLE IF EXISTS rule_profiles;
             ",
         )?;
@@ -4523,6 +4534,95 @@ impl GuardDatabase {
                )",
             params![rule_id, keep_i64],
         )
+    }
+
+    pub fn list_rule_sets(&self) -> rusqlite::Result<Vec<crate::rule_sets::RuleSetRecord>> {
+        let conn = self.read_guard();
+        let mut stmt = conn.prepare(
+            "SELECT id, name, description, behavior, content, public_enabled, created_at, updated_at
+             FROM rule_sets
+             ORDER BY updated_at DESC, id ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(crate::rule_sets::RuleSetRecord {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                description: row.get(2)?,
+                behavior: row.get(3)?,
+                content: row.get(4)?,
+                public_enabled: row.get::<_, i64>(5)? != 0,
+                created_at: row.get(6)?,
+                updated_at: row.get(7)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    pub fn get_rule_set(
+        &self,
+        id: &str,
+    ) -> rusqlite::Result<Option<crate::rule_sets::RuleSetRecord>> {
+        let conn = self.read_guard();
+        conn.query_row(
+            "SELECT id, name, description, behavior, content, public_enabled, created_at, updated_at
+             FROM rule_sets
+             WHERE id = ?1",
+            params![id],
+            |row| {
+                Ok(crate::rule_sets::RuleSetRecord {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    description: row.get(2)?,
+                    behavior: row.get(3)?,
+                    content: row.get(4)?,
+                    public_enabled: row.get::<_, i64>(5)? != 0,
+                    created_at: row.get(6)?,
+                    updated_at: row.get(7)?,
+                })
+            },
+        )
+        .optional()
+    }
+
+    pub fn upsert_rule_set(
+        &self,
+        record: &crate::rule_sets::RuleSetRecord,
+    ) -> rusqlite::Result<()> {
+        let conn = self.write_guard();
+        conn.execute(
+            "INSERT INTO rule_sets (id, name, description, behavior, content, public_enabled, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(id) DO UPDATE SET
+               name = excluded.name,
+               description = excluded.description,
+               behavior = excluded.behavior,
+               content = excluded.content,
+               public_enabled = excluded.public_enabled,
+               updated_at = excluded.updated_at",
+            params![
+                record.id,
+                record.name,
+                record.description,
+                record.behavior,
+                record.content,
+                if record.public_enabled { 1i64 } else { 0i64 },
+                record.created_at,
+                record.updated_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_rule_set(&self, id: &str) -> rusqlite::Result<usize> {
+        let conn = self.write_guard();
+        conn.execute("DELETE FROM rule_sets WHERE id = ?1", params![id])
+    }
+
+    #[cfg(test)]
+    pub fn count_rule_sets(&self) -> rusqlite::Result<usize> {
+        let conn = self.read_guard();
+        let count: i64 = conn.query_row("SELECT COUNT(*) FROM rule_sets", [], |row| row.get(0))?;
+        Ok(count.max(0) as usize)
     }
 }
 

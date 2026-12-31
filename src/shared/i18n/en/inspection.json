@@ -145,6 +145,7 @@
   "undetermined": "Undetermined",
   "unknownDefaultPolicy": "Unable to determine the default routing policy (missing usable fallback rule or target information)",
   "unknownGroupMember": "Policy group \"{group}\" references an unknown member: {member}",
+  "unknownRuleSet": "Rule #{index} references missing or invalid rule set \"{value}\"",
   "unnamedRule": "Unnamed Rule",
   "videoStreaming": "Video & Streaming",
   "viewPolicyGroups": "View Policy Groups"

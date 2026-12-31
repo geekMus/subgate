@@ -48,6 +48,8 @@ export function ruleIssueText(issue: RuleIssue): string {
       return t("inspection.ruleIndexDuplicatesEarlierRuleValue", p);
     case "entry.invalidUrl":
       return t("inspection.rulesetUrlInvalidRuleIndexValue", p);
+    case "entry.unknownRuleSet":
+      return t("inspection.unknownRuleSet", p);
     case "entry.multipleFinal":
       return t("inspection.redundantFinal", p);
     case "rule.tooLong":

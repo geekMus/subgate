@@ -86,7 +86,7 @@ impl<'a> Pattern<'a> {
     }
 }
 
-pub(super) fn valid_rule(line: &str) -> bool {
+pub(crate) fn valid_rule(line: &str) -> bool {
     if line.len() > rule_center::MAX_INLINE_RULE_CHARS * 4 || line.chars().any(char::is_control) {
         return false;
     }

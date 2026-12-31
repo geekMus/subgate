@@ -53,6 +53,8 @@ export const DEFAULT_SETTINGS: RuntimeSettings = {
     removedGroups: [],
     dropDirectOnlyGroups: true,
     preventDnsLeak: true,
+    autoRenameNodes: false,
+    nodeRenameKeepTraits: true,
   },
   dynamicRules: [],
   shortLinkEnabled: true,

@@ -556,15 +556,15 @@ pub fn parse_ini_content(content: &str) -> Result<RuleSpec, String> {
                 None => (rest, ""),
             };
             entry_counter += 1;
-            let kind = if tail.starts_with("http://") || tail.starts_with("https://") {
-                "url"
+            let (kind, value) = if tail.starts_with("http://") || tail.starts_with("https://") {
+                ("url", tail.to_string())
+            } else if let Some(rs_id) = tail.strip_prefix("ruleset:") {
+                ("ruleset", rs_id.trim().to_ascii_lowercase())
             } else {
-                "inline"
-            };
-            let value = if kind == "inline" {
-                tail.strip_prefix("[]").unwrap_or(tail).trim().to_string()
-            } else {
-                tail.to_string()
+                (
+                    "inline",
+                    tail.strip_prefix("[]").unwrap_or(tail).trim().to_string(),
+                )
             };
             spec.entries.push(RuleEntrySpec {
                 id: format!("e{entry_counter}"),
@@ -663,10 +663,10 @@ pub fn render_ini_from_spec(spec: &RuleSpec) -> String {
         }
         let target = entry.target.trim();
         let value = entry.value.trim();
-        let rendered_value = if entry.kind == "inline" {
-            format!("[]{}", value.strip_prefix("[]").unwrap_or(value).trim())
-        } else {
-            value.to_string()
+        let rendered_value = match entry.kind.as_str() {
+            "inline" => format!("[]{}", value.strip_prefix("[]").unwrap_or(value).trim()),
+            "ruleset" => format!("ruleset:{}", value.trim().to_ascii_lowercase()),
+            _ => value.to_string(),
         };
         out.push_str(&format!("ruleset={target},{rendered_value}\n"));
     }
@@ -706,6 +706,7 @@ pub fn rule_content_hash(rule: &DynamicRule) -> String {
     hex::encode(hasher.finalize())
 }
 
+#[cfg(test)]
 pub fn rule_ini_etag(rule: &DynamicRule) -> String {
     format!("\"{}\"", rule_content_hash(rule))
 }
@@ -773,10 +774,15 @@ pub fn normalize_rule_spec(mut spec: RuleSpec) -> Result<RuleSpec, String> {
     let mut entries = Vec::with_capacity(spec.entries.len());
     for (index, entry) in spec.entries.into_iter().enumerate() {
         let id = normalize_entry_id(&entry.id, index, &mut used_ids);
-        let kind = if entry.kind.trim().eq_ignore_ascii_case("inline") {
-            "inline".to_string()
-        } else {
-            "url".to_string()
+        let kind = {
+            let raw_kind = entry.kind.trim().to_ascii_lowercase();
+            if raw_kind == "inline" {
+                "inline".to_string()
+            } else if raw_kind == "ruleset" {
+                "ruleset".to_string()
+            } else {
+                "url".to_string()
+            }
         };
         let target = entry.target.trim().to_string();
         if target.chars().count() > 80 {
@@ -788,6 +794,8 @@ pub fn normalize_rule_spec(mut spec: RuleSpec) -> Result<RuleSpec, String> {
         let mut value = entry.value.trim().to_string();
         if kind == "inline" {
             value = value.strip_prefix("[]").unwrap_or(&value).trim().to_string();
+        } else if kind == "ruleset" {
+            value = value.strip_prefix("ruleset:").unwrap_or(&value).trim().to_ascii_lowercase();
         }
         if value.chars().count() > MAX_RULE_VALUE_CHARS {
             return Err("规则内容不能超过 2048 个字符".into());
@@ -1428,6 +1436,14 @@ fn parse_extra_rule_parts(raw: &str) -> (String, String, String, Vec<String>, bo
 }
 
 pub fn validate_spec(spec: &RuleSpec, profile: &RulePostprocessProfile) -> RuleValidation {
+    validate_spec_with_rule_sets(spec, profile, None)
+}
+
+pub fn validate_spec_with_rule_sets(
+    spec: &RuleSpec,
+    profile: &RulePostprocessProfile,
+    known_rule_sets: Option<&HashSet<String>>,
+) -> RuleValidation {
     let mut issues: Vec<RuleIssue> = Vec::new();
     let stats = spec_stats(spec, profile);
     if spec.entries.len() > MAX_RULE_ENTRIES {
@@ -1612,13 +1628,20 @@ pub fn validate_spec(spec: &RuleSpec, profile: &RulePostprocessProfile) -> RuleV
                 ],
             ));
         }
-        let kind = if entry.kind.trim().eq_ignore_ascii_case("inline") {
-            "inline"
-        } else {
-            "url"
+        let kind = {
+            let raw_kind = entry.kind.trim().to_ascii_lowercase();
+            if raw_kind == "inline" {
+                "inline"
+            } else if raw_kind == "ruleset" {
+                "ruleset"
+            } else {
+                "url"
+            }
         };
         let value = if kind == "inline" {
             value.strip_prefix("[]").unwrap_or(value).trim()
+        } else if kind == "ruleset" {
+            value.strip_prefix("ruleset:").unwrap_or(value).trim()
         } else {
             value
         };
@@ -1635,6 +1658,24 @@ pub fn validate_spec(spec: &RuleSpec, profile: &RulePostprocessProfile) -> RuleV
                     ("value", value.chars().take(120).collect::<String>()),
                 ],
             ));
+        }
+        if kind == "ruleset" {
+            let normalized_id = value.to_ascii_lowercase();
+            if !crate::rule_sets::is_valid_rule_set_id(&normalized_id)
+                || known_rule_sets.is_some_and(|known| !known.contains(&normalized_id))
+            {
+                issues.push(entry_issue(
+                    "error",
+                    "entry.unknownRuleSet",
+                    &entry_id,
+                    "entries",
+                    &[
+                        ("index", position.to_string()),
+                        ("value", value.chars().take(120).collect::<String>()),
+                    ],
+                ));
+            }
+            continue;
         }
         if kind == "url" {
             let valid_url = value.chars().count() <= MAX_RULE_VALUE_CHARS
@@ -2088,7 +2129,15 @@ pub fn build_preview(
         .iter()
         .enumerate()
         .map(|(index, entry)| {
-            let is_inline = entry.kind.trim().eq_ignore_ascii_case("inline");
+            let raw_kind = entry.kind.trim().to_ascii_lowercase();
+            let entry_kind = if raw_kind == "inline" {
+                "inline"
+            } else if raw_kind == "ruleset" {
+                "ruleset"
+            } else {
+                "url"
+            };
+            let is_inline = entry_kind == "inline";
             let mut rule_type = String::new();
             let mut is_final = false;
             if is_inline {
@@ -2103,7 +2152,7 @@ pub fn build_preview(
                 order: index + 1,
                 target: entry.target.trim().to_string(),
                 value: entry.value.trim().to_string(),
-                kind: if is_inline { "inline" } else { "url" }.to_string(),
+                kind: entry_kind.to_string(),
                 enabled: entry.enabled,
                 rule_type,
                 is_final,
@@ -2325,7 +2374,9 @@ fn build_spec_items(spec: &RuleSpec, profile: Option<&RulePostprocessProfile>) -
         } else {
             entry.id.trim().to_string()
         };
-        let is_inline = entry.kind.trim().eq_ignore_ascii_case("inline");
+        let raw_kind = entry.kind.trim().to_ascii_lowercase();
+        let is_inline = raw_kind == "inline";
+        let is_ruleset = raw_kind == "ruleset";
         let mut item = AnalysisItem {
             id,
             kind: if is_inline { "inline" } else { "ruleset" }.to_string(),
@@ -2345,6 +2396,10 @@ fn build_spec_items(spec: &RuleSpec, profile: Option<&RulePostprocessProfile>) -
             item.rule_type = rule_type;
             item.payload = payload;
             item.source_label = item.value.clone();
+        } else if is_ruleset {
+            item.rule_type = "RULE-SET".into();
+            item.payload = item.value.clone();
+            item.source_label = format!("ruleset:{}", item.value);
         } else {
             item.source_label = source_label_for_url(&item.value);
         }
@@ -3561,12 +3616,40 @@ fn initial_dynamic_profile(settings: &RuntimeSettings) -> RulePostprocessProfile
     crate::region_policy::normalize_rule_postprocess(profile).unwrap_or_default()
 }
 
+fn load_rule_set_ids(db: &crate::db::GuardDatabase) -> HashSet<String> {
+    db.list_rule_sets()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|rs| rs.id)
+        .collect()
+}
+
+fn load_rule_set_map(
+    db: &crate::db::GuardDatabase,
+) -> HashMap<String, crate::rule_sets::RuleSetRecord> {
+    db.list_rule_sets()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|rs| (rs.id.clone(), rs))
+        .collect()
+}
+
+#[cfg(test)]
 fn validation_with_name(
     spec: &RuleSpec,
     profile: &RulePostprocessProfile,
     name: Option<&str>,
 ) -> RuleValidation {
-    let mut validation = validate_spec(spec, profile);
+    validation_with_name_and_sets(spec, profile, name, None)
+}
+
+fn validation_with_name_and_sets(
+    spec: &RuleSpec,
+    profile: &RulePostprocessProfile,
+    name: Option<&str>,
+    known_rule_sets: Option<&HashSet<String>>,
+) -> RuleValidation {
+    let mut validation = validate_spec_with_rule_sets(spec, profile, known_rule_sets);
     if let Some(name) = name {
         let trimmed = name.trim();
         if trimmed.is_empty() {
@@ -3913,7 +3996,12 @@ pub async fn validate_rule_handler(
             let normalized_profile =
                 crate::region_policy::normalize_rule_postprocess(profile.clone())
                     .unwrap_or(profile);
-            validation_with_name(&spec, &normalized_profile, body.name.as_deref())
+            validation_with_name_and_sets(
+                &spec,
+                &normalized_profile,
+                body.name.as_deref(),
+                Some(&load_rule_set_ids(&state.db)),
+            )
         }
         Err(reason) => {
             let mut params = BTreeMap::new();
@@ -3959,7 +4047,12 @@ pub async fn preview_rule_handler(
     let spec = normalize_rule_spec(body.spec).unwrap_or_default();
     let profile = crate::region_policy::normalize_rule_postprocess(profile).unwrap_or_default();
     let mut preview = build_preview(&spec, &profile, body.route_test.as_deref());
-    preview.validation = validation_with_name(&spec, &profile, body.name.as_deref());
+    preview.validation = validation_with_name_and_sets(
+        &spec,
+        &profile,
+        body.name.as_deref(),
+        Some(&load_rule_set_ids(&state.db)),
+    );
     Json(preview).into_response()
 }
 
@@ -4205,10 +4298,833 @@ fn create_draft_from_import(
     Ok(rule)
 }
 
+#[derive(Debug, Default, Deserialize)]
+pub struct ExportRuleQuery {
+    #[serde(default)]
+    pub format: Option<String>,
+    #[serde(default)]
+    pub ruleset_mode: Option<String>,
+    #[serde(default)]
+    pub bake_static: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RuleExportPreviewRequest {
+    pub id: Option<String>,
+    pub name: String,
+    pub description: String,
+    pub spec: RuleSpec,
+    pub profile: RulePostprocessProfile,
+    pub format: String,
+    pub ruleset_mode: String,
+    pub bake_static: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuleExportPreviewResponse {
+    pub format: String,
+    pub filename: String,
+    pub content: String,
+    pub content_type: String,
+    pub baked_notes: Vec<String>,
+    pub omitted_dynamic_policies: Vec<String>,
+}
+
+fn export_safe_slug(id: &str) -> String {
+    let safe: String = id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    if safe.is_empty() { "rule".into() } else { safe }
+}
+
+fn removed_group_matches(patterns: &[String], name: &str) -> bool {
+    patterns.iter().any(|pattern| {
+        let pat = pattern.trim();
+        if pat.is_empty() {
+            return false;
+        }
+        let pat_chars: Vec<char> = pat.chars().collect();
+        let val_chars: Vec<char> = name.chars().collect();
+        let (mut pi, mut vi) = (0usize, 0usize);
+        let mut star: Option<usize> = None;
+        let mut star_match = 0usize;
+        while vi < val_chars.len() {
+            if pi < pat_chars.len() && pat_chars[pi] == val_chars[vi] {
+                pi += 1;
+                vi += 1;
+            } else if pi < pat_chars.len() && pat_chars[pi] == '*' {
+                star = Some(pi);
+                pi += 1;
+                star_match = vi;
+            } else if let Some(idx) = star {
+                pi = idx + 1;
+                star_match += 1;
+                vi = star_match;
+            } else {
+                return false;
+            }
+        }
+        while pi < pat_chars.len() && pat_chars[pi] == '*' {
+            pi += 1;
+        }
+        pi == pat_chars.len()
+    })
+}
+
+fn build_removed_group_map(groups: &[RuleGroupSpec], patterns: &[String]) -> HashMap<String, String> {
+    let mut removed: HashMap<String, String> = HashMap::new();
+    if patterns.is_empty() {
+        return removed;
+    }
+    for group in groups {
+        let name = group.name.trim();
+        if name.is_empty() || !removed_group_matches(patterns, name) {
+            continue;
+        }
+        let fallback = group
+            .members
+            .iter()
+            .filter_map(|m| m.trim().strip_prefix("[]"))
+            .find(|m| !removed_group_matches(patterns, m))
+            .unwrap_or("DIRECT")
+            .to_string();
+        removed.insert(name.to_string(), fallback);
+    }
+    let keys: Vec<String> = removed.keys().cloned().collect();
+    for key in keys {
+        let mut fallback = removed.get(&key).cloned().unwrap_or_else(|| "DIRECT".into());
+        let mut visited = HashSet::new();
+        while removed.contains_key(&fallback) && visited.insert(fallback.clone()) {
+            fallback = removed.get(&fallback).cloned().unwrap_or_else(|| "DIRECT".into());
+        }
+        if !visited.insert(fallback.clone()) {
+            fallback = "DIRECT".into();
+        }
+        removed.insert(key, fallback);
+    }
+    removed
+}
+
+fn valid_public_base(settings: &RuntimeSettings) -> Option<&str> {
+    let base = settings.public_base_url.trim().trim_end_matches('/');
+    (!base.is_empty()
+        && url::Url::parse(base)
+            .is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some()))
+    .then_some(base)
+}
+
+fn append_no_resolve_if_needed(rule: &str) -> String {
+    let parts: Vec<&str> = rule.split(',').collect();
+    if parts.len() < 2 {
+        return rule.to_string();
+    }
+    let kind = parts[0].trim();
+    if !(kind.eq_ignore_ascii_case("IP-CIDR")
+        || kind.eq_ignore_ascii_case("IP-CIDR6")
+        || kind.eq_ignore_ascii_case("GEOIP")
+        || kind.eq_ignore_ascii_case("IP-ASN"))
+    {
+        return rule.to_string();
+    }
+    let has_nr = parts[2..]
+        .iter()
+        .any(|p| p.trim().eq_ignore_ascii_case("no-resolve"));
+    if has_nr {
+        rule.to_string()
+    } else {
+        format!("{},no-resolve", rule.trim_end())
+    }
+}
+
+fn rewrite_rule_target(rule: &str, removed: &HashMap<String, String>) -> String {
+    if removed.is_empty() {
+        return rule.to_string();
+    }
+    let mut parts: Vec<&str> = rule.split(',').collect();
+    if parts.len() < 2 {
+        return rule.to_string();
+    }
+    let idx = crate::region_policy::rule_target_index(&parts);
+    let target = parts[idx].trim();
+    if let Some(replacement) = removed.get(target) {
+        parts[idx] = replacement.as_str();
+        parts.join(",")
+    } else {
+        rule.to_string()
+    }
+}
+
+fn standalone_provider_name(raw_stem: &str, used_lower: &mut HashSet<String>) -> String {
+    let sanitized: String = raw_stem
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        .collect();
+    let trimmed = sanitized.trim_matches(['.', '-']);
+    let base = if trimmed.is_empty() {
+        "ruleset"
+    } else if trimmed.len() > 64 {
+        &trimmed[..64]
+    } else {
+        trimmed
+    };
+    let mut candidate = base.to_owned();
+    let mut suffix = 2usize;
+    while !used_lower.insert(candidate.to_ascii_lowercase()) {
+        candidate = format!("{base}_{suffix}");
+        suffix += 1;
+    }
+    candidate
+}
+
+fn url_provider_stem(raw_url: &str) -> &str {
+    let without_query = raw_url.split(['?', '#']).next().unwrap_or(raw_url);
+    let leaf = without_query.rsplit('/').next().unwrap_or("");
+    if leaf.len() >= 5 && leaf[leaf.len() - 5..].eq_ignore_ascii_case(".list") {
+        &leaf[..leaf.len() - 5]
+    } else if leaf.len() >= 4 && leaf[leaf.len() - 4..].eq_ignore_ascii_case(".txt") {
+        &leaf[..leaf.len() - 4]
+    } else {
+        leaf
+    }
+}
+
+fn collect_omitted_dynamic_policies(
+    profile: &RulePostprocessProfile,
+    format: &str,
+) -> Vec<String> {
+    if format == "json" {
+        return Vec::new();
+    }
+    let mut omitted = Vec::new();
+    omitted.push("基于高可信服务器 IP 的动态地区分组（运行时自动生成）".into());
+    if profile.region_prune_unused {
+        omitted.push("自动裁剪无节点的空地区组".into());
+    }
+    if profile.region_fallback_enabled {
+        omitted.push(format!(
+            "兜底分组自动归集（{}）",
+            profile.region_fallback_name.trim()
+        ));
+    }
+    if profile.auto_rename_nodes {
+        omitted.push("按真实服务器 IP 自动重命名节点".into());
+    }
+    if profile.drop_direct_only_groups {
+        omitted.push("运行时自动折叠仅含 DIRECT 的策略组".into());
+    }
+    if format == "ini" && profile.prevent_dns_leak {
+        omitted.push("Clash fake-ip DNS 段注入与 RULE-SET no-resolve 运行时改写".into());
+    }
+    omitted
+}
+
+pub fn render_public_ini(
+    rule: &DynamicRule,
+    db: &crate::db::GuardDatabase,
+    settings: &RuntimeSettings,
+) -> String {
+    if !rule
+        .spec
+        .entries
+        .iter()
+        .any(|e| e.kind.trim().eq_ignore_ascii_case("ruleset"))
+    {
+        return render_ini(rule);
+    }
+    let rs_map = load_rule_set_map(db);
+    let base = valid_public_base(settings);
+    let mut out = String::from("[custom]\n");
+    for extra in &rule.spec.options.extra_lines {
+        let line = extra.trim();
+        if !line.is_empty() {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    for entry in &rule.spec.entries {
+        if !entry.enabled {
+            continue;
+        }
+        let target = entry.target.trim();
+        let value = entry.value.trim();
+        match entry.kind.trim().to_ascii_lowercase().as_str() {
+            "inline" => {
+                let clean = value.strip_prefix("[]").unwrap_or(value).trim();
+                out.push_str(&format!("ruleset={target},[]{clean}\n"));
+            }
+            "ruleset" => {
+                let id = value.to_ascii_lowercase();
+                if let Some(rs) = rs_map.get(&id) {
+                    if rs.public_enabled
+                        && let Some(b) = base
+                    {
+                        out.push_str(&format!("ruleset={target},{b}/rulesets/{}.list\n", rs.id));
+                    } else {
+                        for line in crate::rule_sets::to_classical_lines(rs) {
+                            out.push_str(&format!("ruleset={target},[]{line}\n"));
+                        }
+                    }
+                }
+            }
+            _ => {
+                out.push_str(&format!("ruleset={target},{value}\n"));
+            }
+        }
+    }
+    out.push_str(&format!(
+        "enable_rule_generator={}\n",
+        rule.spec.options.enable_rule_generator
+    ));
+    out.push_str(&format!(
+        "overwrite_original_rules={}\n",
+        rule.spec.options.overwrite_original_rules
+    ));
+    let clash_base = rule.spec.options.clash_rule_base.trim();
+    if !clash_base.is_empty() {
+        out.push_str(&format!("clash_rule_base={clash_base}\n"));
+    }
+    for group in &rule.spec.groups {
+        let raw = if group.raw.trim().is_empty() {
+            serialize_group_raw(group)
+        } else {
+            group.raw.trim().to_string()
+        };
+        if !raw.is_empty() {
+            out.push_str(&format!("custom_proxy_group={raw}\n"));
+        }
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn render_standalone_export(
+    rule_id: &str,
+    name: &str,
+    description: &str,
+    spec: &RuleSpec,
+    profile: &RulePostprocessProfile,
+    rule_sets: &HashMap<String, crate::rule_sets::RuleSetRecord>,
+    settings: &RuntimeSettings,
+    format: &str,
+    ruleset_mode: &str,
+    bake_static: bool,
+) -> RuleExportPreviewResponse {
+    let safe_id = export_safe_slug(rule_id);
+    let fmt = match format.trim().to_ascii_lowercase().as_str() {
+        "ini" => "ini",
+        "clash" | "yaml" | "mihomo" => "clash",
+        _ => "json",
+    };
+    let rs_mode = if ruleset_mode.trim().eq_ignore_ascii_case("url") {
+        "url"
+    } else {
+        "inline"
+    };
+    if fmt == "json" {
+        let now = now_ms_u64();
+        let temp = DynamicRule {
+            id: rule_id.to_string(),
+            name: name.to_string(),
+            description: description.to_string(),
+            status: "draft".into(),
+            source: RuleSourceInfo::default(),
+            spec: spec.clone(),
+            profile: profile.clone(),
+            created_at: now,
+            updated_at: now,
+            published_at: None,
+        };
+        let payload = build_rule_export_payload(&temp);
+        let content = serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".into());
+        return RuleExportPreviewResponse {
+            format: "json".into(),
+            filename: format!("subgate-rule-{safe_id}.json"),
+            content,
+            content_type: "application/json; charset=utf-8".into(),
+            baked_notes: vec!["保留完整规则条目、策略组与 Subgate 动态策略配置".into()],
+            omitted_dynamic_policies: Vec::new(),
+        };
+    }
+
+    let mut baked_notes = Vec::new();
+    let omitted = collect_omitted_dynamic_policies(profile, fmt);
+    let removed_map = if bake_static {
+        build_removed_group_map(&spec.groups, &profile.removed_groups)
+    } else {
+        HashMap::new()
+    };
+    if bake_static && !removed_map.is_empty() {
+        baked_notes.push(format!("已静态剔除 {} 个指定隐藏策略组", removed_map.len()));
+    }
+    let extra_rules: Vec<String> = if bake_static {
+        profile
+            .extra_rules
+            .iter()
+            .map(|r| r.trim())
+            .filter(|r| !r.is_empty())
+            .map(str::to_owned)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    if !extra_rules.is_empty() {
+        baked_notes.push(format!("已固化 {} 条追加规则", extra_rules.len()));
+    }
+    let base_url = valid_public_base(settings);
+    let mut inlined_sets = 0usize;
+    let mut linked_sets = 0usize;
+
+    if fmt == "ini" {
+        let mut out = format!(
+            "; Subgate standalone export: {}\n; Format: Subconverter INI\n[custom]\n",
+            name.replace('\n', " ")
+        );
+        for extra in &spec.options.extra_lines {
+            let line = extra.trim();
+            if !line.is_empty() {
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+        let mut extra_inserted = false;
+        let emit_extras = |buf: &mut String| {
+            for raw in &extra_rules {
+                let rewritten = rewrite_rule_target(raw, &removed_map);
+                let finalized = if bake_static && profile.prevent_dns_leak {
+                    append_no_resolve_if_needed(&rewritten)
+                } else {
+                    rewritten
+                };
+                let (rt, payload, tgt, opts, ok) = parse_extra_rule_parts(&finalized);
+                if ok && !tgt.is_empty() {
+                    let mut expr = if matches!(rt.as_str(), "MATCH" | "FINAL") {
+                        rt
+                    } else if opts.is_empty() {
+                        format!("{rt},{payload}")
+                    } else {
+                        format!("{rt},{payload},{}", opts.join(","))
+                    };
+                    if bake_static && profile.prevent_dns_leak {
+                        expr = append_no_resolve_if_needed(&expr);
+                    }
+                    buf.push_str(&format!("ruleset={tgt},[]{expr}\n"));
+                }
+            }
+        };
+        for entry in &spec.entries {
+            if !entry.enabled {
+                continue;
+            }
+            let raw_target = entry.target.trim();
+            let target = removed_map
+                .get(raw_target)
+                .map(String::as_str)
+                .unwrap_or(raw_target);
+            let value = entry.value.trim();
+            match entry.kind.trim().to_ascii_lowercase().as_str() {
+                "inline" => {
+                    let clean = value.strip_prefix("[]").unwrap_or(value).trim();
+                    let upper = clean.to_ascii_uppercase();
+                    if !extra_inserted
+                        && !extra_rules.is_empty()
+                        && (matches!(upper.as_str(), "MATCH" | "FINAL")
+                            || upper.starts_with("MATCH,")
+                            || upper.starts_with("FINAL,"))
+                    {
+                        emit_extras(&mut out);
+                        extra_inserted = true;
+                    }
+                    let line = if bake_static && profile.prevent_dns_leak {
+                        append_no_resolve_if_needed(clean)
+                    } else {
+                        clean.to_string()
+                    };
+                    out.push_str(&format!("ruleset={target},[]{line}\n"));
+                }
+                "ruleset" => {
+                    let id = value.to_ascii_lowercase();
+                    if let Some(rs) = rule_sets.get(&id) {
+                        if rs_mode == "url"
+                            && rs.public_enabled
+                            && let Some(base) = base_url
+                        {
+                            linked_sets += 1;
+                            out.push_str(&format!(
+                                "ruleset={target},{base}/rulesets/{}.list\n",
+                                rs.id
+                            ));
+                        } else {
+                            inlined_sets += 1;
+                            for mut line in crate::rule_sets::to_classical_lines(rs) {
+                                if bake_static && profile.prevent_dns_leak {
+                                    line = append_no_resolve_if_needed(&line);
+                                }
+                                out.push_str(&format!("ruleset={target},[]{line}\n"));
+                            }
+                        }
+                    }
+                }
+                _ => {
+                    out.push_str(&format!("ruleset={target},{value}\n"));
+                }
+            }
+        }
+        if !extra_inserted && !extra_rules.is_empty() {
+            emit_extras(&mut out);
+        }
+        out.push_str(&format!(
+            "enable_rule_generator={}\noverwrite_original_rules={}\n",
+            spec.options.enable_rule_generator, spec.options.overwrite_original_rules
+        ));
+        let clash_base = spec.options.clash_rule_base.trim();
+        if !clash_base.is_empty() {
+            out.push_str(&format!("clash_rule_base={clash_base}\n"));
+        }
+        for group in &spec.groups {
+            let gname = group.name.trim();
+            if removed_map.contains_key(gname) {
+                continue;
+            }
+            let mut filtered = group.clone();
+            filtered.members.retain(|m| {
+                let target = m.trim().strip_prefix("[]").unwrap_or("");
+                target.is_empty() || !removed_map.contains_key(target)
+            });
+            filtered.raw = serialize_group_raw(&filtered);
+            if !filtered.raw.is_empty() {
+                out.push_str(&format!("custom_proxy_group={}\n", filtered.raw));
+            }
+        }
+        if inlined_sets > 0 {
+            baked_notes.push(format!("已将 {} 个自建规则集全部内联展开", inlined_sets));
+        }
+        if linked_sets > 0 {
+            baked_notes.push(format!("已引用 {} 个公开自建规则集地址", linked_sets));
+        }
+        if bake_static && profile.prevent_dns_leak {
+            baked_notes.push("已为内联 IP/GEOIP/IP-ASN 规则补齐 no-resolve".into());
+        }
+        return RuleExportPreviewResponse {
+            format: "ini".into(),
+            filename: format!("subgate-rule-{safe_id}.ini"),
+            content: out,
+            content_type: "text/plain; charset=utf-8".into(),
+            baked_notes,
+            omitted_dynamic_policies: omitted,
+        };
+    }
+
+    // Clash / Mihomo standalone rule template YAML
+    let mut root = serde_yaml::Mapping::new();
+    if bake_static && profile.prevent_dns_leak {
+        root.insert(
+            serde_yaml::Value::String("dns".into()),
+            crate::region_policy::build_default_fake_ip_dns(),
+        );
+        baked_notes.push("已内置默认 fake-ip DNS 段（含微信/QQ 回环例外）".into());
+    }
+    let mut groups_yaml = Vec::new();
+    for group in &spec.groups {
+        let gname = group.name.trim();
+        if gname.is_empty() || removed_map.contains_key(gname) {
+            continue;
+        }
+        let mut gm = serde_yaml::Mapping::new();
+        gm.insert("name".into(), serde_yaml::Value::String(gname.to_string()));
+        let kind = if group.kind.trim().is_empty() {
+            "select"
+        } else {
+            group.kind.trim()
+        };
+        gm.insert("type".into(), serde_yaml::Value::String(kind.to_string()));
+        let mut members = Vec::new();
+        let mut regex_filters = Vec::new();
+        for m in &group.members {
+            let trimmed = m.trim();
+            if let Some(ref_name) = trimmed.strip_prefix("[]") {
+                if !removed_map.contains_key(ref_name) {
+                    members.push(serde_yaml::Value::String(ref_name.to_string()));
+                }
+            } else if !trimmed.is_empty() {
+                regex_filters.push(trimmed.to_string());
+            }
+        }
+        if !members.is_empty() {
+            gm.insert("proxies".into(), serde_yaml::Value::Sequence(members));
+        }
+        if !regex_filters.is_empty() {
+            gm.insert("include-all".into(), serde_yaml::Value::Bool(true));
+            gm.insert(
+                "filter".into(),
+                serde_yaml::Value::String(regex_filters.join("|")),
+            );
+        }
+        if kind != "select" {
+            let probe = if group.test_url.trim().is_empty() {
+                "http://www.gstatic.com/generate_204"
+            } else {
+                group.test_url.trim()
+            };
+            gm.insert("url".into(), serde_yaml::Value::String(probe.to_string()));
+            gm.insert(
+                "interval".into(),
+                serde_yaml::Value::Number(group.interval.unwrap_or(300).into()),
+            );
+            if let Some(timeout) = group.timeout.filter(|v| *v > 0) {
+                gm.insert("timeout".into(), serde_yaml::Value::Number(timeout.into()));
+            }
+            if let Some(tol) = group.tolerance {
+                gm.insert("tolerance".into(), serde_yaml::Value::Number(tol.into()));
+            }
+        }
+        groups_yaml.push(serde_yaml::Value::Mapping(gm));
+    }
+    root.insert("proxy-groups".into(), serde_yaml::Value::Sequence(groups_yaml));
+
+    let mut used_provider_names: HashSet<String> = HashSet::from(["geosite-cn".to_owned()]);
+    let mut url_provider_map: HashMap<String, String> = HashMap::new();
+    let mut local_provider_map: HashMap<String, String> = HashMap::new();
+    let mut providers_yaml = serde_yaml::Mapping::new();
+    let mut rules_yaml: Vec<serde_yaml::Value> = Vec::new();
+    let mut extra_inserted = false;
+    let mut geoip_cn_pos: Option<(usize, String)> = None;
+
+    let push_extras = |list: &mut Vec<serde_yaml::Value>| {
+        for raw in &extra_rules {
+            let rewritten = rewrite_rule_target(raw, &removed_map);
+            let finalized = if bake_static && profile.prevent_dns_leak {
+                append_no_resolve_if_needed(&rewritten)
+            } else {
+                rewritten
+            };
+            list.push(serde_yaml::Value::String(finalized));
+        }
+    };
+
+    for entry in &spec.entries {
+        if !entry.enabled {
+            continue;
+        }
+        let raw_target = entry.target.trim();
+        let target = removed_map
+            .get(raw_target)
+            .map(String::as_str)
+            .unwrap_or(raw_target);
+        let value = entry.value.trim();
+        match entry.kind.trim().to_ascii_lowercase().as_str() {
+            "inline" => {
+                let clean = value.strip_prefix("[]").unwrap_or(value).trim();
+                let upper = clean.to_ascii_uppercase();
+                if matches!(upper.as_str(), "MATCH" | "FINAL") {
+                    if !extra_inserted && !extra_rules.is_empty() {
+                        push_extras(&mut rules_yaml);
+                        extra_inserted = true;
+                    }
+                    rules_yaml.push(serde_yaml::Value::String(format!("MATCH,{target}")));
+                } else {
+                    if geoip_cn_pos.is_none()
+                        && let Some(rest) = upper.strip_prefix("GEOIP,")
+                        && rest.split(',').next().is_some_and(|c| c.trim() == "CN")
+                    {
+                        geoip_cn_pos = Some((rules_yaml.len(), target.to_string()));
+                    }
+                    let base_line = if let Some(prefix) = clean
+                        .strip_suffix(",no-resolve")
+                        .filter(|p| p.contains(','))
+                    {
+                        format!("{prefix},{target},no-resolve")
+                    } else {
+                        format!("{clean},{target}")
+                    };
+                    let final_line = if bake_static && profile.prevent_dns_leak {
+                        append_no_resolve_if_needed(&base_line)
+                    } else {
+                        base_line
+                    };
+                    rules_yaml.push(serde_yaml::Value::String(final_line));
+                }
+            }
+            "ruleset" => {
+                let id = value.to_ascii_lowercase();
+                if let Some(rs) = rule_sets.get(&id) {
+                    let pname = if let Some(existing) = local_provider_map.get(&id) {
+                        existing.clone()
+                    } else {
+                        let name = standalone_provider_name(&rs.id, &mut used_provider_names);
+                        let mut pm = serde_yaml::Mapping::new();
+                        if rs_mode == "url"
+                            && rs.public_enabled
+                            && let Some(base) = base_url
+                        {
+                            linked_sets += 1;
+                            pm.insert("type".into(), "http".into());
+                            pm.insert("behavior".into(), serde_yaml::Value::String(rs.behavior.clone()));
+                            pm.insert("format".into(), "text".into());
+                            pm.insert(
+                                "url".into(),
+                                serde_yaml::Value::String(format!("{base}/rulesets/{}.list", rs.id)),
+                            );
+                            pm.insert("interval".into(), 86_400u32.into());
+                        } else {
+                            inlined_sets += 1;
+                            let payload: Vec<serde_yaml::Value> =
+                                crate::rule_sets::clean_entries(&rs.content)
+                                    .into_iter()
+                                    .map(serde_yaml::Value::String)
+                                    .collect();
+                            pm.insert("type".into(), "inline".into());
+                            pm.insert("behavior".into(), serde_yaml::Value::String(rs.behavior.clone()));
+                            pm.insert("payload".into(), serde_yaml::Value::Sequence(payload));
+                        }
+                        providers_yaml.insert(
+                            serde_yaml::Value::String(name.clone()),
+                            serde_yaml::Value::Mapping(pm),
+                        );
+                        local_provider_map.insert(id, name.clone());
+                        name
+                    };
+                    let rule_line = if bake_static
+                        && profile.prevent_dns_leak
+                        && !rs.behavior.eq_ignore_ascii_case("domain")
+                    {
+                        format!("RULE-SET,{pname},{target},no-resolve")
+                    } else {
+                        format!("RULE-SET,{pname},{target}")
+                    };
+                    rules_yaml.push(serde_yaml::Value::String(rule_line));
+                }
+            }
+            _ => {
+                let pname = if let Some(existing) = url_provider_map.get(value) {
+                    existing.clone()
+                } else {
+                    let name = standalone_provider_name(
+                        url_provider_stem(value),
+                        &mut used_provider_names,
+                    );
+                    let mut pm = serde_yaml::Mapping::new();
+                    pm.insert("type".into(), "http".into());
+                    pm.insert("behavior".into(), "classical".into());
+                    pm.insert("format".into(), "text".into());
+                    pm.insert("url".into(), serde_yaml::Value::String(value.to_string()));
+                    pm.insert("interval".into(), 86_400u32.into());
+                    providers_yaml.insert(
+                        serde_yaml::Value::String(name.clone()),
+                        serde_yaml::Value::Mapping(pm),
+                    );
+                    url_provider_map.insert(value.to_string(), name.clone());
+                    name
+                };
+                let rule_line = if bake_static && profile.prevent_dns_leak {
+                    format!("RULE-SET,{pname},{target},no-resolve")
+                } else {
+                    format!("RULE-SET,{pname},{target}")
+                };
+                rules_yaml.push(serde_yaml::Value::String(rule_line));
+            }
+        }
+    }
+    if !extra_inserted && !extra_rules.is_empty() {
+        push_extras(&mut rules_yaml);
+    }
+    if bake_static
+        && profile.prevent_dns_leak
+        && let Some((pos, target)) = geoip_cn_pos
+    {
+        let mut gm = serde_yaml::Mapping::new();
+        gm.insert("type".into(), "http".into());
+        gm.insert("behavior".into(), "domain".into());
+        gm.insert("format".into(), "mrs".into());
+        gm.insert(
+            "url".into(),
+            "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/cn.mrs"
+                .into(),
+        );
+        gm.insert("interval".into(), 86_400u32.into());
+        providers_yaml.insert("geosite-cn".into(), serde_yaml::Value::Mapping(gm));
+        rules_yaml.insert(
+            pos,
+            serde_yaml::Value::String(format!("RULE-SET,geosite-cn,{target}")),
+        );
+        baked_notes.push("已在 GEOIP,CN 前注入 MetaCubeX geosite-cn（.mrs）规则提供者".into());
+    }
+    if !providers_yaml.is_empty() {
+        root.insert(
+            "rule-providers".into(),
+            serde_yaml::Value::Mapping(providers_yaml),
+        );
+    }
+    root.insert("rules".into(), serde_yaml::Value::Sequence(rules_yaml));
+    if inlined_sets > 0 {
+        baked_notes.push(format!("已将 {} 个自建规则集内联写入 rule-providers", inlined_sets));
+    }
+    if linked_sets > 0 {
+        baked_notes.push(format!("已引用 {} 个公开自建规则集链接", linked_sets));
+    }
+    let body = serde_yaml::to_string(&root).unwrap_or_default();
+    let content = format!(
+        "# Subgate standalone Clash/Mihomo template: {}\n{}",
+        name.replace('\n', " "),
+        body
+    );
+    RuleExportPreviewResponse {
+        format: "clash".into(),
+        filename: format!("subgate-rule-{safe_id}.yaml"),
+        content,
+        content_type: "text/yaml; charset=utf-8".into(),
+        baked_notes,
+        omitted_dynamic_policies: omitted,
+    }
+}
+
+pub async fn export_rule_preview_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<RuleExportPreviewRequest>,
+) -> Response {
+    if let Some(response) = crate::admin::require_auth(&headers, &state) {
+        return response;
+    }
+    let settings = state.get_settings();
+    let rs_map = load_rule_set_map(&state.db);
+    let spec = normalize_rule_spec(body.spec).unwrap_or_default();
+    let profile =
+        crate::region_policy::normalize_rule_postprocess(body.profile).unwrap_or_default();
+    let id = body
+        .id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("draft");
+    let preview = render_standalone_export(
+        id,
+        body.name.trim(),
+        body.description.trim(),
+        &spec,
+        &profile,
+        &rs_map,
+        &settings,
+        &body.format,
+        &body.ruleset_mode,
+        body.bake_static.unwrap_or(true),
+    );
+    Json(preview).into_response()
+}
+
 pub async fn export_rule_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
+    Query(query): Query<ExportRuleQuery>,
 ) -> Response {
     if let Some(response) = crate::admin::require_auth(&headers, &state) {
         return response;
@@ -4217,22 +5133,45 @@ pub async fn export_rule_handler(
     let Some(rule) = settings.dynamic_rules.iter().find(|rule| rule.id == id) else {
         return err_response(StatusCode::NOT_FOUND, "规则不存在");
     };
-    let payload = build_rule_export_payload(rule);
-    let safe_id: String = rule
-        .id
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
-        .collect();
-    let filename = format!(
-        "subgate-rule-{}.json",
-        if safe_id.is_empty() { "rule" } else { &safe_id }
-    );
-    let mut response = Json(payload).into_response();
-    if let Ok(value) = HeaderValue::from_str(&format!("attachment; filename=\"{filename}\"")) {
-        response
-            .headers_mut()
-            .insert(header::CONTENT_DISPOSITION, value);
+    let format = query.format.as_deref().unwrap_or("json");
+    if format.trim().is_empty() || format.eq_ignore_ascii_case("json") {
+        let payload = build_rule_export_payload(rule);
+        let safe_id = export_safe_slug(&rule.id);
+        let filename = format!("subgate-rule-{safe_id}.json");
+        let mut response = Json(payload).into_response();
+        if let Ok(value) = HeaderValue::from_str(&format!("attachment; filename=\"{filename}\"")) {
+            response
+                .headers_mut()
+                .insert(header::CONTENT_DISPOSITION, value);
+        }
+        return response;
     }
+    let rs_map = load_rule_set_map(&state.db);
+    let bake_static = !matches!(query.bake_static.as_deref(), Some("0" | "false"));
+    let exported = render_standalone_export(
+        &rule.id,
+        &rule.name,
+        &rule.description,
+        &rule.spec,
+        &rule.profile,
+        &rs_map,
+        &settings,
+        format,
+        query.ruleset_mode.as_deref().unwrap_or("inline"),
+        bake_static,
+    );
+    let mut response = Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, exported.content_type)
+        .header(
+            header::CONTENT_DISPOSITION,
+            format!("attachment; filename=\"{}\"", exported.filename),
+        )
+        .body(axum::body::Body::from(exported.content))
+        .unwrap();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
 }
 
@@ -4538,7 +5477,12 @@ pub async fn update_rule_handler(
         Err(message) => return err_response(StatusCode::BAD_REQUEST, &message),
     };
     if existing.status == "published" {
-        let validation = validation_with_name(&spec, &profile, Some(&name));
+        let validation = validation_with_name_and_sets(
+            &spec,
+            &profile,
+            Some(&name),
+            Some(&load_rule_set_ids(&state.db)),
+        );
         if !validation.ok {
             return err_response(StatusCode::BAD_REQUEST, "规则校验未通过，请先修复错误");
         }
@@ -4648,6 +5592,15 @@ pub async fn publish_rule_handler(
             return err_response(StatusCode::BAD_REQUEST, &message);
         }
     };
+    let pub_validation = validation_with_name_and_sets(
+        &updated.spec,
+        &updated.profile,
+        Some(&updated.name),
+        Some(&load_rule_set_ids(&state.db)),
+    );
+    if !pub_validation.ok {
+        return err_response(StatusCode::BAD_REQUEST, "规则校验未通过，请先修复错误");
+    }
     settings.dynamic_rules[index] = updated.clone();
     let has_public = settings
         .remote_configs
@@ -6390,6 +7343,140 @@ custom_proxy_group=Proxy`select`.*
             parse_rule_import_payload(&oversized).unwrap_err().0,
             StatusCode::PAYLOAD_TOO_LARGE
         );
+    }
+
+    #[test]
+    fn standalone_export_renders_ini_clash_and_json_with_ruleset_modes() {
+        let settings = RuntimeSettings {
+            public_base_url: "https://sub.example.com".into(),
+            ..RuntimeSettings::default()
+        };
+        let mut rs_map = HashMap::new();
+        rs_map.insert(
+            "cn-games".to_string(),
+            crate::rule_sets::RuleSetRecord {
+                id: "cn-games".into(),
+                name: "CN Games".into(),
+                description: String::new(),
+                behavior: "domain".into(),
+                content: "+.aki-game.com\n".into(),
+                public_enabled: true,
+                created_at: 1,
+                updated_at: 1,
+            },
+        );
+        let spec = RuleSpec {
+            entries: vec![
+                RuleEntrySpec {
+                    id: "e1".into(),
+                    target: "HiddenGroup".into(),
+                    value: "cn-games".into(),
+                    kind: "ruleset".into(),
+                    enabled: true,
+                },
+                RuleEntrySpec {
+                    id: "e2".into(),
+                    target: "DIRECT".into(),
+                    value: "GEOIP,CN".into(),
+                    kind: "inline".into(),
+                    enabled: true,
+                },
+                RuleEntrySpec {
+                    id: "e3".into(),
+                    target: "Proxy".into(),
+                    value: "FINAL".into(),
+                    kind: "inline".into(),
+                    enabled: true,
+                },
+            ],
+            groups: vec![
+                RuleGroupSpec {
+                    name: "Proxy".into(),
+                    kind: "select".into(),
+                    members: vec!["[]DIRECT".into(), "[]HiddenGroup".into()],
+                    ..Default::default()
+                },
+                RuleGroupSpec {
+                    name: "HiddenGroup".into(),
+                    kind: "select".into(),
+                    members: vec!["[]DIRECT".into()],
+                    ..Default::default()
+                },
+            ],
+            options: RuleOptionsSpec::default(),
+        };
+        let profile = RulePostprocessProfile {
+            removed_groups: vec!["HiddenGroup".into()],
+            extra_rules: vec!["DOMAIN-SUFFIX,extra.test,DIRECT".into()],
+            prevent_dns_leak: true,
+            auto_rename_nodes: true,
+            ..RulePostprocessProfile::default()
+        };
+
+        let ini_inline = render_standalone_export(
+            "demo",
+            "Demo Rule",
+            "",
+            &spec,
+            &profile,
+            &rs_map,
+            &settings,
+            "ini",
+            "inline",
+            true,
+        );
+        assert!(ini_inline.content.contains("ruleset=DIRECT,[]DOMAIN-SUFFIX,aki-game.com"));
+        assert!(ini_inline.content.contains("ruleset=DIRECT,[]GEOIP,CN,no-resolve"));
+        assert!(ini_inline.content.contains("ruleset=DIRECT,[]DOMAIN-SUFFIX,extra.test"));
+        assert!(!ini_inline.content.contains("custom_proxy_group=HiddenGroup`"));
+        assert!(ini_inline.omitted_dynamic_policies.iter().any(|m| m.contains("重命名")));
+
+        let ini_url = render_standalone_export(
+            "demo",
+            "Demo Rule",
+            "",
+            &spec,
+            &profile,
+            &rs_map,
+            &settings,
+            "ini",
+            "url",
+            true,
+        );
+        assert!(ini_url.content.contains("https://sub.example.com/rulesets/cn-games.list"));
+
+        let clash_inline = render_standalone_export(
+            "demo",
+            "Demo Rule",
+            "",
+            &spec,
+            &profile,
+            &rs_map,
+            &settings,
+            "clash",
+            "inline",
+            true,
+        );
+        assert!(clash_inline.content.contains("geosite-cn:"));
+        assert!(clash_inline.content.contains("RULE-SET,geosite-cn,DIRECT"));
+        assert!(clash_inline.content.contains("type: inline"));
+        assert!(clash_inline.content.contains("dns:"));
+        assert!(clash_inline.content.contains("DOMAIN-SUFFIX,extra.test,DIRECT"));
+
+        let json_out = render_standalone_export(
+            "demo",
+            "Demo Rule",
+            "",
+            &spec,
+            &profile,
+            &rs_map,
+            &settings,
+            "json",
+            "inline",
+            true,
+        );
+        assert_eq!(json_out.format, "json");
+        assert!(json_out.omitted_dynamic_policies.is_empty());
     }
 }
 

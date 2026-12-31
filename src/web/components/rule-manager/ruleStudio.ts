@@ -202,9 +202,12 @@ export function createEntryId(prefix = "custom"): string {
   return `${prefix}-${Date.now().toString(36)}-${rand}`;
 }
 
-export function createEmptyEntry(kind: "inline" | "url", target: string): RuleEntrySpec {
+export function createEmptyEntry(
+  kind: "inline" | "url" | "ruleset",
+  target: string,
+): RuleEntrySpec {
   return {
-    id: createEntryId(kind === "url" ? "rs" : "rule"),
+    id: createEntryId(kind === "url" ? "rs" : kind === "ruleset" ? "ls" : "rule"),
     target: target || "DIRECT",
     value: "",
     kind,

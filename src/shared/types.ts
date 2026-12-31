@@ -234,6 +234,8 @@ export interface RulePostprocessProfile {
   /** 自动移除成员只剩 DIRECT 的策略组 */
   dropDirectOnlyGroups: boolean;
   preventDnsLeak: boolean;
+  autoRenameNodes: boolean;
+  nodeRenameKeepTraits: boolean;
 }
 
 export interface RuleSourceInfo {
@@ -248,8 +250,77 @@ export interface RuleEntrySpec {
   id: string;
   target: string;
   value: string;
-  kind: "url" | "inline" | string;
+  kind: "url" | "inline" | "ruleset" | string;
   enabled: boolean;
+}
+
+export type RuleSetBehavior = "classical" | "domain" | "ipcidr";
+
+export interface RuleSetRef {
+  ruleId: string;
+  ruleName: string;
+}
+
+export interface RuleSetSummary {
+  id: string;
+  name: string;
+  description: string;
+  behavior: RuleSetBehavior | string;
+  publicEnabled: boolean;
+  ruleCount: number;
+  referencedBy: RuleSetRef[];
+  publicListUrl: string;
+  publicYamlUrl: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface RuleSetDetail extends RuleSetSummary {
+  content: string;
+}
+
+export interface RuleSetInput {
+  id?: string;
+  name: string;
+  description: string;
+  behavior: RuleSetBehavior | string;
+  content: string;
+  publicEnabled: boolean;
+}
+
+export interface RuleSetIssue {
+  line: number;
+  message: string;
+  sample: string;
+}
+
+export interface RuleSetValidation {
+  ok: boolean;
+  count: number;
+  issues: RuleSetIssue[];
+}
+
+export type RuleExportFormat = "ini" | "clash" | "json";
+export type RuleSetExportMode = "inline" | "url";
+
+export interface RuleExportPreviewRequest {
+  id?: string;
+  name: string;
+  description: string;
+  spec: RuleSpec;
+  profile: RulePostprocessProfile;
+  format: RuleExportFormat;
+  rulesetMode: RuleSetExportMode;
+  bakeStatic?: boolean;
+}
+
+export interface RuleExportPreviewResponse {
+  format: RuleExportFormat | string;
+  filename: string;
+  content: string;
+  contentType: string;
+  bakedNotes: string[];
+  omittedDynamicPolicies: string[];
 }
 
 export interface RuleGroupSpec {

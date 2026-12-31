@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { t } from "@shared/i18n";
-import type { RuleEntrySpec, RuleGroupSpec, RuleIssue } from "@shared/types";
+import type { RuleEntrySpec, RuleGroupSpec, RuleIssue, RuleSetSummary } from "@shared/types";
 import {
   Check,
   ChevronDown,
@@ -41,6 +41,7 @@ const props = withDefaults(
   defineProps<{
     entries: RuleEntrySpec[];
     groups: RuleGroupSpec[];
+    ruleSets?: RuleSetSummary[];
     extraRules: string[];
     selectedFilter: GroupFilterKey;
     targetOptions: Array<{ label: string; value: string }>;
@@ -50,6 +51,7 @@ const props = withDefaults(
     disabled?: boolean;
   }>(),
   {
+    ruleSets: () => [],
     highlightedEntryId: "",
     focusEntryId: "",
     disabled: false,
@@ -57,7 +59,7 @@ const props = withDefaults(
 );
 
 const emit = defineEmits<{
-  addEntry: [kind: "inline" | "url" | "final", target?: string];
+  addEntry: [kind: "inline" | "url" | "ruleset" | "final", target?: string];
   removeEntry: [index: number];
   moveEntry: [fromIndex: number, toIndex: number];
   updateEntry: [index: number, patch: Partial<RuleEntrySpec>];
@@ -71,7 +73,21 @@ const emit = defineEmits<{
 }>();
 
 const searchQuery = ref("");
-const kindFilter = ref<"all" | "inline" | "url" | "extra">("all");
+const kindFilter = ref<"all" | "inline" | "url" | "ruleset" | "extra">("all");
+const ruleSetOptions = computed(() =>
+  props.ruleSets.map((rs) => ({
+    label: `${rs.name} (${rs.id})`,
+    value: rs.id,
+  })),
+);
+const ruleSetMap = computed(() => {
+  const map = new Map<string, RuleSetSummary>();
+  for (const rs of props.ruleSets) map.set(rs.id.toLowerCase(), rs);
+  return map;
+});
+function lookupRuleSet(id: string): RuleSetSummary | undefined {
+  return ruleSetMap.value.get(id.trim().toLowerCase());
+}
 const selectedIds = ref<string[]>([]);
 const batchTargetValue = ref("");
 const highlightedExtraIndex = ref<number | null>(null);
@@ -321,7 +337,9 @@ const parsedExtraRules = computed(() =>
 );
 
 const showExtraSection = computed(() => {
-  if (kindFilter.value === "inline" || kindFilter.value === "url") return false;
+  if (kindFilter.value === "inline" || kindFilter.value === "url" || kindFilter.value === "ruleset") {
+    return false;
+  }
   if (props.selectedFilter === "__final__") return false;
   if (props.selectedFilter === "__all__" || props.selectedFilter === "__extra__") return true;
   return parsedExtraRules.value.some((item) => item.target === props.selectedFilter);
@@ -357,8 +375,9 @@ const filteredEntries = computed(() => {
     ) {
       continue;
     }
-    if (kindFilter.value === "inline" && entry.kind === "url") continue;
+    if (kindFilter.value === "inline" && entry.kind !== "inline") continue;
     if (kindFilter.value === "url" && entry.kind !== "url") continue;
+    if (kindFilter.value === "ruleset" && entry.kind !== "ruleset") continue;
     if (q) {
       const matchVal = entry.value.toLowerCase().includes(q);
       const matchTarget = entry.target.toLowerCase().includes(q);
@@ -500,7 +519,7 @@ function onExtraHandlePointerDown(visIdx: number, event: PointerEvent) {
 // Dynamic extra rules inline edit
 // ---------------------------------------------------------------------------
 
-function handleAddStatic(kind: "inline" | "url" | "final") {
+function handleAddStatic(kind: "inline" | "url" | "ruleset" | "final") {
   if (searchQuery.value.trim()) searchQuery.value = "";
   emit("addEntry", kind, defaultAddTarget());
 }
@@ -753,6 +772,16 @@ function handleRestoreAllPresets() {
             <span>{{ t("ruleEditor.addRuleset") }}</span>
           </UiButton>
           <UiButton
+            v-if="!isExtraOnlyView && !isFinalView && ruleSets.length > 0 && kindFilter !== 'inline' && kindFilter !== 'url'"
+            type="button"
+            :variant="kindFilter === 'ruleset' ? 'primary' : 'quiet'"
+            size="sm"
+            @click="handleAddStatic('ruleset')"
+          >
+            <Plus class="h-3.5 w-3.5" />
+            <span>{{ t("ruleEditor.addLocalRuleSet") }}</span>
+          </UiButton>
+          <UiButton
             v-if="showAddInlineBtn"
             type="button"
             variant="primary"
@@ -791,6 +820,14 @@ function handleRestoreAllPresets() {
           @click="kindFilter = 'url'"
         >
           {{ t("inspection.rulesets") }}
+        </button>
+        <button
+          type="button"
+          class="sg-kind-pill"
+          :class="{ 'is-active': kindFilter === 'ruleset' }"
+          @click="kindFilter = 'ruleset'"
+        >
+          {{ t("rules.localRuleSets") }}
         </button>
         <button
           type="button"
@@ -1001,11 +1038,28 @@ function handleRestoreAllPresets() {
             <span class="sg-entry-index">{{ index + 1 }}</span>
             <span
               class="sg-badge"
-              :class="entry.kind === 'url' ? 'sg-badge--url' : 'sg-badge--inline'"
+              :class="entry.kind === 'url' ? 'sg-badge--url' : entry.kind === 'ruleset' ? 'sg-badge--localset' : 'sg-badge--inline'"
             >
-              {{ entry.kind === "url" ? t("inspection.rulesets") : t("ruleEditor.inline") }}
+              {{ entry.kind === "url" ? t("inspection.rulesets") : entry.kind === "ruleset" ? t("rules.localRuleSetTag") : t("ruleEditor.inline") }}
             </span>
+            <div v-if="entry.kind === 'ruleset'" class="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+              <UiSelect
+                :model-value="entry.value"
+                :options="ruleSetOptions"
+                :disabled="disabled"
+                class="min-w-[180px] flex-1"
+                :aria-label="t('rules.localRuleSets')"
+                @update:model-value="(val) => emit('updateEntry', index, { value: String(val ?? '') })"
+              />
+              <span v-if="lookupRuleSet(entry.value)" class="text-[11px] text-ink-3 mono">
+                {{ lookupRuleSet(entry.value)?.behavior }} · {{ lookupRuleSet(entry.value)?.ruleCount }}
+              </span>
+              <span v-else class="text-[11px] text-danger">
+                {{ t("rules.ruleSetMissing") }}
+              </span>
+            </div>
             <input
+              v-else
               :ref="(el) => setEntryInputRef(entry.id, el)"
               type="text"
               :value="entry.value"
@@ -2082,5 +2136,11 @@ function handleRestoreAllPresets() {
   background: var(--st-brand-soft);
   color: var(--st-brand-text);
   font-weight: 600;
+}
+
+.sg-badge--localset {
+  background: color-mix(in srgb, var(--st-ok) 14%, transparent);
+  color: var(--st-ok);
+  border: 1px solid color-mix(in srgb, var(--st-ok) 32%, transparent);
 }
 </style>

@@ -247,6 +247,9 @@ const toleranceValue = computed<string>({
             <span class="sg-status-pill" :class="{ 'is-on': modelValue.preventDnsLeak }">
               {{ modelValue.preventDnsLeak ? t("ruleEditor.dnsLeakGuard") : t("ruleEditor.dnsLeakGuardOff") }}
             </span>
+            <span class="sg-status-pill" :class="{ 'is-on': modelValue.autoRenameNodes }">
+              {{ modelValue.autoRenameNodes ? t("ruleEditor.autoRenameOn") : t("ruleEditor.autoRenameOff") }}
+            </span>
             <span class="sg-status-pill" :class="{ 'is-on': modelValue.removedGroups.length > 0 }">
               {{ t("ruleEditor.hiddenGroupsCount", { count: modelValue.removedGroups.length }) }}
             </span>
@@ -364,6 +367,42 @@ const toleranceValue = computed<string>({
             @update:model-value="emit('validate')"
           />
         </div>
+        <div class="sg-dyn-switch-row">
+          <div class="min-w-0">
+            <div class="flex items-center gap-1">
+              <p class="text-xs font-medium text-ink">{{ t("ruleEditor.autoRenameNodes") }}</p>
+              <UiHelpTip
+                :title="t('ruleEditor.autoRenameNodes')"
+                :label="t('ruleEditor.autoRenameNodes')"
+                :text="t('ruleEditor.autoRenameNodesHelp')"
+              />
+            </div>
+            <p class="text-[11px] text-ink-3">{{ t("ruleEditor.autoRenameNodesDesc") }}</p>
+          </div>
+          <UiSwitch
+            v-model="modelValue.autoRenameNodes"
+            :disabled="disabled"
+            :label="t('ruleEditor.autoRenameNodes')"
+            @update:model-value="emit('validate')"
+          />
+        </div>
+        <div class="sg-dyn-switch-row">
+          <div class="min-w-0">
+            <p class="text-xs font-medium text-ink">{{ t("ruleEditor.keepNodeTraits") }}</p>
+            <p class="text-[11px] text-ink-3">{{ t("ruleEditor.keepNodeTraitsDesc") }}</p>
+          </div>
+          <UiSwitch
+            v-model="modelValue.nodeRenameKeepTraits"
+            :disabled="disabled || !modelValue.autoRenameNodes"
+            :label="t('ruleEditor.keepNodeTraits')"
+            @update:model-value="emit('validate')"
+          />
+        </div>
+      </div>
+      <div v-if="modelValue.autoRenameNodes" class="mt-2.5 flex flex-wrap items-center gap-1.5 text-[11px] text-ink-3">
+        <span>{{ t("ruleEditor.livePreview") }}</span>
+        <span class="sg-preview-chip">{{ t("ruleEditor.autoRenameExample") }}</span>
+        <span class="sg-preview-chip">{{ t("ruleEditor.autoRenameFallbackExample") }}</span>
       </div>
     </section>
 

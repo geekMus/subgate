@@ -165,5 +165,15 @@
   "testUrl": "Test URL",
   "toleranceMs": "Tolerance (ms)",
   "unitedStates": "United States",
-  "whetherUseVirtualNicTunSystem": "Whether you use a virtual NIC (TUN) or the system proxy, enable strict-route in your client. To prevent browser WebRTC leaks, pair with an extension that disables non-proxied UDP."
+  "whetherUseVirtualNicTunSystem": "Whether you use a virtual NIC (TUN) or the system proxy, enable strict-route in your client. To prevent browser WebRTC leaks, pair with an extension that disables non-proxied UDP.",
+  "addLocalRuleSet": "Add rule set",
+  "autoRenameExample": "🇭🇰 Hong Kong 01 · Residential · Fast",
+  "autoRenameFallbackExample": "🌐 Node 01 (unrecognized)",
+  "autoRenameNodes": "Auto-rename nodes by real IP",
+  "autoRenameNodesDesc": "Rewrites node names and indices strictly from high-confidence server IP GeoIP and updates group references.",
+  "autoRenameNodesHelp": "When enabled, converted nodes are renamed using high-confidence server IP geolocation (never guessing from node labels). Optional traits such as residential or IEPL can be preserved (up to 2).",
+  "autoRenameOff": "Auto-rename: off",
+  "autoRenameOn": "Auto-rename: on",
+  "keepNodeTraits": "Keep node traits",
+  "keepNodeTraitsDesc": "Preserve up to 2 trait keywords from original node names (e.g. residential, IEPL, fast)."
 }

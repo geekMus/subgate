@@ -165,5 +165,15 @@
   "testUrl": "测速地址",
   "toleranceMs": "容差（毫秒）",
   "unitedStates": "美国",
-  "whetherUseVirtualNicTunSystem": "无论使用虚拟网卡（TUN）还是系统代理，都建议在客户端开启严格路由（strict-route）；浏览器防 WebRTC 泄露建议搭配扩展限制非代理 UDP。"
+  "whetherUseVirtualNicTunSystem": "无论使用虚拟网卡（TUN）还是系统代理，都建议在客户端开启严格路由（strict-route）；浏览器防 WebRTC 泄露建议搭配扩展限制非代理 UDP。",
+  "addLocalRuleSet": "添加规则集",
+  "autoRenameExample": "🇭🇰 香港 01 · 家宽 · 高速",
+  "autoRenameFallbackExample": "🌐 节点 01（未识别地区）",
+  "autoRenameNodes": "按真实地址自动重命名节点",
+  "autoRenameNodesDesc": "仅依据高可信服务器 IP 归属地重写节点名与序号，同步更新策略组引用。",
+  "autoRenameNodesHelp": "启用后，转换输出时会按服务器真实 IP 的高可信归属地统一命名为「国旗 地区 01」，不会从原节点名猜地区；原名包含的家宽、专线、高速等特性词可按需保留（最多 2 个）。",
+  "autoRenameOff": "节点自动重命名：关",
+  "autoRenameOn": "节点自动重命名：开",
+  "keepNodeTraits": "重命名时保留特性词",
+  "keepNodeTraitsDesc": "从原节点名提取最多 2 个关键词（如家宽、专线、高速）。"
 }

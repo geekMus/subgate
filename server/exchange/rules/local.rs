@@ -292,6 +292,32 @@ impl LocalRule {
                     return Err(unsupported());
                 }
                 let names = provider_names(&plan.list_urls);
+                let mut used_lower: HashSet<String> = HashSet::from(["geosite-cn".to_owned()]);
+                for n in &names {
+                    used_lower.insert(n.to_ascii_lowercase());
+                }
+                let local_names: Vec<String> = plan
+                    .local_sets
+                    .iter()
+                    .map(|rs| {
+                        let base = rs.id.as_str();
+                        let mut candidate = base.to_owned();
+                        let mut suffix = 2usize;
+                        while !used_lower.insert(candidate.to_ascii_lowercase()) {
+                            candidate = format!("{base}_{suffix}");
+                            suffix += 1;
+                        }
+                        candidate
+                    })
+                    .collect();
+                let public_base = {
+                    let trimmed = plan.public_base_url.trim().trim_end_matches('/');
+                    (!trimmed.is_empty()
+                        && url::Url::parse(trimmed).is_ok_and(|u| {
+                            matches!(u.scheme(), "http" | "https") && u.host_str().is_some()
+                        }))
+                    .then_some(trimmed)
+                };
                 let mut rule_providers = Mapping::new();
                 let mut rendered_rules = Vec::with_capacity(plan.rules.entries.len());
                 for entry in &plan.rules.entries {
@@ -316,6 +342,40 @@ impl LocalRule {
                                 spec.insert("format".into(), "text".into());
                                 spec.insert("url".into(), Value::String(url.as_str().to_owned()));
                                 spec.insert("interval".into(), 86_400u32.into());
+                                rule_providers.insert(key, Value::Mapping(spec));
+                            }
+                            rendered_rules.push(Value::String(format!("RULE-SET,{name},{target}")));
+                        }
+                        super::Entry::LocalSet { target, index } => {
+                            if !targets.contains(target.as_str()) {
+                                return Err(unsupported());
+                            }
+                            let rs = plan.local_sets.get(*index).ok_or(Failure::INVALID)?;
+                            let name = local_names.get(*index).ok_or(Failure::INVALID)?;
+                            let key = Value::String(name.clone());
+                            if !rule_providers.contains_key(&key) {
+                                let mut spec = Mapping::new();
+                                if rs.public_enabled
+                                    && let Some(base) = public_base
+                                {
+                                    spec.insert("type".into(), "http".into());
+                                    spec.insert("behavior".into(), Value::String(rs.behavior.clone()));
+                                    spec.insert("format".into(), "text".into());
+                                    spec.insert(
+                                        "url".into(),
+                                        Value::String(format!("{base}/rulesets/{}.list", rs.id)),
+                                    );
+                                    spec.insert("interval".into(), 86_400u32.into());
+                                } else {
+                                    let payload: Vec<Value> =
+                                        crate::rule_sets::clean_entries(&rs.content)
+                                            .into_iter()
+                                            .map(Value::String)
+                                            .collect();
+                                    spec.insert("type".into(), "inline".into());
+                                    spec.insert("behavior".into(), Value::String(rs.behavior.clone()));
+                                    spec.insert("payload".into(), Value::Sequence(payload));
+                                }
                                 rule_providers.insert(key, Value::Mapping(spec));
                             }
                             rendered_rules.push(Value::String(format!("RULE-SET,{name},{target}")));
@@ -543,7 +603,7 @@ mod tests {
             .collect();
         assert!(rules.contains(&"DOMAIN-SUFFIX,aki-game.com,🎯 全球直连"));
         assert!(rules.contains(&"DOMAIN-SUFFIX,kurogame.com,🎯 全球直连"));
-        assert!(rules.contains(&"DOMAIN-SUFFIX,weixinbridge.com,🎯 全球直连"));
+        assert!(!rules.contains(&"DOMAIN-SUFFIX,weixinbridge.com,🎯 全球直连"));
         assert!(rules.contains(&"RULE-SET,China,🎯 全球直连"));
         assert!(rules.contains(&"RULE-SET,GameDownloadCN,🎯 全球直连"));
         assert!(rules.contains(&"GEOIP,CN,🎯 全球直连"));
@@ -560,6 +620,75 @@ mod tests {
         assert_eq!(
             provider_names(&urls),
             vec!["geosite-cn_2", "Game", "game_2"]
+        );
+    }
+
+    #[tokio::test]
+    async fn local_ruleset_renders_http_or_inline_provider_and_expands_to_classical() {
+        let mut cfg = crate::config::ServerConfig::from_env();
+        cfg.db_path = ":memory:".into();
+        let s = AppState::new(cfg).unwrap();
+        let rec = crate::rule_sets::RuleSetRecord {
+            id: "cn-games".into(),
+            name: "CN Games".into(),
+            description: String::new(),
+            behavior: "domain".into(),
+            content: "+.aki-game.com\nexact.game.cn\n".into(),
+            public_enabled: true,
+            created_at: 1,
+            updated_at: 1,
+        };
+        s.db.upsert_rule_set(&rec).unwrap();
+        let ini = "[custom]\nruleset=DIRECT,ruleset:cn-games\nruleset=DIRECT,[]FINAL\n";
+
+        // Without public_base_url -> inline provider
+        let rule_inline = LocalRule::compile_with_providers(&s, ini, "mihomo", true)
+            .await
+            .unwrap();
+        let doc = serde_yaml::from_str("proxies: [{name: JP-1}]").unwrap();
+        let raw = assemble(doc, &["Group".into()], Some(&rule_inline), false).unwrap();
+        let parsed: Value = serde_yaml::from_slice(&raw).unwrap();
+        assert_eq!(parsed["rule-providers"]["cn-games"]["type"], "inline");
+        assert_eq!(parsed["rule-providers"]["cn-games"]["behavior"], "domain");
+        assert_eq!(parsed["rules"][0], "RULE-SET,cn-games,DIRECT");
+
+        // With public_base_url -> http provider
+        let mut settings = s.get_settings().as_ref().clone();
+        settings.public_base_url = "https://sub.example.com".into();
+        s.set_settings(settings);
+        let rule_http = LocalRule::compile_with_providers(&s, ini, "mihomo", true)
+            .await
+            .unwrap();
+        let doc2 = serde_yaml::from_str("proxies: [{name: JP-1}]").unwrap();
+        let raw2 = assemble(doc2, &["Group".into()], Some(&rule_http), false).unwrap();
+        let parsed2: Value = serde_yaml::from_slice(&raw2).unwrap();
+        assert_eq!(parsed2["rule-providers"]["cn-games"]["type"], "http");
+        assert_eq!(
+            parsed2["rule-providers"]["cn-games"]["url"],
+            "https://sub.example.com/rulesets/cn-games.list"
+        );
+
+        // Expanded mode converts domain rule set to classical lines
+        let rule_exp = LocalRule::compile_with_providers(&s, ini, "clash", false)
+            .await
+            .unwrap();
+        let doc3 = serde_yaml::from_str("proxies: [{name: JP-1}]").unwrap();
+        let raw3 = assemble(doc3, &["Group".into()], Some(&rule_exp), false).unwrap();
+        let parsed3: Value = serde_yaml::from_slice(&raw3).unwrap();
+        assert!(parsed3.get("rule-providers").is_none());
+        let r3: Vec<&str> = parsed3["rules"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert_eq!(
+            r3,
+            vec![
+                "DOMAIN-SUFFIX,aki-game.com,DIRECT",
+                "DOMAIN,exact.game.cn,DIRECT",
+                "MATCH,DIRECT",
+            ]
         );
     }
 }
