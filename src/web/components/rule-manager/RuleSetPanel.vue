@@ -15,6 +15,7 @@ import {
   Pencil,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   Trash2,
   Upload,
@@ -337,6 +338,41 @@ async function saveRuleSet() {
   }
 }
 
+// Reset confirm
+const resetTarget = ref<RuleSetSummary | null>(null);
+const resettingId = ref("");
+
+function canResetRuleSet(item: RuleSetSummary): boolean {
+  return Boolean(item.isPreset && item.presetModified);
+}
+
+function resetDisabledTitle(item: RuleSetSummary): string {
+  if (!item.isPreset) return t("rules.resetUnavailableNonPreset");
+  if (!item.presetModified) return t("rules.resetUnavailableUnmodified");
+  return t("admin.resetPreset");
+}
+
+function requestReset(item: RuleSetSummary) {
+  if (!canResetRuleSet(item) || resettingId.value) return;
+  resetTarget.value = item;
+}
+
+async function confirmReset() {
+  const target = resetTarget.value;
+  if (!target || resettingId.value) return;
+  resettingId.value = target.id;
+  try {
+    const detail = await api.resetRuleSet(target.id);
+    emit("notify", t("rules.ruleSetPresetReset", { name: detail.name }), "ok");
+    resetTarget.value = null;
+    emit("changed");
+  } catch (err) {
+    emit("notify", err instanceof Error ? err.message : t("common.unknownError"), "err");
+  } finally {
+    resettingId.value = "";
+  }
+}
+
 // Delete confirm
 const deleteTarget = ref<RuleSetSummary | null>(null);
 const deleting = ref(false);
@@ -522,6 +558,18 @@ defineExpose({ openCreate, openImport });
               </span>
             </div>
             <div class="flex shrink-0 items-center gap-1">
+              <UiButton
+                type="button"
+                variant="ghost"
+                size="sm"
+                :disabled="!canResetRuleSet(item) || resettingId === item.id"
+                :title="resetDisabledTitle(item)"
+                :aria-label="resetDisabledTitle(item)"
+                @click="requestReset(item)"
+              >
+                <RotateCcw class="h-3.5 w-3.5" :class="{ 'animate-spin': resettingId === item.id }" />
+                <span>{{ t("admin.resetPreset") }}</span>
+              </UiButton>
               <UiButton type="button" variant="ghost" size="sm" @click="openEdit(item)">
                 <Pencil class="h-3.5 w-3.5" />
                 <span>{{ t("admin.edit") }}</span>
@@ -547,13 +595,15 @@ defineExpose({ openCreate, openImport });
     <UiDialog
       :open="editorOpen"
       size="xl"
+      fill-height
+      dialog-class="sg-rs-editor-dialog"
       :title="editingId ? t('rules.editRuleSet') : t('rules.newRuleSet')"
       :description="t('rules.ruleSetDialogDesc')"
       @update:open="(val) => { if (!val && !saving) editorOpen = false; }"
     >
       <UiPageLoading v-if="loadingDetail" :label="t('rules.loadingRuleSets')" />
-      <div v-else class="space-y-3">
-        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+      <div v-else class="sg-rs-editor-shell">
+        <div class="grid flex-none grid-cols-1 gap-2.5 sm:grid-cols-[minmax(0,4fr)_minmax(0,2fr)_minmax(0,5fr)]">
           <div>
             <label class="st-label st-label--required">{{ t("remoteConfig.name") }}</label>
             <el-input v-model="form.name" maxlength="120" :placeholder="t('rules.ruleSetNamePlaceholder')" />
@@ -562,9 +612,13 @@ defineExpose({ openCreate, openImport });
             <label class="st-label">{{ t("rules.ruleSetBehavior") }}</label>
             <UiSelect v-model="form.behavior" :options="editBehaviorOptions" :aria-label="t('rules.ruleSetBehavior')" />
           </div>
+          <div>
+            <label class="st-label">{{ t("settings.description") }}</label>
+            <el-input v-model="form.description" maxlength="240" :placeholder="t('rules.ruleSetDescriptionPlaceholder')" />
+          </div>
         </div>
 
-        <div class="sg-rs-id-card">
+        <div class="sg-rs-id-card flex-none">
           <div class="sg-rs-id-card__head">
             <div class="flex min-w-0 flex-wrap items-center gap-2">
               <span class="st-head-icon st-head-icon--violet sg-rs-id-icon" aria-hidden="true">
@@ -583,6 +637,7 @@ defineExpose({ openCreate, openImport });
               >
                 {{ t("profiles.customId") }}
               </span>
+              <span class="hidden text-[11px] text-ink-3 lg:inline">{{ t("rules.exposePublicRuleSetHint") }}</span>
             </div>
             <div class="flex items-center gap-2">
               <span class="text-xs font-medium text-ink-2">{{ t("rules.exposePublicRuleSet") }}</span>
@@ -590,64 +645,62 @@ defineExpose({ openCreate, openImport });
             </div>
           </div>
 
-          <el-input
-            v-model="form.id"
-            class="mono"
-            :disabled="Boolean(editingId)"
-            maxlength="64"
-            :placeholder="t('rules.ruleSetIdPlaceholder')"
-          >
-            <template #prepend>/rulesets/</template>
-          </el-input>
+          <div class="grid grid-cols-1 gap-2 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] lg:items-center">
+            <el-input
+              v-model="form.id"
+              class="mono"
+              :disabled="Boolean(editingId)"
+              maxlength="64"
+              :placeholder="t('rules.ruleSetIdPlaceholder')"
+            >
+              <template #prepend>/rulesets/</template>
+            </el-input>
 
-          <AggUrlPreviewBar
-            v-if="form.publicEnabled"
-            :label="t('rules.ruleSetAccessUrl')"
-            :url="formPreviewUrl"
-            :copied="isCopied('rs:form-preview')"
-            surface="base"
-            :disabled="!formPreviewUrl"
-            @copy="copyUrl('rs:form-preview', formPreviewUrl)"
-          >
-            <template v-if="!formPreviewUrl" #url>
-              {{ previewOriginPrefix }}/rulesets/<span class="sg-rs-url-placeholder">&lt;{{ t("profiles.autoGenerated") }}&gt;</span>.{{ formUrlFormat }}
-            </template>
-            <template #actions>
-              <div class="sg-rs-fmt" role="group">
-                <button
-                  type="button"
-                  class="sg-rs-fmt-btn mono"
-                  :class="{ 'is-active': formUrlFormat === 'list' }"
-                  :aria-pressed="formUrlFormat === 'list'"
-                  @click="formUrlFormat = 'list'"
-                >
-                  .list
-                </button>
-                <button
-                  type="button"
-                  class="sg-rs-fmt-btn mono"
-                  :class="{ 'is-active': formUrlFormat === 'yaml' }"
-                  :aria-pressed="formUrlFormat === 'yaml'"
-                  @click="formUrlFormat = 'yaml'"
-                >
-                  .yaml
-                </button>
-              </div>
-            </template>
-          </AggUrlPreviewBar>
-          <p v-else class="sg-rs-private-bar !min-h-[38px]">
-            <Lock class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>{{ t("rules.ruleSetPrivateHint") }}</span>
-          </p>
-          <p class="sg-rs-id-card__hint">{{ t("rules.exposePublicRuleSetHint") }}</p>
+            <AggUrlPreviewBar
+              v-if="form.publicEnabled"
+              :label="t('rules.ruleSetAccessUrl')"
+              :url="formPreviewUrl"
+              :copied="isCopied('rs:form-preview')"
+              surface="base"
+              single-line
+              :disabled="!formPreviewUrl"
+              @copy="copyUrl('rs:form-preview', formPreviewUrl)"
+            >
+              <template v-if="!formPreviewUrl" #url>
+                {{ previewOriginPrefix }}/rulesets/<span class="sg-rs-url-placeholder">&lt;{{ t("profiles.autoGenerated") }}&gt;</span>.{{ formUrlFormat }}
+              </template>
+              <template #actions>
+                <div class="sg-rs-fmt" role="group">
+                  <button
+                    type="button"
+                    class="sg-rs-fmt-btn mono"
+                    :class="{ 'is-active': formUrlFormat === 'list' }"
+                    :aria-pressed="formUrlFormat === 'list'"
+                    @click="formUrlFormat = 'list'"
+                  >
+                    .list
+                  </button>
+                  <button
+                    type="button"
+                    class="sg-rs-fmt-btn mono"
+                    :class="{ 'is-active': formUrlFormat === 'yaml' }"
+                    :aria-pressed="formUrlFormat === 'yaml'"
+                    @click="formUrlFormat = 'yaml'"
+                  >
+                    .yaml
+                  </button>
+                </div>
+              </template>
+            </AggUrlPreviewBar>
+            <p v-else class="sg-rs-private-bar !min-h-[38px]">
+              <Lock class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>{{ t("rules.ruleSetPrivateHint") }}</span>
+            </p>
+          </div>
+          <p class="sg-rs-id-card__hint lg:hidden">{{ t("rules.exposePublicRuleSetHint") }}</p>
         </div>
 
-        <div>
-          <label class="st-label">{{ t("settings.description") }}</label>
-          <el-input v-model="form.description" maxlength="240" :placeholder="t('rules.ruleSetDescriptionPlaceholder')" />
-        </div>
-
-        <div>
+        <div class="sg-rs-editor-grow">
           <RuleSetCodeEditor
             ref="codeEditorRef"
             v-model="form.content"
@@ -656,14 +709,15 @@ defineExpose({ openCreate, openImport });
             :placeholder="contentPlaceholder"
             :validating="validating"
             :title="t('rules.ruleSetContent')"
+            fill-height
             @dedupe="dedupeContent"
             @validate="runValidate"
             @copy-error="emit('notify', t('common.copyFailed'), 'err')"
           />
-          <p class="st-hint mt-1">{{ t("rules.ruleSetContentHint") }}</p>
+          <p class="st-hint mt-1 flex-none">{{ t("rules.ruleSetContentHint") }}</p>
         </div>
 
-        <div v-if="validation" ref="validationBoxRef" class="sg-rs-validation" :class="validation.ok ? 'is-ok' : 'is-err'">
+        <div v-if="validation" ref="validationBoxRef" class="sg-rs-validation flex-none" :class="validation.ok ? 'is-ok' : 'is-err'">
           <p class="text-xs font-medium">
             {{ validation.ok ? t("rules.ruleSetValidSummary", { count: validation.count }) : t("rules.ruleSetInvalidSummary", { count: validation.issues.length }) }}
           </p>
@@ -679,7 +733,7 @@ defineExpose({ openCreate, openImport });
             </li>
           </ul>
         </div>
-        <p v-if="formError" class="text-xs text-danger">{{ formError }}</p>
+        <p v-if="formError" class="flex-none text-xs text-danger">{{ formError }}</p>
       </div>
       <template #footer>
         <UiButton type="button" variant="quiet" size="sm" :disabled="saving" @click="editorOpen = false">
@@ -698,6 +752,17 @@ defineExpose({ openCreate, openImport });
       @imported="onImported"
       @open-existing="openEditById"
       @notify="(msg, tone) => emit('notify', msg, tone)"
+    />
+
+    <ConfirmDialog
+      :open="Boolean(resetTarget)"
+      :title="t('rules.ruleSetResetTitle')"
+      :message="t('rules.confirmResetPresetRuleSet', { name: resetTarget?.name ?? '', id: resetTarget?.id ?? '' })"
+      :confirm-label="t('admin.resetPreset')"
+      tone="primary"
+      :busy="Boolean(resettingId)"
+      @update:open="(val) => { if (!val && !resettingId) resetTarget = null; }"
+      @confirm="confirmReset"
     />
 
     <ConfirmDialog
@@ -902,6 +967,43 @@ defineExpose({ openCreate, openImport });
   font-size: 11.5px;
   line-height: 1.45;
   color: var(--st-ink-3);
+}
+
+.sg-rs-editor-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sg-rs-editor-grow {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+@media (min-width: 640px) and (min-height: 580px) {
+  :global(.sg-rs-editor-dialog.el-dialog) {
+    width: min(1000px, calc(100vw - 48px)) !important;
+    height: min(90dvh, 840px) !important;
+    max-height: min(90dvh, 840px) !important;
+  }
+
+  :global(.sg-rs-editor-dialog .st-dialog-body) {
+    display: flex;
+    flex-direction: column;
+    padding: 14px 20px;
+    scrollbar-gutter: auto;
+  }
+
+  .sg-rs-editor-shell {
+    flex: 1 1 auto;
+    min-height: 0;
+  }
+
+  .sg-rs-editor-grow {
+    flex: 1 1 auto;
+    min-height: 220px;
+  }
 }
 
 .sg-rs-url-placeholder {

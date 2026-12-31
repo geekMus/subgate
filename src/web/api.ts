@@ -426,7 +426,16 @@ export const api = {
   ruleSets: () =>
     request<{ ruleSets: import("@shared/types").RuleSetSummary[] }>("/api/admin/rule-sets"),
   ruleSetPresets: () =>
-    request<{ presets: import("@shared/types").RuleSetPresetItem[] }>("/api/admin/rule-sets/presets"),
+    request<import("@shared/types").RuleSetPresetsReport>("/api/admin/rule-sets/presets"),
+  refreshRuleSetPresets: () =>
+    request<import("@shared/types").RuleSetPresetsReport>("/api/admin/rule-sets/presets/refresh", {
+      method: "POST",
+    }),
+  resetRuleSet: (id: string) =>
+    request<import("@shared/types").RuleSetDetail>(
+      `/api/admin/rule-sets/${encodeURIComponent(id)}/reset`,
+      { method: "POST" },
+    ),
   importRuleSet: (body: import("@shared/types").RuleSetImportInput) =>
     request<import("@shared/types").RuleSetImportResponse>("/api/admin/rule-sets/import", {
       method: "POST",

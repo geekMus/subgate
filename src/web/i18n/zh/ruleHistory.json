@@ -27,6 +27,7 @@
   "generatingPreview": "正在生成预览…",
   "globalSearch": "海外搜索",
   "import": "导入",
+  "importStable": "导入正式版",
   "importTest": "导入测试版",
   "importedRuleFileCannotExceed2": "导入规则文件不能超过 2 MB",
   "importedRuleMustJsonObject": "导入规则必须是 JSON 对象",

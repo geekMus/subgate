@@ -183,5 +183,12 @@
   "ruleSetEditorLines": "{total} lines · {rules} rules",
   "ruleSetEditorLargeHint": "Over 2,500 lines — switched to plain text editing for smooth performance",
   "ruleSetEditorCursor": "Ln {line}, Col {col}",
-  "ruleSetEditorShortcut": "Ctrl/Cmd+/ comment"
+  "ruleSetEditorShortcut": "Ctrl/Cmd+/ comment",
+  "ruleSetResetTitle": "Reset preset rule set?",
+  "confirmResetPresetRuleSet": "Reset \"{name}\" to repository preset ({id}) default name, description, behavior, public visibility, and entries? Your current edits will be overwritten.",
+  "ruleSetResetTestDefault": "Reset Test",
+  "ruleSetOpenExisting": "Open Existing Rule Set",
+  "ruleSetPresetsRefreshed": "Preset rule sets refreshed",
+  "resetUnavailableNonPreset": "Only repository presets can be reset",
+  "resetUnavailableUnmodified": "Already matches the preset; nothing to reset"
 }

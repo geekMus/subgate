@@ -76,12 +76,41 @@ pub struct CatalogItem {
     pub tags: Vec<RemoteConfigTag>,
 }
 
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CatalogRuleSetItem {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub behavior: String,
+    /// 相对 `rules/` 的文件路径，例如 `rulesets/subgate-direct.list`。
+    pub file: String,
+    /// 对外公开地址（由来源基址、通道分支与 `file` 推导，不参与内容指纹）。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub url: String,
+    pub sha256: String,
+}
+
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Catalog {
     pub schema_version: u32,
     pub updated_at: u64,
     pub items: Vec<CatalogItem>,
+    #[serde(default)]
+    pub rule_sets: Vec<CatalogRuleSetItem>,
+}
+
+/// 单个规则集通道的对外快照。
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuleSetChannelSnapshot {
+    pub channel: String,
+    pub branch: String,
+    pub fetched_at: u64,
+    pub items: Vec<CatalogRuleSetItem>,
+    pub error: Option<String>,
+    pub stale: bool,
 }
 
 /// 单个通道的对外快照（可直接序列化给前端）。
@@ -103,6 +132,8 @@ struct ChannelCache {
     etag: Option<String>,
     items: Vec<CatalogItem>,
     contents: BTreeMap<String, String>,
+    rule_sets: Vec<CatalogRuleSetItem>,
+    rule_set_contents: BTreeMap<String, String>,
     /// 拉取来源基址；来源变化时缓存必须失效，避免拿旧源 ETag 请求新源。
     source_base: String,
     fetched_at: u64,
@@ -223,6 +254,57 @@ pub fn fingerprint(items: &[CatalogItem]) -> String {
         hasher.update([0x1e]);
     }
     hex::encode(hasher.finalize())
+}
+
+pub fn rule_set_fingerprint(items: &[CatalogRuleSetItem]) -> String {
+    let mut normalized: Vec<(&str, &str, &str, &str, &str, &str)> = items
+        .iter()
+        .map(|item| {
+            (
+                item.id.as_str(),
+                item.name.as_str(),
+                item.description.as_str(),
+                item.behavior.as_str(),
+                item.file.as_str(),
+                item.sha256.as_str(),
+            )
+        })
+        .collect();
+    normalized.sort();
+    let mut hasher = Sha256::new();
+    for (id, name, description, behavior, file, sha) in normalized {
+        hasher.update(id.as_bytes());
+        hasher.update([0x1f]);
+        hasher.update(name.as_bytes());
+        hasher.update([0x1f]);
+        hasher.update(description.as_bytes());
+        hasher.update([0x1f]);
+        hasher.update(behavior.as_bytes());
+        hasher.update([0x1f]);
+        hasher.update(file.as_bytes());
+        hasher.update([0x1f]);
+        hasher.update(sha.as_bytes());
+        hasher.update([0x1e]);
+    }
+    hex::encode(hasher.finalize())
+}
+
+/// 规则集路由 id 拆解：`subgate-direct` → Stable；`subgate-direct--dev` → Test。
+pub fn split_rule_set_route_id(raw: &str) -> Option<(String, Channel)> {
+    let id = raw.trim().to_ascii_lowercase();
+    if id.is_empty() || id.len() > crate::rule_sets::MAX_RULE_SET_ID_CHARS {
+        return None;
+    }
+    if let Some(base) = id.strip_suffix(TEST_SUFFIX) {
+        if !crate::rule_sets::is_valid_rule_set_id(base) {
+            return None;
+        }
+        return Some((base.to_string(), Channel::Test));
+    }
+    if !crate::rule_sets::is_valid_rule_set_id(&id) {
+        return None;
+    }
+    Some((id, Channel::Stable))
 }
 
 /// 路由 id 拆解：`subgate-default` → (`subgate-default`, Stable)；`subgate-default--dev` → Test。
@@ -436,6 +518,57 @@ fn valid_catalog(catalog: &Catalog) -> Result<(), String> {
             return Err(format!("catalog 条目 sha256 非法：{}", item.id));
         }
     }
+    if catalog.rule_sets.len() > 100 {
+        return Err("catalog 规则集条目过多".into());
+    }
+    for rs in &catalog.rule_sets {
+        let id = rs.id.trim();
+        if !crate::rule_sets::is_valid_rule_set_id(id) {
+            return Err(format!("catalog 规则集 id 非法：{}", rs.id));
+        }
+        let file = rs.file.trim();
+        if file.is_empty()
+            || file.contains("..")
+            || file.contains('?')
+            || file.contains('#')
+            || file.contains('\\')
+            || file.chars().any(char::is_control)
+        {
+            return Err(format!("catalog 规则集 file 非法：{}", rs.file));
+        }
+        let behavior = rs.behavior.trim().to_ascii_lowercase();
+        if !matches!(behavior.as_str(), "classical" | "domain" | "ipcidr") {
+            return Err(format!("catalog 规则集 behavior 非法：{}", rs.id));
+        }
+        if catalog
+            .rule_sets
+            .iter()
+            .filter(|other| other.id == rs.id)
+            .count()
+            > 1
+        {
+            return Err(format!("catalog 规则集 id 重复：{}", rs.id));
+        }
+        if rs.sha256.len() != 64 || !rs.sha256.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err(format!("catalog 规则集 sha256 非法：{}", rs.id));
+        }
+    }
+    Ok(())
+}
+
+/// 校验规则集内容与清单中的 sha256 是否一致。
+pub fn verify_rule_set_item(item: &CatalogRuleSetItem, content: &str) -> Result<(), String> {
+    if content.len() > crate::rule_sets::MAX_RULE_SET_CONTENT_BYTES {
+        return Err(format!("规则集文件过大：{} 字节", content.len()));
+    }
+    let actual = sha256_hex_normalized(content);
+    let expected = item.sha256.trim().to_ascii_lowercase();
+    if actual != expected {
+        return Err(format!(
+            "规则集 sha256 不匹配：{}（期望 {}，实际 {}）",
+            item.id, expected, actual
+        ));
+    }
     Ok(())
 }
 
@@ -517,6 +650,8 @@ async fn refresh_channel(
             entry.etag = None;
             entry.items.clear();
             entry.contents.clear();
+            entry.rule_sets.clear();
+            entry.rule_set_contents.clear();
             entry.last_check = None;
             entry.last_error = None;
         }
@@ -540,12 +675,18 @@ async fn refresh_channel(
     let url = catalog_url(settings, channel);
     let etag = if force { None } else { cached_etag.as_deref() };
     let (body, next_etag) = fetch_text(client, &url, MAX_CATALOG_BYTES, etag).await?;
-    let mut new_state: Option<(Catalog, BTreeMap<String, String>)> = None;
+    struct RefreshedChannel {
+        catalog: Catalog,
+        contents: BTreeMap<String, String>,
+        rule_set_contents: BTreeMap<String, String>,
+    }
+    let mut new_state: Option<RefreshedChannel> = None;
     if let Some(body) = body {
         let catalog: Catalog =
             serde_json::from_str(&body).map_err(|err| format!("catalog 解析失败：{err}"))?;
         valid_catalog(&catalog)?;
         let mut contents = BTreeMap::new();
+        let mut rule_set_contents = BTreeMap::new();
         let mut total_bytes = 0usize;
         for item in &catalog.items {
             let file_url = rule_url(settings, channel, &item.file);
@@ -562,7 +703,30 @@ async fn refresh_channel(
             }
             contents.insert(item.id.clone(), content);
         }
-        new_state = Some((catalog, contents));
+        for rs in &catalog.rule_sets {
+            let file_url = rule_url(settings, channel, &rs.file);
+            let (content, _) = fetch_text(
+                client,
+                &file_url,
+                crate::rule_sets::MAX_RULE_SET_CONTENT_BYTES,
+                None,
+            )
+            .await?;
+            let content =
+                content.ok_or_else(|| format!("规则集文件未返回内容：{}", rs.file))?;
+            verify_rule_set_item(rs, &content)?;
+            let content = normalize_newlines(&content);
+            total_bytes += content.len();
+            if total_bytes > MAX_TOTAL_RULE_BYTES {
+                return Err(format!("规则总体积过大：{total_bytes} 字节"));
+            }
+            rule_set_contents.insert(rs.id.clone(), content);
+        }
+        new_state = Some(RefreshedChannel {
+            catalog,
+            contents,
+            rule_set_contents,
+        });
     }
     let mut guard = cache().lock().unwrap_or_else(|e| e.into_inner());
     let entry = match channel {
@@ -571,9 +735,15 @@ async fn refresh_channel(
     };
     entry.last_check = Some(Instant::now());
     match new_state {
-        Some((catalog, contents)) => {
+        Some(RefreshedChannel {
+            catalog,
+            contents,
+            rule_set_contents,
+        }) => {
             entry.items = catalog.items.clone();
             entry.contents = contents;
+            entry.rule_sets = catalog.rule_sets.clone();
+            entry.rule_set_contents = rule_set_contents;
             entry.etag = next_etag;
             entry.source_base = source_base(settings);
             entry.fetched_at = now_ms();
@@ -675,6 +845,57 @@ pub fn resolve(
     })
 }
 
+/// 缓存过期或尚未拉取时自动刷新两个通道（单飞）；失败不阻断返回。
+pub async fn ensure_fresh(
+    client: &reqwest::Client,
+    settings: &crate::models::RuntimeSettings,
+) -> Vec<ChannelSnapshot> {
+    if !settings.project_rules_enabled {
+        return report(settings);
+    }
+    let _guard = refresh_guard().lock().await;
+    for channel in [Channel::Stable, Channel::Test] {
+        if channel == Channel::Test && !settings.project_rules_include_test {
+            continue;
+        }
+        if let Err(err) = refresh_channel(client, settings, channel, false).await {
+            let mut guard = cache().lock().unwrap_or_else(|e| e.into_inner());
+            let entry = match channel {
+                Channel::Stable => &mut guard.stable,
+                Channel::Test => &mut guard.test,
+            };
+            entry.last_error = Some(err);
+        }
+    }
+    snapshot(settings)
+}
+
+/// 按需刷新单个通道（供导入/重置精准同步远端基线）。
+pub async fn ensure_fresh_channel(
+    client: &reqwest::Client,
+    settings: &crate::models::RuntimeSettings,
+    channel: Channel,
+    force: bool,
+) -> Result<(), String> {
+    if !settings.project_rules_enabled {
+        return Err("项目规则目录未启用".into());
+    }
+    if channel == Channel::Test && !settings.project_rules_include_test {
+        return Err("当前未启用测试通道".into());
+    }
+    let _guard = refresh_guard().lock().await;
+    let res = refresh_channel(client, settings, channel, force).await;
+    if let Err(err) = &res {
+        let mut guard = cache().lock().unwrap_or_else(|e| e.into_inner());
+        let entry = match channel {
+            Channel::Stable => &mut guard.stable,
+            Channel::Test => &mut guard.test,
+        };
+        entry.last_error = Some(err.clone());
+    }
+    res
+}
+
 /// 强制刷新两个通道；任一个失败不影响另一个。
 pub async fn refresh(
     client: &reqwest::Client,
@@ -701,6 +922,8 @@ pub async fn refresh(
 const EMBEDDED_CATALOG: &str = include_str!("../rules/catalog.json");
 const EMBEDDED_ONLINE_FULL_CF: &str =
     include_str!("../rules/presets/subgate-online-full-cf.ini");
+const EMBEDDED_SUBGATE_DIRECT_LIST: &str =
+    include_str!("../rules/rulesets/subgate-direct.list");
 
 /// 编译期内嵌的清单（离线兜底与路由合法性校验用）。
 pub fn embedded_catalog() -> Catalog {
@@ -712,6 +935,180 @@ fn embedded_content(file: &str) -> Option<&'static str> {
         "presets/subgate-online-full-cf.ini" => Some(EMBEDDED_ONLINE_FULL_CF),
         _ => None,
     }
+}
+
+fn embedded_rule_set_content(file: &str) -> Option<&'static str> {
+    match file.trim_start_matches('/') {
+        "rulesets/subgate-direct.list" => Some(EMBEDDED_SUBGATE_DIRECT_LIST),
+        _ => None,
+    }
+}
+
+#[allow(dead_code)]
+pub struct ResolvedRuleSet {
+    pub id: String,
+    pub channel: Channel,
+    pub meta: CatalogRuleSetItem,
+    pub content: String,
+}
+
+fn enrich_rule_sets_with_urls(
+    settings: &crate::models::RuntimeSettings,
+    channel: Channel,
+    items: &[CatalogRuleSetItem],
+) -> Vec<CatalogRuleSetItem> {
+    items
+        .iter()
+        .cloned()
+        .map(|mut item| {
+            item.url = public_rule_url(settings, channel, &item.file);
+            item
+        })
+        .collect()
+}
+
+pub fn effective_stable_rule_sets(
+    settings: &crate::models::RuntimeSettings,
+) -> Vec<CatalogRuleSetItem> {
+    let cached = {
+        let guard = cache().lock().unwrap_or_else(|e| e.into_inner());
+        guard.stable.rule_sets.clone()
+    };
+    let source = if cached.is_empty() {
+        embedded_catalog().rule_sets
+    } else {
+        cached
+    };
+    enrich_rule_sets_with_urls(settings, Channel::Stable, &source)
+}
+
+pub fn is_known_rule_set_preset(id: &str) -> bool {
+    let target = id.trim().to_ascii_lowercase();
+    if embedded_catalog()
+        .rule_sets
+        .iter()
+        .any(|item| item.id.eq_ignore_ascii_case(&target))
+    {
+        return true;
+    }
+    let guard = cache().lock().unwrap_or_else(|e| e.into_inner());
+    guard
+        .stable
+        .rule_sets
+        .iter()
+        .chain(guard.test.rule_sets.iter())
+        .any(|item| item.id.eq_ignore_ascii_case(&target))
+}
+
+pub fn rule_set_test_matches_stable(settings: &crate::models::RuntimeSettings) -> bool {
+    if !settings.project_rules_include_test {
+        return true;
+    }
+    let stable_items = effective_stable_rule_sets(settings);
+    let test_items = {
+        let guard = cache().lock().unwrap_or_else(|e| e.into_inner());
+        guard.test.rule_sets.clone()
+    };
+    if stable_items.is_empty() || test_items.is_empty() {
+        return false;
+    }
+    rule_set_fingerprint(&stable_items) == rule_set_fingerprint(&test_items)
+}
+
+pub fn rule_set_channel_snapshots(
+    settings: &crate::models::RuntimeSettings,
+) -> Vec<RuleSetChannelSnapshot> {
+    let stable_meta = {
+        let guard = cache().lock().unwrap_or_else(|e| e.into_inner());
+        (
+            guard.stable.fetched_at,
+            guard.stable.last_error.clone(),
+            guard.stable.rule_sets.is_empty(),
+        )
+    };
+    let stable_items = effective_stable_rule_sets(settings);
+    let mut out = vec![RuleSetChannelSnapshot {
+        channel: Channel::Stable.as_str().to_string(),
+        branch: STABLE_BRANCH.to_string(),
+        fetched_at: stable_meta.0,
+        items: stable_items,
+        error: if stable_meta.2 { None } else { stable_meta.1.clone() },
+        stale: !stable_meta.2 && stable_meta.1.is_some(),
+    }];
+    if settings.project_rules_include_test {
+        let guard = cache().lock().unwrap_or_else(|e| e.into_inner());
+        let test = &guard.test;
+        out.push(RuleSetChannelSnapshot {
+            channel: Channel::Test.as_str().to_string(),
+            branch: TEST_BRANCH.to_string(),
+            fetched_at: test.fetched_at,
+            items: enrich_rule_sets_with_urls(settings, Channel::Test, &test.rule_sets),
+            error: test.last_error.clone(),
+            stale: test.last_error.is_some(),
+        });
+    }
+    out
+}
+
+pub fn resolve_rule_set(
+    settings: &crate::models::RuntimeSettings,
+    route: &str,
+) -> Option<ResolvedRuleSet> {
+    if !settings.project_rules_enabled {
+        return None;
+    }
+    let (id, channel) = split_rule_set_route_id(route)?;
+    if channel == Channel::Test && !settings.project_rules_include_test {
+        return None;
+    }
+    let guard = cache().lock().unwrap_or_else(|e| e.into_inner());
+    let entry = match channel {
+        Channel::Stable => &guard.stable,
+        Channel::Test => &guard.test,
+    };
+    let content = entry.rule_set_contents.get(&id)?.clone();
+    let mut meta = entry.rule_sets.iter().find(|item| item.id == id)?.clone();
+    meta.url = public_rule_url(settings, channel, &meta.file);
+    Some(ResolvedRuleSet {
+        id,
+        channel,
+        meta,
+        content,
+    })
+}
+
+pub fn resolve_rule_set_or_embedded(
+    settings: &crate::models::RuntimeSettings,
+    route: &str,
+) -> Option<ResolvedRuleSet> {
+    let (id, channel) = split_rule_set_route_id(route)?;
+    if channel == Channel::Test {
+        if !settings.project_rules_include_test {
+            return None;
+        }
+        if let Some(hit) = resolve_rule_set(settings, route) {
+            return Some(hit);
+        }
+        if rule_set_test_matches_stable(settings) {
+            return resolve_rule_set(settings, &id);
+        }
+        return None;
+    }
+    if let Some(hit) = resolve_rule_set(settings, &id) {
+        return Some(hit);
+    }
+    let mut meta = embedded_catalog()
+        .rule_sets
+        .into_iter()
+        .find(|item| item.id == id)?;
+    let content = normalize_newlines(embedded_rule_set_content(&meta.file)?);
+    meta.url = public_rule_url(settings, Channel::Stable, &meta.file);
+    Some(ResolvedRuleSet {
+        id,
+        channel: Channel::Stable,
+        meta,
+        content,
+    })
 }
 
 /// 按项目规则 ID 读取编译期内嵌规则正文（不受 `project_rules_enabled` 开关影响，用于离线比对与重置预设）。
@@ -871,7 +1268,13 @@ pub async fn admin_list_handler(State(state): State<AppState>, headers: HeaderMa
         return response;
     }
     let settings = state.get_settings();
-    let channels = report(&settings);
+    let channels = if settings.project_rules_enabled {
+        let client = state.http.current();
+        ensure_fresh(&client, &settings).await;
+        report(&settings)
+    } else {
+        report(&settings)
+    };
     Json(serde_json::json!({
         "enabled": settings.project_rules_enabled,
         "source": settings.project_rules_source,
@@ -892,6 +1295,10 @@ pub async fn admin_refresh_handler(State(state): State<AppState>, headers: Heade
     let client = state.http.current();
     let channels = refresh(&client, &settings).await;
     Json(serde_json::json!({
+        "enabled": settings.project_rules_enabled,
+        "source": settings.project_rules_source,
+        "includeTest": settings.project_rules_include_test,
+        "ttlSecs": normalize_ttl(settings.project_rules_ttl_secs),
         "channels": channels,
         "applied": applied_routes(&settings),
         "testMatchesStable": test_matches_stable(),
@@ -1091,6 +1498,7 @@ mod tests {
             schema_version: CATALOG_SCHEMA_VERSION,
             updated_at: 0,
             items: vec![item("ok", &"1".repeat(64))],
+            rule_sets: Vec::new(),
         };
         assert!(valid_catalog(&catalog).is_ok());
         catalog.schema_version = 99;
@@ -1130,6 +1538,54 @@ mod tests {
                 entry.file
             );
         }
+        for rs in &catalog.rule_sets {
+            let path = format!(
+                "{}/rules/{}",
+                env!("CARGO_MANIFEST_DIR"),
+                rs.file.trim_start_matches('/')
+            );
+            let bytes = std::fs::read(&path)
+                .unwrap_or_else(|err| panic!("读取 {path} 失败：{err}"));
+            let text = String::from_utf8_lossy(&bytes).to_string();
+            let actual = sha256_hex_normalized(&text);
+            assert_eq!(
+                actual, rs.sha256,
+                "{} 的 sha256 与 rules/catalog.json 不一致",
+                rs.file
+            );
+        }
+    }
+
+    #[test]
+    fn rule_set_route_id_and_fingerprint_work() {
+        assert_eq!(
+            split_rule_set_route_id("subgate-direct"),
+            Some(("subgate-direct".into(), Channel::Stable))
+        );
+        assert_eq!(
+            split_rule_set_route_id("subgate-direct--dev"),
+            Some(("subgate-direct".into(), Channel::Test))
+        );
+        assert!(split_rule_set_route_id("geosite-cn").is_none());
+        assert!(split_rule_set_route_id("--dev").is_none());
+        let a = CatalogRuleSetItem {
+            id: "a".into(),
+            name: "A".into(),
+            description: String::new(),
+            behavior: "classical".into(),
+            file: "rulesets/a.list".into(),
+            url: String::new(),
+            sha256: "1".repeat(64),
+        };
+        let mut b = a.clone();
+        b.id = "b".into();
+        assert_eq!(
+            rule_set_fingerprint(&[a.clone(), b.clone()]),
+            rule_set_fingerprint(&[b, a.clone()])
+        );
+        let mut c = a.clone();
+        c.sha256 = "2".repeat(64);
+        assert_ne!(rule_set_fingerprint(&[a]), rule_set_fingerprint(&[c]));
     }
 
     #[test]

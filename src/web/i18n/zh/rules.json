@@ -183,5 +183,12 @@
   "ruleSetEditorLines": "{total} 行 · {rules} 条有效规则",
   "ruleSetEditorLargeHint": "规则超过 2500 行，已切换纯文本编辑以保持流畅",
   "ruleSetEditorCursor": "行 {line}，列 {col}",
-  "ruleSetEditorShortcut": "Ctrl/Cmd+/ 注释"
+  "ruleSetEditorShortcut": "Ctrl/Cmd+/ 注释",
+  "ruleSetResetTitle": "重置预设规则集？",
+  "confirmResetPresetRuleSet": "将把「{name}」重置为仓库预设（{id}）的默认名称、说明、类型、公开状态与规则条目；当前修改会被覆盖。",
+  "ruleSetResetTestDefault": "重置测试版",
+  "ruleSetOpenExisting": "打开已有规则集",
+  "ruleSetPresetsRefreshed": "预设规则集已刷新",
+  "resetUnavailableNonPreset": "仅仓库预设支持重置",
+  "resetUnavailableUnmodified": "当前与预设一致，无需重置"
 }

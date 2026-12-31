@@ -44,10 +44,6 @@ const PRESET_RULE_SETS: &[PresetRuleSetDef] = &[PresetRuleSetDef {
     content: EMBEDDED_SUBGATE_DIRECT_LIST,
 }];
 
-pub fn preset_rule_sets() -> &'static [PresetRuleSetDef] {
-    PRESET_RULE_SETS
-}
-
 pub fn preset_rule_set_by_id(id: &str) -> Option<RuleSetRecord> {
     let target = id.trim().to_ascii_lowercase();
     let def = PRESET_RULE_SETS.iter().find(|item| item.id == target)?;
@@ -67,15 +63,67 @@ pub fn preset_rule_set_by_id(id: &str) -> Option<RuleSetRecord> {
 pub fn is_preset_rule_set_id(id: &str) -> bool {
     let target = id.trim().to_ascii_lowercase();
     PRESET_RULE_SETS.iter().any(|item| item.id == target)
+        || crate::project_rules::is_known_rule_set_preset(&target)
 }
 
-pub fn is_preset_modified(record: &RuleSetRecord) -> bool {
-    let target = record.id.trim().to_ascii_lowercase();
-    let Some(def) = PRESET_RULE_SETS.iter().find(|item| item.id == target) else {
+pub fn resolve_rule_set_preset_target(
+    settings: &RuntimeSettings,
+    id: &str,
+) -> Option<(String, crate::project_rules::Channel)> {
+    let (base_id, channel) = crate::project_rules::split_rule_set_route_id(id)?;
+    let known = PRESET_RULE_SETS.iter().any(|item| item.id == base_id)
+        || crate::project_rules::is_known_rule_set_preset(&base_id);
+    if !known {
+        return None;
+    }
+    if channel == crate::project_rules::Channel::Test && !settings.project_rules_include_test {
+        return None;
+    }
+    Some((base_id, channel))
+}
+
+fn build_preset_baseline(
+    settings: &RuntimeSettings,
+    preset_id: &str,
+    channel: crate::project_rules::Channel,
+) -> Option<RuleSetRecord> {
+    let route = crate::project_rules::route_id(preset_id, channel);
+    let now = now_ms();
+    if let Some(resolved) = crate::project_rules::resolve_rule_set_or_embedded(settings, &route) {
+        let name = if channel == crate::project_rules::Channel::Test {
+            format!("{}（测试版）", resolved.meta.name)
+        } else {
+            resolved.meta.name
+        };
+        return Some(RuleSetRecord {
+            id: route,
+            name,
+            description: resolved.meta.description,
+            behavior: resolved.meta.behavior,
+            content: normalize_content_text(&resolved.content),
+            public_enabled: true,
+            created_at: now,
+            updated_at: now,
+        });
+    }
+    if channel == crate::project_rules::Channel::Stable {
+        return preset_rule_set_by_id(preset_id);
+    }
+    None
+}
+
+pub fn is_preset_modified(settings: &RuntimeSettings, record: &RuleSetRecord) -> bool {
+    let Some((base_id, channel)) = resolve_rule_set_preset_target(settings, &record.id) else {
         return false;
     };
-    !record.behavior.eq_ignore_ascii_case(def.behavior)
-        || clean_entries(&record.content) != clean_entries(def.content)
+    let Some(baseline) = build_preset_baseline(settings, &base_id, channel) else {
+        return false;
+    };
+    record.name != baseline.name
+        || record.description != baseline.description
+        || !record.behavior.eq_ignore_ascii_case(&baseline.behavior)
+        || !record.public_enabled
+        || clean_entries(&record.content) != clean_entries(&baseline.content)
 }
 
 pub fn ensure_preset_rule_set_in_db(
@@ -173,6 +221,7 @@ pub struct RuleSetPresetItem {
 pub struct RuleSetImportInput {
     pub kind: String,
     pub preset_id: Option<String>,
+    pub channel: Option<String>,
     pub overwrite: Option<bool>,
     pub url: Option<String>,
     pub filename: Option<String>,
@@ -559,14 +608,17 @@ fn references_for(settings: &RuntimeSettings, id: &str) -> Vec<RuleSetRef> {
 
 fn to_summary(settings: &RuntimeSettings, record: &RuleSetRecord) -> RuleSetSummary {
     let (public_list_url, public_yaml_url) = public_urls(settings, &record.id);
+    let is_preset = resolve_rule_set_preset_target(settings, &record.id).is_some()
+        || crate::project_rules::split_rule_set_route_id(&record.id)
+            .is_some_and(|(base, _)| is_preset_rule_set_id(&base));
     RuleSetSummary {
         id: record.id.clone(),
         name: record.name.clone(),
         description: record.description.clone(),
         behavior: record.behavior.clone(),
         public_enabled: record.public_enabled,
-        is_preset: is_preset_rule_set_id(&record.id),
-        preset_modified: is_preset_modified(record),
+        is_preset,
+        preset_modified: is_preset_modified(settings, record),
         rule_count: clean_entries(&record.content).len(),
         referenced_by: references_for(settings, &record.id),
         public_list_url,
@@ -578,6 +630,9 @@ fn to_summary(settings: &RuntimeSettings, record: &RuleSetRecord) -> RuleSetSumm
 
 fn to_detail(settings: &RuntimeSettings, record: &RuleSetRecord) -> RuleSetDetail {
     let (public_list_url, public_yaml_url) = public_urls(settings, &record.id);
+    let is_preset = resolve_rule_set_preset_target(settings, &record.id).is_some()
+        || crate::project_rules::split_rule_set_route_id(&record.id)
+            .is_some_and(|(base, _)| is_preset_rule_set_id(&base));
     RuleSetDetail {
         id: record.id.clone(),
         name: record.name.clone(),
@@ -585,8 +640,8 @@ fn to_detail(settings: &RuntimeSettings, record: &RuleSetRecord) -> RuleSetDetai
         behavior: record.behavior.clone(),
         content: record.content.clone(),
         public_enabled: record.public_enabled,
-        is_preset: is_preset_rule_set_id(&record.id),
-        preset_modified: is_preset_modified(record),
+        is_preset,
+        preset_modified: is_preset_modified(settings, record),
         rule_count: clean_entries(&record.content).len(),
         referenced_by: references_for(settings, &record.id),
         public_list_url,
@@ -889,6 +944,85 @@ async fn fetch_remote_rule_set_text(state: &AppState, raw_url: &str) -> Result<S
     Ok(String::from_utf8_lossy(&bytes).to_string())
 }
 
+fn build_rule_set_presets_report(
+    settings: &RuntimeSettings,
+    existing_records: &[RuleSetRecord],
+) -> serde_json::Value {
+    let raw_channels = crate::project_rules::rule_set_channel_snapshots(settings);
+    let mut channels = Vec::with_capacity(raw_channels.len());
+    for snap in raw_channels {
+        let ch = crate::project_rules::Channel::parse(&snap.channel)
+            .unwrap_or(crate::project_rules::Channel::Stable);
+        let items: Vec<serde_json::Value> = snap
+            .items
+            .iter()
+            .map(|item| {
+                let route_id = crate::project_rules::route_id(&item.id, ch);
+                let (public_list_url, public_yaml_url) = public_urls(settings, &route_id);
+                let existing = existing_records.iter().find(|r| r.id == route_id);
+                let rule_count =
+                    crate::project_rules::resolve_rule_set_or_embedded(settings, &route_id)
+                        .map(|r| clean_entries(&r.content).len())
+                        .unwrap_or(0);
+                json!({
+                    "id": item.id,
+                    "routeId": route_id,
+                    "name": item.name,
+                    "description": item.description,
+                    "behavior": item.behavior,
+                    "file": item.file,
+                    "url": item.url,
+                    "sha256": item.sha256,
+                    "ruleCount": rule_count,
+                    "exists": existing.is_some(),
+                    "modified": existing.is_some_and(|r| is_preset_modified(settings, r)),
+                    "publicListUrl": public_list_url,
+                    "publicYamlUrl": public_yaml_url,
+                })
+            })
+            .collect();
+        channels.push(json!({
+            "channel": snap.channel,
+            "branch": snap.branch,
+            "fetchedAt": snap.fetched_at,
+            "items": items,
+            "error": snap.error,
+            "stale": snap.stale,
+        }));
+    }
+    let stable_items = crate::project_rules::effective_stable_rule_sets(settings);
+    let presets: Vec<RuleSetPresetItem> = stable_items
+        .iter()
+        .map(|item| {
+            let (public_list_url, public_yaml_url) = public_urls(settings, &item.id);
+            let existing = existing_records.iter().find(|r| r.id == item.id);
+            let rule_count =
+                crate::project_rules::resolve_rule_set_or_embedded(settings, &item.id)
+                    .map(|r| clean_entries(&r.content).len())
+                    .unwrap_or(0);
+            RuleSetPresetItem {
+                id: item.id.clone(),
+                name: item.name.clone(),
+                description: item.description.clone(),
+                behavior: item.behavior.clone(),
+                rule_count,
+                exists: existing.is_some(),
+                modified: existing.is_some_and(|r| is_preset_modified(settings, r)),
+                public_list_url,
+                public_yaml_url,
+            }
+        })
+        .collect();
+    json!({
+        "enabled": settings.project_rules_enabled,
+        "source": settings.project_rules_source,
+        "includeTest": settings.project_rules_include_test,
+        "testMatchesStable": crate::project_rules::rule_set_test_matches_stable(settings),
+        "channels": channels,
+        "presets": presets,
+    })
+}
+
 pub async fn list_rule_set_presets_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -897,29 +1031,96 @@ pub async fn list_rule_set_presets_handler(
         return res;
     }
     let settings = state.get_settings();
+    if settings.project_rules_enabled {
+        let client = state.http.current();
+        crate::project_rules::ensure_fresh(&client, &settings).await;
+    }
     let existing_records = match state.db.list_rule_sets() {
         Ok(list) => list,
         Err(err) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
     };
-    let presets: Vec<RuleSetPresetItem> = preset_rule_sets()
-        .iter()
-        .map(|def| {
-            let (public_list_url, public_yaml_url) = public_urls(&settings, def.id);
-            let existing = existing_records.iter().find(|r| r.id == def.id);
-            RuleSetPresetItem {
-                id: def.id.to_string(),
-                name: def.name.to_string(),
-                description: def.description.to_string(),
-                behavior: def.behavior.to_string(),
-                rule_count: clean_entries(def.content).len(),
-                exists: existing.is_some(),
-                modified: existing.is_some_and(is_preset_modified),
-                public_list_url,
-                public_yaml_url,
-            }
-        })
-        .collect();
-    Json(json!({ "presets": presets })).into_response()
+    Json(build_rule_set_presets_report(&settings, &existing_records)).into_response()
+}
+
+pub async fn refresh_rule_set_presets_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    if let Some(res) = crate::admin::require_auth(&headers, &state) {
+        return res;
+    }
+    let settings = state.get_settings();
+    if settings.project_rules_enabled {
+        let client = state.http.current();
+        crate::project_rules::refresh(&client, &settings).await;
+    }
+    let existing_records = match state.db.list_rule_sets() {
+        Ok(list) => list,
+        Err(err) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+    };
+    Json(build_rule_set_presets_report(&settings, &existing_records)).into_response()
+}
+
+pub async fn reset_rule_set_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    if let Some(res) = crate::admin::require_auth(&headers, &state) {
+        return res;
+    }
+    let id = id.trim().to_ascii_lowercase();
+    let settings = state.get_settings();
+    let Some(existing) = (match state.db.get_rule_set(&id) {
+        Ok(v) => v,
+        Err(err) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+    }) else {
+        return err_response(StatusCode::NOT_FOUND, "规则集不存在");
+    };
+    let Some((base_id, channel)) = resolve_rule_set_preset_target(&settings, &id) else {
+        return if crate::project_rules::split_rule_set_route_id(&id)
+            .is_some_and(|(_, ch)| ch == crate::project_rules::Channel::Test)
+            && !settings.project_rules_include_test
+        {
+            err_response(StatusCode::BAD_REQUEST, "当前未启用测试通道")
+        } else {
+            err_response(StatusCode::BAD_REQUEST, "仅仓库预设规则集支持重置预设")
+        };
+    };
+    if settings.project_rules_enabled {
+        let _ = crate::project_rules::ensure_fresh_channel(
+            &state.http.current(),
+            &settings,
+            channel,
+            true,
+        )
+        .await;
+    }
+    let Some(mut record) = build_preset_baseline(&settings, &base_id, channel) else {
+        return if channel == crate::project_rules::Channel::Test {
+            err_response(
+                StatusCode::BAD_GATEWAY,
+                "无法拉取测试版规则集，请检查网络或点击刷新重试",
+            )
+        } else {
+            err_response(StatusCode::NOT_FOUND, "预设规则集不存在")
+        };
+    };
+    record.created_at = existing.created_at;
+    record.updated_at = now_ms();
+    if let Err(err) = state.db.upsert_rule_set(&record) {
+        return err_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string());
+    }
+    state.bump_rule_sets_revision();
+    crate::admin::audit(
+        &state,
+        Some(&headers),
+        "",
+        "rule_set_reset",
+        &record.id,
+        &format!("preset={} channel={}", base_id, channel.as_str()),
+    );
+    Json(to_detail(&settings, &record)).into_response()
 }
 
 pub async fn import_rule_set_handler(
@@ -948,17 +1149,44 @@ pub async fn import_rule_set_handler(
         if preset_id.is_empty() {
             return err_response(StatusCode::BAD_REQUEST, "请选择要导入的预设规则集");
         }
-        let Some(mut record) = preset_rule_set_by_id(&preset_id) else {
-            return err_response(StatusCode::NOT_FOUND, "预设规则集不存在");
+        let channel_raw = input.channel.as_deref().unwrap_or("stable");
+        let Some(channel) = crate::project_rules::Channel::parse(channel_raw) else {
+            return err_response(StatusCode::BAD_REQUEST, "项目规则通道无效");
         };
-        let existing = existing_list.iter().find(|r| r.id == preset_id);
+        let settings = state.get_settings();
+        if channel == crate::project_rules::Channel::Test && !settings.project_rules_include_test {
+            return err_response(StatusCode::BAD_REQUEST, "当前未启用测试通道");
+        }
+        let route_id = crate::project_rules::route_id(&preset_id, channel);
+        if crate::project_rules::resolve_rule_set(&settings, &route_id).is_none()
+            && settings.project_rules_enabled
+        {
+            let _ = crate::project_rules::ensure_fresh_channel(
+                &state.http.current(),
+                &settings,
+                channel,
+                false,
+            )
+            .await;
+        }
+        let Some(mut record) = build_preset_baseline(&settings, &preset_id, channel) else {
+            return if channel == crate::project_rules::Channel::Test {
+                err_response(
+                    StatusCode::BAD_GATEWAY,
+                    "无法拉取测试版规则集，请检查网络或点击刷新重试",
+                )
+            } else {
+                err_response(StatusCode::NOT_FOUND, "预设规则集不存在")
+            };
+        };
+        let existing = existing_list.iter().find(|r| r.id == route_id);
         let overwrite = input.overwrite.unwrap_or(false);
         if existing.is_some() && !overwrite {
             return (
                 StatusCode::CONFLICT,
                 Json(json!({
                     "error": "该预设规则集已存在",
-                    "existingId": preset_id,
+                    "existingId": route_id,
                 })),
             )
                 .into_response();
@@ -982,7 +1210,11 @@ pub async fn import_rule_set_handler(
             "",
             "rule_set_import",
             &record.id,
-            &format!("kind=preset overwrite={}", existing.is_some()),
+            &format!(
+                "kind=preset channel={} overwrite={}",
+                channel.as_str(),
+                existing.is_some()
+            ),
         );
         let settings = state.get_settings();
         let status = if existing.is_some() {
@@ -1476,11 +1708,34 @@ mod tests {
         let entries = clean_entries(&preset.content);
         assert_eq!(entries.len(), 28);
         assert!(entries.contains(&"DOMAIN-SUFFIX,aki-game.com".to_string()));
-        assert!(!is_preset_modified(&preset));
+        let settings = RuntimeSettings::default();
+        assert!(!is_preset_modified(&settings, &preset));
+        assert_eq!(
+            resolve_rule_set_preset_target(&settings, "subgate-direct"),
+            Some(("subgate-direct".into(), crate::project_rules::Channel::Stable))
+        );
+        assert_eq!(
+            resolve_rule_set_preset_target(&settings, "subgate-direct--dev"),
+            Some(("subgate-direct".into(), crate::project_rules::Channel::Test))
+        );
+        let mut no_test = settings.clone();
+        no_test.project_rules_include_test = false;
+        assert_eq!(
+            resolve_rule_set_preset_target(&no_test, "subgate-direct--dev"),
+            None
+        );
 
         let mut modified = preset.clone();
         modified.content.push_str("DOMAIN-SUFFIX,extra.cn\n");
-        assert!(is_preset_modified(&modified));
+        assert!(is_preset_modified(&settings, &modified));
+
+        let mut renamed = preset.clone();
+        renamed.name = "自定义名称".into();
+        assert!(is_preset_modified(&settings, &renamed));
+
+        let mut privatized = preset.clone();
+        privatized.public_enabled = false;
+        assert!(is_preset_modified(&settings, &privatized));
 
         // YAML payload extraction + auto behavior detection
         let yaml_domain = "payload:\n  - '+.foo.cn'\n  - 'exact.bar.cn'\n";

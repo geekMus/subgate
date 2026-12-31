@@ -28,6 +28,7 @@ const props = withDefaults(
     validating?: boolean;
     disabled?: boolean;
     title?: string;
+    fillHeight?: boolean;
   }>(),
   {
     issues: () => [],
@@ -35,6 +36,7 @@ const props = withDefaults(
     validating: false,
     disabled: false,
     title: "",
+    fillHeight: false,
   },
 );
 
@@ -218,7 +220,7 @@ defineExpose({ scrollToLine });
 <template>
   <div
     class="sg-ce"
-    :class="{ 'is-expanded': expanded, 'is-plain': isLargeFile }"
+    :class="{ 'is-expanded': expanded, 'is-plain': isLargeFile, 'is-fill': fillHeight }"
     :style="{ '--sg-ce-gutter-ch': `${gutterDigits + 2}ch` }"
   >
     <div class="sg-ce-head">
@@ -496,6 +498,19 @@ defineExpose({ scrollToLine });
   height: 440px;
 }
 
+@media (min-width: 640px) and (min-height: 580px) {
+  .sg-ce.is-fill {
+    flex: 1 1 auto;
+    min-height: 220px;
+  }
+
+  .sg-ce.is-fill .sg-ce-body {
+    flex: 1 1 0;
+    height: auto;
+    min-height: 180px;
+  }
+}
+
 .sg-ce-gutter {
   flex: none;
   width: var(--sg-ce-gutter-ch, 4ch);
@@ -578,6 +593,18 @@ defineExpose({ scrollToLine });
   pointer-events: none;
   color: var(--st-ink);
   background: transparent;
+  font-synthesis: none;
+  -webkit-font-smoothing: antialiased;
+}
+
+.sg-ce-backdrop :deep(.st-tok-comment) {
+  color: #527262;
+  font-style: normal;
+  font-weight: 400;
+}
+
+:global(.dark) .sg-ce-backdrop :deep(.st-tok-comment) {
+  color: #8fb39e;
 }
 
 .sg-ce-line {

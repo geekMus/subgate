@@ -3258,12 +3258,20 @@ pub fn build_admin_router(state: AppState) -> Router {
             get(crate::rule_sets::list_rule_set_presets_handler),
         )
         .route(
+            "/api/admin/rule-sets/presets/refresh",
+            post(crate::rule_sets::refresh_rule_set_presets_handler),
+        )
+        .route(
             "/api/admin/rule-sets/import",
             post(crate::rule_sets::import_rule_set_handler),
         )
         .route(
             "/api/admin/rule-sets/validate",
             post(crate::rule_sets::validate_rule_set_handler),
+        )
+        .route(
+            "/api/admin/rule-sets/{id}/reset",
+            post(crate::rule_sets::reset_rule_set_handler),
         )
         .route(
             "/api/admin/rule-sets/{id}",

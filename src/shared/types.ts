@@ -293,9 +293,44 @@ export interface RuleSetPresetItem {
   publicYamlUrl: string;
 }
 
+export interface RuleSetChannelItem {
+  id: string;
+  routeId: string;
+  name: string;
+  description: string;
+  behavior: RuleSetBehavior | string;
+  file: string;
+  url: string;
+  sha256: string;
+  ruleCount: number;
+  exists: boolean;
+  modified: boolean;
+  publicListUrl: string;
+  publicYamlUrl: string;
+}
+
+export interface RuleSetChannelSnapshot {
+  channel: "stable" | "test" | string;
+  branch: string;
+  fetchedAt: number;
+  items: RuleSetChannelItem[];
+  error: string | null;
+  stale: boolean;
+}
+
+export interface RuleSetPresetsReport {
+  enabled: boolean;
+  source: string;
+  includeTest: boolean;
+  testMatchesStable: boolean;
+  channels: RuleSetChannelSnapshot[];
+  presets: RuleSetPresetItem[];
+}
+
 export interface RuleSetImportInput {
   kind: "preset" | "url" | "file";
   presetId?: string;
+  channel?: "stable" | "test";
   overwrite?: boolean;
   url?: string;
   filename?: string;

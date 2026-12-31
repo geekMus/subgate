@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": 1798724599619,
+  "updatedAt": 1798728178597,
   "items": [
     {
       "id": "subgate-default",
@@ -15,6 +15,16 @@
           "color": "#2563eb"
         }
       ]
+    }
+  ],
+  "ruleSets": [
+    {
+      "id": "subgate-direct",
+      "name": "默认直连规则集",
+      "description": "内置国内游戏与资源 CDN 直连域名规则集，默认供预设分流规则引用，可自由编辑、删除或重新导入",
+      "behavior": "classical",
+      "file": "rulesets/subgate-direct.list",
+      "sha256": "89fc5f1b210c0ef4ec61fba2cc4943d5556a5a5e7c9c7111bc806e8810638c43"
     }
   ]
 }

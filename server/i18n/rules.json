@@ -165,5 +165,18 @@
   { "zh": "该预设规则集已存在", "en": "This preset rule set already exists" },
   { "zh": "请填写远程规则集地址", "en": "Enter a remote rule set URL" },
   { "zh": "导入文件内容为空", "en": "Imported file is empty" },
-  { "zh": "导入来源无效（仅支持 preset / url / file）", "en": "Invalid import source (only preset, url, and file are supported)" }
+  { "zh": "导入来源无效（仅支持 preset / url / file）", "en": "Invalid import source (only preset, url, and file are supported)" },
+  { "zh": "无法拉取测试版规则，请检查网络或点击刷新重试", "en": "Failed to fetch the test-channel rule. Check your network or click refresh and try again" },
+  { "zh": "无法拉取测试版规则集，请检查网络或点击刷新重试", "en": "Failed to fetch the test-channel rule set. Check your network or click refresh and try again" },
+  { "zh": "仅仓库预设规则集支持重置预设", "en": "Only repository preset rule sets can be reset" },
+  { "zh": "catalog 规则集条目过多", "en": "Catalog contains too many rule set items" },
+  { "zh": "catalog 规则集 id 非法：{}", "en": "Invalid catalog rule set ID: {}" },
+  { "zh": "catalog 规则集 file 非法：{}", "en": "Invalid catalog rule set file path: {}" },
+  { "zh": "catalog 规则集 behavior 非法：{}", "en": "Invalid catalog rule set behavior: {}" },
+  { "zh": "catalog 规则集 id 重复：{}", "en": "Duplicate catalog rule set ID: {}" },
+  { "zh": "catalog 规则集 sha256 非法：{}", "en": "Invalid catalog rule set sha256: {}" },
+  { "zh": "规则集文件过大：{} 字节", "en": "Rule set file is too large: {} bytes" },
+  { "zh": "规则集 sha256 不匹配：{}（期望 {}，实际 {}）", "en": "Rule set sha256 mismatch for {} (expected {}, actual {})" },
+  { "zh": "规则集文件未返回内容：{}", "en": "Rule set file returned no content: {}" },
+  { "zh": "自定义名称", "en": "Custom Name" }
 ]

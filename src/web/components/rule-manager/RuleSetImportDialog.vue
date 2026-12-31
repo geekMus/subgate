@@ -1,21 +1,25 @@
 <script setup lang="ts">
 import { t } from "@shared/i18n";
 import type {
+  RuleSetChannelItem,
   RuleSetDetail,
-  RuleSetPresetItem,
+  RuleSetPresetsReport,
 } from "@shared/types";
 import { buildAbsolutePublicUrl } from "@shared/urlScheme";
 import {
+  Copy,
   FileCode2,
   FileUp,
   Link2,
   Loader2,
+  RefreshCw,
   RotateCcw,
   Sparkles,
   Upload,
 } from "lucide-vue-next";
 import { computed, ref, watch } from "vue";
 import { api, ApiError } from "../../api";
+import { copyToClipboard } from "../../clipboard";
 import UiButton from "../ui/UiButton.vue";
 import UiCheckbox from "../ui/UiCheckbox.vue";
 import UiDialog from "../ui/UiDialog.vue";
@@ -41,9 +45,21 @@ const emit = defineEmits<{
 
 type ImportTab = "preset" | "url" | "file";
 
+interface MergedRuleSetPresetCard {
+  id: string;
+  name: string;
+  description: string;
+  behavior: string;
+  hasStable: boolean;
+  hasTest: boolean;
+  stableItem: RuleSetChannelItem | null;
+  testItem: RuleSetChannelItem | null;
+}
+
 const activeTab = ref<ImportTab>("preset");
-const presets = ref<RuleSetPresetItem[]>([]);
+const report = ref<RuleSetPresetsReport | null>(null);
 const presetLoading = ref(false);
+const presetRefreshing = ref(false);
 const busyKey = ref("");
 const errorMessage = ref("");
 
@@ -64,6 +80,58 @@ const behaviorOptions = computed(() => [
   { value: "ipcidr", label: "IP-CIDR" },
 ]);
 
+const presetCards = computed<MergedRuleSetPresetCard[]>(() => {
+  const data = report.value;
+  if (!data || data.enabled === false) return [];
+  const stableItems = data.channels.find((ch) => ch.channel === "stable")?.items ?? [];
+  const allowTest = Boolean(data.includeTest && !data.testMatchesStable);
+  const testItems = allowTest
+    ? (data.channels.find((ch) => ch.channel === "test")?.items ?? [])
+    : [];
+  const map = new Map<string, MergedRuleSetPresetCard>();
+  for (const item of stableItems) {
+    map.set(item.id, {
+      id: item.id,
+      name: item.name,
+      description: item.description,
+      behavior: item.behavior,
+      hasStable: true,
+      hasTest: false,
+      stableItem: item,
+      testItem: null,
+    });
+  }
+  for (const item of testItems) {
+    const existing = map.get(item.id);
+    if (existing) {
+      const stable = existing.stableItem;
+      const identical = Boolean(
+        stable &&
+          stable.sha256 === item.sha256 &&
+          stable.name === item.name &&
+          stable.description === item.description &&
+          stable.behavior === item.behavior &&
+          stable.file === item.file,
+      );
+      if (identical) continue;
+      existing.hasTest = true;
+      existing.testItem = item;
+    } else {
+      map.set(item.id, {
+        id: item.id,
+        name: item.name,
+        description: item.description,
+        behavior: item.behavior,
+        hasStable: false,
+        hasTest: true,
+        stableItem: null,
+        testItem: item,
+      });
+    }
+  }
+  return Array.from(map.values());
+});
+
 function behaviorLabel(raw: string): string {
   if (raw === "domain") return "Domain";
   if (raw === "ipcidr") return "IP-CIDR";
@@ -78,12 +146,24 @@ async function loadPresets(): Promise<void> {
   presetLoading.value = true;
   errorMessage.value = "";
   try {
-    const res = await api.ruleSetPresets();
-    presets.value = Array.isArray(res.presets) ? res.presets : [];
+    report.value = await api.ruleSetPresets();
   } catch (err) {
     errorMessage.value = err instanceof ApiError ? err.message : String(err);
   } finally {
     presetLoading.value = false;
+  }
+}
+
+async function refreshPresets(): Promise<void> {
+  presetRefreshing.value = true;
+  errorMessage.value = "";
+  try {
+    report.value = await api.refreshRuleSetPresets();
+    emit("notify", t("rules.ruleSetPresetsRefreshed"), "ok");
+  } catch (err) {
+    errorMessage.value = err instanceof ApiError ? err.message : String(err);
+  } finally {
+    presetRefreshing.value = false;
   }
 }
 
@@ -101,13 +181,18 @@ function closeDialog(): void {
   emit("update:open", false);
 }
 
-async function importPreset(preset: RuleSetPresetItem, overwrite = false): Promise<void> {
-  busyKey.value = `${preset.id}:${overwrite ? "reset" : "import"}`;
+async function importPreset(
+  card: MergedRuleSetPresetCard,
+  channel: "stable" | "test",
+  overwrite = false,
+): Promise<void> {
+  busyKey.value = `${card.id}:${channel}:${overwrite ? "reset" : "import"}`;
   errorMessage.value = "";
   try {
     const res = await api.importRuleSet({
       kind: "preset",
-      presetId: preset.id,
+      presetId: card.id,
+      channel,
       overwrite,
     });
     emit("imported", res.ruleSet, {
@@ -120,6 +205,17 @@ async function importPreset(preset: RuleSetPresetItem, overwrite = false): Promi
     errorMessage.value = err instanceof ApiError ? err.message : String(err);
   } finally {
     busyKey.value = "";
+  }
+}
+
+async function copyPresetLink(card: MergedRuleSetPresetCard): Promise<void> {
+  const url = card.stableItem?.url || card.testItem?.url || "";
+  if (!url) return;
+  try {
+    await copyToClipboard(url);
+    emit("notify", t("common.copied"), "ok");
+  } catch {
+    emit("notify", t("common.copyFailed"), "err");
   }
 }
 
@@ -257,60 +353,142 @@ function onDropFile(event: DragEvent): void {
       </div>
 
       <div v-if="activeTab === 'preset'" class="sg-imp-panel" role="tabpanel">
-        <div v-if="presetLoading && !presets.length" class="sg-preset-loading" role="status">
+        <div class="sg-preset-bar">
+          <span class="sg-preset-hint">{{ t("ruleHistory.stableTracksMainTestTracksDev") }}</span>
+          <UiButton
+            type="button"
+            variant="quiet"
+            size="sm"
+            :loading="presetRefreshing"
+            :disabled="presetLoading || presetRefreshing"
+            @click="refreshPresets"
+          >
+            <RefreshCw v-if="!presetRefreshing" class="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{{ presetRefreshing ? t("admin.refreshing") : t("ruleHistory.refreshNow") }}</span>
+          </UiButton>
+        </div>
+
+        <p v-if="report && report.enabled === false" class="sg-preset-empty">
+          {{ t("ruleHistory.catalogDisabledHint") }}
+        </p>
+        <div v-else-if="(presetLoading || presetRefreshing) && !presetCards.length" class="sg-preset-loading" role="status">
           <Loader2 class="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
           <span>{{ t("rules.ruleSetLoadingPresets") }}</span>
         </div>
-        <p v-else-if="!presets.length" class="sg-preset-empty">
+        <p v-else-if="!presetCards.length" class="sg-preset-empty">
           {{ t("rules.ruleSetNoPresets") }}
         </p>
         <ul v-else class="sg-preset-list">
-          <li v-for="preset in presets" :key="preset.id" class="sg-preset-card">
+          <li v-for="card in presetCards" :key="card.id" class="sg-preset-card">
             <div class="min-w-0 flex-1 space-y-1">
               <div class="flex flex-wrap items-center gap-1.5">
-                <span class="sg-preset-title">{{ preset.name }}</span>
-                <span class="st-pill st-pill--compact mono">{{ preset.id }}</span>
-                <span class="st-pill st-pill--accent st-pill--compact">{{ behaviorLabel(preset.behavior) }}</span>
+                <span class="sg-preset-title">{{ card.name }}</span>
+                <span class="st-pill st-pill--compact mono">{{ card.id }}</span>
+                <span class="st-pill st-pill--accent st-pill--compact">{{ behaviorLabel(card.behavior) }}</span>
                 <span class="sg-rs-badge-preset">{{ t("rules.ruleSetPresetBadge") }}</span>
-                <span v-if="preset.exists" class="st-pill st-pill--compact">{{ t("ruleHistory.exists") }}</span>
-                <span v-if="preset.modified" class="st-pill st-pill--warn st-pill--compact">{{ t("rules.ruleSetPresetModified") }}</span>
+                <span
+                  v-if="card.stableItem?.exists || (!card.hasStable && card.testItem?.exists)"
+                  class="st-pill st-pill--compact"
+                >
+                  {{ t("ruleHistory.exists") }}
+                </span>
+                <span
+                  v-if="card.stableItem?.modified || card.testItem?.modified"
+                  class="st-pill st-pill--warn st-pill--compact"
+                >
+                  {{ t("rules.ruleSetPresetModified") }}
+                </span>
               </div>
-              <p class="sg-preset-desc">{{ preset.description }}</p>
+              <p class="sg-preset-desc">{{ card.description }}</p>
               <p class="sg-preset-meta mono">
-                {{ t("rules.ruleSetEntriesCount", { count: preset.ruleCount }) }}
-                <span v-if="preset.publicListUrl"> · {{ fullUrl(preset.publicListUrl) }}</span>
+                {{ t("rules.ruleSetEntriesCount", { count: card.stableItem?.ruleCount ?? card.testItem?.ruleCount ?? 0 }) }}
+                <span v-if="card.stableItem?.publicListUrl || card.testItem?.publicListUrl">
+                  · {{ fullUrl(card.stableItem?.publicListUrl || card.testItem?.publicListUrl || "") }}
+                </span>
               </p>
             </div>
             <div class="sg-preset-actions">
-              <template v-if="preset.exists">
+              <template v-if="card.hasStable && card.stableItem">
+                <template v-if="card.stableItem.exists">
+                  <UiButton
+                    type="button"
+                    variant="quiet"
+                    size="sm"
+                    @click="openExisting(card.stableItem.routeId)"
+                  >
+                    {{ t("rules.ruleSetOpenExisting") }}
+                  </UiButton>
+                  <UiButton
+                    type="button"
+                    variant="quiet"
+                    size="sm"
+                    :disabled="!card.stableItem.modified || Boolean(busyKey)"
+                    :loading="busyKey === `${card.id}:stable:reset`"
+                    :title="card.stableItem.modified ? t('rules.ruleSetResetDefault') : t('rules.resetUnavailableUnmodified')"
+                    @click="importPreset(card, 'stable', true)"
+                  >
+                    <RotateCcw v-if="busyKey !== `${card.id}:stable:reset`" class="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{{ t("rules.ruleSetResetDefault") }}</span>
+                  </UiButton>
+                </template>
                 <UiButton
+                  v-else
                   type="button"
-                  variant="quiet"
+                  variant="primary"
                   size="sm"
-                  @click="openExisting(preset.id)"
+                  :disabled="Boolean(busyKey)"
+                  :loading="busyKey === `${card.id}:stable:import`"
+                  @click="importPreset(card, 'stable', false)"
                 >
-                  {{ t("ruleHistory.openExisting") }}
-                </UiButton>
-                <UiButton
-                  type="button"
-                  variant="quiet"
-                  size="sm"
-                  :loading="busyKey === `${preset.id}:reset`"
-                  @click="importPreset(preset, true)"
-                >
-                  <RotateCcw v-if="busyKey !== `${preset.id}:reset`" class="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{{ t("rules.ruleSetResetDefault") }}</span>
+                  {{ card.hasTest ? t("ruleHistory.importStable") : t("ruleHistory.import") }}
                 </UiButton>
               </template>
+
+              <template v-if="card.hasTest && card.testItem">
+                <template v-if="card.testItem.exists">
+                  <UiButton
+                    type="button"
+                    variant="quiet"
+                    size="sm"
+                    @click="openExisting(card.testItem.routeId)"
+                  >
+                    {{ t("ruleHistory.openTest") }}
+                  </UiButton>
+                  <UiButton
+                    type="button"
+                    variant="quiet"
+                    size="sm"
+                    :disabled="!card.testItem.modified || Boolean(busyKey)"
+                    :loading="busyKey === `${card.id}:test:reset`"
+                    :title="card.testItem.modified ? t('rules.ruleSetResetTestDefault') : t('rules.resetUnavailableUnmodified')"
+                    @click="importPreset(card, 'test', true)"
+                  >
+                    <RotateCcw v-if="busyKey !== `${card.id}:test:reset`" class="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{{ t("rules.ruleSetResetTestDefault") }}</span>
+                  </UiButton>
+                </template>
+                <UiButton
+                  v-else
+                  type="button"
+                  variant="quiet"
+                  size="sm"
+                  :disabled="Boolean(busyKey)"
+                  :loading="busyKey === `${card.id}:test:import`"
+                  @click="importPreset(card, 'test', false)"
+                >
+                  {{ t("ruleHistory.importTest") }}
+                </UiButton>
+              </template>
+
               <UiButton
-                v-else
+                v-if="card.stableItem?.url || card.testItem?.url"
                 type="button"
-                variant="primary"
+                variant="quiet"
                 size="sm"
-                :loading="busyKey === `${preset.id}:import`"
-                @click="importPreset(preset, false)"
+                @click="copyPresetLink(card)"
               >
-                {{ t("ruleHistory.import") }}
+                <Copy class="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{{ t("common.copyLink") }}</span>
               </UiButton>
             </div>
           </li>
@@ -476,6 +654,21 @@ function onDropFile(event: DragEvent): void {
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+.sg-preset-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.sg-preset-hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--st-ink-3);
 }
 
 .sg-imp-panel-card {

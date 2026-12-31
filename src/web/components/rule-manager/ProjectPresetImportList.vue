@@ -127,7 +127,7 @@ const emit = defineEmits<{
               :loading="busyAction === `${card.id}:stable`"
               @click="emit('import', { card, channel: 'stable' })"
             >
-              {{ t("ruleHistory.import") }}
+              {{ card.hasTest ? t("ruleHistory.importStable") : t("ruleHistory.import") }}
             </UiButton>
           </template>
           <template v-if="card.hasTest">

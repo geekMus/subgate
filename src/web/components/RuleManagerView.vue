@@ -1926,9 +1926,9 @@ onBeforeUnmount(() => {
                         <span class="sg-rule-menu-item"><Download class="h-3.5 w-3.5" />{{ t("rules.exportRule") }}</span>
                       </el-dropdown-item>
                       <el-dropdown-item
-                        v-if="rule.isPreset || rule.id === PRESET_RULE_ID"
                         command="reset"
-                        :disabled="restoringPreset || !rule.presetModified"
+                        :disabled="restoringPreset || !(rule.isPreset || rule.id === PRESET_RULE_ID) || !rule.presetModified"
+                        :title="!(rule.isPreset || rule.id === PRESET_RULE_ID) ? t('rules.resetUnavailableNonPreset') : !rule.presetModified ? t('rules.resetUnavailableUnmodified') : t('admin.resetPreset')"
                       >
                         <span class="sg-rule-menu-item">
                           <RotateCcw class="h-3.5 w-3.5" />
@@ -2125,9 +2125,9 @@ onBeforeUnmount(() => {
                       <span class="sg-rule-menu-item"><Upload class="h-3.5 w-3.5" />{{ t("admin.importRule") }}</span>
                     </el-dropdown-item>
                     <el-dropdown-item
-                      v-if="currentRuleId && currentIsPreset"
                       command="reset"
-                      :disabled="restoringPreset || !currentPresetModified"
+                      :disabled="restoringPreset || !currentRuleId || !currentIsPreset || !currentPresetModified"
+                      :title="!currentRuleId || !currentIsPreset ? t('rules.resetUnavailableNonPreset') : !currentPresetModified ? t('rules.resetUnavailableUnmodified') : t('admin.resetPreset')"
                     >
                       <span class="sg-rule-menu-item">
                         <RotateCcw class="h-3.5 w-3.5" />
@@ -3075,6 +3075,12 @@ onBeforeUnmount(() => {
   border-radius: 8px;
   padding: 7px 10px;
   line-height: 1.35;
+}
+
+:global(.sg-rule-menu-popper .el-dropdown-menu__item.is-disabled) {
+  opacity: 0.42;
+  color: var(--st-ink-3) !important;
+  cursor: not-allowed;
 }
 
 :global(.sg-rule-menu-popper .el-dropdown-menu__item:has(.is-danger):hover),

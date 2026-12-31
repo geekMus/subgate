@@ -80,6 +80,14 @@ export function findExistingPresetRule<T extends PresetMatchRule>(
   const expectedRoute = buildProjectPresetRoute(normalizedId, channel);
   const expectedPublicUrl = publicUrl ? normalizeComparableRuleUrl(publicUrl) : "";
   for (const rule of rules) {
+    const ruleId = rule.id.trim().toLowerCase();
+    // 严格防止跨通道误匹配：`<id>--dev` 绝不能命中正式版，`<id>` 绝不能命中测试版。
+    if (channel === "stable" && ruleId === `${normalizedId}--dev`) {
+      continue;
+    }
+    if (channel === "test" && ruleId === normalizedId) {
+      continue;
+    }
     const rawUrl = rule.source?.url ?? "";
     if (expectedPublicUrl && rawUrl) {
       const normalizedRaw = normalizeComparableRuleUrl(rawUrl);
@@ -91,7 +99,6 @@ export function findExistingPresetRule<T extends PresetMatchRule>(
     if (sourcePath === expectedRoute) {
       return rule;
     }
-    const ruleId = rule.id.trim().toLowerCase();
     if (channel === "stable" && ruleId === normalizedId) {
       return rule;
     }
@@ -149,6 +156,15 @@ export function buildMergedPresetCards(
     const existingTestId = matchExisting(item.id, "test", testUrl);
     const existing = map.get(item.id);
     if (existing) {
+      const stable = existing.stableItem;
+      const itemMatchesStable = Boolean(
+        stable &&
+          stable.sha256 === item.sha256 &&
+          stable.label === item.label &&
+          stable.description === item.description &&
+          stable.file === item.file,
+      );
+      if (itemMatchesStable) continue;
       existing.hasTest = true;
       existing.testItem = item;
       existing.testUrl = testUrl;

@@ -3521,12 +3521,36 @@ fn rule_detail(settings: &RuntimeSettings, rule: &DynamicRule) -> RuleDetail {
     }
 }
 
+fn specs_semantically_equal(a: &RuleSpec, b: &RuleSpec) -> bool {
+    if a.options != b.options || a.groups != b.groups || a.entries.len() != b.entries.len() {
+        return false;
+    }
+    a.entries.iter().zip(b.entries.iter()).all(|(left, right)| {
+        left.target == right.target
+            && left.value == right.value
+            && left.kind == right.kind
+            && left.enabled == right.enabled
+    })
+}
+
 fn is_preset_rule_modified(settings: &RuntimeSettings, rule: &DynamicRule) -> bool {
     let Some((preset_id, channel)) = resolve_rule_preset_target(settings, rule) else {
         return false;
     };
+    if channel == crate::project_rules::Channel::Test && !settings.project_rules_include_test {
+        return false;
+    }
+    let route = crate::project_rules::route_id(&preset_id, channel);
+    let default_profile = crate::region_policy::normalize_rule_postprocess(
+        RulePostprocessProfile::default(),
+    )
+    .unwrap_or_default();
     if preset_id == DEFAULT_RULE_ID && channel == crate::project_rules::Channel::Stable {
         let preset = default_dynamic_rule();
+        let expected_spec = crate::project_rules::resolve(settings, &route)
+            .and_then(|resolved| parse_ini_content(&resolved.content).ok())
+            .and_then(|spec| normalize_rule_spec(spec).ok())
+            .unwrap_or(preset.spec);
         let catalog_desc = find_project_rule_meta(settings, &preset_id, channel)
             .map(|item| item.description)
             .unwrap_or_default();
@@ -3534,7 +3558,7 @@ fn is_preset_rule_modified(settings: &RuntimeSettings, rule: &DynamicRule) -> bo
             || (!catalog_desc.is_empty() && rule.description == catalog_desc);
         let content_modified = rule.name != preset.name
             || !description_matches
-            || rule.spec != preset.spec
+            || !specs_semantically_equal(&rule.spec, &expected_spec)
             || rule.profile != preset.profile;
         if content_modified {
             return true;
@@ -3543,12 +3567,20 @@ fn is_preset_rule_modified(settings: &RuntimeSettings, rule: &DynamicRule) -> bo
             && rule.status == "published"
             && rule_public_groups(settings, &rule.id).is_empty();
     }
-    let route = crate::project_rules::route_id(&preset_id, channel);
-    let content = crate::project_rules::resolve_or_embedded(settings, &route)
-        .map(|resolved| resolved.content)
-        .or_else(|| crate::project_rules::embedded_item_content(&preset_id).map(str::to_string));
+    let content = match channel {
+        crate::project_rules::Channel::Stable => crate::project_rules::resolve(settings, &route)
+            .map(|resolved| resolved.content)
+            .or_else(|| {
+                crate::project_rules::embedded_item_content(&preset_id).map(str::to_string)
+            }),
+        crate::project_rules::Channel::Test => {
+            crate::project_rules::resolve_or_embedded(settings, &route)
+                .map(|resolved| resolved.content)
+        }
+    };
     let Some(content) = content else {
-        return true;
+        // Test 通道尚未拉取缓存且无法核对基线时，不误报为“已修改”。
+        return channel == crate::project_rules::Channel::Stable;
     };
     let Ok(preset_spec) = parse_ini_content(&content).and_then(normalize_rule_spec) else {
         return true;
@@ -3564,13 +3596,9 @@ fn is_preset_rule_modified(settings: &RuntimeSettings, rule: &DynamicRule) -> bo
         base_label
     };
     let expected_desc = meta.map(|item| item.description).unwrap_or_default();
-    let default_profile = crate::region_policy::normalize_rule_postprocess(
-        RulePostprocessProfile::default(),
-    )
-    .unwrap_or_default();
     rule.name != expected_name
         || rule.description != expected_desc
-        || rule.spec != preset_spec
+        || !specs_semantically_equal(&rule.spec, &preset_spec)
         || rule.profile != default_profile
 }
 
@@ -5412,6 +5440,15 @@ pub async fn import_rule_handler(
             return err_response(StatusCode::BAD_REQUEST, "当前未启用测试通道");
         }
         let route = crate::project_rules::route_id(preset_id, channel);
+        if crate::project_rules::resolve(&settings_snap, &route).is_none() {
+            let _ = crate::project_rules::ensure_fresh_channel(
+                &state.http.current(),
+                &settings_snap,
+                channel,
+                false,
+            )
+            .await;
+        }
         let meta = find_project_rule_meta(&settings_snap, preset_id, channel);
         let public_url = meta
             .as_ref()
@@ -5423,24 +5460,36 @@ pub async fn import_rule_handler(
                 }
             })
             .unwrap_or_default();
-        let content = if !public_url.is_empty() {
-            match fetch_source_rule_text(&state, &public_url).await {
-                Ok(text) => Some(text),
-                Err(_) => crate::project_rules::resolve_or_embedded(&settings_snap, &route)
-                    .map(|resolved| resolved.content)
-                    .or_else(|| {
+        let content = match crate::project_rules::resolve(&settings_snap, &route) {
+            Some(resolved) => Some(resolved.content),
+            None => {
+                let fetched = if !public_url.is_empty() {
+                    fetch_source_rule_text(&state, &public_url).await.ok()
+                } else {
+                    None
+                };
+                match channel {
+                    crate::project_rules::Channel::Stable => fetched.or_else(|| {
                         crate::project_rules::embedded_item_content(preset_id).map(str::to_string)
                     }),
+                    crate::project_rules::Channel::Test => {
+                        fetched.or_else(|| {
+                            crate::project_rules::resolve_or_embedded(&settings_snap, &route)
+                                .map(|resolved| resolved.content)
+                        })
+                    }
+                }
             }
-        } else {
-            crate::project_rules::resolve_or_embedded(&settings_snap, &route)
-                .map(|resolved| resolved.content)
-                .or_else(|| {
-                    crate::project_rules::embedded_item_content(preset_id).map(str::to_string)
-                })
         };
         let Some(content) = content else {
-            return err_response(StatusCode::NOT_FOUND, "项目规则不存在");
+            return if channel == crate::project_rules::Channel::Test {
+                err_response(
+                    StatusCode::BAD_GATEWAY,
+                    "无法拉取测试版规则，请检查网络或点击刷新重试",
+                )
+            } else {
+                err_response(StatusCode::NOT_FOUND, "项目规则不存在")
+            };
         };
         let spec = match parse_ini_content(&content) {
             Ok(spec) => spec,
@@ -6013,6 +6062,14 @@ pub async fn reset_rule_handler(
         return err_response(StatusCode::BAD_REQUEST, "当前未启用测试通道");
     }
 
+    let route = crate::project_rules::route_id(&preset_id, channel);
+    let _ = crate::project_rules::ensure_fresh_channel(
+        &state.http.current(),
+        &settings_snap,
+        channel,
+        true,
+    )
+    .await;
     let meta = find_project_rule_meta(&settings_snap, &preset_id, channel);
     let public_url = meta
         .as_ref()
@@ -6024,25 +6081,34 @@ pub async fn reset_rule_handler(
             }
         })
         .unwrap_or_default();
-    let route = crate::project_rules::route_id(&preset_id, channel);
-    let content = if !public_url.is_empty() {
-        match fetch_source_rule_text(&state, &public_url).await {
-            Ok(text) => Some(text),
-            Err(_) => crate::project_rules::resolve_or_embedded(&settings_snap, &route)
-                .map(|resolved| resolved.content)
-                .or_else(|| {
+    let content = match crate::project_rules::resolve(&settings_snap, &route) {
+        Some(resolved) => Some(resolved.content),
+        None => {
+            let fetched = if !public_url.is_empty() {
+                fetch_source_rule_text(&state, &public_url).await.ok()
+            } else {
+                None
+            };
+            match channel {
+                crate::project_rules::Channel::Stable => fetched.or_else(|| {
                     crate::project_rules::embedded_item_content(&preset_id).map(str::to_string)
                 }),
+                crate::project_rules::Channel::Test => fetched.or_else(|| {
+                    crate::project_rules::resolve_or_embedded(&settings_snap, &route)
+                        .map(|resolved| resolved.content)
+                }),
+            }
         }
-    } else {
-        crate::project_rules::resolve_or_embedded(&settings_snap, &route)
-            .map(|resolved| resolved.content)
-            .or_else(|| {
-                crate::project_rules::embedded_item_content(&preset_id).map(str::to_string)
-            })
     };
     let Some(content) = content else {
-        return err_response(StatusCode::NOT_FOUND, "项目规则不存在");
+        return if channel == crate::project_rules::Channel::Test {
+            err_response(
+                StatusCode::BAD_GATEWAY,
+                "无法拉取测试版规则，请检查网络或点击刷新重试",
+            )
+        } else {
+            err_response(StatusCode::NOT_FOUND, "项目规则不存在")
+        };
     };
     let spec = match parse_ini_content(&content).and_then(normalize_rule_spec) {
         Ok(spec) => spec,
@@ -6766,6 +6832,18 @@ mod tests {
         let draft_summary = rule_summary(&settings, &imported_draft);
         assert!(draft_summary.is_preset);
         assert!(!draft_summary.preset_modified);
+
+        // 忽略迁移造成的 entry.id 差异：语义相同不应误报 preset_modified
+        let mut migrated_ids = default_rule.clone();
+        if let Some(first) = migrated_ids.spec.entries.first_mut() {
+            first.id = "migrated-entry-id".into();
+        }
+        assert!(!is_preset_rule_modified(&settings, &migrated_ids));
+
+        // 关闭测试通道时，测试版预设不可重置
+        let mut no_test = settings.clone();
+        no_test.project_rules_include_test = false;
+        assert!(!is_preset_rule_modified(&no_test, &test_preset));
     }
 
     #[test]
