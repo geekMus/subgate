@@ -11,9 +11,8 @@ import {
 import { computed, ref, watch } from "vue";
 import { copyToClipboard } from "../../clipboard";
 import { useCopyFeedback } from "../../composables/useCopyFeedback";
-import { tokenizeRuleSetLine } from "../ui/logCodeHighlight";
+import { RULE_HIGHLIGHT_LINE_LIMIT, tokenizeRuleSetLine } from "../ui/logCodeHighlight";
 
-const HIGHLIGHT_LINE_LIMIT = 2500;
 const LINE_HEIGHT_PX = 21;
 const STAGE_PAD_Y_PX = 10;
 
@@ -76,7 +75,7 @@ const validEntryCount = computed(() => {
   return count;
 });
 
-const isLargeFile = computed(() => totalLines.value > HIGHLIGHT_LINE_LIMIT);
+const isLargeFile = computed(() => totalLines.value > RULE_HIGHLIGHT_LINE_LIMIT);
 
 const issueByLine = computed(() => {
   const map = new Map<number, string>();

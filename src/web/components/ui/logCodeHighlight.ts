@@ -1,3 +1,5 @@
+export const RULE_HIGHLIGHT_LINE_LIMIT = 2500;
+
 export type CodeTokenKind =
   | "plain"
   | "time"

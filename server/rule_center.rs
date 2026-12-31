@@ -3656,16 +3656,6 @@ fn load_rule_set_ids(db: &crate::db::GuardDatabase) -> HashSet<String> {
     db.rule_set_ids().unwrap_or_default()
 }
 
-fn load_rule_set_map(
-    db: &crate::db::GuardDatabase,
-) -> HashMap<String, crate::rule_sets::RuleSetRecord> {
-    db.list_rule_sets()
-        .unwrap_or_default()
-        .into_iter()
-        .map(|rs| (rs.id.clone(), rs))
-        .collect()
-}
-
 #[cfg(test)]
 fn validation_with_name(
     spec: &RuleSpec,
@@ -4363,6 +4353,7 @@ pub struct RuleExportPreviewResponse {
     pub filename: String,
     pub content: String,
     pub content_type: String,
+    pub inlined_rule_sets: usize,
     pub baked_notes: Vec<String>,
     pub omitted_dynamic_policies: Vec<String>,
 }
@@ -4455,6 +4446,21 @@ pub(crate) fn valid_public_base(settings: &RuntimeSettings) -> Option<&str> {
         && url::Url::parse(base)
             .is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some()))
     .then_some(base)
+}
+
+// The admin listener has a separate port. Match the base used by the rule editor and copy actions.
+fn export_public_base(settings: &RuntimeSettings, headers: &HeaderMap, public_port: u16) -> Option<String> {
+    if let Some(base) = valid_public_base(settings) {
+        return Some(base.to_owned());
+    }
+    let origin = headers
+        .get(header::ORIGIN)
+        .and_then(|value| value.to_str().ok())
+        .and_then(crate::proxy::extract_url_origin)
+        .or_else(|| crate::proxy::request_origin(headers, false))?;
+    let mut url = url::Url::parse(&origin).ok()?;
+    url.set_port(Some(public_port)).ok()?;
+    Some(url.origin().ascii_serialization())
 }
 
 fn append_no_resolve_if_needed(rule: &str) -> String {
@@ -4596,7 +4602,7 @@ pub fn render_standalone_export(
     spec: &RuleSpec,
     profile: &RulePostprocessProfile,
     rule_sets: &HashMap<String, crate::rule_sets::RuleSetRecord>,
-    settings: &RuntimeSettings,
+    base_url: Option<&str>,
     format: &str,
     ruleset_mode: &str,
     bake_static: bool,
@@ -4634,6 +4640,7 @@ pub fn render_standalone_export(
             filename: format!("subgate-rule-{safe_id}.json"),
             content,
             content_type: "application/json; charset=utf-8".into(),
+            inlined_rule_sets: 0,
             baked_notes: vec!["保留完整规则条目、策略组与 Subgate 动态策略配置".into()],
             omitted_dynamic_policies: Vec::new(),
         };
@@ -4661,9 +4668,8 @@ pub fn render_standalone_export(
         Vec::new()
     };
     if !extra_rules.is_empty() {
-        baked_notes.push(format!("已固化 {} 条追加规则", extra_rules.len()));
+        baked_notes.push(format!("已写入 {} 条旧版内联规则", extra_rules.len()));
     }
-    let base_url = valid_public_base(settings);
     let mut inlined_sets = 0usize;
     let mut linked_sets = 0usize;
 
@@ -4787,10 +4793,10 @@ pub fn render_standalone_export(
             }
         }
         if inlined_sets > 0 {
-            baked_notes.push(format!("已将 {} 个自建规则集全部内联展开", inlined_sets));
+            baked_notes.push(format!("已将 {} 个本地规则集全部内联展开", inlined_sets));
         }
         if linked_sets > 0 {
-            baked_notes.push(format!("已引用 {} 个公开自建规则集地址", linked_sets));
+            baked_notes.push(format!("已引用 {} 个公开本地规则集地址", linked_sets));
         }
         if bake_static && profile.prevent_dns_leak {
             baked_notes.push("已为内联 IP/GEOIP/IP-ASN 规则补齐 no-resolve".into());
@@ -4800,6 +4806,7 @@ pub fn render_standalone_export(
             filename: format!("subgate-rule-{safe_id}.ini"),
             content: out,
             content_type: "text/plain; charset=utf-8".into(),
+            inlined_rule_sets: inlined_sets,
             baked_notes,
             omitted_dynamic_policies: omitted,
         };
@@ -5047,10 +5054,10 @@ pub fn render_standalone_export(
     }
     root.insert("rules".into(), serde_yaml::Value::Sequence(rules_yaml));
     if inlined_sets > 0 {
-        baked_notes.push(format!("已将 {} 个自建规则集内联写入 rule-providers", inlined_sets));
+        baked_notes.push(format!("已将 {} 个本地规则集内联写入 rule-providers", inlined_sets));
     }
     if linked_sets > 0 {
-        baked_notes.push(format!("已引用 {} 个公开自建规则集链接", linked_sets));
+        baked_notes.push(format!("已引用 {} 个公开本地规则集链接", linked_sets));
     }
     let body = serde_yaml::to_string(&root).unwrap_or_default();
     let content = format!(
@@ -5063,9 +5070,28 @@ pub fn render_standalone_export(
         filename: format!("subgate-rule-{safe_id}.yaml"),
         content,
         content_type: "text/yaml; charset=utf-8".into(),
+        inlined_rule_sets: inlined_sets,
         baked_notes,
         omitted_dynamic_policies: omitted,
     }
+}
+
+// Backups retain local IDs. Static files must resolve every enabled dependency.
+fn load_export_rule_sets(
+    db: &crate::db::GuardDatabase,
+    spec: &RuleSpec,
+    format: &str,
+) -> Result<HashMap<String, crate::rule_sets::RuleSetRecord>, (StatusCode, String)> {
+    if format.trim().eq_ignore_ascii_case("json") {
+        return Ok(HashMap::new());
+    }
+    let ids = enabled_rule_set_ids(spec);
+    let sets = db.rule_sets_for_export(&ids)
+        .map_err(|err| (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))?;
+    if let Some(id) = ids.iter().find(|id| !sets.contains_key(*id)) {
+        return Err((StatusCode::CONFLICT, format!("请先替换或移除缺失的本地规则集：{}", id)));
+    }
+    Ok(sets)
 }
 
 pub async fn export_rule_preview_handler(
@@ -5077,28 +5103,40 @@ pub async fn export_rule_preview_handler(
         return response;
     }
     let settings = state.get_settings();
-    let rs_map = load_rule_set_map(&state.db);
-    let spec = normalize_rule_spec(body.spec).unwrap_or_default();
-    let profile =
-        crate::region_policy::normalize_rule_postprocess(body.profile).unwrap_or_default();
+    let spec = match normalize_rule_spec(body.spec) {
+        Ok(spec) => spec,
+        Err(message) => return err_response(StatusCode::BAD_REQUEST, &message),
+    };
+    let profile = match crate::region_policy::normalize_rule_postprocess(body.profile) {
+        Ok(profile) => profile,
+        Err(message) => return err_response(StatusCode::BAD_REQUEST, &message),
+    };
+    let rs_map = match load_export_rule_sets(&state.db, &spec, &body.format) {
+        Ok(sets) => sets,
+        Err((status, message)) => return err_response(status, &message),
+    };
     let id = body
         .id
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("draft");
-    let preview = render_standalone_export(
+    let base = export_public_base(&settings, &headers, state.config.port);
+    let mut preview = render_standalone_export(
         id,
         body.name.trim(),
         body.description.trim(),
         &spec,
         &profile,
         &rs_map,
-        &settings,
+        base.as_deref(),
         &body.format,
         &body.ruleset_mode,
         body.bake_static.unwrap_or(true),
     );
+    for note in preview.baked_notes.iter_mut().chain(&mut preview.omitted_dynamic_policies) {
+        *note = crate::i18n::localize(note);
+    }
     Json(preview).into_response()
 }
 
@@ -5128,8 +5166,12 @@ pub async fn export_rule_handler(
         }
         return response;
     }
-    let rs_map = load_rule_set_map(&state.db);
+    let rs_map = match load_export_rule_sets(&state.db, &rule.spec, format) {
+        Ok(sets) => sets,
+        Err((status, message)) => return err_response(status, &message),
+    };
     let bake_static = !matches!(query.bake_static.as_deref(), Some("0" | "false"));
+    let base = export_public_base(&settings, &headers, state.config.port);
     let exported = render_standalone_export(
         &rule.id,
         &rule.name,
@@ -5137,7 +5179,7 @@ pub async fn export_rule_handler(
         &rule.spec,
         &rule.profile,
         &rs_map,
-        &settings,
+        base.as_deref(),
         format,
         query.ruleset_mode.as_deref().unwrap_or("inline"),
         bake_static,
@@ -7382,6 +7424,16 @@ custom_proxy_group=Proxy`select`.*
             ..RulePostprocessProfile::default()
         };
 
+        let headers = HeaderMap::from_iter([(
+            header::ORIGIN,
+            HeaderValue::from_static("https://admin.example.org:8080"),
+        )]);
+        let base = export_public_base(&settings, &headers, 8443);
+        assert_eq!(base.as_deref(), Some("https://sub.example.com"));
+        assert_eq!(
+            export_public_base(&RuntimeSettings::default(), &headers, 8443).as_deref(),
+            Some("https://admin.example.org:8443")
+        );
         let ini_inline = render_standalone_export(
             "demo",
             "Demo Rule",
@@ -7389,11 +7441,12 @@ custom_proxy_group=Proxy`select`.*
             &spec,
             &profile,
             &rs_map,
-            &settings,
+            base.as_deref(),
             "ini",
             "inline",
             true,
         );
+        assert_eq!(ini_inline.inlined_rule_sets, 1);
         assert!(ini_inline.content.contains("ruleset=DIRECT,[]DOMAIN-SUFFIX,aki-game.com"));
         assert!(ini_inline.content.contains("ruleset=DIRECT,[]GEOIP,CN,no-resolve"));
         assert!(ini_inline.content.contains("ruleset=DIRECT,[]DOMAIN-SUFFIX,extra.test"));
@@ -7407,11 +7460,12 @@ custom_proxy_group=Proxy`select`.*
             &spec,
             &profile,
             &rs_map,
-            &settings,
+            base.as_deref(),
             "ini",
             "url",
             true,
         );
+        assert_eq!(ini_url.inlined_rule_sets, 0);
         assert!(ini_url.content.contains("https://sub.example.com/rulesets/cn-games.classical.list"));
 
         let clash_inline = render_standalone_export(
@@ -7421,7 +7475,7 @@ custom_proxy_group=Proxy`select`.*
             &spec,
             &profile,
             &rs_map,
-            &settings,
+            base.as_deref(),
             "clash",
             "inline",
             true,
@@ -7439,7 +7493,7 @@ custom_proxy_group=Proxy`select`.*
             &spec,
             &profile,
             &rs_map,
-            &settings,
+            base.as_deref(),
             "json",
             "inline",
             true,

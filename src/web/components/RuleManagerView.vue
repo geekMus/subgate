@@ -1922,6 +1922,7 @@ onBeforeUnmount(() => {
       :description="exportTarget.description"
       :spec="exportTarget.spec"
       :profile="exportTarget.profile"
+      @closed="exportTarget = null"
       @notify="(msg, tone) => emit('notify', msg, tone)"
     />
 

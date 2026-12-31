@@ -4716,6 +4716,24 @@ impl GuardDatabase {
             .collect()
     }
 
+    pub fn rule_sets_for_export(
+        &self,
+        ids: &[String],
+    ) -> rusqlite::Result<HashMap<String, crate::rule_sets::RuleSetRecord>> {
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let placeholders = std::iter::repeat_n("?", ids.len()).collect::<Vec<_>>().join(",");
+        let conn = self.read_guard();
+        let mut stmt = conn.prepare(&format!(
+            "SELECT id, name, description, behavior, content, public_enabled, created_at, updated_at
+             FROM rule_sets WHERE id IN ({placeholders})"
+        ))?;
+        stmt.query_map(params_from_iter(ids), rule_set_from_row)?
+            .map(|record| record.map(|set| (set.id.clone(), set)))
+            .collect()
+    }
+
     pub fn get_rule_set(
         &self,
         id: &str,

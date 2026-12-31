@@ -392,6 +392,7 @@ export interface RuleExportPreviewResponse {
   filename: string;
   content: string;
   contentType: string;
+  inlinedRuleSets: number;
   bakedNotes: string[];
   omittedDynamicPolicies: string[];
 }
