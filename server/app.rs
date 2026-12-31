@@ -1,3 +1,5 @@
+mod rule_files;
+
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -2080,285 +2082,8 @@ async fn public_fallback_handler(
         );
     }
 
-    if path.starts_with(crate::rule_sets::RULE_SET_ROUTE_PREFIX) {
-        if method != Method::GET && method != Method::HEAD {
-            let mut res =
-                public_error_response(&method, &headers, StatusCode::METHOD_NOT_ALLOWED, &state);
-            res.headers_mut()
-                .insert(header::ALLOW, HeaderValue::from_static("GET,HEAD"));
-            return res;
-        }
-        let Some((id, is_yaml)) = crate::rule_sets::parse_public_route(&path) else {
-            return public_error_response(&method, &headers, StatusCode::NOT_FOUND, &state);
-        };
-        let record = match state.db.get_rule_set(&id) {
-            Ok(None) if crate::project_rules::canonical_set_id(&id) != id => {
-                state.db.get_rule_set(crate::project_rules::canonical_set_id(&id))
-            }
-            record => record,
-        };
-        let Ok(Some(record)) = record else {
-            return public_error_response(&method, &headers, StatusCode::NOT_FOUND, &state);
-        };
-        if !record.public_enabled {
-            return public_error_response(&method, &headers, StatusCode::NOT_FOUND, &state);
-        }
-        let (body, content_type) = if is_yaml {
-            (
-                crate::rule_sets::render_yaml_text(&record),
-                "text/yaml; charset=utf-8",
-            )
-        } else {
-            (
-                crate::rule_sets::render_list_text(&record),
-                "text/plain; charset=utf-8",
-            )
-        };
-        let etag = crate::rule_sets::rule_set_etag(&body);
-        let not_modified = headers
-            .get(header::IF_NONE_MATCH)
-            .and_then(|value| value.to_str().ok())
-            .is_some_and(|value| {
-                value
-                    .split(',')
-                    .any(|part| part.trim() == etag || part.trim() == "*")
-            });
-        if not_modified {
-            let mut res = Response::builder()
-                .status(StatusCode::NOT_MODIFIED)
-                .header(header::ETAG, etag)
-                .header(header::CACHE_CONTROL, "public, max-age=60")
-                .body(Body::empty())
-                .unwrap();
-            apply_security_headers(res.headers_mut(), false);
-            return res;
-        }
-        let mut res = Response::builder()
-            .status(StatusCode::OK)
-            .header(header::CONTENT_TYPE, content_type)
-            .header(header::CACHE_CONTROL, "public, max-age=60")
-            .header(header::ETAG, etag)
-            .body(if method == Method::HEAD {
-                Body::empty()
-            } else {
-                Body::from(body)
-            })
-            .unwrap();
-        apply_security_headers(res.headers_mut(), false);
-        return res;
-    }
-
-    if path.starts_with(crate::rule_center::RULE_ROUTE_PREFIX) {
-        if method != Method::GET && method != Method::HEAD {
-            let mut res = public_error_response(&method, &headers, StatusCode::METHOD_NOT_ALLOWED, &state);
-            res.headers_mut()
-                .insert(header::ALLOW, HeaderValue::from_static("GET,HEAD"));
-            return res;
-        }
-        if let Some(rule) = crate::builtin_rules::rule_from_route_path(&path) {
-            let settings = state.get_settings();
-            if !settings.builtin_rules_enabled {
-                return public_error_response(&method, &headers, StatusCode::NOT_FOUND, &state);
-            }
-            let rendered = crate::rule_center::render_public_ini_text(
-                rule.static_config,
-                &state.db,
-                &settings,
-                true,
-            );
-            let etag = format!("\"{}\"", crate::auth::sha256_hex(&rendered));
-            let not_modified = headers
-                .get(header::IF_NONE_MATCH)
-                .and_then(|value| value.to_str().ok())
-                .is_some_and(|value| value.split(',').any(|part| part.trim() == etag || part.trim() == "*"));
-            if not_modified {
-                let mut res = Response::builder()
-                    .status(StatusCode::NOT_MODIFIED)
-                    .header(header::ETAG, etag)
-                    .header(header::CACHE_CONTROL, "public, max-age=300")
-                    .body(Body::empty())
-                    .unwrap();
-                apply_security_headers(res.headers_mut(), false);
-                return res;
-            }
-            let head_only = method == Method::HEAD;
-            let mut res = Response::builder()
-                .status(StatusCode::OK)
-                .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
-                .header(header::CACHE_CONTROL, "public, max-age=300")
-                .header(header::ETAG, etag)
-                .body(if head_only {
-                    Body::empty()
-                } else {
-                    Body::from(rendered)
-                })
-                .unwrap();
-            apply_security_headers(res.headers_mut(), false);
-            return res;
-        }
-        if let Some(id) = crate::rule_center::dynamic_rule_id_from_route_path(&path) {
-            let settings = state.get_settings();
-            if let Some(rule) = crate::rule_center::library_rule(&settings, &id) {
-                if rule.status != "published" {
-                    return public_error_response(&method, &headers, StatusCode::NOT_FOUND, &state);
-                }
-                let id = &rule.id;
-                let in_public_configs = settings.remote_configs.iter().any(|item| {
-                    item.dynamic_rule_id.as_deref() == Some(rule.id.as_str())
-                        || crate::rule_center::dynamic_rule_id_from_config_url(&item.url).as_deref()
-                            == Some(rule.id.as_str())
-                });
-                let in_agg_profile = if !in_public_configs {
-                    crate::aggregation::list_profiles(&state.db).ok().is_some_and(|profiles| {
-                        profiles.iter().any(|p| {
-                            crate::rule_center::dynamic_rule_id_from_config_url(&p.rule_config_url)
-                                .as_deref()
-                                == Some(rule.id.as_str())
-                        })
-                    })
-                } else {
-                    false
-                };
-                if !in_public_configs && !in_agg_profile {
-                    return public_error_response(&method, &headers, StatusCode::NOT_FOUND, &state);
-                }
-                if crate::project_rules::dynamic_rule_is_untouched(rule)
-                    && let Some(project_rule) =
-                        crate::project_rules::resolve_or_embedded(&settings, id)
-                {
-                    let content = crate::rule_center::render_public_ini_text(
-                        &project_rule.content,
-                        &state.db,
-                        &settings,
-                        true,
-                    );
-                    let etag = format!("\"{}\"", crate::auth::sha256_hex(&content));
-                    let not_modified = headers
-                        .get(header::IF_NONE_MATCH)
-                        .and_then(|value| value.to_str().ok())
-                        .is_some_and(|value| value.split(',').any(|part| part.trim() == etag || part.trim() == "*"));
-                    if not_modified {
-                        let mut res = Response::builder()
-                            .status(StatusCode::NOT_MODIFIED)
-                            .header(header::ETAG, etag)
-                            .header(header::CACHE_CONTROL, "public, max-age=60")
-                            .body(Body::empty())
-                            .unwrap();
-                        apply_security_headers(res.headers_mut(), false);
-                        return res;
-                    }
-                    let head_only = method == Method::HEAD;
-                    let mut res = Response::builder()
-                        .status(StatusCode::OK)
-                        .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
-                        .header(header::CACHE_CONTROL, "public, max-age=60")
-                        .header(header::ETAG, etag)
-                        .body(if head_only {
-                            Body::empty()
-                        } else {
-                            Body::from(content)
-                        })
-                        .unwrap();
-                    apply_security_headers(res.headers_mut(), false);
-                    return res;
-                }
-                let content = crate::rule_center::render_public_ini(rule, &state.db, &settings);
-                let etag = format!("\"{}\"", crate::auth::sha256_hex(&content));
-                let not_modified = headers
-                    .get(header::IF_NONE_MATCH)
-                    .and_then(|value| value.to_str().ok())
-                    .is_some_and(|value| value.split(',').any(|part| part.trim() == etag || part.trim() == "*"));
-                if not_modified {
-                    let mut res = Response::builder()
-                        .status(StatusCode::NOT_MODIFIED)
-                        .header(header::ETAG, etag)
-                        .header(header::CACHE_CONTROL, "public, max-age=60")
-                        .body(Body::empty())
-                        .unwrap();
-                    apply_security_headers(res.headers_mut(), false);
-                    return res;
-                }
-                let head_only = method == Method::HEAD;
-                let mut res = Response::builder()
-                    .status(StatusCode::OK)
-                    .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
-                    .header(header::CACHE_CONTROL, "public, max-age=60")
-                    .header(header::ETAG, etag)
-                    .body(if head_only {
-                        Body::empty()
-                    } else {
-                        Body::from(content)
-                    })
-                    .unwrap();
-                apply_security_headers(res.headers_mut(), false);
-                return res;
-            }
-        }
-        if let Some(project_rule) = crate::project_rules::resolve_or_embedded(
-            &state.get_settings(),
-            path.trim_start_matches(crate::rule_center::RULE_ROUTE_PREFIX),
-        ) {
-            // 白名单必须按「请求路径解析出的 id/通道」判定，不能用降级后的实际内容通道：
-            // 开发通道与稳定版一致时内容会降级为 stable，但仍要按 --dev 的归属做鉴权。
-            let (requested_id, requested_channel) = crate::project_rules::split_route_id(
-                path.trim_start_matches(crate::rule_center::RULE_ROUTE_PREFIX)
-                    .trim_end_matches(".ini"),
-            )
-            .unwrap_or((project_rule.id.clone(), project_rule.channel));
-            let referenced = state.get_settings().remote_configs.iter().any(|item| {
-                crate::project_rules::url_matches_route(&item.url, &requested_id, requested_channel)
-            }) || crate::aggregation::list_profiles(&state.db)
-                .ok()
-                .is_some_and(|profiles| {
-                    profiles.iter().any(|p| {
-                        crate::project_rules::url_matches_route(
-                            &p.rule_config_url,
-                            &requested_id,
-                            requested_channel,
-                        )
-                    })
-                });
-            if !referenced {
-                return public_error_response(&method, &headers, StatusCode::NOT_FOUND, &state);
-            }
-            let settings = state.get_settings();
-            let content = crate::rule_center::render_public_ini_text(
-                &project_rule.content,
-                &state.db,
-                &settings,
-                true,
-            );
-            let etag = format!("\"{}\"", crate::auth::sha256_hex(&content));
-            let not_modified = headers
-                .get(header::IF_NONE_MATCH)
-                .and_then(|value| value.to_str().ok())
-                .is_some_and(|value| value.split(',').any(|part| part.trim() == etag || part.trim() == "*"));
-            if not_modified {
-                let mut res = Response::builder()
-                    .status(StatusCode::NOT_MODIFIED)
-                    .header(header::ETAG, etag)
-                    .header(header::CACHE_CONTROL, "public, max-age=60")
-                    .body(Body::empty())
-                    .unwrap();
-                apply_security_headers(res.headers_mut(), false);
-                return res;
-            }
-            let head_only = method == Method::HEAD;
-            let mut res = Response::builder()
-                .status(StatusCode::OK)
-                .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
-                .header(header::CACHE_CONTROL, "public, max-age=60")
-                .header(header::ETAG, etag)
-                .body(if head_only {
-                    Body::empty()
-                } else {
-                    Body::from(content)
-                })
-                .unwrap();
-            apply_security_headers(res.headers_mut(), false);
-            return res;
-        }
-        return public_error_response(&method, &headers, StatusCode::NOT_FOUND, &state);
+    if let Some(response) = rule_files::response(&state, &path, &method, &headers) {
+        return response;
     }
 
     if method == Method::OPTIONS {
@@ -3247,6 +2972,10 @@ pub fn build_admin_router(state: AppState) -> Router {
                 .delete(crate::rule_center::delete_rule_handler),
         )
         .route(
+            "/api/admin/rules/{id}/sharing",
+            put(crate::rule_center::set_rule_sharing_handler),
+        )
+        .route(
             "/api/admin/rules/{id}/export",
             get(crate::rule_center::export_rule_handler),
         )
@@ -3274,6 +3003,10 @@ pub fn build_admin_router(state: AppState) -> Router {
         .route(
             "/api/admin/rule-sets/validate",
             post(crate::rule_sets::validate_rule_set_handler),
+        )
+        .route(
+            "/api/admin/rule-sets/{id}/sharing",
+            put(crate::rule_sets::set_rule_set_sharing_handler),
         )
         .route(
             "/api/admin/rule-sets/{id}/reset",

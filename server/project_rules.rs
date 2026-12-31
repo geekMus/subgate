@@ -169,9 +169,12 @@ fn refresh_guard() -> &'static tokio::sync::Mutex<()> {
     GUARD.get_or_init(|| tokio::sync::Mutex::new(()))
 }
 
-pub(crate) fn settings_guard() -> &'static Mutex<()> {
+/// Serialize the read/modify/write step after any asynchronous preset fetch.
+pub(crate) fn lock_settings() -> std::sync::MutexGuard<'static, ()> {
     static GUARD: std::sync::OnceLock<Mutex<()>> = std::sync::OnceLock::new();
     GUARD.get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
 }
 
 /// 从相对路径 `/__sg/rules/<id>.ini` 或完整 URL 中提取规范化的 `(id, channel)`。
@@ -1432,7 +1435,7 @@ pub async fn admin_apply_handler(
         return err(StatusCode::BAD_REQUEST, "项目规则通道无效");
     };
     // 串行化配置写入，避免并发点击丢失 remote_configs 变更
-    let _write_guard = settings_guard().lock().unwrap_or_else(|e| e.into_inner());
+    let _write_guard = lock_settings();
     let rule_id = canonical_rule_id(body.id.trim());
     let route = route_id(rule_id, channel);
     if !is_known_route(&route) {
@@ -1487,7 +1490,7 @@ pub async fn admin_remove_handler(
     let Some(channel) = Channel::parse(&body.channel) else {
         return err(StatusCode::BAD_REQUEST, "项目规则通道无效");
     };
-    let _write_guard = settings_guard().lock().unwrap_or_else(|e| e.into_inner());
+    let _write_guard = lock_settings();
     let rule_id = canonical_rule_id(body.id.trim());
     let settings = state.get_settings();
     let mut next = settings.as_ref().clone();

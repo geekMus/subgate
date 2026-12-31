@@ -9,7 +9,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::app::AppState;
-use crate::auth::sha256_hex;
 use crate::db::now_ms;
 use crate::models::RuntimeSettings;
 
@@ -230,10 +229,6 @@ pub struct DeleteRuleSetQuery {
     pub force: Option<String>,
 }
 
-fn default_true() -> bool {
-    true
-}
-
 fn err_response(status: StatusCode, message: impl Into<String>) -> Response {
     (status, Json(json!({ "error": message.into() }))).into_response()
 }
@@ -443,14 +438,8 @@ pub fn validate_rule_set_content(behavior: &str, content: &str) -> RuleSetValida
     }
 }
 
-pub fn render_list_text(rs: &RuleSetRecord) -> String {
-    let entries = clean_entries(&rs.content);
-    if entries.is_empty() {
-        return String::new();
-    }
-    let mut out = entries.join("\n");
-    out.push('\n');
-    out
+pub fn render_list_text(rs: &RuleSetRecord) -> &str {
+    &rs.content
 }
 
 pub fn render_yaml_text(rs: &RuleSetRecord) -> String {
@@ -499,10 +488,6 @@ pub fn to_classical_lines(rs: &RuleSetRecord) -> Vec<String> {
             .collect(),
         _ => entries,
     }
-}
-
-pub fn rule_set_etag(body: &str) -> String {
-    format!("\"{}\"", sha256_hex(body))
 }
 
 pub fn public_urls(settings: &RuntimeSettings, id: &str) -> (String, String) {
@@ -1053,6 +1038,13 @@ pub async fn reset_rule_set_handler(
             err_response(StatusCode::NOT_FOUND, "预设规则集不存在")
         };
     };
+    let _guard = crate::project_rules::lock_settings();
+    match state.db.get_rule_set(&id) {
+        Ok(Some(current)) if current == existing => {}
+        Ok(Some(_)) => return err_response(StatusCode::CONFLICT, "规则已更新，请刷新后重试"),
+        Ok(None) => return err_response(StatusCode::NOT_FOUND, "规则集不存在"),
+        Err(err) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+    }
     record.id = existing.id;
     record.public_enabled = existing.public_enabled;
     record.created_at = existing.created_at;
@@ -1082,11 +1074,6 @@ pub async fn import_rule_set_handler(
     }
     let kind = input.kind.trim().to_ascii_lowercase();
     let skip_invalid = input.skip_invalid.unwrap_or(false);
-    let existing_list = match state.db.list_rule_sets() {
-        Ok(list) => list,
-        Err(err) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
-    };
-    let existing_ids: HashSet<String> = existing_list.iter().map(|r| r.id.clone()).collect();
 
     if kind == "preset" {
         let preset_id = input
@@ -1129,7 +1116,12 @@ pub async fn import_rule_set_handler(
                 err_response(StatusCode::NOT_FOUND, "预设规则集不存在")
             };
         };
-        let existing = existing_list.iter().find(|r| r.id == route_id);
+        let _guard = crate::project_rules::lock_settings();
+        let current = match state.db.get_rule_set(&route_id) {
+            Ok(record) => record,
+            Err(err) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+        };
+        let existing = current.as_ref();
         let overwrite = input.overwrite.unwrap_or(false);
         if existing.is_some() && !overwrite {
             return (
@@ -1141,8 +1133,14 @@ pub async fn import_rule_set_handler(
             )
                 .into_response();
         }
-        if existing.is_none() && existing_list.len() >= MAX_RULE_SETS {
-            return err_response(StatusCode::BAD_REQUEST, "规则集数量已达上限（最多 200 个）");
+        if existing.is_none() {
+            match state.db.count_rule_sets() {
+                Ok(count) if count >= MAX_RULE_SETS => {
+                    return err_response(StatusCode::BAD_REQUEST, "规则集数量已达上限（最多 200 个）");
+                }
+                Err(err) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+                _ => {}
+            }
         }
         let now = now_ms();
         record.created_at = existing.map_or(now, |r| r.created_at);
@@ -1182,10 +1180,6 @@ pub async fn import_rule_set_handler(
             }),
         )
             .into_response();
-    }
-
-    if existing_list.len() >= MAX_RULE_SETS {
-        return err_response(StatusCode::BAD_REQUEST, "规则集数量已达上限（最多 200 个）");
     }
 
     let (raw_text, source_hint) = match kind.as_str() {
@@ -1251,6 +1245,14 @@ pub async fn import_rule_set_handler(
         Ok(v) => v,
         Err(msg) => return err_response(StatusCode::BAD_REQUEST, msg),
     };
+    let _guard = crate::project_rules::lock_settings();
+    let existing_ids = match state.db.rule_set_ids() {
+        Ok(ids) => ids,
+        Err(err) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+    };
+    if existing_ids.len() >= MAX_RULE_SETS {
+        return err_response(StatusCode::BAD_REQUEST, "规则集数量已达上限（最多 200 个）");
+    }
     let id = match input.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(raw) => {
             let clean = raw.to_ascii_lowercase();
@@ -1282,7 +1284,7 @@ pub async fn import_rule_set_handler(
         description,
         behavior: parsed.detected_behavior.clone(),
         content: parsed.content,
-        public_enabled: input.public_enabled.unwrap_or(default_true()),
+        public_enabled: input.public_enabled.unwrap_or(false),
         created_at: now,
         updated_at: now,
     };
@@ -1371,11 +1373,12 @@ pub async fn create_rule_set_handler(
     if let Some(res) = crate::admin::require_auth(&headers, &state) {
         return res;
     }
-    let existing = match state.db.list_rule_sets() {
-        Ok(list) => list,
+    let _guard = crate::project_rules::lock_settings();
+    let existing_ids = match state.db.rule_set_ids() {
+        Ok(ids) => ids,
         Err(err) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
     };
-    if existing.len() >= MAX_RULE_SETS {
+    if existing_ids.len() >= MAX_RULE_SETS {
         return err_response(StatusCode::BAD_REQUEST, "规则集数量已达上限（最多 200 个）");
     }
     let name = match normalize_name(&input.name) {
@@ -1390,7 +1393,6 @@ pub async fn create_rule_set_handler(
         Ok(v) => v,
         Err(msg) => return err_response(StatusCode::BAD_REQUEST, msg),
     };
-    let existing_ids: HashSet<String> = existing.into_iter().map(|r| r.id).collect();
     let id = match input.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(raw) => {
             let clean = raw.to_ascii_lowercase();
@@ -1424,7 +1426,7 @@ pub async fn create_rule_set_handler(
         description,
         behavior,
         content,
-        public_enabled: input.public_enabled.unwrap_or(default_true()),
+        public_enabled: input.public_enabled.unwrap_or(false),
         created_at: now,
         updated_at: now,
     };
@@ -1444,6 +1446,33 @@ pub async fn create_rule_set_handler(
     (StatusCode::CREATED, Json(to_detail(&settings, &record))).into_response()
 }
 
+pub async fn set_rule_set_sharing_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(input): Json<crate::rule_center::SharingInput>,
+) -> Response {
+    if let Some(res) = crate::admin::require_auth(&headers, &state) {
+        return res;
+    }
+    let _guard = crate::project_rules::lock_settings();
+    let id = id.trim().to_ascii_lowercase();
+    match state.db.set_rule_set_sharing(&id, input.public_enabled) {
+        Ok(0) => return err_response(StatusCode::NOT_FOUND, "规则集不存在"),
+        Err(err) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+        Ok(_) => state.bump_rule_sets_revision(),
+    }
+    crate::admin::audit(
+        &state,
+        Some(&headers),
+        "",
+        "rule_set_sharing",
+        &id,
+        &format!("publicEnabled={}", input.public_enabled),
+    );
+    Json(json!({ "publicEnabled": input.public_enabled })).into_response()
+}
+
 pub async fn update_rule_set_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1454,6 +1483,7 @@ pub async fn update_rule_set_handler(
         return res;
     }
     let id = id.trim().to_ascii_lowercase();
+    let _guard = crate::project_rules::lock_settings();
     let existing = match state.db.get_rule_set(&id) {
         Ok(Some(record)) => record,
         Ok(None) => return err_response(StatusCode::NOT_FOUND, "规则集不存在"),
@@ -1518,6 +1548,7 @@ pub async fn delete_rule_set_handler(
         return res;
     }
     let id = id.trim().to_ascii_lowercase();
+    let _guard = crate::project_rules::lock_settings();
     let settings = state.get_settings();
     let refs = references_for(&settings, &id);
     let force = query
@@ -1594,10 +1625,7 @@ mod tests {
             render_yaml_text(&d_rec),
             "payload:\n  - '+.example.com'\n  - 'exact.test'\n  - '*.sub.test'\n"
         );
-        assert_eq!(
-            render_list_text(&d_rec),
-            "+.example.com\nexact.test\n*.sub.test\n"
-        );
+        assert_eq!(render_list_text(&d_rec), d_rec.content);
 
         let ip_rec = RuleSetRecord {
             behavior: "ipcidr".into(),

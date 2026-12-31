@@ -11,6 +11,7 @@ use crate::region_policy::RulePostprocessProfile;
 use crate::regions;
 
 pub const RULE_ROUTE_PREFIX: &str = "/__sg/rules/";
+pub const RAW_RULE_ROUTE_PREFIX: &str = "/rules/";
 #[cfg(test)]
 pub const RULE_CANONICAL_ORIGIN: &str = "https://rules.subgate.invalid";
 pub const DEFAULT_RULE_GROUP: &str = "内置规则";
@@ -159,6 +160,7 @@ pub struct DynamicRule {
     pub name: String,
     pub description: String,
     pub status: String,
+    pub public_enabled: bool,
     pub source: RuleSourceInfo,
     pub spec: RuleSpec,
     pub profile: RulePostprocessProfile,
@@ -174,6 +176,7 @@ impl Default for DynamicRule {
             name: String::new(),
             description: String::new(),
             status: "draft".into(),
+            public_enabled: false,
             source: RuleSourceInfo::default(),
             spec: RuleSpec::default(),
             profile: RulePostprocessProfile::default(),
@@ -360,6 +363,7 @@ pub fn default_dynamic_rule() -> DynamicRule {
             name: default_rule_name().into(),
             description: default_rule_description().into(),
             status: "published".into(),
+            public_enabled: false,
             source: RuleSourceInfo {
                 kind: "default".into(),
                 label: default_rule_name().into(),
@@ -398,6 +402,7 @@ pub fn restore_preset_rule(settings: &mut RuntimeSettings) -> Result<DynamicRule
         Some(index) => {
             let created_at = settings.dynamic_rules[index].created_at;
             let restored = DynamicRule {
+                public_enabled: settings.dynamic_rules[index].public_enabled,
                 created_at: if created_at == 0 {
                     preset.created_at
                 } else {
@@ -933,6 +938,7 @@ pub fn normalize_dynamic_rule(
         }
     } else {
         rule.published_at = None;
+        rule.public_enabled = false;
     }
     Ok(rule)
 }
@@ -3461,6 +3467,8 @@ pub struct RuleDetail {
     pub rule: DynamicRule,
     pub public_groups: Vec<String>,
     pub public_url: String,
+    pub raw_url: String,
+    pub rule_set_ids: Vec<String>,
     #[serde(default)]
     pub is_preset: bool,
     #[serde(default)]
@@ -3474,12 +3482,15 @@ pub struct RuleSummary {
     pub name: String,
     pub description: String,
     pub status: String,
+    pub public_enabled: bool,
     pub source: RuleSourceInfo,
     pub stats: RuleStats,
     pub updated_at: u64,
     pub published_at: Option<u64>,
     pub public_groups: Vec<String>,
     pub public_url: String,
+    pub raw_url: String,
+    pub rule_set_ids: Vec<String>,
     #[serde(default)]
     pub is_preset: bool,
     #[serde(default)]
@@ -3528,12 +3539,27 @@ fn resolve_rule_preset_target(
     None
 }
 
+fn raw_rule_url(settings: &RuntimeSettings, id: &str) -> String {
+    let base = valid_public_base(settings).unwrap_or_default();
+    format!("{base}{RAW_RULE_ROUTE_PREFIX}{id}.ini")
+}
+
+fn enabled_rule_set_ids(spec: &RuleSpec) -> Vec<String> {
+    let mut seen = HashSet::new();
+    spec.entries.iter()
+        .filter(|entry| entry.enabled && entry.kind == "ruleset" && seen.insert(&entry.value))
+        .map(|entry| entry.value.clone())
+        .collect()
+}
+
 fn rule_detail(settings: &RuntimeSettings, rule: &DynamicRule) -> RuleDetail {
     let is_preset = resolve_rule_preset_target(settings, rule).is_some();
     RuleDetail {
         rule: rule.clone(),
         public_groups: rule_public_groups(settings, &rule.id),
         public_url: dynamic_rule_public_url(&rule.id, settings),
+        raw_url: raw_rule_url(settings, &rule.id),
+        rule_set_ids: enabled_rule_set_ids(&rule.spec),
         is_preset,
         preset_modified: is_preset && is_preset_rule_modified(settings, rule),
     }
@@ -3576,12 +3602,15 @@ fn rule_summary(settings: &RuntimeSettings, rule: &DynamicRule) -> RuleSummary {
         name: rule.name.clone(),
         description: rule.description.clone(),
         status: rule.status.clone(),
+        public_enabled: rule.public_enabled,
         source: rule.source.clone(),
         stats: spec_stats(&rule.spec, &rule.profile),
         updated_at: rule.updated_at,
         published_at: rule.published_at,
         public_groups: rule_public_groups(settings, &rule.id),
         public_url: dynamic_rule_public_url(&rule.id, settings),
+        raw_url: raw_rule_url(settings, &rule.id),
+        rule_set_ids: enabled_rule_set_ids(&rule.spec),
         is_preset,
         preset_modified: is_preset && is_preset_rule_modified(settings, rule),
     }
@@ -3612,11 +3641,7 @@ fn initial_dynamic_profile(settings: &RuntimeSettings) -> RulePostprocessProfile
 }
 
 fn load_rule_set_ids(db: &crate::db::GuardDatabase) -> HashSet<String> {
-    db.list_rule_sets()
-        .unwrap_or_default()
-        .into_iter()
-        .map(|rs| rs.id)
-        .collect()
+    db.rule_set_ids().unwrap_or_default()
 }
 
 fn load_rule_set_map(
@@ -4098,6 +4123,7 @@ pub async fn create_rule_handler(
     if let Some(response) = crate::admin::require_auth(&headers, &state) {
         return response;
     }
+    let _guard = crate::project_rules::lock_settings();
     let mut settings = state.get_settings().as_ref().clone();
     if settings.dynamic_rules.len() >= MAX_DYNAMIC_RULES {
         return err_response(StatusCode::BAD_REQUEST, "规则数量已达上限");
@@ -4130,6 +4156,7 @@ pub async fn create_rule_handler(
         name,
         description,
         status: "draft".into(),
+        public_enabled: false,
         source: normalize_source(body.source),
         spec,
         profile,
@@ -4281,6 +4308,7 @@ fn create_draft_from_import(
         name: payload.name,
         description: payload.description,
         status: "draft".into(),
+        public_enabled: false,
         source: payload.source,
         spec: payload.spec,
         profile: payload.profile,
@@ -4522,133 +4550,54 @@ fn collect_omitted_dynamic_policies(
     omitted
 }
 
-pub fn render_public_ini(
-    rule: &DynamicRule,
-    db: &crate::db::GuardDatabase,
-    settings: &RuntimeSettings,
-) -> String {
-    if !rule
-        .spec
-        .entries
-        .iter()
-        .any(|e| e.kind.trim().eq_ignore_ascii_case("ruleset"))
-    {
-        return render_ini(rule);
-    }
-    let rs_map = load_rule_set_map(db);
-    let base = valid_public_base(settings);
-    let mut out = String::from("[custom]\n");
-    for extra in &rule.spec.options.extra_lines {
-        let line = extra.trim();
-        if !line.is_empty() {
-            out.push_str(line);
-            out.push('\n');
-        }
-    }
-    for entry in &rule.spec.entries {
-        if !entry.enabled {
-            continue;
-        }
-        let target = entry.target.trim();
-        let value = entry.value.trim();
-        match entry.kind.trim().to_ascii_lowercase().as_str() {
-            "inline" => {
-                let clean = value.strip_prefix("[]").unwrap_or(value).trim();
-                out.push_str(&format!("ruleset={target},[]{clean}\n"));
-            }
-            "ruleset" => {
-                let id = value.to_ascii_lowercase();
-                if let Some(rs) = rs_map.get(&id) {
-                    if rs.public_enabled
-                        && rs.behavior.eq_ignore_ascii_case("classical")
-                        && let Some(b) = base
-                    {
-                        out.push_str(&format!("ruleset={target},{b}/rulesets/{}.list\n", rs.id));
-                    } else {
-                        for line in crate::rule_sets::to_classical_lines(rs) {
-                            out.push_str(&format!("ruleset={target},[]{line}\n"));
-                        }
-                    }
-                }
-            }
-            _ => {
-                out.push_str(&format!("ruleset={target},{value}\n"));
-            }
-        }
-    }
-    out.push_str(&format!(
-        "enable_rule_generator={}\n",
-        rule.spec.options.enable_rule_generator
-    ));
-    out.push_str(&format!(
-        "overwrite_original_rules={}\n",
-        rule.spec.options.overwrite_original_rules
-    ));
-    let clash_base = rule.spec.options.clash_rule_base.trim();
-    if !clash_base.is_empty() {
-        out.push_str(&format!("clash_rule_base={clash_base}\n"));
-    }
-    for group in &rule.spec.groups {
-        let raw = if group.raw.trim().is_empty() {
-            serialize_group_raw(group)
-        } else {
-            group.raw.trim().to_string()
-        };
-        if !raw.is_empty() {
-            out.push_str(&format!("custom_proxy_group={raw}\n"));
-        }
-    }
-    out
+fn local_rule_set(line: &str) -> Option<(&str, String)> {
+    let (target, source) = line.trim().strip_prefix("ruleset=")?.split_once(',')?;
+    let id = source.trim().strip_prefix("ruleset:")?.trim().to_ascii_lowercase();
+    Some((target.trim(), id))
 }
 
-/// Rewrite any `ruleset=<target>,ruleset:<id>` lines inside a raw INI string
-/// for external subconverter backends. Classical public rule sets become
-/// hosted `.list` URLs when a valid `public_base_url` is configured; otherwise
-/// entries are expanded inline.
+/// Only the static INI reaches the public listener. A missing or private dependency
+/// suspends the whole file, so no private lines leak and matching order is preserved.
 pub fn render_public_ini_text(
     raw_ini: &str,
     db: &crate::db::GuardDatabase,
     settings: &RuntimeSettings,
     fallback_preset: bool,
-) -> String {
+) -> Option<String> {
     if !raw_ini.contains("ruleset:") {
-        return raw_ini.to_string();
+        return Some(raw_ini.to_owned());
     }
-    let rs_map = load_rule_set_map(db);
+    let mut ids: Vec<_> = raw_ini.lines().filter_map(local_rule_set).map(|(_, id)| id).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    let mut sets = db.rule_sets_by_id(&ids).ok()?;
+    for id in ids {
+        if fallback_preset && !sets.contains_key(&id) {
+            let preset = crate::rule_sets::preset_rule_set_by_id(&id)?;
+            sets.insert(id.clone(), preset);
+        }
+        if !sets.get(&id)?.public_enabled {
+            return None;
+        }
+    }
     let base = valid_public_base(settings);
     let mut out = String::with_capacity(raw_ini.len());
     for line in raw_ini.lines() {
-        let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("ruleset=")
-            && let Some((target_raw, tail_raw)) = rest.split_once(',')
-            && let Some(id_raw) = tail_raw.trim().strip_prefix("ruleset:")
-        {
-            let target = target_raw.trim();
-            let id = id_raw.trim().to_ascii_lowercase();
-            let preset_fallback = if fallback_preset && !rs_map.contains_key(&id) {
-                crate::rule_sets::preset_rule_set_by_id(&id)
+        if let Some((target, id)) = local_rule_set(line) {
+            let record = sets.get(&id)?;
+            if record.behavior == "classical" && let Some(base) = base {
+                out.push_str(&format!("ruleset={target},{base}/rulesets/{id}.list\n"));
             } else {
-                None
-            };
-            let rs_opt = rs_map.get(&id).or(preset_fallback.as_ref());
-            if let Some(rs) = rs_opt {
-                if rs.public_enabled
-                    && rs.behavior.eq_ignore_ascii_case("classical")
-                    && let Some(b) = base
-                {
-                    out.push_str(&format!("ruleset={target},{b}/rulesets/{}.list\n", rs.id));
-                } else {
-                    for rule_line in crate::rule_sets::to_classical_lines(rs) {
-                        out.push_str(&format!("ruleset={target},[]{rule_line}\n"));
-                    }
+                for entry in crate::rule_sets::to_classical_lines(record) {
+                    out.push_str(&format!("ruleset={target},[]{entry}\n"));
                 }
             }
-            continue;
+        } else {
+            out.push_str(line);
+            out.push('\n');
         }
-        out.push_str(line);
-        out.push('\n');
     }
-    out
+    Some(out)
 }
 
 fn persist_imported_rule(
@@ -4707,6 +4656,7 @@ pub fn render_standalone_export(
             name: name.to_string(),
             description: description.to_string(),
             status: "draft".into(),
+            public_enabled: false,
             source: RuleSourceInfo::default(),
             spec: spec.clone(),
             profile: profile.clone(),
@@ -5458,7 +5408,7 @@ fn finish_import(
     mut payload: RuleExportPayload,
     preferred_id: Option<&str>,
 ) -> Response {
-    let _guard = crate::project_rules::settings_guard().lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = crate::project_rules::lock_settings();
     let mut settings = state.get_settings().as_ref().clone();
     for entry in &mut payload.spec.entries {
         if entry.kind == "ruleset" {
@@ -5486,6 +5436,56 @@ fn finish_import(
     Json(rule_detail(&settings, &rule)).into_response()
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SharingInput {
+    pub public_enabled: bool,
+}
+
+pub async fn set_rule_sharing_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(input): Json<SharingInput>,
+) -> Response {
+    if let Some(response) = crate::admin::require_auth(&headers, &state) {
+        return response;
+    }
+    let _guard = crate::project_rules::lock_settings();
+    let mut settings = state.get_settings().as_ref().clone();
+    let Some(rule) = settings.dynamic_rules.iter_mut().find(|rule| rule.id == id) else {
+        return err_response(StatusCode::NOT_FOUND, "规则不存在");
+    };
+    if input.public_enabled {
+        if rule.status != "published" {
+            return err_response(StatusCode::BAD_REQUEST, "请先发布分流规则再开启分享");
+        }
+        let ids = enabled_rule_set_ids(&rule.spec);
+        let sets = match state.db.rule_sets_by_id(&ids) {
+            Ok(sets) => sets,
+            Err(err) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+        };
+        if ids.iter().any(|id| !sets.get(id).is_some_and(|set| set.public_enabled)) {
+            return err_response(StatusCode::CONFLICT, "请先公开分流规则引用的所有规则集");
+        }
+    }
+    if rule.public_enabled != input.public_enabled {
+        rule.public_enabled = input.public_enabled;
+        if let Err(err) = persist_rule_settings(&state, settings) {
+            return err_response(StatusCode::INTERNAL_SERVER_ERROR, &err);
+        }
+        crate::admin::audit(
+            &state,
+            Some(&headers),
+            "",
+            "rule.sharing",
+            &id,
+            &format!("publicEnabled={}", input.public_enabled),
+        );
+    }
+    Json(serde_json::json!({ "publicEnabled": input.public_enabled })).into_response()
+}
+
 pub async fn update_rule_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -5495,6 +5495,7 @@ pub async fn update_rule_handler(
     if let Some(response) = crate::admin::require_auth(&headers, &state) {
         return response;
     }
+    let _guard = crate::project_rules::lock_settings();
     let mut settings = state.get_settings().as_ref().clone();
     let Some(index) = settings.dynamic_rules.iter().position(|rule| rule.id == id) else {
         return err_response(StatusCode::NOT_FOUND, "规则不存在");
@@ -5532,6 +5533,7 @@ pub async fn update_rule_handler(
         name,
         description,
         status: existing.status.clone(),
+        public_enabled: existing.public_enabled,
         source: normalize_source(body.source),
         spec,
         profile,
@@ -5588,6 +5590,7 @@ pub async fn publish_rule_handler(
     if let Some(response) = crate::admin::require_auth(&headers, &state) {
         return response;
     }
+    let _guard = crate::project_rules::lock_settings();
     let mut settings = state.get_settings().as_ref().clone();
     let Some(index) = settings.dynamic_rules.iter().position(|rule| rule.id == id) else {
         return err_response(StatusCode::NOT_FOUND, "规则不存在");
@@ -5773,6 +5776,7 @@ pub async fn restore_rule_revision_handler(
     if let Some(response) = crate::admin::require_auth(&headers, &state) {
         return response;
     }
+    let _guard = crate::project_rules::lock_settings();
     let mut settings = state.get_settings().as_ref().clone();
     let Some(index) = settings.dynamic_rules.iter().position(|rule| rule.id == id) else {
         return err_response(StatusCode::NOT_FOUND, "规则不存在");
@@ -5797,6 +5801,7 @@ pub async fn restore_rule_revision_handler(
         name: snapshot.name,
         description: snapshot.description,
         status: "draft".into(),
+        public_enabled: false,
         source: snapshot.source,
         spec: snapshot.spec,
         profile: snapshot.profile,
@@ -5848,6 +5853,7 @@ pub async fn add_rule_public_handler(
     if let Some(response) = crate::admin::require_auth(&headers, &state) {
         return response;
     }
+    let _guard = crate::project_rules::lock_settings();
     let mut settings = state.get_settings().as_ref().clone();
     let Some(index) = settings.dynamic_rules.iter().position(|rule| rule.id == id) else {
         return err_response(StatusCode::NOT_FOUND, "规则不存在");
@@ -5894,6 +5900,7 @@ pub async fn remove_rule_public_handler(
     if let Some(response) = crate::admin::require_auth(&headers, &state) {
         return response;
     }
+    let _guard = crate::project_rules::lock_settings();
     let mut settings = state.get_settings().as_ref().clone();
     let before = settings.remote_configs.len();
     settings
@@ -5927,6 +5934,7 @@ pub async fn restore_preset_rule_handler(
     if let Some(response) = crate::admin::require_auth(&headers, &state) {
         return response;
     }
+    let _guard = crate::project_rules::lock_settings();
     let mut settings = state.get_settings().as_ref().clone();
     if let Some(existing) = settings
         .dynamic_rules
@@ -5982,6 +5990,7 @@ pub async fn reset_rule_handler(
         Ok(payload) => payload,
         Err((status, message)) => return err_response(status, &message),
     };
+    let _guard = crate::project_rules::lock_settings();
     let mut settings = state.get_settings().as_ref().clone();
     let Some(index) = settings.dynamic_rules.iter().position(|rule| rule.id == id) else {
         return err_response(StatusCode::NOT_FOUND, "规则不存在");
@@ -6041,6 +6050,7 @@ pub async fn delete_rule_handler(
     if let Some(response) = crate::admin::require_auth(&headers, &state) {
         return response;
     }
+    let _guard = crate::project_rules::lock_settings();
     let mut settings = state.get_settings().as_ref().clone();
     let Some(index) = settings.dynamic_rules.iter().position(|rule| rule.id == id) else {
         return err_response(StatusCode::NOT_FOUND, "规则不存在");
@@ -7184,6 +7194,7 @@ custom_proxy_group=Proxy`select`.*
             name: "测试导出规则".into(),
             description: "用于校验导出与导入无损".into(),
             status: "published".into(),
+            public_enabled: false,
             source: RuleSourceInfo {
                 kind: "manual".into(),
                 label: "手动编写".into(),

@@ -13,7 +13,6 @@ import type {
   RulePostprocessProfile,
   RulePreview,
   RuleSetSummary,
-  RuleSourceInfo,
   RuleSpec,
   RuleStats,
   RuleSummary,
@@ -100,18 +99,7 @@ const emit = defineEmits<{
   forkConsumed: [];
 }>();
 
-interface RuleDraft {
-  id: string;
-  name: string;
-  description: string;
-  status: string;
-  source: RuleSourceInfo;
-  spec: RuleSpec;
-  profile: RulePostprocessProfile;
-  createdAt: number;
-  updatedAt: number;
-  publishedAt?: number | null;
-}
+type RuleDraft = DynamicRule;
 
 type ViewMode = "library" | "workspace";
 type MobilePane = "rules" | "groups" | "dynamic" | "diag";
@@ -282,6 +270,7 @@ function emptyDraft(): RuleDraft {
     name: "",
     description: "",
     status: "draft",
+    publicEnabled: false,
     source: { kind: "manual", label: "", group: "", url: "" },
     spec: {
       entries: [],
@@ -333,6 +322,7 @@ function detailToDraft(detail: DynamicRule | RuleDetail): RuleDraft {
     name: detail.name,
     description: detail.description,
     status: detail.status,
+    publicEnabled: detail.publicEnabled,
     source: detail.source,
     spec: detail.spec,
     profile: detail.profile,
@@ -509,6 +499,7 @@ function enterNewDraft(response: RuleParseResponse) {
     name: response.source.label || "",
     description: "",
     status: "draft",
+    publicEnabled: false,
     source: cloneData(response.source),
     spec: cloneData(response.spec),
     profile: cloneData(response.profile),
@@ -1378,7 +1369,7 @@ function requestResetCurrent() {
   });
 }
 
-function requestDeleteRule(rule: RuleSummary) {
+function requestDeleteRule(rule: Pick<RuleSummary, "id" | "name" | "isPreset">) {
   askConfirm(
     t("rules.deleteRule"),
     rule.isPreset
@@ -1414,14 +1405,6 @@ function requestDeleteCurrent() {
   requestDeleteRule({
     id: currentRuleId.value,
     name: draft.value.name,
-    description: draft.value.description,
-    status: draft.value.status,
-    source: draft.value.source,
-    stats: draftStatsFallback(),
-    updatedAt: draft.value.updatedAt,
-    publishedAt: draft.value.publishedAt,
-    publicGroups: publicGroups.value,
-    publicUrl: publicUrl.value,
     isPreset: currentIsPreset.value,
   });
 }

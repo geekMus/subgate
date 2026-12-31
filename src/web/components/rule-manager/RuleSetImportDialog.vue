@@ -66,7 +66,7 @@ const errorMessage = ref("");
 const importUrl = ref("");
 const importName = ref("");
 const importBehavior = ref<string>("auto");
-const importPublic = ref(true);
+const importPublic = ref(false);
 const importSkipInvalid = ref(false);
 const urlImporting = ref(false);
 const fileImporting = ref(false);
@@ -173,6 +173,7 @@ watch(
     if (!open) return;
     errorMessage.value = "";
     dragActive.value = false;
+    importPublic.value = false;
     void loadPresets();
   },
 );

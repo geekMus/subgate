@@ -974,6 +974,19 @@ fn migrate_builtin_remote_configs(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
+fn rule_set_from_row(row: &Row<'_>) -> rusqlite::Result<crate::rule_sets::RuleSetRecord> {
+    Ok(crate::rule_sets::RuleSetRecord {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        description: row.get(2)?,
+        behavior: row.get(3)?,
+        content: row.get(4)?,
+        public_enabled: row.get::<_, i64>(5)? != 0,
+        created_at: row.get(6)?,
+        updated_at: row.get(7)?,
+    })
+}
+
 fn insert_rule_set_if_missing(
     conn: &Connection,
     record: &crate::rule_sets::RuleSetRecord,
@@ -4683,19 +4696,26 @@ impl GuardDatabase {
              FROM rule_sets
              ORDER BY updated_at DESC, id ASC",
         )?;
-        let rows = stmt.query_map([], |row| {
-            Ok(crate::rule_sets::RuleSetRecord {
-                id: row.get(0)?,
-                name: row.get(1)?,
-                description: row.get(2)?,
-                behavior: row.get(3)?,
-                content: row.get(4)?,
-                public_enabled: row.get::<_, i64>(5)? != 0,
-                created_at: row.get(6)?,
-                updated_at: row.get(7)?,
-            })
-        })?;
-        rows.collect()
+        stmt.query_map([], rule_set_from_row)?.collect()
+    }
+
+    /// Read visibility and content for all referenced sets from the same SQLite snapshot.
+    pub fn rule_sets_by_id(
+        &self,
+        ids: &[String],
+    ) -> rusqlite::Result<HashMap<String, crate::rule_sets::RuleSetRecord>> {
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let placeholders = std::iter::repeat_n("?", ids.len()).collect::<Vec<_>>().join(",");
+        let conn = self.read_guard();
+        let mut stmt = conn.prepare(&format!(
+            "SELECT id, name, description, behavior, content, public_enabled, created_at, updated_at
+             FROM rule_sets WHERE id IN ({placeholders})"
+        ))?;
+        stmt.query_map(params_from_iter(ids), rule_set_from_row)?
+            .map(|row| row.map(|record| (record.id.clone(), record)))
+            .collect()
     }
 
     pub fn get_rule_set(
@@ -4708,20 +4728,16 @@ impl GuardDatabase {
              FROM rule_sets
              WHERE id = ?1",
             params![id],
-            |row| {
-                Ok(crate::rule_sets::RuleSetRecord {
-                    id: row.get(0)?,
-                    name: row.get(1)?,
-                    description: row.get(2)?,
-                    behavior: row.get(3)?,
-                    content: row.get(4)?,
-                    public_enabled: row.get::<_, i64>(5)? != 0,
-                    created_at: row.get(6)?,
-                    updated_at: row.get(7)?,
-                })
-            },
+            rule_set_from_row,
         )
         .optional()
+    }
+
+    pub fn set_rule_set_sharing(&self, id: &str, enabled: bool) -> rusqlite::Result<usize> {
+        self.write_guard().execute(
+            "UPDATE rule_sets SET public_enabled = ?2 WHERE id = ?1",
+            params![id, enabled],
+        )
     }
 
     pub fn upsert_rule_set(
@@ -4758,7 +4774,12 @@ impl GuardDatabase {
         conn.execute("DELETE FROM rule_sets WHERE id = ?1", params![id])
     }
 
-    #[cfg(test)]
+    pub fn rule_set_ids(&self) -> rusqlite::Result<HashSet<String>> {
+        let conn = self.read_guard();
+        conn.prepare("SELECT id FROM rule_sets")?
+            .query_map([], |row| row.get(0))?.collect()
+    }
+
     pub fn count_rule_sets(&self) -> rusqlite::Result<usize> {
         let conn = self.read_guard();
         let count: i64 = conn.query_row("SELECT COUNT(*) FROM rule_sets", [], |row| row.get(0))?;

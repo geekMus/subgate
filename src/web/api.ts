@@ -395,6 +395,11 @@ export const api = {
     request<import("@shared/types").RuleDetail>("/api/admin/rules/restore-preset", {
       method: "POST",
     }),
+  setRuleSharing: (id: string, publicEnabled: boolean) =>
+    request<{ publicEnabled: boolean }>(`/api/admin/rules/${encodeURIComponent(id)}/sharing`, {
+      method: "PUT",
+      body: JSON.stringify({ publicEnabled }),
+    }),
   resetRule: (id: string) =>
     request<import("@shared/types").RuleDetail>(
       `/api/admin/rules/${encodeURIComponent(id)}/reset`,
@@ -430,6 +435,11 @@ export const api = {
   refreshRuleSetPresets: () =>
     request<import("@shared/types").RuleSetPresetsReport>("/api/admin/rule-sets/presets/refresh", {
       method: "POST",
+    }),
+  setRuleSetSharing: (id: string, publicEnabled: boolean) =>
+    request<{ publicEnabled: boolean }>(`/api/admin/rule-sets/${encodeURIComponent(id)}/sharing`, {
+      method: "PUT",
+      body: JSON.stringify({ publicEnabled }),
     }),
   resetRuleSet: (id: string) =>
     request<import("@shared/types").RuleSetDetail>(

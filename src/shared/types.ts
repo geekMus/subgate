@@ -356,7 +356,7 @@ export interface RuleSetInput {
   description: string;
   behavior: RuleSetBehavior | string;
   content: string;
-  publicEnabled: boolean;
+  publicEnabled?: boolean;
 }
 
 export interface RuleSetIssue {
@@ -423,6 +423,7 @@ export interface DynamicRule {
   name: string;
   description: string;
   status: "draft" | "published" | string;
+  publicEnabled: boolean;
   source: RuleSourceInfo;
   spec: RuleSpec;
   profile: RulePostprocessProfile;
@@ -491,6 +492,8 @@ export interface RulePreview {
 export interface RuleDetail extends DynamicRule {
   publicGroups: string[];
   publicUrl: string;
+  rawUrl: string;
+  ruleSetIds: string[];
   isPreset?: boolean;
   presetModified?: boolean;
 }
@@ -516,12 +519,15 @@ export interface RuleSummary {
   name: string;
   description: string;
   status: "draft" | "published" | string;
+  publicEnabled: boolean;
   source: RuleSourceInfo;
   stats: RuleStats;
   updatedAt: number;
   publishedAt?: number | null;
   publicGroups: string[];
   publicUrl: string;
+  rawUrl: string;
+  ruleSetIds: string[];
   isPreset?: boolean;
   presetModified?: boolean;
 }

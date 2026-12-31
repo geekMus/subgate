@@ -220,6 +220,13 @@ custom_proxy_group=🐟 漏网之鱼`select`[]🚀 节点选择`[]DIRECT
     assert!(rule_id.starts_with("dyn-"), "{rule_id}");
     assert_eq!(created["status"], "draft");
     assert_eq!(created["publicGroups"], json!([]));
+    assert_eq!(created["publicEnabled"], false);
+    let share_path = format!("{admin_base}/api/admin/rules/{rule_id}/sharing");
+    let raw_path = format!("{public_base}/rules/{rule_id}.ini");
+    let share = |enabled: bool| {
+        auth(client.put(&share_path).json(&json!({ "publicEnabled": enabled }))).send()
+    };
+    assert_eq!(share(true).await.unwrap().status(), StatusCode::BAD_REQUEST);
     assert!(created["publicUrl"]
         .as_str()
         .unwrap()
@@ -303,6 +310,14 @@ custom_proxy_group=🐟 漏网之鱼`select`[]🚀 节点选择`[]DIRECT
         .unwrap();
     assert_eq!(cached.status(), StatusCode::NOT_MODIFIED);
 
+    assert_eq!(client.get(&raw_path).send().await.unwrap().status(), StatusCode::NOT_FOUND);
+    assert_eq!(share(true).await.unwrap().status(), StatusCode::OK);
+    let raw = client.get(&raw_path).send().await.unwrap();
+    let raw_tag = raw.headers()["etag"].clone();
+    assert_eq!(raw.text().await.unwrap(), body);
+    assert!(!body.contains("extra-test.example"));
+    assert!(!body.contains("profile"));
+
     let config = format!("https://rules.subgate.invalid{route}");
     let mut serializer = url::form_urlencoded::Serializer::new(String::new());
     serializer.append_pair("target", "clash");
@@ -357,6 +372,9 @@ custom_proxy_group=🐟 漏网之鱼`select`[]🚀 节点选择`[]DIRECT
     .unwrap();
     assert_eq!(updated["status"], "published");
     assert_eq!(updated["publicGroups"], json!(["我的分组"]));
+    assert_eq!(updated["publicEnabled"], true);
+    let revalidate = || client.get(&raw_path).header("if-none-match", &raw_tag).send();
+    assert_eq!(revalidate().await.unwrap().status(), StatusCode::NOT_MODIFIED);
 
     let res = client
         .get(format!("{public_base}/sub?{query}"))
@@ -452,6 +470,9 @@ custom_proxy_group=🐟 漏网之鱼`select`[]🚀 节点选择`[]DIRECT
     .await
     .unwrap();
     assert_eq!(removed["removed"], 1);
+    assert_eq!(client.head(&raw_path).send().await.unwrap().status(), StatusCode::OK);
+    assert_eq!(share(false).await.unwrap().status(), StatusCode::OK);
+    assert_eq!(revalidate().await.unwrap().status(), StatusCode::NOT_FOUND);
     let readded: serde_json::Value = auth(
         client
             .post(format!("{admin_base}/api/admin/rules/{rule_id}/public-config"))

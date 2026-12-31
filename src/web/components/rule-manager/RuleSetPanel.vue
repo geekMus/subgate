@@ -164,7 +164,7 @@ const form = reactive({
   description: "",
   behavior: "classical" as RuleSetBehavior,
   content: "",
-  publicEnabled: true,
+  publicEnabled: false,
 });
 
 const contentPlaceholder = computed(() => {
@@ -192,7 +192,7 @@ function openCreate() {
   form.description = "";
   form.behavior = "classical";
   form.content = "";
-  form.publicEnabled = true;
+  form.publicEnabled = false;
   formUrlFormat.value = "list";
   validation.value = null;
   formError.value = "";
@@ -211,7 +211,7 @@ async function openEditById(id: string) {
   form.description = "";
   form.behavior = "classical";
   form.content = "";
-  form.publicEnabled = true;
+  form.publicEnabled = false;
   formUrlFormat.value = "list";
   validation.value = null;
   formError.value = "";

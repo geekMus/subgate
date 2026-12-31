@@ -1,4 +1,6 @@
 [
+  { "zh": "请先发布分流规则再开启分享", "en": "Publish this routing rule before sharing it." },
+  { "zh": "请先公开分流规则引用的所有规则集", "en": "Share all referenced rule sets before sharing this routing rule." },
   { "zh": "国内游戏与 CDN 直连", "en": "Direct routing for Chinese games and CDNs" },
   { "zh": "国内游戏服务器和资源分发域名，适用于直连策略组。", "en": "Game servers and CDN domains in mainland China for direct routing." },
   { "zh": "基于 ACL4SSR Online Full CF，覆盖常用服务、国内直连和海外代理分流。", "en": "Based on ACL4SSR Online Full CF, with direct routing for mainland China and proxy rules for international services." },
