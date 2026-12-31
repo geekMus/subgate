@@ -1086,6 +1086,7 @@ onBeforeUnmount(() => {
       :current-version="versionCheckInfo?.current ?? appVersion"
       :latest-version="versionCheckInfo?.latest ?? null"
       :update-available="Boolean(versionCheckInfo?.updateAvailable)"
+      :has-breaking-changes="Boolean(versionCheckInfo?.hasBreakingChanges)"
       :upgraded-from="versionCheckInfo?.upgradedFrom ?? lastUpgradedFrom"
       :initial-mode="releaseNotesMode"
       :fallback-notes="versionCheckInfo?.releaseNotes ?? null"

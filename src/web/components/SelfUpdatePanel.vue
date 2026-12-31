@@ -668,20 +668,33 @@ async function copyCommand(key: "compose" | "dockerRun", text: string) {
 watch(
   () => [props.open, props.latestVersion] as const,
   ([isOpen], prev) => {
+    const prevOpen = prev?.[0] ?? false;
+    const prevLatest = prev?.[1];
     if (!isOpen) {
       stopPolling();
       confirmOpen.value = false;
       expanded.value = false;
       detailsExpanded.value = false;
+      fetchedPendingNotes.value = null;
+      fetchedPendingTotal.value = 0;
       return;
     }
-    const prevOpen = prev?.[0] ?? false;
-    const prevLatest = prev?.[1];
     if (!prevOpen || prevLatest !== props.latestVersion) {
+      fetchedPendingNotes.value = null;
+      fetchedPendingTotal.value = 0;
       void probe();
     }
   },
   { immediate: true },
+);
+
+watch(
+  () => locale.value,
+  () => {
+    fetchedPendingNotes.value = null;
+    fetchedPendingTotal.value = 0;
+    if (confirmOpen.value) void loadConfirmNotesFallback();
+  },
 );
 
 onUnmounted(() => {
@@ -1006,11 +1019,16 @@ onUnmounted(() => {
               class="st-su-confirm-item is-breaking"
             >
               <span class="st-su-confirm-item-text">
-                <ReleaseInlineTokens :tokens="item.tokens" />
+                <span class="st-su-breaking-headline">
+                  <ReleaseInlineTokens :tokens="item.tokens" />
+                </span>
+                <span v-if="updateSummary.shownCount > 1" class="st-su-confirm-ver mono">
+                  {{ formatVersionLabel(item.version) }}
+                </span>
               </span>
-              <span v-if="updateSummary.shownCount > 1" class="st-su-confirm-ver mono">
-                {{ formatVersionLabel(item.version) }}
-              </span>
+              <p v-if="item.detailTokens?.length" class="st-su-breaking-detail">
+                <ReleaseInlineTokens :tokens="item.detailTokens" />
+              </p>
             </li>
           </ul>
         </div>
@@ -1115,6 +1133,19 @@ onUnmounted(() => {
   color: var(--st-warn);
   font-size: 12px;
   font-weight: 650;
+}
+
+.st-su-breaking-headline {
+  color: var(--st-ink);
+  font-weight: 600;
+}
+
+.st-su-breaking-detail {
+  margin: 2px 0 0;
+  color: var(--st-ink-2);
+  font-size: 11.5px;
+  line-height: 1.48;
+  font-weight: 400;
 }
 
 .st-su-confirm-summary-bar {
