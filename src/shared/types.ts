@@ -1220,6 +1220,8 @@ export interface SelfUpdateStep {
 
 export interface ProjectRuleItem {
   id: string;
+  dependencies?: string[];
+  dependencyDigest?: string;
   label: string;
   description: string;
   file: string;

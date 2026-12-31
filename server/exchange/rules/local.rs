@@ -602,8 +602,8 @@ mod tests {
         }
         assert!(providers.len() >= 40);
         let direct_provider = providers
-            .get("subgate-direct")
-            .expect("missing subgate-direct provider");
+            .get("cn-game-cdn-direct")
+            .expect("missing cn-game-cdn-direct provider");
         assert_eq!(direct_provider["behavior"], "classical");
         let direct_payload: Vec<&str> = direct_provider["payload"]
             .as_sequence()
@@ -620,7 +620,7 @@ mod tests {
             .iter()
             .map(|v| v.as_str().unwrap())
             .collect();
-        assert!(rules.contains(&"RULE-SET,subgate-direct,🎯 全球直连"));
+        assert!(rules.contains(&"RULE-SET,cn-game-cdn-direct,🎯 全球直连"));
         assert!(rules.contains(&"RULE-SET,China,🎯 全球直连"));
         assert!(rules.contains(&"RULE-SET,GameDownloadCN,🎯 全球直连"));
         assert!(rules.contains(&"GEOIP,CN,🎯 全球直连"));

@@ -44,7 +44,7 @@ async fn builtin_rule_ini_route_and_public_config_value() {
         .unwrap();
     assert_eq!(
         public_config["remoteConfigs"][0]["options"][0]["value"],
-        "https://sub.example.com/__sg/rules/subgate-default.ini"
+        "https://sub.example.com/__sg/rules/cm-online-full-cf.ini"
     );
     assert_eq!(public_config["remoteConfigs"][0]["options"][0]["dynamic"], true);
 
@@ -98,7 +98,7 @@ custom_proxy_group=Proxy`select`.*
         .as_array()
         .unwrap()
         .iter()
-        .find(|rule| rule["id"] == "subgate-default")
+        .find(|rule| rule["id"] == "cm-online-full-cf")
         .expect("default rule seeded in library");
     assert_eq!(default_rule["status"], "published");
     assert_eq!(default_rule["publicGroups"], json!(["内置规则"]));
@@ -114,13 +114,13 @@ custom_proxy_group=Proxy`select`.*
     let default_option = &public_config["remoteConfigs"][0]["options"][0];
     assert_eq!(
         default_option["label"],
-        crate::rule_center::DEFAULT_RULE_NAME
+        crate::rule_center::default_rule_name()
     );
     assert_eq!(default_option["dynamic"], true);
     assert!(default_option["value"]
         .as_str()
         .unwrap()
-        .ends_with("/__sg/rules/subgate-default.ini"));
+        .ends_with("/__sg/rules/cm-online-full-cf.ini"));
 
     let local_url = format!("http://{rule_addr}/rules.ini");
     let mut settings: serde_json::Value = auth(
@@ -157,7 +157,7 @@ custom_proxy_group=Proxy`select`.*
     let targets = inspect_sources["targets"].as_array().unwrap();
     assert!(targets
         .iter()
-        .any(|target| target["kind"] == "rule" && target["ruleId"] == "subgate-default"));
+        .any(|target| target["kind"] == "rule" && target["ruleId"] == "cm-online-full-cf"));
     assert!(targets.iter().any(|target| {
         target["kind"] == "public"
             && target["label"] == "本地测试规则"
@@ -167,7 +167,7 @@ custom_proxy_group=Proxy`select`.*
     let inspected_default: serde_json::Value = auth(
         client
             .post(format!("{admin_base}/api/admin/rules/inspect"))
-            .json(&json!({ "ruleId": "subgate-default" })),
+            .json(&json!({ "ruleId": "cm-online-full-cf" })),
     )
     .send()
     .await
@@ -178,7 +178,7 @@ custom_proxy_group=Proxy`select`.*
     assert_eq!(inspected_default["targetKind"], "internal");
     assert_eq!(
         inspected_default["name"],
-        crate::rule_center::DEFAULT_RULE_NAME
+        crate::rule_center::default_rule_name()
     );
 
     let inspected_public: serde_json::Value = auth(
@@ -202,7 +202,7 @@ custom_proxy_group=Proxy`select`.*
         .any(|entry| entry["value"] == "DOMAIN-SUFFIX,example.org"));
 
     let deleted: serde_json::Value = auth(
-        client.delete(format!("{admin_base}/api/admin/rules/subgate-default")),
+        client.delete(format!("{admin_base}/api/admin/rules/cm-online-full-cf")),
     )
     .send()
     .await
@@ -225,12 +225,12 @@ custom_proxy_group=Proxy`select`.*
         .as_array()
         .unwrap()
         .iter()
-        .all(|rule| rule["id"] != "subgate-default"));
+        .all(|rule| rule["id"] != "cm-online-full-cf"));
     assert!(settings_after["remoteConfigs"]
         .as_array()
         .unwrap()
         .iter()
-        .all(|item| item["dynamicRuleId"] != "subgate-default"));
+        .all(|item| item["dynamicRuleId"] != "cm-online-full-cf"));
 
     let restored: serde_json::Value = auth(
         client.post(format!("{admin_base}/api/admin/rules/restore-preset")),
@@ -241,8 +241,8 @@ custom_proxy_group=Proxy`select`.*
     .json()
     .await
     .unwrap();
-    assert_eq!(restored["id"], "subgate-default");
-    assert_eq!(restored["name"], crate::rule_center::DEFAULT_RULE_NAME);
+    assert_eq!(restored["id"], "cm-online-full-cf");
+    assert_eq!(restored["name"], crate::rule_center::default_rule_name());
     assert_eq!(restored["status"], "published");
     assert_eq!(restored["publicGroups"], json!(["内置规则"]));
 
@@ -257,7 +257,7 @@ custom_proxy_group=Proxy`select`.*
     let restored_option = &public_after_restore["remoteConfigs"][0]["options"][0];
     assert_eq!(
         restored_option["label"],
-        crate::rule_center::DEFAULT_RULE_NAME
+        crate::rule_center::default_rule_name()
     );
     assert_eq!(restored_option["dynamic"], true);
 
@@ -274,7 +274,7 @@ custom_proxy_group=Proxy`select`.*
         .as_array()
         .unwrap()
         .iter()
-        .any(|rule| rule["id"] == "subgate-default"));
+        .any(|rule| rule["id"] == "cm-online-full-cf"));
 }
 
 #[tokio::test]
@@ -559,7 +559,7 @@ async fn region_policy_settings_validate_and_persist() {
         .unwrap();
     assert_eq!(
         public_config["remoteConfigs"][0]["options"][0]["value"],
-        "https://sub.example.com/__sg/rules/subgate-default.ini"
+        "https://sub.example.com/__sg/rules/cm-online-full-cf.ini"
     );
 
     for (key, value) in [

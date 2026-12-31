@@ -477,7 +477,16 @@ pub fn normalize_remote_config_tag_palette(colors: Vec<String>) -> Result<Vec<St
 /// Default public rule-config seed: the built-in dynamic rule only. Third-party
 /// CM / ACL presets are opt-in via the static pack in rules/cm-acl-rule-configs.json.
 pub fn default_remote_configs() -> Vec<RemoteConfigItem> {
-    serde_json::from_str(include_str!("default_remote_configs.json")).unwrap_or_default()
+    let primary = crate::project_rules::default_item();
+    vec![RemoteConfigItem {
+        group: crate::rule_center::DEFAULT_RULE_GROUP.into(),
+        label: primary.label.clone(),
+        url: crate::rule_center::dynamic_rule_route_path(&primary.id),
+        is_default: true,
+        tags: primary.tags.clone(),
+        dynamic_rule_id: Some(primary.id.clone()),
+        builtin_id: None,
+    }]
 }
 
 /// Trim and validate administrator-managed rule-config entries while
@@ -716,7 +725,7 @@ pub struct RuntimeSettings {
     pub project_rules_source: String,
     /// 自定义项目规则目录基址（source=custom 时生效）
     pub project_rules_custom_base_url: String,
-    /// 是否同时拉取并可应用 dev（测试版）通道
+    /// 是否同时拉取并可应用 dev（开发版）通道
     pub project_rules_include_test: bool,
     /// 项目规则目录缓存有效期（秒）
     pub project_rules_ttl_secs: u64,
@@ -1125,9 +1134,9 @@ mod tests {
         assert_eq!(defaults[0].builtin_id, None);
         assert_eq!(
             defaults[0].dynamic_rule_id.as_deref(),
-            Some(crate::rule_center::DEFAULT_RULE_ID)
+            Some(crate::rule_center::default_rule_id())
         );
-        assert!(defaults[0].url.contains("subgate-default.ini"));
+        assert!(defaults[0].url.contains("cm-online-full-cf.ini"));
 
         let normalized = normalize_remote_configs(vec![RemoteConfigItem {
             group: " 自定义 ".into(),

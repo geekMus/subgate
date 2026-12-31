@@ -117,7 +117,7 @@ custom_proxy_group=🐟 漏网之鱼`select`[]🚀 节点选择`[]DIRECT
     let targets = inspect_sources["targets"].as_array().unwrap();
     assert!(targets
         .iter()
-        .any(|target| target["kind"] == "rule" && target["ruleId"] == "subgate-default"));
+        .any(|target| target["kind"] == "rule" && target["ruleId"] == "cm-online-full-cf"));
     assert!(targets.iter().any(|target| target["kind"] == "public"
         && target["url"].as_str().unwrap_or("").contains("ACL4SSR_Online.ini")));
 
@@ -126,7 +126,7 @@ custom_proxy_group=🐟 漏网之鱼`select`[]🚀 节点选择`[]DIRECT
             .post(format!("{admin_base}/api/admin/rules/parse"))
             .json(&json!({
                 "kind": "content",
-                "label": crate::rule_center::DEFAULT_RULE_NAME,
+                "label": crate::rule_center::default_rule_name(),
                 "group": "内置规则",
                 "content": ini
             })),
@@ -501,7 +501,7 @@ custom_proxy_group=🐟 漏网之鱼`select`[]🚀 节点选择`[]DIRECT
     .unwrap();
     let remaining_rules = settings["dynamicRules"].as_array().unwrap();
     assert_eq!(remaining_rules.len(), 1);
-    assert_eq!(remaining_rules[0]["id"], "subgate-default");
+    assert_eq!(remaining_rules[0]["id"], "cm-online-full-cf");
     assert!(!settings["remoteConfigs"]
         .as_array()
         .unwrap()

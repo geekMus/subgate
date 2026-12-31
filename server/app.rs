@@ -2091,7 +2091,13 @@ async fn public_fallback_handler(
         let Some((id, is_yaml)) = crate::rule_sets::parse_public_route(&path) else {
             return public_error_response(&method, &headers, StatusCode::NOT_FOUND, &state);
         };
-        let Ok(Some(record)) = state.db.get_rule_set(&id) else {
+        let record = match state.db.get_rule_set(&id) {
+            Ok(None) if crate::project_rules::canonical_set_id(&id) != id => {
+                state.db.get_rule_set(crate::project_rules::canonical_set_id(&id))
+            }
+            record => record,
+        };
+        let Ok(Some(record)) = record else {
             return public_error_response(&method, &headers, StatusCode::NOT_FOUND, &state);
         };
         if !record.public_enabled {
@@ -2192,11 +2198,11 @@ async fn public_fallback_handler(
         }
         if let Some(id) = crate::rule_center::dynamic_rule_id_from_route_path(&path) {
             let settings = state.get_settings();
-            if let Some(rule) = settings
-                .dynamic_rules
-                .iter()
-                .find(|rule| rule.id == id && rule.status == "published")
-            {
+            if let Some(rule) = crate::rule_center::library_rule(&settings, &id) {
+                if rule.status != "published" {
+                    return public_error_response(&method, &headers, StatusCode::NOT_FOUND, &state);
+                }
+                let id = &rule.id;
                 let in_public_configs = settings.remote_configs.iter().any(|item| {
                     item.dynamic_rule_id.as_deref() == Some(rule.id.as_str())
                         || crate::rule_center::dynamic_rule_id_from_config_url(&item.url).as_deref()
@@ -2218,7 +2224,7 @@ async fn public_fallback_handler(
                 }
                 if crate::project_rules::dynamic_rule_is_untouched(rule)
                     && let Some(project_rule) =
-                        crate::project_rules::resolve_or_embedded(&settings, &id)
+                        crate::project_rules::resolve_or_embedded(&settings, id)
                 {
                     let content = crate::rule_center::render_public_ini_text(
                         &project_rule.content,
@@ -2293,7 +2299,7 @@ async fn public_fallback_handler(
             path.trim_start_matches(crate::rule_center::RULE_ROUTE_PREFIX),
         ) {
             // 白名单必须按「请求路径解析出的 id/通道」判定，不能用降级后的实际内容通道：
-            // 测试通道与正式版一致时内容会降级为 stable，但仍要按 --dev 的归属做鉴权。
+            // 开发通道与稳定版一致时内容会降级为 stable，但仍要按 --dev 的归属做鉴权。
             let (requested_id, requested_channel) = crate::project_rules::split_route_id(
                 path.trim_start_matches(crate::rule_center::RULE_ROUTE_PREFIX)
                     .trim_end_matches(".ini"),

@@ -81,7 +81,7 @@ export function findExistingPresetRule<T extends PresetMatchRule>(
   const expectedPublicUrl = publicUrl ? normalizeComparableRuleUrl(publicUrl) : "";
   for (const rule of rules) {
     const ruleId = rule.id.trim().toLowerCase();
-    // 严格防止跨通道误匹配：`<id>--dev` 绝不能命中正式版，`<id>` 绝不能命中测试版。
+    // 旧记录的来源 URL 可能沿用另一版本，以完整 ID 区分通道。
     if (channel === "stable" && ruleId === `${normalizedId}--dev`) {
       continue;
     }
@@ -160,6 +160,7 @@ export function buildMergedPresetCards(
       const itemMatchesStable = Boolean(
         stable &&
           stable.sha256 === item.sha256 &&
+          stable.dependencyDigest === item.dependencyDigest &&
           stable.label === item.label &&
           stable.description === item.description &&
           stable.file === item.file,

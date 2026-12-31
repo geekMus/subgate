@@ -1,30 +1,34 @@
 {
   "schemaVersion": 1,
-  "updatedAt": 1798728178597,
+  "updatedAt": 1798731423863,
+  "defaultRuleId": "cm-online-full-cf",
   "items": [
     {
-      "id": "subgate-default",
-      "label": "基于 CM_Online_Full_CF 动态增强规则",
-      "description": "CM_Online_Full_CF（ACL4SSR Online Full CF）静态基座加网关动态调整的预设规则",
-      "file": "presets/subgate-online-full-cf.ini",
-      "sha256": "3dd864458092ea49ab2822e97badbd6f3b49afba889ed58329eda48bd326f418",
+      "id": "cm-online-full-cf",
+      "label": "CM_Online_Full_CF",
+      "description": "基于 ACL4SSR Online Full CF，覆盖常用服务、国内直连和海外代理分流。",
+      "file": "presets/cm-online-full-cf/routing.ini",
+      "sha256": "36d8fa47c1bd5eaf0ff39fe90865676e039f68ef066485995fde50fd018549f7",
       "kind": "full",
       "tags": [
         {
           "text": "推荐",
           "color": "#2563eb"
         }
+      ],
+      "dependencies": [
+        "cn-game-cdn-direct"
       ]
     }
   ],
   "ruleSets": [
     {
-      "id": "subgate-direct",
-      "name": "默认直连规则集",
-      "description": "内置国内游戏与资源 CDN 直连域名规则集，默认供预设分流规则引用，可自由编辑、删除或重新导入",
+      "id": "cn-game-cdn-direct",
+      "name": "国内游戏与 CDN 直连",
+      "description": "国内游戏服务器和资源分发域名，适用于直连策略组。",
       "behavior": "classical",
-      "file": "rulesets/subgate-direct.list",
-      "sha256": "89fc5f1b210c0ef4ec61fba2cc4943d5556a5a5e7c9c7111bc806e8810638c43"
+      "file": "presets/cn-game-cdn-direct/rules.list",
+      "sha256": "96be582e730610b3fa919a266bf2be9ab872bd56048ce9bd3d8fcebd9b3f5e4c"
     }
   ]
 }

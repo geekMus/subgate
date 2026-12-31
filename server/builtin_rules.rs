@@ -47,8 +47,6 @@ impl BuiltinRule {
     }
 }
 
-const ONLINE_FULL_CF_INI: &str = include_str!("../rules/presets/subgate-online-full-cf.ini");
-
 static RULES: OnceLock<Vec<BuiltinRule>> = OnceLock::new();
 static ASSET_HASHES: OnceLock<HashMap<&'static str, String>> = OnceLock::new();
 
@@ -58,8 +56,9 @@ pub fn all() -> &'static [BuiltinRule] {
             vec![BuiltinRule {
                 id: SUBGATE_ONLINE_FULL_CF_ID,
                 group: crate::rule_center::DEFAULT_RULE_GROUP,
-                label: crate::rule_center::DEFAULT_RULE_NAME,
-                static_config: ONLINE_FULL_CF_INI,
+                label: crate::rule_center::default_rule_name(),
+                static_config: crate::project_rules::embedded_item_content(crate::rule_center::default_rule_id())
+                    .expect("missing built-in routing preset"),
                 upstream_source: ACL4SSR_ONLINE_FULL_CF_SOURCE,
                 synced_at: "2026-12-31",
                 postprocessors: &[Postprocessor::RegionPolicy],
@@ -196,7 +195,7 @@ mod tests {
     #[test]
     fn registry_contains_online_full_cf_preset() {
         let rule = rule_by_id(SUBGATE_ONLINE_FULL_CF_ID).expect("rule");
-        assert_eq!(rule.label, crate::rule_center::DEFAULT_RULE_NAME);
+        assert_eq!(rule.label, crate::rule_center::default_rule_name());
         assert!(rule.has_region_policy());
         assert!(rule.static_config.contains("custom_proxy_group=🚀 节点选择"));
         assert!(rule.static_config.contains("ruleset=🎯 全球直连"));

@@ -515,7 +515,7 @@ async fn aggregation_source_profile_and_public_link_flow() {
     let local_rule_patch: serde_json::Value = auth(
         client.patch(format!("{admin_base}/api/admin/aggregation/profiles/{profile_id}")),
     )
-    .json(&json!({ "ruleConfigUrl": "/__sg/rules/subgate-default.ini" }))
+    .json(&json!({ "ruleConfigUrl": "/__sg/rules/cm-online-full-cf.ini" }))
     .send()
     .await
     .unwrap()
@@ -524,7 +524,7 @@ async fn aggregation_source_profile_and_public_link_flow() {
     .unwrap();
     assert_eq!(
         local_rule_patch["ruleConfigUrl"],
-        "/__sg/rules/subgate-default.ini"
+        "/__sg/rules/cm-online-full-cf.ini"
     );
 
     // Passing ?raw=1 bypasses the saved rule and returns direct aggregation.

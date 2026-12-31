@@ -56,16 +56,16 @@
 
 | 项 | 说明 |
 | --- | --- |
-| 目录 | `rules/`（`catalog.json` 清单 + `presets/*.ini` 本体，唯一真相源） |
-| 通道 | `main` → 正式版（stable）；`dev` → 测试版（test） |
-| 路由 | `/__sg/rules/<id>.ini`（正式版）、`/__sg/rules/<id>--dev.ini`（测试版） |
-| 校验 | 规则内容 sha256（按 LF 归一化）必须与 `catalog.json` 一致；单文件 ≤ 2MB，单次刷新总量 ≤ 16MB |
+| 目录 | `rules/presets/<id>/manifest.json` 配合 `routing.ini` 或 `rules.list`，统一生成 `rules/catalog.json` |
+| 通道 | `main` → 稳定版（stable）；`dev` → 开发版（test） |
+| 路由 | `/__sg/rules/<id>.ini`（稳定版）、`/__sg/rules/<id>--dev.ini`（开发版） |
+| 校验 | 规则内容 sha256（按 LF 归一化）必须与 `catalog.json` 一致；分流规则 ≤ 2 MB、规则集 ≤ 1 MB，单次刷新总量 ≤ 16MB |
 | 缓存 | TTL 默认 1800s + ETag；失败保留旧缓存并标记 `stale`，从未成功过则回落编译期内嵌副本 |
-| 接口 | `GET /api/admin/project-rules`、`POST /api/admin/project-rules/refresh`、`POST /api/admin/project-rules/apply`、`POST /api/admin/project-rules/remove`、`GET /api/public/project-rules`（仅正式版） |
+| 接口 | `GET /api/admin/project-rules`、`POST /api/admin/project-rules/refresh`、`POST /api/admin/project-rules/apply`、`POST /api/admin/project-rules/remove`、`GET /api/public/project-rules`（仅稳定版） |
 
 环境变量：`PROJECT_RULES_ENABLED`、`PROJECT_RULES_SOURCE`（auto / mirror / self_hosted / custom）、`PROJECT_RULES_CUSTOM_BASE_URL`（仅 http/https，拒绝回环与内网）、`PROJECT_RULES_INCLUDE_TEST`、`PROJECT_RULES_TTL_SECS`。
 
-发布流程：修改 `rules/presets/*.ini` → 同步 `rules/catalog.json` 的 `sha256` 与 `updatedAt` → `cargo test`（会校验哈希一致）→ 合入 `main` 后正式版自动生效，无需发版。
+维护时按[预设维护指南](../rules/README.md)修改预设目录，运行 `bun run rules:catalog`，提交清单和正文。`bun run check:rules` 检查清单是否同步，`cargo test` 验证内嵌正文与依赖。
 
 配置入口统一：项目规则只在 `rules/` 维护一份；规则管理页通过顶部「导入规则」弹窗（「项目预设」页签）动态加载并导入，公开服务配置单项「规则地址」支持下拉选择项目预设，而「导入规则配置」弹窗通过 `GET /api/admin/remote-config-presets` 下拉选择 `rules/cm-acl-rule-configs.json` 的仓库 RAW 地址（可通过 `REMOTE_CONFIG_PRESET_RAW_BASE` 覆盖）。
 

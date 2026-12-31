@@ -115,7 +115,7 @@ custom_proxy_group=Proxy`select`.*
     let default_rule = settings
         .dynamic_rules
         .iter()
-        .find(|rule| rule.id == "subgate-default")
+        .find(|rule| rule.id == "cm-online-full-cf")
         .cloned()
         .expect("default rule");
     let mut private_rule = default_rule.clone();
@@ -142,7 +142,7 @@ custom_proxy_group=Proxy`select`.*
     let targets = sources["targets"].as_array().unwrap();
     assert!(targets.iter().any(|target| {
         target["kind"] == "rule"
-            && target["ruleId"] == "subgate-default"
+            && target["ruleId"] == "cm-online-full-cf"
             && target["label"] == "公开展示规则"
     }));
     assert!(targets.iter().any(|target| {
@@ -160,7 +160,7 @@ custom_proxy_group=Proxy`select`.*
 
     let report_res = client
         .post(format!("{public_base}/api/public/rules/inspect"))
-        .json(&json!({ "ruleId": "subgate-default" }))
+        .json(&json!({ "ruleId": "cm-online-full-cf" }))
         .send()
         .await
         .unwrap();
@@ -184,7 +184,7 @@ custom_proxy_group=Proxy`select`.*
 
     let local_url_res = client
         .post(format!("{public_base}/api/public/rules/inspect"))
-        .json(&json!({ "url": "https://rules.subgate.invalid/__sg/rules/subgate-default.ini" }))
+        .json(&json!({ "url": "https://rules.subgate.invalid/__sg/rules/cm-online-full-cf.ini" }))
         .send()
         .await
         .unwrap();
@@ -242,7 +242,7 @@ custom_proxy_group=Proxy`select`.*
     assert_eq!(
         client
             .post(format!("{public_base}/api/public/rules/inspect"))
-            .json(&json!({ "ruleId": "subgate-default" }))
+            .json(&json!({ "ruleId": "cm-online-full-cf" }))
             .send()
             .await
             .unwrap()

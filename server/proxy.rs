@@ -1985,10 +1985,8 @@ fn resolve_upstream_query_and_rules(
     let builtin_config_rule = crate::builtin_rules::rule_from_config_url(&parsed.config_url);
     let dynamic_config_rule =
         crate::rule_center::dynamic_rule_id_from_config_url(&parsed.config_url).and_then(|id| {
-            settings
-                .dynamic_rules
-                .iter()
-                .find(|rule| rule.id == id && rule.status == "published")
+            crate::rule_center::library_rule(settings, &id)
+                .filter(|rule| rule.status == "published")
                 .cloned()
         });
     if let Some(rule) = &dynamic_config_rule {
@@ -3339,10 +3337,8 @@ pub async fn handle_agg_rule_conversion(
     let builtin_config_rule = crate::builtin_rules::rule_from_config_url(effective_rule_url);
     let dynamic_config_rule =
         crate::rule_center::dynamic_rule_id_from_config_url(effective_rule_url).and_then(|id| {
-            settings
-                .dynamic_rules
-                .iter()
-                .find(|rule| rule.id == id && rule.status == "published")
+            crate::rule_center::library_rule(&settings, &id)
+                .filter(|rule| rule.status == "published")
                 .cloned()
         });
     if !effective_rule_url.is_empty() && builtin_config_rule.is_none() && dynamic_config_rule.is_none() {
@@ -3583,7 +3579,7 @@ mod tests {
 
     #[test]
     fn log_urls_hide_internal_rule_paths() {
-        let query = "target=clash&config=https%3A%2F%2Frules.subgate.invalid%2F__sg%2Frules%2Fsubgate-default.ini&insert=false";
+        let query = "target=clash&config=https%3A%2F%2Frules.subgate.invalid%2F__sg%2Frules%2Fcm-online-full-cf.ini&insert=false";
         let cleaned = super::public_log_query(query);
         assert!(!cleaned.contains("__sg"));
         assert!(!cleaned.contains("rules.subgate.invalid"));
@@ -3594,14 +3590,14 @@ mod tests {
         assert_eq!(plain, "target=clash&config=https%3A%2F%2Fexample.com%2Fr.ini");
 
         let url = super::public_log_url(
-            "https://sub.example.com/agg/2a6xunjd3wyx9e74qq64u4ry?target=clash&config=https%3A%2F%2Frules.subgate.invalid%2F__sg%2Frules%2Fsubgate-default.ini",
+            "https://sub.example.com/agg/2a6xunjd3wyx9e74qq64u4ry?target=clash&config=https%3A%2F%2Frules.subgate.invalid%2F__sg%2Frules%2Fcm-online-full-cf.ini",
         );
         assert_eq!(
             url,
             "https://sub.example.com/agg/2a6xunjd3wyx9e74qq64u4ry?target=clash"
         );
         assert!(super::is_internal_config_pair(
-            "config=https%3A%2F%2Frules.subgate.invalid%2F__sg%2Frules%2Fsubgate-default.ini"
+            "config=https%3A%2F%2Frules.subgate.invalid%2F__sg%2Frules%2Fcm-online-full-cf.ini"
         ));
         assert!(!super::is_internal_config_pair("config=https://example.com/r.ini"));
     }
@@ -3841,9 +3837,9 @@ proxy-groups:
 
     #[test]
     fn internal_rule_and_duplicate_config_helpers_work() {
-        assert!(super::is_internal_rule_url("/__sg/rules/subgate-default.ini"));
+        assert!(super::is_internal_rule_url("/__sg/rules/cm-online-full-cf.ini"));
         assert!(super::is_internal_rule_url(
-            "https://sub.example.com/__sg/rules/subgate-default.ini"
+            "https://sub.example.com/__sg/rules/cm-online-full-cf.ini"
         ));
         assert!(super::is_internal_rule_url(
             "https%253A%252F%252Frules.subgate.invalid%252F__sg%252Frules%252Ffoo.ini"
@@ -3915,8 +3911,8 @@ proxy-groups:
         let origin = super::resolve_service_callback_origin_for_peer(&state, &settings, &headers, false);
         assert_eq!(origin, "https://sub.example.com");
 
-        let fetch_url = crate::rule_center::dynamic_rule_fetch_url("subgate-default", &settings, Some(&origin));
-        assert_eq!(fetch_url, "https://sub.example.com/__sg/rules/subgate-default.ini");
+        let fetch_url = crate::rule_center::dynamic_rule_fetch_url("cm-online-full-cf", &settings, Some(&origin));
+        assert_eq!(fetch_url, "https://sub.example.com/__sg/rules/cm-online-full-cf.ini");
     }
 
     #[tokio::test]

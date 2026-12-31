@@ -1,6 +1,5 @@
-# Subgate 内置默认直连规则集（国服游戏与资源 CDN 专属域名）
+# 国内游戏与 CDN 直连
 # 避免 Fake-IP + no-resolve 模式下国内游戏资源流量落入漏网之鱼；不含海外服域名。
-# 可在「规则管理 → 规则集」中自由编辑、删除或重新导入。
 DOMAIN-SUFFIX,aki-game.com
 DOMAIN-SUFFIX,aki-game2.com
 DOMAIN-SUFFIX,kurogame.com
