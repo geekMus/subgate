@@ -110,8 +110,7 @@ fn project(body: &[u8]) -> Result<String, Failure> {
 
 impl Submission {
     pub(super) fn fits(&self, caps: &native::Capabilities) -> Result<(), Failure> {
-        if caps.version != 2
-            || !caps.targets.contains(&self.target)
+        if !caps.targets.contains(&self.target)
             || self.target_version.as_deref().is_some_and(|v| {
                 !caps
                     .features
@@ -179,7 +178,7 @@ impl Submission {
         {
             return Err(Failure::TARGET);
         }
-        native::validate_sources(&self.sources, true)?;
+        native::validate_sources(&self.sources)?;
         self.index = Some(NodeIndex::parse(&self.sources)?);
         Ok(())
     }
@@ -190,17 +189,19 @@ impl Submission {
         {
             return Err(Failure::OUTPUT);
         }
+        self.verify_order(&receipt.order)
+    }
+    fn verify_order(&self, aliases: &[String]) -> Result<Vec<usize>, Failure> {
         let mut map = self
             .index
             .as_ref()
             .ok_or(Failure::INVALID)?
             .positions
             .clone();
-        if receipt.order.len() != map.len() {
+        if aliases.len() != map.len() {
             return Err(Failure::OUTPUT);
         }
-        let order = receipt
-            .order
+        let order = aliases
             .iter()
             .map(|id| map.remove(id).ok_or(Failure::OUTPUT))
             .collect::<Result<Vec<_>, _>>()?;
@@ -218,7 +219,7 @@ pub(super) async fn receive(
     mut job: Submission,
     started: Instant,
 ) -> Result<Response, Failure> {
-    let path = cascade::Trace::enter(state, job.cascade.take())?;
+    let path = cascade::Trace::enter(state, job.cascade.take().ok_or(Failure::INVALID)?)?;
     let deadline = path.deadline(started, state.pool.routing().total_timeout_ms);
     let left = deadline.saturating_duration_since(Instant::now());
     if left.is_zero() {
@@ -271,6 +272,27 @@ fn verified_order(sources: &[String], body: &[u8]) -> Result<Vec<String>, Failur
     }
     Ok(order)
 }
+
+async fn normalize_order(
+    state: &AppState,
+    b: &Backend,
+    job: &Submission,
+    budget: std::time::Duration,
+) -> Result<Vec<String>, Failure> {
+    let data = transport::normalize(state, b, &job.sources, budget).await?;
+    verified_order(&job.sources, &data.body)
+}
+
+pub(super) async fn execute_private(
+    state: &AppState,
+    b: &Backend,
+    job: &Submission,
+    budget: std::time::Duration,
+) -> Result<Vec<usize>, Failure> {
+    let aliases = normalize_order(state, b, job, budget).await?;
+    job.verify_order(&aliases)
+}
+
 pub(super) async fn push(
     s: &AppState,
     b: &Backend,
@@ -279,19 +301,14 @@ pub(super) async fn push(
     path: cascade::Trace,
 ) -> Result<(Vec<usize>, Vec<String>), Failure> {
     job.fits(caps)?;
-    // Old v2 executors deny unknown fields and cannot relay. Only negotiated
-    // peers receive the path, inside the validated JSON, not a strippable header.
-    job.cascade = caps
-        .features
-        .iter()
-        .any(|f| f == cascade::FEATURE)
-        .then_some(path);
+    // Carry the hop and work budgets inside the validated request body.
+    job.cascade = Some(path);
     let data = serde_json::to_vec(job).map_err(|_| Failure::INVALID)?;
     job.cascade = None;
     if data.len() > caps.max_bytes.min(native::LIMIT) {
         return Err(Failure::LARGE);
     }
-    let res = native::submit(s, b, SUBMIT, data, false).await?;
+    let res = native::submit(s, b, data).await?;
     let bytes = read_response_bytes_limited(res, RECEIPT_LIMIT)
         .await
         .map_err(|_| Failure::OUTPUT)?;
@@ -323,7 +340,6 @@ mod tests {
             aggregate: Some(SOURCE),
             canonical: None,
             short_code: None,
-            mask: true,
             ini: None,
         };
         let task = Submission::build(&job, &mask).unwrap();
@@ -356,6 +372,9 @@ mod tests {
             order: order.clone(),
         };
         assert_eq!(task.verify(&receipt()).unwrap(), [0, 1]);
+        let mut wrong = receipt();
+        wrong.version = 1;
+        assert_eq!(task.verify(&wrong), Err(Failure::OUTPUT));
         let mut missing = receipt();
         missing.order.pop();
         assert_eq!(task.verify(&missing), Err(Failure::OUTPUT));

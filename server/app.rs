@@ -469,7 +469,6 @@ impl AppState {
                     settings.sub_id_rate_limit_window_sec,
                 );
                 state.sessions.cleanup();
-                state.node_mask.cleanup();
             }
         })
     }
@@ -1770,11 +1769,7 @@ async fn public_converter_config(State(state): State<AppState>) -> Response {
         ""
     };
     let short_link_effective = short_link_disabled_reason.is_empty();
-    let public_base_url = if !settings.public_base_url.trim().is_empty() {
-        settings.public_base_url.trim()
-    } else {
-        settings.short_link_public_base_url.trim()
-    };
+    let public_base_url = settings.public_base_url.trim();
     let mut res = Json(serde_json::json!({
         "brandName": settings.brand_name,
         "publicBaseUrl": public_base_url,
@@ -1797,6 +1792,11 @@ async fn public_converter_config(State(state): State<AppState>) -> Response {
         "defaultRemoteConfig": default_remote_config,
     }))
     .into_response();
+    // Only the development UI can be served on a separate Vite port.
+    if state.config.dev_public_url.is_some() {
+        res.headers_mut()
+            .insert("x-subgate-public-port", HeaderValue::from(state.config.port));
+    }
     res.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     res
@@ -2281,37 +2281,6 @@ async fn public_fallback_handler(
         return res;
     }
 
-    if let Some(token) = path.strip_prefix(crate::node_mask::MASK_CALLBACK_PREFIX) {
-        if state.get_settings().node_mask_public_base_url.is_empty()
-            || token.is_empty() || token.contains('/')
-        {
-            return public_error_response(&method, &headers, StatusCode::NOT_FOUND, &state);
-        }
-        if method != Method::GET && method != Method::HEAD {
-            let mut res = public_error_response(&method, &headers, StatusCode::METHOD_NOT_ALLOWED, &state);
-            res.headers_mut()
-                .insert(header::ALLOW, HeaderValue::from_static("GET,HEAD"));
-            return res;
-        }
-        return match state.node_mask.get_callback(token) {
-            Some((body, content_type)) => {
-                let head_only = method == Method::HEAD;
-                let mut res = Response::builder()
-                    .status(StatusCode::OK)
-                    .header(header::CONTENT_TYPE, content_type)
-                    .header(header::CACHE_CONTROL, "no-store")
-                    .body(if head_only { Body::empty() } else { Body::from(body) })
-                    .unwrap();
-                res.headers_mut().insert(
-                    axum::http::HeaderName::from_static("x-subgate-node-mask"),
-                    HeaderValue::from_static("fake-subscription"),
-                );
-                res
-            }
-            None => public_error_response(&method, &headers, StatusCode::NOT_FOUND, &state),
-        };
-    }
-
     if let Some(raw_code) = path.strip_prefix("/d/") {
         if raw_code.is_empty() || raw_code.contains('/') {
             return public_error_response(&method, &headers, StatusCode::NOT_FOUND, &state);
@@ -2516,12 +2485,9 @@ async fn admin_fallback_handler(State(state): State<AppState>, req: Request<Body
 }
 
 /// 判断公网路径是否因公开服务开关关闭而应统一返回 404。
-/// `/healthz`、`/version` 与节点脱敏回调保持可用，即使关闭其他公开服务也不影响内部链路。
+/// `/healthz`、`/version` 不受公开服务开关影响。
 fn public_service_disabled(path: &str, settings: &RuntimeSettings) -> bool {
-    if path == "/healthz"
-        || path == "/version"
-        || path.starts_with(crate::node_mask::MASK_CALLBACK_PREFIX)
-    {
+    if path == "/healthz" || path == "/version" {
         return false;
     }
     if path.starts_with(crate::builtin_rules::BUILTIN_RULE_ROUTE_PREFIX) {

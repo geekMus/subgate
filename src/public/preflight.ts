@@ -2,18 +2,17 @@ import { shallowRef } from "vue";
 import { acceptLanguage, t } from "../shared/i18n";
 import { resolvePublicApiError, type PublicApiErrorPayload } from "./errorMessages";
 
-export type PreflightMode = "loading" | "failed" | "disabled" | "legacy" | "enabled";
+export type PreflightMode = "loading" | "failed" | "disabled" | "enabled";
 type Action = "preview" | "long" | "short" | "import";
 
-/** Only a valid, older config can opt out. A failed request or a false flag is not that signal. */
+/** Conversion requires an explicit preflight flag and a valid public configuration. */
 export function preflightMode(data: unknown): PreflightMode {
   if (!data || typeof data !== "object" || !("convertEnabled" in data)) return "failed";
   if (data.convertEnabled === false) return "disabled";
   if (data.convertEnabled !== true || !("shortLink" in data) || !data.shortLink ||
       typeof data.shortLink !== "object" || !("enabled" in data.shortLink) ||
       typeof data.shortLink.enabled !== "boolean") return "failed";
-  if (!("preflightEnabled" in data)) return "legacy";
-  return data.preflightEnabled === true ? "enabled" : "failed";
+  return "preflightEnabled" in data && data.preflightEnabled === true ? "enabled" : "failed";
 }
 
 export function conversionBody(subPath: string): string {
@@ -26,7 +25,6 @@ type Request = (url: string, init: RequestInit) => Promise<Response>;
 
 async function checkConversion(mode: PreflightMode, path: string, signal: AbortSignal, request: Request) {
   if (mode === "disabled") return t("converter.conversionDisabledError");
-  if (mode === "legacy") return null;
   const failure = t("converter.preflightFailed");
   if (mode !== "enabled") return failure;
   try {
@@ -43,15 +41,14 @@ async function checkConversion(mode: PreflightMode, path: string, signal: AbortS
       signal,
     });
     const data = await res.json() as PublicApiErrorPayload & {
-      ok?: unknown; target?: unknown; transport?: unknown; version?: unknown;
+      ok?: unknown; target?: unknown; transport?: unknown;
     };
     if (!res.ok || data?.ok !== true) {
       // Never surface a server's raw error text or request contents.
       return resolvePublicApiError({ ...data, error: undefined }, res.status, failure);
     }
     if (typeof data.target !== "string" || !data.target.trim() ||
-        typeof data.transport !== "string" || !transports.has(data.transport) ||
-        !(data.version === null || Number.isInteger(data.version))) return failure;
+        typeof data.transport !== "string" || !transports.has(data.transport)) return failure;
     return null;
   } catch {
     return failure;

@@ -179,10 +179,6 @@ fn settings_pairs(settings: &RuntimeSettings) -> Vec<(&'static str, String)> {
             serde_json::to_string(&settings.region_policy_geo_fallback).unwrap(),
         ),
         (
-            "regionPolicyConflict",
-            serde_json::to_string(&settings.region_policy_conflict).unwrap(),
-        ),
-        (
             "regionPriority",
             serde_json::to_string(&settings.region_priority).unwrap(),
         ),
@@ -205,10 +201,6 @@ fn settings_pairs(settings: &RuntimeSettings) -> Vec<(&'static str, String)> {
         (
             "shortLinkSlidingRenewal",
             serde_json::to_string(&settings.short_link_sliding_renewal).unwrap(),
-        ),
-        (
-            "shortLinkPublicBaseUrl",
-            serde_json::to_string(&settings.short_link_public_base_url).unwrap(),
         ),
         (
             "shortLinkCreatePerMinute",
@@ -237,10 +229,6 @@ fn settings_pairs(settings: &RuntimeSettings) -> Vec<(&'static str, String)> {
         (
             "nodeMaskEnabled",
             serde_json::to_string(&settings.node_mask_enabled).unwrap(),
-        ),
-        (
-            "nodeMaskPublicBaseUrl",
-            serde_json::to_string(&settings.node_mask_public_base_url).unwrap(),
         ),
         (
             "aggDefaultRefreshMinutes",
@@ -3506,11 +3494,6 @@ impl GuardDatabase {
                 "regionPolicyGeoFallback",
                 defaults.region_policy_geo_fallback,
             ),
-            region_policy_conflict: parse_field(
-                &map,
-                "regionPolicyConflict",
-                defaults.region_policy_conflict.clone(),
-            ),
             region_priority: parse_field(
                 &map,
                 "regionPriority",
@@ -3540,11 +3523,6 @@ impl GuardDatabase {
                 &map,
                 "shortLinkSlidingRenewal",
                 defaults.short_link_sliding_renewal,
-            ),
-            short_link_public_base_url: parse_field(
-                &map,
-                "shortLinkPublicBaseUrl",
-                defaults.short_link_public_base_url.clone(),
             ),
             short_link_create_per_minute: parse_field(
                 &map,
@@ -3577,11 +3555,6 @@ impl GuardDatabase {
                 defaults.remote_config_tag_palette.clone(),
             ),
             node_mask_enabled: parse_field(&map, "nodeMaskEnabled", defaults.node_mask_enabled),
-            node_mask_public_base_url: parse_field(
-                &map,
-                "nodeMaskPublicBaseUrl",
-                defaults.node_mask_public_base_url.clone(),
-            ),
             agg_default_refresh_minutes: parse_field(
                 &map,
                 "aggDefaultRefreshMinutes",
@@ -4696,7 +4669,6 @@ mod tests {
             trust_proxy: true,
             trusted_proxies: "127.0.0.1,10.0.0.0/8".into(),
             node_mask_enabled: true,
-            node_mask_public_base_url: "https://sub.example.com".into(),
             agg_default_refresh_minutes: 120,
             proxy_mode: "proxy".into(),
             proxy_url: "http://127.0.0.1:7890/".into(),
@@ -4712,11 +4684,31 @@ mod tests {
         assert!(loaded.trust_proxy);
         assert_eq!(loaded.trusted_proxies, "127.0.0.1,10.0.0.0/8");
         assert!(loaded.node_mask_enabled);
-        assert_eq!(loaded.node_mask_public_base_url, "https://sub.example.com");
         assert_eq!(loaded.agg_default_refresh_minutes, 120);
         assert_eq!(loaded.proxy_mode, "proxy");
         assert_eq!(loaded.proxy_url, "http://127.0.0.1:7890/");
         assert_eq!(loaded.proxy_bypass, "example.com");
+    }
+
+    #[test]
+    fn retired_settings_are_ignored_and_left_untouched() {
+        let db = GuardDatabase::open(":memory:").unwrap();
+        let keys = ["shortLinkPublicBaseUrl", "nodeMaskPublicBaseUrl", "regionPolicyConflict"];
+        let old = r#""https://obsolete.invalid""#;
+        for key in keys {
+            db.set_app_setting(key, old).unwrap();
+        }
+        let mut settings = db.load_settings(&RuntimeSettings::default());
+        assert!(settings.public_base_url.is_empty());
+        settings.public_base_url = "https://shared.example.test".into();
+        db.save_settings(&settings).unwrap();
+        let loaded = db.load_settings(&RuntimeSettings::default());
+        assert_eq!(loaded.public_base_url, settings.public_base_url);
+        let serialized = serde_json::to_value(loaded).unwrap();
+        for key in keys {
+            assert!(serialized.get(key).is_none());
+            assert_eq!(db.get_app_setting(key).as_deref(), Some(old));
+        }
     }
 
     #[test]
@@ -5277,14 +5269,14 @@ mod tests {
         settings.public_aggregation_enabled = false;
         settings.short_link_default_ttl_days = 45;
         settings.short_link_sliding_renewal = false;
-        settings.short_link_public_base_url = "https://sub.example.com".into();
+        settings.public_base_url = "https://sub.example.com".into();
         settings.short_link_create_per_minute = 7;
         db.save_settings(&settings).unwrap();
         let loaded = db.load_settings(&RuntimeSettings::default());
         assert!(!loaded.short_link_enabled);
         assert_eq!(loaded.short_link_default_ttl_days, 45);
         assert!(!loaded.short_link_sliding_renewal);
-        assert_eq!(loaded.short_link_public_base_url, "https://sub.example.com");
+        assert_eq!(loaded.public_base_url, "https://sub.example.com");
         assert_eq!(loaded.short_link_create_per_minute, 7);
         assert!(!loaded.public_page_enabled);
         assert!(!loaded.public_convert_enabled);

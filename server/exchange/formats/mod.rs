@@ -1,12 +1,17 @@
 //! Final serialization runs on the origin, after restoration and policy evaluation.
 mod apple;
+mod clash;
 mod nodes;
+
+pub(crate) use clash::{render_clash, supports_inline_provider};
 
 use super::Failure;
 use crate::cache::CachedResponse;
 use serde_yaml::Value;
 use url::form_urlencoded;
 
+const MAX_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
+pub(crate) const SKIPPED_URL_REGEX: &str = "x-subgate-skipped-url-regex";
 pub(crate) const TARGETS: &[&str] = &[
     "clash",
     "mihomo",
@@ -109,6 +114,7 @@ pub(crate) fn finish(
     response: &mut CachedResponse,
     target: &str,
     query: &str,
+    provider_name: Option<&str>,
 ) -> Result<(), Failure> {
     let mut doc: Value = serde_yaml::from_slice(&response.body).map_err(|_| Failure::OUTPUT)?;
     let version = param(query, "ver");
@@ -135,8 +141,10 @@ pub(crate) fn finish(
                     }
                 }
             }
+            let root = doc.as_mapping().ok_or(Failure::OUTPUT)?;
+            let provider = provider_name.filter(|_| !flag(query, "list") && target != "clashr");
             (
-                serde_yaml::to_string(&doc).map_err(|_| Failure::OUTPUT)?,
+                render_clash(root, provider).map_err(|_| Failure::OUTPUT)?,
                 "text/yaml",
             )
         }
@@ -157,16 +165,19 @@ pub(crate) fn finish(
     if body.trim().is_empty() {
         return Err(Failure::OUTPUT);
     }
-    if body.len() > 16 * 1024 * 1024 {
+    if body.len() > MAX_OUTPUT_BYTES {
         return Err(Failure::LARGE);
     }
     response.body = body.into();
     response
         .headers
-        .retain(|(k, _)| k.eq_ignore_ascii_case("subscription-userinfo"));
+        .retain(|(k, _)| k.eq_ignore_ascii_case("subscription-userinfo") || k == SKIPPED_URL_REGEX);
     response
         .headers
         .push(("content-type".into(), format!("{mime}; charset=utf-8")));
+    if target == "clash" {
+        response.headers.push(("vary".into(), "User-Agent".into()));
+    }
     if let Some(sec) = param(query, "interval").and_then(|v| v.parse::<u32>().ok()) {
         response.headers.push((
             "profile-update-interval".into(),

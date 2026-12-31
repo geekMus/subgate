@@ -279,10 +279,7 @@ pub(crate) fn is_trusted_callback_origin(
                     && base.port_or_known_default() == parsed.port_or_known_default()
             })
     };
-    if matches_base(&settings.node_mask_public_base_url)
-        || matches_base(&settings.public_base_url)
-        || matches_base(&settings.short_link_public_base_url)
-    {
+    if matches_base(&settings.public_base_url) {
         return true;
     }
     if is_loopback_origin(origin) {
@@ -340,10 +337,6 @@ pub(crate) fn resolve_service_callback_origin_for_peer(
     headers: &HeaderMap,
     peer_trusted_proxy: bool,
 ) -> String {
-    let explicit = settings.node_mask_public_base_url.trim().trim_end_matches('/');
-    if !explicit.is_empty() {
-        return explicit.to_string();
-    }
     if state.pool.has_enabled_managed_backend()
         && let Some(origin) = docker_internal_callback_origin(state.config.port)
     {
@@ -443,11 +436,10 @@ fn builtin_region_policy_fingerprint(
     sha2::Digest::update(&mut hasher, profile_json.as_bytes());
     let profile_hash = hex::encode(sha2::Digest::finalize(hasher));
     format!(
-        "{}:{}:{}:{}:{}:{}:{}:{}",
+        "{}:{}:{}:{}:{}:{}:{}",
         rule.id,
         crate::builtin_rules::asset_hash(rule),
         settings.region_policy_geo_fallback,
-        settings.region_policy_conflict,
         settings.region_priority.join(","),
         settings.geo_mode,
         settings.geo_local_db_path,
@@ -785,6 +777,17 @@ async fn dispatch_upstream(
     if pinned_backend.is_some() || !retryable_method {
         max_attempts = 1;
     }
+    // Converter-specific routes have no anonymous wire representation. Never send
+    // their query, headers or body to a backend selected for native exchange.
+    let forward_ids = crate::exchange::requires_native(state).then(|| {
+        state.pool.backends().iter()
+            .filter(|b| b.enabled && !b.drain && crate::exchange::allows_forward(state, b))
+            .map(|b| b.id)
+            .collect::<Vec<_>>()
+    });
+    if forward_ids.as_ref().is_some_and(Vec::is_empty) {
+        return DispatchResult::rejected(crate::exchange::Failure::UNSUPPORTED);
+    }
     let allow_empty_retry = retryable_method && pinned_backend.is_none();
     let max_empty_retries = if allow_empty_retry {
         MAX_EMPTY_NODE_RETRIES_PER_REQUEST
@@ -839,6 +842,8 @@ async fn dispatch_upstream(
                 break;
             }
             state.pool.reserve_specific(id)
+        } else if let Some(ids) = &forward_ids {
+            state.pool.pick_compatible(&ctx, &tried, ids)
         } else {
             state.pool.pick_next(&ctx, &tried)
         };
@@ -849,6 +854,10 @@ async fn dispatch_upstream(
             break;
         };
         let backend = lease.backend_arc();
+        if !crate::exchange::allows_forward(state, &backend) {
+            lease.finish_neutral(0);
+            return DispatchResult::rejected(crate::exchange::Failure::UNSUPPORTED);
+        }
         tried.push(backend.id);
 
         let attempt_timeout_ms = backend
@@ -1061,7 +1070,7 @@ async fn dispatch_upstream(
                         error: Some(raw_error.clone()),
                     });
                     lease.finish_neutral(latency_ms);
-                    let sanitized = scrub_upstream_client_error(state, response);
+                    let sanitized = scrub_upstream_client_error(response);
                     let detail = if sanitized.1 { Some(raw_error) } else { None };
                     (sanitized.0, detail)
                 } else {
@@ -1443,15 +1452,9 @@ pub(crate) fn sanitize_public_rule_url(raw: &str) -> String {
 
 /// Scrub upstream 4xx response bodies that would otherwise expose internal
 /// callback origins, `/__sg/` routes, or `sgmask-` placeholders to public clients.
-fn scrub_upstream_client_error(state: &AppState, response: CachedResponse) -> (CachedResponse, bool) {
+fn scrub_upstream_client_error(response: CachedResponse) -> (CachedResponse, bool) {
     let body_text = String::from_utf8_lossy(&response.body);
     let lower = body_text.to_ascii_lowercase();
-    let settings = state.get_settings();
-    let callback_base = settings
-        .node_mask_public_base_url
-        .trim()
-        .trim_end_matches('/')
-        .to_ascii_lowercase();
     let leaks_internal = lower.contains("/__sg/")
         || lower.contains("rules.subgate.invalid")
         || lower.contains("hidden.invalid")
@@ -1460,8 +1463,7 @@ fn scrub_upstream_client_error(state: &AppState, response: CachedResponse) -> (C
         || lower.contains("127.0.0.1")
         || lower.contains("0.0.0.0")
         || lower.contains("[::1]")
-        || lower.contains("localhost")
-        || (!callback_base.is_empty() && lower.contains(&callback_base));
+        || lower.contains("localhost");
     if !leaks_internal {
         return (response, false);
     }
@@ -1645,16 +1647,14 @@ async fn apply_region_policy_with_profile(
     if !is_clash_family_target(target) { return true; }
     if response.body.is_empty() { return false; }
     let config = crate::region_policy::RegionPolicyConfig {
-        conflict: crate::region_policy::ConflictPolicy::parse(&settings.region_policy_conflict),
         priority: settings.region_priority.clone(),
-        geo_fallback: settings.region_policy_geo_fallback,
+        geo_enabled: settings.region_policy_geo_fallback && !settings.geo_mode.trim().eq_ignore_ascii_case("off"),
         naming_format: profile.region_naming_format.clone(),
         fallback_name: profile.region_fallback_name.clone(),
         fallback_enabled: profile.region_fallback_enabled,
         prune_unused: profile.region_prune_unused,
         group_template: Some(profile.region_group_template.clone()),
         selectors: Some(profile.region_selectors.clone()),
-        aliases: profile.region_aliases.clone(),
         extra_rules: profile.extra_rules.clone(),
         removed_groups: profile.removed_groups.clone(),
         drop_direct_only_groups: profile.drop_direct_only_groups,
@@ -1663,26 +1663,13 @@ async fn apply_region_policy_with_profile(
     let prepared = crate::region_policy::parse_clash_document(&response.body);
     let mut enrichment = crate::node_geo::GeoEnrichment::default();
     if let Ok(doc) = &prepared
-        && settings.region_policy_geo_fallback
-        && !settings.geo_mode.trim().eq_ignore_ascii_case("off")
+        && config.geo_enabled
     {
         let candidates = crate::region_policy::collect_geo_candidates_from_document(doc, &config);
         if !candidates.is_empty() {
-            let budget = std::time::Duration::from_millis(crate::node_geo::ENRICH_TIMEOUT_MS);
-            match tokio::time::timeout(
-                budget,
-                state.node_geo.enrich(&candidates, &state.geo, settings),
-            )
-            .await
-            {
-                Ok(result) => enrichment = result,
-                Err(_) => {
-                    enrichment.degraded = true;
-                    state
-                        .metrics
-                        .region_geo_timeouts_total
-                        .fetch_add(1, Ordering::Relaxed);
-                }
+            enrichment = state.node_geo.enrich(&candidates, &state.geo, settings).await;
+            if enrichment.timed_out {
+                state.metrics.region_geo_timeouts_total.fetch_add(1, Ordering::Relaxed);
             }
         }
     }
@@ -1870,59 +1857,13 @@ async fn dispatch_with_optional_mask(
         return DispatchResult::rejected(e);
     }
     let ini = plan.snapshot(query_raw, protected);
-    let legacy_allowed = mask
-        && aggregate.is_none()
-        && ini.is_none()
-        && !settings.node_mask_public_base_url.trim().is_empty()
-        && crate::exchange::legacy_only(state, pinned_backend);
-    let mut result = if legacy_allowed {
-        // This compatibility path is never selected after a private/native failure.
-        let mut masked =
-            match crate::node_mask::prepare_masked_request(state, query_raw, headers, short_code)
-                .await
-            {
-                Ok(masked) => masked,
-                Err(_) => {
-                    return DispatchResult::rejected(Failure::new(
-                        502,
-                        "mask_prepare_failed",
-                        false,
-                    ));
-                }
-            };
-        masked.mark_dispatching();
-        let mut legacy = dispatch_upstream(
-            state,
-            method,
-            path,
-            masked.forward_query_raw(),
-            headers,
-            body_bytes,
-            client_ip,
-            parsed,
-            pinned_backend,
-            sel_ctx,
-        )
-        .await;
-        if legacy.from_upstream && (200..300).contains(&legacy.response.status) {
-            if masked.restore_response(&mut legacy.response).is_err() {
-                masked.finish_failure("mask_restore_failed");
-                return DispatchResult::rejected(Failure::new(502, "mask_restore_failed", false));
-            }
-            masked.finish_success();
-        } else {
-            masked.finish_failure("backend_unavailable");
-            return DispatchResult::rejected(Failure::UNAVAILABLE);
-        }
-        legacy
-    } else if path == "/sub" && (protected || ini.is_some()) {
+    let mut result = if path == "/sub" && (protected || ini.is_some()) {
         crate::exchange::execute(
             state,
             Job {
                 target: &target,
                 query: query_raw,
                 headers,
-                mask,
                 aggregate: aggregate.map(|a| a.output.body.as_bytes()),
                 canonical: aggregate.and_then(|a| a.canonical.as_ref()),
                 short_code,
@@ -1948,7 +1889,7 @@ async fn dispatch_with_optional_mask(
         .await
     };
     if result.from_upstream && (200..300).contains(&result.response.status) {
-        // V2 normalizes before final serialization; every client receives the same pinned policy.
+        // Apply the pinned policy before serializing to the requested format.
         let policy_target = if result.canonical.is_some() {
             "clash"
         } else {
@@ -1966,7 +1907,14 @@ async fn dispatch_with_optional_mask(
             Err(Failure::new(502, "rule_postprocess_failed", false))
         } else if result.canonical.is_some() {
             result.canonical = Some(result.response.body.clone());
-            crate::exchange::formats::finish(&mut result.response, &target, query_raw)
+            let agent = upstream_user_agent(headers);
+            let ua = agent.as_ref().and_then(|h| h.to_str().ok()).unwrap_or_default();
+            let provider = crate::exchange::formats::supports_inline_provider(&target, ua).then(|| {
+                aggregate.map(|a| a.output.filename.clone())
+                    .or_else(|| extract_explicit_filename(query_raw))
+                    .unwrap_or_else(|| "Subgate".to_owned())
+            });
+            crate::exchange::formats::finish(&mut result.response, &target, query_raw, provider.as_deref())
         } else {
             Ok(())
         };
@@ -2262,13 +2210,8 @@ pub(crate) async fn preflight(
     if !state.pool.backends().iter().any(|b| b.enabled && !b.drain) && !protected {
         return Err(Failure::UNAVAILABLE);
     }
-    if ini.is_none()
-        && (!protected
-            || (settings.node_mask_enabled
-                && !settings.node_mask_public_base_url.trim().is_empty()
-                && exchange::legacy_only(state, None)))
-    {
-        return Ok(Readiness::new(&target, "legacy", None));
+    if ini.is_none() && !protected {
+        return Ok(Readiness::new(&target, "legacy"));
     }
     exchange::preflight(
         state,
@@ -2276,7 +2219,6 @@ pub(crate) async fn preflight(
             target: &target,
             query: upstream,
             headers,
-            mask: settings.node_mask_enabled,
             aggregate: None,
             canonical: None,
             short_code: None,
@@ -2406,6 +2348,12 @@ pub async fn handle_guarded_preview(
             elapsed_ms,
         );
         preview.bytes = result.response.body.len();
+        if header_from_pairs(&result.response.headers, crate::exchange::formats::SKIPPED_URL_REGEX).is_some() {
+            preview.warnings.push(preview_warning(
+                "url_regex_skipped",
+                "Clash cannot apply URL-REGEX entries in mixed rule lists. Other rules were preserved.",
+            ));
+        }
         preview.format = match effective_target.as_str() {
             "clash" | "clashr" | "mihomo" => "clash_yaml",
             "singbox" => "singbox_json",
@@ -3951,7 +3899,6 @@ proxy-groups:
         cfg.port = 27100;
         let state = crate::app::AppState::new(cfg).unwrap();
         let mut settings = (*state.get_settings()).clone();
-        settings.node_mask_public_base_url.clear();
         settings.public_base_url = "https://sub.example.com/".into();
         let headers = HeaderMap::new();
         let origin = super::resolve_service_callback_origin_for_peer(&state, &settings, &headers, false);

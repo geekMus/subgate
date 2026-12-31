@@ -76,22 +76,19 @@ const confirmation = computed(() => {
 
 const runtime = computed(() => settings.value?.runtime ?? null);
 
-const protocolVersion = computed(() => runtime.value?.protocolVersion ?? 2);
-
 const deployedCapabilities = computed(() => {
   const rt = runtime.value;
-  const targets = rt?.v2Targets ?? [];
-  const protocols = rt?.protocols ?? [];
-  const maxHops = rt?.maxHops ?? 4;
+  if (!rt) return [];
+  const { targets, protocols, maxHops } = rt;
   return [
     {
       key: "targets",
-      label: t("exchange.capTargetsCount", { count: targets.length || 18 }),
+      label: t("exchange.capTargetsCount", { count: targets.length }),
       title: targets.join(", ") || undefined,
     },
     {
       key: "protocols",
-      label: t("exchange.capProtocolsCount", { count: protocols.length || 11 }),
+      label: t("exchange.capProtocolsCount", { count: protocols.length }),
       title: protocols.join(", ") || undefined,
     },
     {
@@ -112,7 +109,8 @@ const effectiveStatus = computed(() => {
   if (!current) return { label: t("common.unknown"), cls: "" };
   if (!props.conversionEnabled) return { label: t("exchange.statusMasterOff"), cls: "st-pill--warn" };
   if (current.mode === "disabled") return { label: t("admin.off"), cls: "" };
-  if (runtime.value && !runtime.value.v2Ready && !runtime.value.v1Ready) {
+  if (!runtime.value) return { label: t("common.unknown"), cls: "" };
+  if (!runtime.value.ready) {
     return { label: t("exchange.statusNeedBackend"), cls: "st-pill--warn" };
   }
   if (current.mode === "credential") {
@@ -125,7 +123,7 @@ const roleBadge = computed(() => {
   const rt = runtime.value;
   if (!rt) return { label: t("common.unknown"), cls: "" };
   if (rt.privateExecutors > 0) return { label: t("exchange.roleTerminal"), cls: "st-pill--ok" };
-  if (rt.v2RelaysReady > 0) return { label: t("exchange.roleRelay"), cls: "st-pill--accent" };
+  if (rt.relaysReady > 0) return { label: t("exchange.roleRelay"), cls: "st-pill--accent" };
   return { label: t("exchange.roleUnready"), cls: "st-pill--warn" };
 });
 
@@ -139,16 +137,14 @@ const enabledCredentialCount = computed(() => {
 const unprobedRelayCount = computed(() => {
   const rt = runtime.value;
   if (!rt) return 0;
-  return Math.max(0, rt.v2RelayCandidates - rt.v2RelaysReady);
+  return Math.max(0, rt.relayCandidates - rt.relaysReady);
 });
 
 const quotaItems = computed(() => {
   const rt = runtime.value;
-  const anonRpm = rt?.anonymousRpm ?? 30;
-  const lanes = rt?.concurrencyPerLane ?? 8;
-  const maxBytes = rt ? formatBytes(rt.maxBytes) : "16 MiB";
-  const maxNodes = rt?.maxNodes ?? 3000;
-  const maxHops = rt?.maxHops ?? 4;
+  if (!rt) return [];
+  const { anonymousRpm: anonRpm, concurrencyPerLane: lanes, maxNodes, maxHops } = rt;
+  const maxBytes = formatBytes(rt.maxBytes);
   return [
     { label: t("exchange.quotaAnon"), value: `${anonRpm} / min / IP` },
     { label: t("exchange.quotaConcurrency"), value: `${lanes} + ${lanes}` },
@@ -271,7 +267,6 @@ onBeforeUnmount(() => {
         <div class="st-exchange-heading">
           <div class="st-exchange-title-row">
             <h3>{{ t("exchange.nativeService") }}</h3>
-            <span class="st-proto-ver st-proto-ver--v2">v{{ protocolVersion }}</span>
             <el-tag v-if="settings" class="st-pill st-pill--compact" :class="effectiveStatus.cls">
               {{ effectiveStatus.label }}
             </el-tag>
@@ -379,10 +374,10 @@ onBeforeUnmount(() => {
                 </dd>
               </div>
               <div class="st-exchange-kv">
-                <dt>{{ t("exchange.v2Relays") }}</dt>
+                <dt>{{ t("exchange.relays") }}</dt>
                 <dd>
-                  <span class="st-pill st-pill--compact" :class="{ 'st-pill--accent': runtime.v2RelaysReady > 0 }">
-                    {{ t("exchange.countReady", { count: runtime.v2RelaysReady }) }}
+                  <span class="st-pill st-pill--compact" :class="{ 'st-pill--accent': runtime.relaysReady > 0 }">
+                    {{ t("exchange.countReady", { count: runtime.relaysReady }) }}
                   </span>
                   <span v-if="unprobedRelayCount > 0" class="st-exchange-kv-sub">
                     {{ t("exchange.countUnprobed", { count: unprobedRelayCount }) }}
@@ -408,7 +403,7 @@ onBeforeUnmount(() => {
             <p v-else class="st-hint !mt-0">{{ t("exchange.runtimeUnavailable") }}</p>
 
             <div
-              v-if="runtime && !runtime.v2Ready && !runtime.v1Ready"
+              v-if="runtime && !runtime.ready"
               class="st-exchange-inline-cta"
             >
               <span>{{ t("exchange.noExecutorHint") }}</span>
@@ -425,20 +420,19 @@ onBeforeUnmount(() => {
                 <Layers class="h-4 w-4" aria-hidden="true" />
                 {{ t("exchange.deployedCapTitle") }}
               </h4>
-              <span class="st-proto-ver st-proto-ver--v2">{{ t("exchange.protocolBadge", { version: protocolVersion }) }}</span>
             </div>
 
-            <div class="st-proto-item st-proto-item--v2">
-              <p class="st-proto-desc">
+            <div class="st-proto-item">
+              <p v-if="runtime" class="st-proto-desc">
                 {{
                   t("exchange.deployedCapDesc", {
-                    targets: runtime?.v2Targets.length ?? 18,
-                    protocols: runtime?.protocols.length ?? 11,
-                    hops: runtime?.maxHops ?? 4,
+                    targets: runtime.targets.length,
+                    protocols: runtime.protocols.length,
+                    hops: runtime.maxHops,
                   })
                 }}
               </p>
-              <div class="st-proto-chips">
+              <div v-if="runtime" class="st-proto-chips">
                 <span
                   v-for="cap in deployedCapabilities"
                   :key="cap.key"
@@ -448,13 +442,13 @@ onBeforeUnmount(() => {
                   {{ cap.label }}
                 </span>
               </div>
-              <div class="st-proto-chips" aria-hidden="true">
-                <code class="st-proto-chip">/api/exchange/v{{ protocolVersion }}/capabilities</code>
-                <code class="st-proto-chip">/api/exchange/v{{ protocolVersion }}/convert</code>
+              <div class="st-proto-chips">
+                <code class="st-proto-chip">/api/exchange/v2/capabilities</code>
+                <code class="st-proto-chip">/api/exchange/v2/convert</code>
               </div>
             </div>
 
-            <div class="st-quota-grid">
+            <div v-if="runtime" class="st-quota-grid">
               <div v-for="item in quotaItems" :key="item.label" class="st-quota-cell">
                 <span class="st-quota-label">{{ item.label }}</span>
                 <span class="st-quota-val">{{ item.value }}</span>

@@ -282,15 +282,15 @@ async fn builtin_rule_request_rewrites_config_and_applies_policy() {
     let fixture = r#"proxies:
   - name: "🇩🇪 德国 01"
     type: vless
-    server: de.example.com
+    server: 81.2.69.141
     port: 443
   - name: "TR Istanbul"
     type: vless
-    server: tr.example.com
+    server: 81.2.69.142
     port: 443
   - name: "node-in-01"
     type: vless
-    server: in.example.com
+    server: 81.2.69.143
     port: 443
 proxy-groups:
   - name: "🚀 节点选择"
@@ -332,9 +332,18 @@ rules:
 
     let (state, public_base, admin_base, client) = test_admin_state().await;
     {
-        // 该用例验证规则改写；关闭 geo 回退，避免测试依赖外部 DNS 解析结果。
+        // Use the same GeoIP cache path as real conversions, without DNS or external services.
+        for (ip, iso2) in [("81.2.69.141", "DE"), ("81.2.69.142", "TR"), ("81.2.69.143", "IN")] {
+            let info = crate::models::IpGeoInfo {
+                ip: ip.into(), country_code: Some(iso2.into()),
+                source: Some("consensus:test".into()), ..Default::default()
+            };
+            state.db.save_ip_geo(ip, &info, crate::db::now_ms()).unwrap();
+        }
         let mut settings = (*state.get_settings()).clone();
-        settings.region_policy_geo_fallback = false;
+        settings.node_mask_enabled = false; // Verify the forwarded mirror config URL.
+        settings.geo_mode = "local".into();
+        settings.region_policy_geo_fallback = true;
         state.set_settings(settings);
     }
     seed_test_backend(&state, "mock", &format!("http://{upstream_addr}"), "");
@@ -392,15 +401,16 @@ rules:
     assert_eq!(report["countryCounts"]["IN"], 1);
     assert_eq!(report["groupsCreated"].as_array().unwrap().len(), 3);
     assert_eq!(report["sourceCounts"]["fallback"], 0);
+    assert_eq!(report["sourceCounts"]["serverGeo"], 3);
     let raw = diagnostics.to_string();
     assert!(!raw.contains("🇩🇪 德国 01"));
-    assert!(!raw.contains("de.example.com"));
+    assert!(!raw.contains("81.2.69.141"));
 }
 
 #[tokio::test]
-async fn builtin_rule_region_policy_uses_local_geo_fallback() {
+async fn builtin_rule_region_policy_trusts_mmdb_not_the_flag_or_alias() {
     let fixture = r#"proxies:
-  - name: "专线 01"
+  - name: "🇯🇵 日本 Tokyo 01"
     type: vless
     server: 81.2.69.142
     port: 443
@@ -441,8 +451,12 @@ rules:
         .into_owned();
     let mut settings = (*state.get_settings()).clone();
     settings.geo_mode = "local".into();
+    settings.node_mask_enabled = false; // Apply GeoIP policy to the mock converter's document.
     settings.geo_local_db_path = db_path;
     settings.region_policy_geo_fallback = true;
+    settings.rule_postprocess.region_aliases = vec![crate::region_policy::RegionAliasRule {
+        token: "Tokyo".into(), iso2: "JP".into(),
+    }];
     state.set_settings(settings);
 
     let mut serializer = url::form_urlencoded::Serializer::new(String::new());
@@ -461,7 +475,12 @@ rules:
     assert_eq!(res.status(), StatusCode::OK);
     let body = res.text().await.unwrap();
     assert!(body.contains("🇬🇧 英国节点"), "{body}");
-    assert!(body.contains("专线 01"), "{body}");
+    assert!(body.contains("🇯🇵 日本 Tokyo 01"), "{body}");
+    assert!(!body.contains("🇯🇵 日本节点"), "{body}");
+    let doc: serde_yaml::Value = serde_yaml::from_str(&body).unwrap();
+    let uk = doc["proxy-groups"].as_sequence().unwrap().iter()
+        .find(|group| group["name"] == "🇬🇧 英国节点").unwrap();
+    assert_eq!(uk["proxies"][0], "🇯🇵 日本 Tokyo 01");
     assert_eq!(state.metrics.region_geo_lookups_total.load(Ordering::Relaxed), 1);
     assert_eq!(
         state.metrics.region_geo_cache_hits_total.load(Ordering::Relaxed),
@@ -493,6 +512,7 @@ rules:
         .unwrap();
     assert!(disabled.contains("🌐 其他节点"), "{disabled}");
     assert!(!disabled.contains("🇬🇧 英国节点"), "{disabled}");
+    assert!(!disabled.contains("🇯🇵 日本节点"), "{disabled}");
 }
 
 #[tokio::test]
@@ -526,7 +546,7 @@ async fn region_policy_settings_validate_and_persist() {
     assert_eq!(saved["publicBaseUrl"], "https://sub.example.com");
     assert_eq!(saved["builtinFetchMode"], "mirror");
     assert_eq!(saved["regionPolicyGeoFallback"], false);
-    assert_eq!(saved["regionPolicyConflict"], "geo_first");
+    assert!(saved.get("regionPolicyConflict").is_none());
     assert_eq!(saved["regionPriority"], json!(["TR", "IN"]));
 
     let public_config: serde_json::Value = client
@@ -545,7 +565,6 @@ async fn region_policy_settings_validate_and_persist() {
     for (key, value) in [
         ("regionPriority", json!(["ZZ"])),
         ("builtinFetchMode", json!("invalid")),
-        ("regionPolicyConflict", json!("invalid")),
         ("publicBaseUrl", json!("https://sub.example.com/path")),
     ] {
         let mut bad = saved.clone();

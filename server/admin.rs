@@ -1612,6 +1612,8 @@ pub async fn get_settings(State(state): State<AppState>, headers: HeaderMap) -> 
     let settings = state.get_settings();
     let rev = state.settings_revision();
     let mut res = Json(settings.as_ref()).into_response();
+    res.headers_mut()
+        .insert("x-subgate-public-port", HeaderValue::from(state.config.port));
     if let Ok(val) = HeaderValue::from_str(&rev.to_string()) {
         res.headers_mut().insert("x-settings-revision", val);
     }
@@ -1870,14 +1872,6 @@ pub async fn save_settings(
     body.agg_default_refresh_minutes = body
         .agg_default_refresh_minutes
         .clamp(MIN_AGG_REFRESH_MINUTES, MAX_AGG_REFRESH_MINUTES);
-    match normalize_public_base_url(&body.short_link_public_base_url) {
-        Ok(url) => body.short_link_public_base_url = url,
-        Err(msg) => return err_response(StatusCode::BAD_REQUEST, &msg),
-    }
-    match normalize_public_base_url(&body.node_mask_public_base_url) {
-        Ok(url) => body.node_mask_public_base_url = url,
-        Err(msg) => return err_response(StatusCode::BAD_REQUEST, &msg),
-    }
     body.version_provider = sanitize_version_provider(&body.version_provider);
     body.brand_name = sanitize_brand_name(&body.brand_name);
     body.default_subscription_name =
@@ -1935,11 +1929,6 @@ pub async fn save_settings(
             Ok(url) => url,
             Err(msg) => return err_response(StatusCode::BAD_REQUEST, &msg),
         };
-    body.region_policy_conflict = match body.region_policy_conflict.trim().to_ascii_lowercase().as_str() {
-        "geo_first" => "geo_first".into(),
-        "name_first" | "" => "name_first".into(),
-        _ => return err_response(StatusCode::BAD_REQUEST, "地区识别冲突策略无效（支持 name_first / geo_first）"),
-    };
     body.region_priority = match crate::regions::normalize_priority_codes(std::mem::take(&mut body.region_priority)) {
         Ok(codes) => codes,
         Err(msg) => return err_response(StatusCode::BAD_REQUEST, &msg),
@@ -1978,7 +1967,7 @@ pub async fn save_settings(
         "settings.update",
         "guard settings",
         &format!(
-            "rateLimit={} autoBan={} subIdRateLimit={} trustProxy={} shortLinks={} shortLinkTtlDays={} publicPage={} publicConvert={} publicAgg={} remoteConfigs={} nodeMask={} nodeMaskBase={} proxyMode={}",
+            "rateLimit={} autoBan={} subIdRateLimit={} trustProxy={} shortLinks={} shortLinkTtlDays={} publicPage={} publicConvert={} publicAgg={} remoteConfigs={} nodeMask={} proxyMode={}",
             body.rate_limit_enabled,
             body.auto_ban_enabled,
             body.sub_id_rate_limit_enabled,
@@ -1990,7 +1979,6 @@ pub async fn save_settings(
             body.public_aggregation_enabled,
             body.remote_configs.len(),
             body.node_mask_enabled,
-            !body.node_mask_public_base_url.is_empty(),
             body.proxy_mode
         ),
     );
@@ -2633,14 +2621,6 @@ pub async fn import_config_handler(
                 settings.agg_default_refresh_minutes = settings
                     .agg_default_refresh_minutes
                     .clamp(MIN_AGG_REFRESH_MINUTES, MAX_AGG_REFRESH_MINUTES);
-                match normalize_public_base_url(&settings.short_link_public_base_url) {
-                    Ok(url) => settings.short_link_public_base_url = url,
-                    Err(msg) => return err_response(StatusCode::BAD_REQUEST, &msg),
-                }
-                match normalize_public_base_url(&settings.node_mask_public_base_url) {
-                    Ok(url) => settings.node_mask_public_base_url = url,
-                    Err(msg) => return err_response(StatusCode::BAD_REQUEST, &msg),
-                }
                 match normalize_public_base_url(&settings.public_base_url) {
                     Ok(url) => settings.public_base_url = url,
                     Err(msg) => return err_response(StatusCode::BAD_REQUEST, &msg),
@@ -2663,17 +2643,6 @@ pub async fn import_config_handler(
                     Ok(url) => url,
                     Err(msg) => return err_response(StatusCode::BAD_REQUEST, &msg),
                 };
-                settings.region_policy_conflict =
-                    match settings.region_policy_conflict.trim().to_ascii_lowercase().as_str() {
-                        "geo_first" => "geo_first".into(),
-                        "name_first" | "" => "name_first".into(),
-                        _ => {
-                            return err_response(
-                                StatusCode::BAD_REQUEST,
-                                "地区识别冲突策略无效（支持 name_first / geo_first）",
-                            );
-                        }
-                    };
                 settings.region_priority = match crate::regions::normalize_priority_codes(
                     std::mem::take(&mut settings.region_priority),
                 ) {
@@ -2743,12 +2712,6 @@ pub async fn import_config_handler(
                     std::mem::take(&mut settings.remote_config_tag_palette),
                 ) {
                     Ok(colors) => colors,
-                    Err(msg) => return err_response(StatusCode::BAD_REQUEST, &msg),
-                };
-                settings.node_mask_public_base_url = match normalize_public_base_url(
-                    &settings.node_mask_public_base_url,
-                ) {
-                    Ok(url) => url,
                     Err(msg) => return err_response(StatusCode::BAD_REQUEST, &msg),
                 };
                 Some(settings)

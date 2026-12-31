@@ -6,7 +6,6 @@
   { "zh": "规则配置导入内容超过 4 MB", "en": "The rule-config import content exceeds 4 MB" },
   { "zh": "读取规则配置导入内容失败", "en": "Failed to read the rule-config import content" },
   { "zh": "不支持的后端适配器类型", "en": "Unsupported backend adapter type" },
-  { "zh": "地区识别冲突策略无效（支持 name_first / geo_first）", "en": "Invalid region conflict policy (supported: name_first / geo_first)" },
   { "zh": "内置配置", "en": "Built-in Configs" },
   { "zh": "配置已在其他标签页或窗口更新，请刷新后重试", "en": "Settings were updated in another tab or window; please refresh and try again" },
   { "zh": "保存实例状态失败，正在回滚容器与托管后端", "en": "Failed to persist instance state; rolling back container and managed backend" },

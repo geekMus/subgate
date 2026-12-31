@@ -1,3 +1,4 @@
+import { isInternalRuleUrl } from "../shared/remoteConfig";
 import { t } from "../shared/i18n";
 import { normalizeSourceUrls } from "../shared/urlScheme";
 import type { RemoteConfigTag } from "../shared/types";
@@ -5,7 +6,6 @@ export interface ConverterForm {
   sourceSubUrl: string;
   targetKey: string;
   remoteConfig: string;
-  skipDefaultRule: boolean;
   includeRemarks: string;
   excludeRemarks: string;
   filename: string;
@@ -154,7 +154,6 @@ export function createDefaultForm(): ConverterForm {
     sourceSubUrl: "",
     targetKey: "auto",
     remoteConfig: "",
-    skipDefaultRule: false,
     includeRemarks: "",
     excludeRemarks: "",
     filename: "",
@@ -186,18 +185,28 @@ export function targetOptionByKey(key: string): TargetOption {
 
 const NODE_ONLY_TARGETS = new Set(["mixed", "v2ray", "ss", "sssub", "ssr", "ssd", "trojan"]);
 
-export function isNodeOnlyOutput(form: ConverterForm): boolean {
-  return form.nodeList || NODE_ONLY_TARGETS.has(form.targetKey);
+export function isNodeOnlyTarget(key: string): boolean {
+  return NODE_ONLY_TARGETS.has(key);
 }
 
-/** An empty selection follows the site default only for formats that support rules. */
 export function effectiveRule(form: ConverterForm, defaultRule: string): string {
-  return form.remoteConfig.trim() || (form.skipDefaultRule || isNodeOnlyOutput(form) ? "" : defaultRule.trim());
+  return form.remoteConfig.trim() || defaultRule.trim();
+}
+
+export function isRuleUrl(value: string): boolean {
+  if (!value || /\s/.test(value)) return false;
+  if (value.startsWith("/")) return isInternalRuleUrl(value);
+  try {
+    const url = new URL(value);
+    return ["http:", "https:"].includes(url.protocol) && Boolean(url.hostname);
+  } catch {
+    return false;
+  }
 }
 
 export type FormErrors = Partial<Record<"sourceSubUrl" | "targetKey" | "interval" | "remoteConfig", string>>;
 
-export function validateConverterForm(form: ConverterForm): FormErrors {
+export function validateConverterForm(form: ConverterForm, defaultRule = ""): FormErrors {
   const errors: FormErrors = {};
   if (!form.sourceSubUrl.trim()) {
     errors.sourceSubUrl = t("converter.enterSubscriptionUrlSingleNodeLink");
@@ -205,9 +214,12 @@ export function validateConverterForm(form: ConverterForm): FormErrors {
   if (!form.targetKey) {
     errors.targetKey = t("converter.outputRequired");
   }
-  if (isNodeOnlyOutput(form) && form.remoteConfig.trim()) {
-    errors.remoteConfig = t("publicErrors.ruleNotRepresentable");
+  if (form.nodeList || isNodeOnlyTarget(form.targetKey)) {
+    errors.targetKey = t("converter.ruleIncompatibleTarget");
   }
+  const rule = effectiveRule(form, defaultRule);
+  if (!rule) errors.remoteConfig = t("publicTools.chooseRuleConfigEnterRuleUrl");
+  else if (!isRuleUrl(rule)) errors.remoteConfig = t("publicErrors.invalidConfigUrl");
   const interval = form.interval.trim();
   if (interval && (!/^[1-9]\d*$/.test(interval) || Number(interval) > 3650)) {
     errors.interval = t("converter.updateIntervalMustInteger13650");
@@ -221,13 +233,14 @@ export function sourceUrlsForForm(raw: string, preferredBaseUrl?: string): strin
 
 /** Build a same-site /sub?... link; the backend is always the current gateway. */
 export function buildSubPath(form: ConverterForm, preferredBaseUrl?: string, defaultRule = ""): string {
+  const config = effectiveRule(form, defaultRule);
+  if (form.nodeList || isNodeOnlyTarget(form.targetKey) || !isRuleUrl(config)) return "";
   const option = targetOptionByKey(form.targetKey);
   const params: Array<[string, string]> = [["target", option.target]];
   if (option.ver) params.push(["ver", option.ver]);
   params.push(["url", sourceUrlsForForm(form.sourceSubUrl, preferredBaseUrl)]);
 
-  const config = effectiveRule(form, defaultRule);
-  if (config) params.push(["config", config]);
+  params.push(["config", config]);
   if (form.excludeRemarks.trim()) params.push(["exclude", form.excludeRemarks.trim()]);
   if (form.includeRemarks.trim()) params.push(["include", form.includeRemarks.trim()]);
   if (form.filename.trim()) params.push(["filename", form.filename.trim()]);
@@ -321,7 +334,6 @@ export function parseSubPath(raw: string): ConverterForm {
     .filter(Boolean)
     .join("\n");
   form.remoteConfig = params.get("config")?.trim() ?? "";
-  form.skipDefaultRule = !form.remoteConfig;
   form.excludeRemarks = params.get("exclude")?.trim() ?? "";
   form.includeRemarks = params.get("include")?.trim() ?? "";
   form.filename = params.get("filename")?.trim() ?? "";

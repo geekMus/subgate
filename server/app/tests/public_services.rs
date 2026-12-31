@@ -23,7 +23,7 @@ fn public_service_disabled_maps_each_public_surface() {
     for path in ["/d/abc", "/api/public/short-links", "/agg/token"] {
         assert!(!public_service_disabled(path, &settings), "{path}");
     }
-    for path in ["/healthz", "/version", "/__sg/f/token", "/unknown"] {
+    for path in ["/healthz", "/version", "/unknown"] {
         assert!(!public_service_disabled(path, &settings), "{path}");
     }
 
@@ -55,7 +55,6 @@ fn public_service_disabled_maps_each_public_surface() {
         "/agg/token",
         "/version",
         "/healthz",
-        "/__sg/f/token",
     ] {
         assert!(!public_service_disabled(path, &settings), "{path}");
     }
@@ -74,6 +73,23 @@ fn public_service_disabled_maps_each_public_surface() {
     assert!(!public_service_disabled("/", &settings));
     assert!(!public_service_disabled("/version", &settings));
     settings.public_aggregation_enabled = true;
+}
+
+#[tokio::test]
+async fn public_listener_never_serves_private_snapshots() {
+    let (state, public_base, _, client) = test_admin_state().await;
+    let mut settings = (*state.get_settings()).clone();
+    settings.node_mask_enabled = true;
+    settings.public_base_url = public_base.clone();
+    for enabled in [true, false] {
+        settings.public_convert_enabled = enabled;
+        state.set_settings(settings.clone());
+        for method in [Method::GET, Method::HEAD, Method::POST] {
+            let response = client.request(method, format!("{public_base}/__sg/f/token"))
+                .send().await.unwrap();
+            assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        }
+    }
 }
 
 #[tokio::test]
@@ -255,6 +271,7 @@ async fn public_service_switches_return_404_for_disabled_entrypoints() {
     cfg.dev_public_url = None;
     cfg.dev_frontend_url = None;
     cfg.default_settings = RuntimeSettings {
+        node_mask_enabled: false, // This mock only implements ordinary /sub forwarding.
         rate_limit_enabled: false,
         geo_mode: "off".into(),
         ..RuntimeSettings::default()

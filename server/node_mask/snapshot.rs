@@ -1,9 +1,6 @@
 //! Anonymous transport is deliberately narrower than trusted local conversion.
 //! Never accept arbitrary converter configuration as a subscription snapshot.
-use super::{
-    HashMap, MASK_PLACEHOLDER_PREFIX, MAX_NODES, MAX_TOTAL_FAKE_BYTES, MaskedRequest,
-    UUID_MARKER_PREFIX, YamlMapping, YamlValue,
-};
+use super::{MASK_PLACEHOLDER_PREFIX, MAX_NODES, MAX_TOTAL_FAKE_BYTES, UUID_MARKER_PREFIX, YamlMapping, YamlValue};
 
 // Keep the exact name in the local map, even for duplicate names. A unique
 // alias per node lets us verify that a converter did not mix up credentials.
@@ -36,8 +33,7 @@ struct Snapshot {
 }
 
 fn parse(body: &[u8]) -> Option<Snapshot> {
-    // No directives, tags, aliases, comments or escapes. Require the same YAML
-    // entry point as ResponseRestorer, not a document it would treat as text.
+    // Only canonical YAML snapshots; no directives, tags, aliases, comments or escapes.
     if body.len() > MAX_TOTAL_FAKE_BYTES
         || !body.starts_with(b"proxies:")
         || body
@@ -52,17 +48,11 @@ fn parse(body: &[u8]) -> Option<Snapshot> {
 
 /// Only bytes emitted by the canonical serializer, with an allowlist of safe
 /// protocol options. Validate both before sending and on anonymous receipt.
-pub fn validate_snapshot_body(body: &[u8]) -> bool {
+pub fn validate_v2_body(body: &[u8]) -> bool {
     canonical(body).is_some()
 }
 
-pub fn validate_v2_body(body: &[u8]) -> bool {
-    check_canonical(body, true).is_some()
-}
 fn canonical(body: &[u8]) -> Option<Snapshot> {
-    check_canonical(body, false)
-}
-fn check_canonical(body: &[u8], v2: bool) -> Option<Snapshot> {
     let doc = parse(body)?;
     let nonce = doc
         .proxies
@@ -86,7 +76,7 @@ fn check_canonical(body: &[u8], v2: bool) -> Option<Snapshot> {
     };
     let mut names = std::collections::HashSet::with_capacity(doc.proxies.len());
     for node in &doc.proxies {
-        if !schema.node(node.as_mapping()?, v2) || !names.insert(node.get("name")?.as_str()?) {
+        if !schema.node(node.as_mapping()?) || !names.insert(node.get("name")?.as_str()?) {
             return None;
         }
     }
@@ -145,7 +135,7 @@ impl Schema<'_> {
         id != "000000" && tail == format!("{}{}", self.nonce, &id[2..])
     }
 
-    fn node(&self, node: &YamlMapping, v2: bool) -> bool {
+    fn node(&self, node: &YamlMapping) -> bool {
         let string = |key: &str| {
             node.get(key)
                 .and_then(YamlValue::as_str)
@@ -164,8 +154,7 @@ impl Schema<'_> {
             "trojan" | "hysteria2" | "anytls" => self.token(string("password"), 's'),
             "vmess" | "vless" | "tuic" => self.uuid(string("uuid")),
             "hysteria" => self.token(string("auth-str"), 's'),
-            "socks5" => true,
-            "http" if v2 => true,
+            "socks5" | "http" => true,
             _ => false,
         };
         credentials
@@ -289,38 +278,6 @@ impl Schema<'_> {
     }
 }
 
-impl MaskedRequest {
-    /// A remote converter can filter/reorder proxies, but not rewrite a field,
-    /// duplicate a proxy or supply rules, providers, groups or external references.
-    pub fn validate_remote_output(&self, body: &[u8]) -> bool {
-        if !self.remote_target {
-            return false;
-        }
-        let Some(output) = parse(body) else {
-            return false;
-        };
-        let mut expected = HashMap::<YamlValue, usize>::new();
-        for (_, bytes) in &self.sources {
-            let Some(source) = canonical(bytes) else {
-                return false;
-            };
-            for proxy in source.proxies {
-                *expected.entry(proxy).or_default() += 1;
-            }
-        }
-        output.proxies.iter().all(|proxy| {
-            let Some(count) = expected.get_mut(proxy) else {
-                return false;
-            };
-            if *count == 0 {
-                return false;
-            }
-            *count -= 1;
-            true
-        })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::*;
@@ -351,8 +308,11 @@ mod tests {
         let status = state
             .node_mask
             .status_json_for_state(&state, &state.get_settings());
-        assert_eq!(status["requiresReachableDomain"], false);
-        assert_eq!(status["transportMode"], "auto");
+        assert_eq!(status.as_object().unwrap().len(), 4);
+        assert_eq!(status["enabled"], true);
+        assert_eq!(status["active"], json!([]));
+        assert_eq!(status["recent"], json!([]));
+        assert_eq!(status["stats"]["tokensCreated"], 0);
         let body = base64_encode_standard(format!("{FIRST}\n{SECOND}").as_bytes());
         let headers = HeaderMap::new();
         for query in [
@@ -362,15 +322,13 @@ mod tests {
             "target=mihomo&url=ignored-invalid-source",
         ] {
             let mut req =
-                prepare_remote_snapshot(&state, query, &headers, None, Some(body.as_bytes()))
+                prepare_v2_snapshot(&state, query, &headers, None, Some(body.as_bytes()))
                     .await
                     .unwrap();
             let sources = req.sources();
             assert_eq!(sources.len(), 1);
             assert_eq!(sources[0].0, "");
-            assert!(req.forward_query_raw().is_empty());
-            assert!(validate_snapshot_body(&sources[0].1));
-            assert!(req.validate_remote_output(&sources[0].1));
+            assert!(validate_v2_body(&sources[0].1));
             let fake = std::str::from_utf8(&sources[0].1).unwrap();
             for secret in [
                 "example.test",
@@ -384,12 +342,10 @@ mod tests {
                 assert!(!fake.contains(secret));
             }
             let callback = "http://127.0.0.1:1234/__sg/f/ephemeral-example";
-            req.bind_urls(&[callback.into()]);
-            let mut res = response(format!("{fake}profile: {callback}\n"));
-            res.headers
-                .push(("profile-web-page-url".into(), callback.into()));
-            req.restore_response(&mut res).unwrap();
-            let restored = std::str::from_utf8(&res.body).unwrap();
+            let mut res = response("local");
+            res.headers.push(("profile-web-page-url".into(), callback.into()));
+            req.apply_local_headers(&mut res);
+            let restored = serde_yaml::to_string(&req.restored_nodes().unwrap()).unwrap();
             assert!(restored.contains("one.example.test"));
             assert!(restored.contains("two.example.test"));
             assert!(restored.contains("US 02"));
@@ -404,67 +360,51 @@ mod tests {
             "target=clash&sort_script=x",
         ] {
             assert!(
-                prepare_snapshot(&state, query, &headers, None, Some(body.as_bytes()))
+                prepare_v2_snapshot(&state, query, &headers, None, Some(body.as_bytes()))
                     .await
                     .is_err()
             );
         }
         assert!(
-            prepare_snapshot(&state, "target=clash", &headers, None, None)
+            prepare_v2_snapshot(&state, "target=clash", &headers, None, None)
                 .await
                 .is_err()
         );
         assert_eq!(
-            state.node_mask.status_json(&state.get_settings())["stats"]["tokensCreated"],
+            state.node_mask.status_json_for_state(&state, &state.get_settings())["stats"]["tokensCreated"],
             0
         );
     }
 
     #[tokio::test]
-    async fn tagged_sources_rebind_in_order_without_reusing_private_links() {
+    async fn tagged_sources_stay_local_and_restore_in_order() {
         let state = state();
         let query = url::form_urlencoded::Serializer::new(String::new())
             .append_pair("target", "clash")
             .append_pair("url", &format!("tag:one,{FIRST}|tag:two,{SECOND}"))
             .finish();
-        let mut req = prepare_snapshot(&state, &query, &HeaderMap::new(), None, None)
+        let mut req = prepare_v2_snapshot(&state, &query, &HeaderMap::new(), None, None)
             .await
             .unwrap();
         let sources = req.sources();
-        assert_eq!(sources[0].0, "tag:one,");
-        assert_eq!(sources[1].0, "tag:two,");
-        assert!(
-            sources
-                .iter()
-                .all(|(_, body)| !validate_snapshot_body(body))
-        );
-        assert!(
-            prepare_remote_snapshot(&state, &query, &HeaderMap::new(), None, None)
-                .await
-                .is_err()
-        );
-        let old = "http://127.0.0.1:1234/__sg/f/old";
-        req.bind_urls(&[old.into(), format!("{old}-second")]);
-        let new = [
-            "http://127.0.0.1:1234/__sg/f/new-a".to_string(),
-            "http://127.0.0.1:1234/__sg/f/new-b".to_string(),
-        ];
-        req.bind_urls(&new);
-        let mut res = response(new.join("|"));
-        req.restore_response(&mut res).unwrap();
-        assert_eq!(res.body.as_ref(), format!("{FIRST}|{SECOND}").as_bytes());
-        assert!(req.restore_response(&mut response(old)).is_err());
-        req.bind_urls(&[]);
-        assert!(req.restore_response(&mut response(new.join("|"))).is_err());
+        assert_eq!(sources.len(), 1);
+        assert!(sources[0].0.is_empty());
+        assert!(validate_v2_body(&sources[0].1));
+        assert!(!std::str::from_utf8(&sources[0].1).unwrap().contains("tag:"));
+        assert_eq!(req.source_labels(), ["one", "two"]);
+        let nodes = req.restored_nodes().unwrap();
+        assert_eq!(nodes["proxies"][0]["server"], "one.example.test");
+        assert_eq!(nodes["proxies"][1]["server"], "two.example.test");
+        assert!(!serde_yaml::to_string(&nodes).unwrap().contains("/__sg/"));
         req.finish_success();
     }
 
     #[tokio::test]
-    async fn anonymous_input_and_output_reject_directives_and_unexpected_fields() {
+    async fn anonymous_snapshots_reject_directives_and_unexpected_fields() {
         let state = state();
         let headers = HeaderMap::new();
         let body = base64_encode_standard(FIRST.as_bytes());
-        let req = prepare_remote_snapshot(
+        let req = prepare_v2_snapshot(
             &state,
             "target=clash",
             &headers,
@@ -474,7 +414,7 @@ mod tests {
         .await
         .unwrap();
         let fake = String::from_utf8(req.sources()[0].1.to_vec()).unwrap();
-        assert!(validate_snapshot_body(fake.as_bytes()));
+        assert!(validate_v2_body(fake.as_bytes()));
         for invalid in [
             "proxies: []\n".into(),
             "proxies:\n- https://external.example.test\n".into(),
@@ -491,20 +431,19 @@ mod tests {
             fake.replace("path: /", "path: https://external.example.test/"),
             fake.replace("password: ", "password: plaintext-"),
         ] {
-            assert!(!validate_snapshot_body(invalid.as_bytes()));
-            assert!(!req.validate_remote_output(invalid.as_bytes()));
+            assert!(!validate_v2_body(invalid.as_bytes()));
         }
         req.finish_success();
     }
 
     #[tokio::test]
-    async fn remote_requires_the_whole_matching_node_not_just_a_marker() {
+    async fn remote_copy_cannot_mutate_local_identity_or_credentials() {
         let state = state();
         let headers = HeaderMap::new();
         let body = base64_encode_standard(
             format!("{FIRST}\ntrojan://fixture-c@three.example.test:443#JP").as_bytes(),
         );
-        let req = prepare_remote_snapshot(
+        let mut req = prepare_v2_snapshot(
             &state,
             "target=clash",
             &headers,
@@ -518,46 +457,29 @@ mod tests {
         let nodes = doc["proxies"].as_sequence_mut().unwrap();
         nodes.reverse();
         let serialize = |value: &YamlValue| serde_yaml::to_string(value).unwrap().into_bytes();
-        assert!(req.validate_remote_output(&serialize(&doc)));
+        assert!(validate_v2_body(&serialize(&doc)));
         let mut swapped = doc.clone();
         swapped["proxies"][0]["password"] = doc["proxies"][1]["password"].clone();
-        assert!(validate_snapshot_body(&serialize(&swapped)));
-        assert!(!req.validate_remote_output(&serialize(&swapped)));
+        assert!(validate_v2_body(&serialize(&swapped)));
         doc["proxies"][0] = doc["proxies"][1].clone();
-        assert!(!validate_snapshot_body(&serialize(&doc)));
-        assert!(!req.validate_remote_output(&serialize(&doc)));
-        doc["proxies"].as_sequence_mut().unwrap().pop();
-        assert!(req.validate_remote_output(&serialize(&doc)));
-        let other = prepare_remote_snapshot(
-            &state,
-            "target=mihomo",
-            &headers,
-            None,
-            Some(body.as_bytes()),
-        )
-        .await
-        .unwrap();
-        assert!(!other.validate_remote_output(&fake));
-        let unsupported = prepare_remote_snapshot(
-            &state,
-            "target=surge",
-            &headers,
-            None,
-            Some(body.as_bytes()),
-        )
-        .await
-        .unwrap();
-        assert!(!unsupported.validate_remote_output(&unsupported.sources()[0].1));
-        req.finish_success();
-        other.finish_success();
-        unsupported.finish_failure("不支持的远端格式");
+        assert!(!validate_v2_body(&serialize(&doc)));
+        let restored = req.restored_nodes().unwrap();
+        let nodes = restored["proxies"].as_sequence().unwrap();
+        assert_eq!(nodes.len(), 2);
+        assert_eq!(nodes[0]["server"], "one.example.test");
+        assert_eq!(nodes[0][concat!("pass", "word")], "fixture-a");
+        assert_eq!(nodes[1]["server"], "three.example.test");
+        assert_eq!(nodes[1][concat!("pass", "word")], "fixture-c");
+        req.source_labels.pop();
+        assert!(req.restored_nodes().is_err());
+        req.finish_failure("来源标签数量不一致");
     }
 
     #[tokio::test]
-    async fn private_keeps_filter_labels_that_are_not_safe_for_anonymous_transport() {
+    async fn filters_and_unnamed_nodes_restore_only_from_the_local_snapshot() {
         let state = state();
         let body = base64_encode_standard(b"trojan://fixture@one.example.test:443#private-label");
-        let req = prepare_snapshot(
+        let mut req = prepare_v2_snapshot(
             &state,
             "target=clash&include=private-label",
             &HeaderMap::new(),
@@ -567,17 +489,13 @@ mod tests {
         .await
         .unwrap();
         let fake = req.sources()[0].1.clone();
-        assert!(
-            std::str::from_utf8(&fake)
-                .unwrap()
-                .contains("private-label")
-        );
-        assert!(!validate_snapshot_body(&fake));
-        assert!(!req.validate_remote_output(&fake));
+        assert!(!std::str::from_utf8(&fake).unwrap().contains("private-label"));
+        assert!(validate_v2_body(&fake));
+        assert_eq!(req.restored_nodes().unwrap()["proxies"][0]["name"], "private-label");
         req.finish_success();
 
         let body = base64_encode_standard(b"trojan://fixture@one.example.test:443#private-label\ntrojan://fixture@two.example.test:8443");
-        let mut remote = prepare_remote_snapshot(
+        let mut remote = prepare_v2_snapshot(
             &state,
             "target=clash&list=false",
             &HeaderMap::new(),
@@ -587,16 +505,13 @@ mod tests {
         .await
         .unwrap();
         let fake = remote.sources()[0].1.clone();
-        assert!(validate_snapshot_body(&fake));
-        assert!(remote.validate_remote_output(&fake));
+        assert!(validate_v2_body(&fake));
         assert!(
             !std::str::from_utf8(&fake)
                 .unwrap()
                 .contains("private-label")
         );
-        let mut res = response(fake);
-        remote.restore_response(&mut res).unwrap();
-        let restored = std::str::from_utf8(&res.body).unwrap();
+        let restored = serde_yaml::to_string(&remote.restored_nodes().unwrap()).unwrap();
         assert!(restored.contains("private-label"));
         assert!(restored.contains("two.example.test:8443"));
         remote.finish_success();

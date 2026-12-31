@@ -272,17 +272,18 @@ const pendingDeleteMessage = computed(() =>
 async function load(silent = false) {
   if (!silent && !ready.value) loading.value = true;
   try {
-    const [profileRes, sourceRes, settings] = await Promise.all([
+    const [profileRes, sourceRes, links] = await Promise.all([
       api.aggProfiles(),
       api.aggSources(),
-      api.getSettings().catch(() => null),
+      api.getLinkSettings().catch(() => null),
     ]);
     profiles.value = profileRes.items;
     sources.value = sourceRes.items;
-    if (settings) {
+    if (links) {
+      const { settings, baseUrl } = links;
       publicAggregationEnabled.value = settings.publicAggregationEnabled !== false;
       publicConvertEnabled.value = settings.publicConvertEnabled !== false;
-      publicBaseUrl.value = (settings.publicBaseUrl || settings.shortLinkPublicBaseUrl || "").trim();
+      publicBaseUrl.value = baseUrl;
       remoteConfigs.value = Array.isArray(settings.remoteConfigs) ? settings.remoteConfigs : [];
     }
     if (exportDialog.open && exportDialog.profile) {

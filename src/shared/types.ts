@@ -540,14 +540,12 @@ export interface RuntimeSettings {
   builtinRulesEnabled: boolean;
   builtinFetchMode: "auto" | "self_hosted" | "mirror";
   regionPolicyGeoFallback: boolean;
-  regionPolicyConflict: "name_first" | "geo_first";
   regionPriority: string[];
   rulePostprocess: RulePostprocessProfile;
   dynamicRules: DynamicRule[];
   shortLinkEnabled: boolean;
   shortLinkDefaultTtlDays: number;
   shortLinkSlidingRenewal: boolean;
-  shortLinkPublicBaseUrl: string;
   shortLinkCreatePerMinute: number;
   publicPageEnabled: boolean;
   publicConvertEnabled: boolean;
@@ -555,7 +553,6 @@ export interface RuntimeSettings {
   remoteConfigs: RemoteConfigItem[];
   remoteConfigTagPalette: string[];
   nodeMaskEnabled: boolean;
-  nodeMaskPublicBaseUrl: string;
   aggDefaultRefreshMinutes: number;
   proxyMode: "system" | "direct" | "proxy";
   proxyUrl: string;
@@ -655,7 +652,6 @@ export interface NodeMaskDetailSummary {
   paths: number;
   uuids: number;
   credentials: number;
-  callbacks: number;
   replacedTotal: number;
   usedValues: number;
   verified: boolean;
@@ -696,13 +692,6 @@ export interface NodeMaskStats {
 
 export interface NodeMaskStatus {
   enabled: boolean;
-  publicBaseUrl: string;
-  effectiveBaseUrl?: string;
-  usingInternalFallback?: boolean;
-  internalFallbackUrl?: string | null;
-  hasInternalBackend?: boolean;
-  callbackPathPrefix: string;
-  requiresReachableDomain: boolean;
   active: NodeMaskTask[];
   recent: NodeMaskTask[];
   stats: NodeMaskStats;
@@ -752,12 +741,10 @@ export interface ExchangeCredential extends ExchangeCredentialInput {
 }
 
 export interface ExchangeRuntimeInfo {
-  protocolVersion?: number;
   privateExecutors: number;
-  v2RelaysReady: number;
-  v2RelayCandidates: number;
-  v1Ready: boolean;
-  v2Ready: boolean;
+  relaysReady: number;
+  relayCandidates: number;
+  ready: boolean;
   privateListen: string | null;
   insertLoaded: boolean;
   maxHops: number;
@@ -767,8 +754,7 @@ export interface ExchangeRuntimeInfo {
   maxNodes: number;
   anonymousRpm: number;
   concurrencyPerLane: number;
-  v2Targets: string[];
-  v1Targets: string[];
+  targets: string[];
   protocols: string[];
   features: string[];
 }
@@ -797,7 +783,6 @@ export interface BackendExchange {
   transport: "private_pull" | "native_push" | "legacy" | "unknown";
   mask: boolean;
   ruleSnapshot: boolean;
-  version: number | null;
   targets: string[];
   features: string[];
   protocols?: string[];

@@ -12,7 +12,6 @@ pub(super) const HEADER: &str = "x-subgate-cascade";
 pub(super) const MAX_HOPS: usize = 4;
 const MAX_WORK: u32 = 16;
 const MAX_MS: u64 = 30_000;
-const LOOP: Failure = Failure::new(422, "cascade_limit", false);
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -47,24 +46,22 @@ impl Trace {
         path.via.push(path.tag(s));
         path
     }
-    pub(super) fn enter(s: &AppState, incoming: Option<Self>) -> Result<Self, Failure> {
-        // A pre-cascade v2 sender has already used its first network hop.
-        let mut path = incoming.unwrap_or_else(|| Self {
-            nonce: id(),
-            via: vec![id()],
-            budget_ms: MAX_MS,
-            work: MAX_WORK,
-        });
+    pub(super) fn enter(s: &AppState, mut path: Self) -> Result<Self, Failure> {
         if !valid_id(&path.nonce)
             || path.via.is_empty()
-            || path.via.len() > MAX_HOPS
             || !path.via.iter().all(|v| valid_id(v))
             || !(1..=MAX_MS).contains(&path.budget_ms)
             || !(1..=MAX_WORK).contains(&path.work)
         {
             return Err(Failure::INVALID);
         }
+        if path.via.len() > MAX_HOPS {
+            return Err(Failure::DEPTH);
+        }
         let tag = path.tag(s);
+        if path.via.len() == 1 && path.via[0] == tag {
+            return Err(Failure::SELF);
+        }
         if path.via.contains(&tag)
             || path
                 .via
@@ -72,7 +69,7 @@ impl Trace {
                 .enumerate()
                 .any(|(i, v)| path.via[..i].contains(v))
         {
-            return Err(LOOP);
+            return Err(Failure::CYCLE);
         }
         path.via.push(tag);
         Ok(path)
@@ -87,13 +84,23 @@ impl Trace {
         } else {
             None
         };
-        Self::enter(s, path)
+        match path {
+            Some(trace) => Self::enter(s, trace),
+            None => Ok(Self::origin(s, Duration::from_millis(MAX_MS))),
+        }
     }
     pub(super) fn deadline(&self, start: Instant, limit: u64) -> Instant {
         start + Duration::from_millis(self.budget_ms.min(limit))
     }
     pub(super) fn attempts(&self, configured: u32) -> u32 {
         self.work.min(configured.max(1))
+    }
+    pub(super) fn exhausted(&self) -> Failure {
+        if self.via.len() > MAX_HOPS {
+            Failure::DEPTH
+        } else {
+            Failure::BUSY
+        }
     }
     pub(super) fn can_forward(&self) -> bool {
         self.via.len() <= MAX_HOPS && self.work > 1
@@ -102,7 +109,7 @@ impl Trace {
     // work is never reissued as a fresh full budget at another hop.
     pub(super) fn branch(&mut self, branches: u32, remaining: Duration) -> Result<Self, Failure> {
         if !self.can_forward() {
-            return Err(LOOP);
+            return Err(self.exhausted());
         }
         let mut next = self.clone();
         let allocated = self.work.div_ceil(branches.max(1)).max(2);
@@ -126,14 +133,19 @@ impl Trace {
 /// publish a union of alternatives, capped locally. Every actual job must still
 /// fit *one* peer, including all of its protocols and all size limits together.
 pub(super) async fn advertise(s: &AppState, caps: &mut Capabilities, path: &Trace) {
-    if caps.ready || !path.can_forward() {
+    if caps.ready {
         return;
     }
     let deadline = path.deadline(Instant::now(), 5500);
-    let peers = candidates(s, path, deadline).await;
-    if peers.is_empty() {
-        return;
-    }
+    let peers = match candidates(s, path, deadline).await {
+        Ok(ready) => ready,
+        Err(e) => {
+            // Only propagate structural failures. A downstream self-reference
+            // is a loop from the caller's perspective, not the caller's own URL.
+            caps.reason = e.relay_cause().map(|cause| cause.reason.into());
+            return;
+        }
+    };
     let any =
         |test: fn(&Capabilities) -> usize| peers.iter().map(|(_, c)| test(c)).max().unwrap_or(0);
     caps.max_sources = caps.max_sources.min(any(|c| c.max_sources));
@@ -156,20 +168,18 @@ pub(super) async fn candidates(
     s: &AppState,
     path: &Trace,
     deadline: Instant,
-) -> Vec<(Backend, Capabilities)> {
+) -> Result<Vec<(Backend, Capabilities)>, Failure> {
     let mut ready = Vec::new();
-    if !path.can_forward() {
-        return ready;
-    }
     let mut cold = Vec::new();
     for b in s.pool.backends() {
         if !backends::native_candidate(s, &b) {
             continue;
         }
+        if !path.can_forward() {
+            return Err(path.exhausted());
+        }
         if let Some(c) = backends::negotiated(s, &b) {
-            if c.version == 2 {
-                ready.push((b, c));
-            }
+            ready.push((b, c));
         } else {
             cold.push(b);
         }
@@ -188,16 +198,27 @@ pub(super) async fn candidates(
         pending.spawn(async move {
             let c = tokio::time::timeout(left, backends::probe_v2(&state, &b, next))
                 .await
-                .ok()??;
-            Some((b, c))
+                .map_err(|_| Failure::TIMEOUT)??;
+            Ok::<_, Failure>((b, c))
         });
     }
+    let mut failure = Failure::NO_EXECUTOR;
     while let Some(result) = pending.join_next().await {
-        if let Ok(Some(peer)) = result {
-            ready.push(peer)
+        match result {
+            Ok(Ok(peer)) => ready.push(peer),
+            Ok(Err(e)) if failure != Failure::CYCLE => {
+                if let Some(cause) = e.relay_cause() {
+                    failure = cause;
+                }
+            }
+            _ => {}
         }
     }
-    ready
+    if ready.is_empty() {
+        Err(failure)
+    } else {
+        Ok(ready)
+    }
 }
 
 #[cfg(test)]

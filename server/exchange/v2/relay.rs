@@ -1,12 +1,11 @@
 //! Transit is intentionally not `/sub`: no source fetching, rendering, rules,
 //! user headers or caller-provided URLs. A hop chooses only from its own pool.
-use super::{Submission, push, verified_order};
+use super::{Submission, normalize_order, push};
 use crate::{
     app::AppState,
     exchange::{
         Failure, backends,
         cascade::{self, Trace},
-        transport,
     },
     upstream::SelectionContext,
 };
@@ -44,11 +43,16 @@ pub(super) async fn execute(
         let lease = if let Some(lease) = state.pool.pick_compatible(&ctx, &tried, &eligible) {
             lease
         } else {
-            if peers.is_some() || !path.can_forward() {
+            if peers.is_some() {
                 break;
             }
             let until = deadline.min(Instant::now() + Duration::from_millis(5500));
-            let remote = cascade::candidates(state, &path, until).await;
+            let remote = match cascade::candidates(state, &path, until).await {
+                Ok(ready) => ready,
+                // An absent relay does not change the failure of a private attempt.
+                Err(Failure::NO_EXECUTOR) if !tried.is_empty() => break,
+                Err(e) => return Err(e),
+            };
             eligible.clear();
             for (backend, caps) in &remote {
                 match job.fits(caps) {
@@ -99,8 +103,7 @@ pub(super) async fn execute(
                 return Err(Failure::UNAVAILABLE);
             }
             path.spent();
-            let data = transport::normalize(state, &b, &job.sources, budget).await?;
-            verified_order(&job.sources, &data.body)
+            normalize_order(state, &b, job, budget).await
         })
         .await
         .unwrap_or(Err(Failure::TIMEOUT));

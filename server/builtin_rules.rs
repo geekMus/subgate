@@ -135,9 +135,8 @@ fn self_hosted_url(rule: &BuiltinRule, settings: &RuntimeSettings) -> Option<Str
     }
 }
 
-/// URL handed to the upstream subconverter. Binds to the live backend service
-/// (`node_mask_public_base_url` or the incoming request origin) when handling a
-/// live request so an arbitrary/display-only `public_base_url` never breaks
+/// URL handed to the upstream subconverter. Prefer the live request origin
+/// so an arbitrary/display-only `public_base_url` never breaks
 /// rule fetching. In `auto` mode, loopback origins fall back to the mirrored
 /// ACL4SSR preset so local dev with remote converters continues working.
 pub fn upstream_fetch_url_for_request(
@@ -156,39 +155,19 @@ pub fn upstream_fetch_url_for_request(
         }
     }
     let route = rule.route_path();
-    let callback_base = settings.node_mask_public_base_url.trim().trim_end_matches('/');
     let req_origin = request_url.and_then(crate::proxy::extract_url_origin);
-    match settings.builtin_fetch_mode.trim().to_ascii_lowercase().as_str() {
-        "mirror" => rule.upstream_source.to_string(),
-        "self_hosted" => {
-            if !callback_base.is_empty() {
-                format!("{callback_base}{route}")
-            } else if let Some(origin) = req_origin {
-                format!("{origin}{route}")
-            } else if request_url.is_none() {
-                self_hosted_url(rule, settings)
-                    .unwrap_or_else(|| rule.upstream_source.to_string())
-            } else {
-                rule.upstream_source.to_string()
-            }
-        }
-        _ => {
-            if !callback_base.is_empty() {
-                format!("{callback_base}{route}")
-            } else if let Some(origin) = req_origin {
-                if !crate::proxy::is_loopback_origin(&origin) {
-                    format!("{origin}{route}")
-                } else {
-                    rule.upstream_source.to_string()
-                }
-            } else if request_url.is_none() {
-                self_hosted_url(rule, settings)
-                    .unwrap_or_else(|| rule.upstream_source.to_string())
-            } else {
-                rule.upstream_source.to_string()
-            }
-        }
+    let mode = settings.builtin_fetch_mode.trim().to_ascii_lowercase();
+    if mode == "mirror" {
+        return rule.upstream_source.to_string();
     }
+    if let Some(origin) = req_origin {
+        if mode == "self_hosted" || !crate::proxy::is_loopback_origin(&origin) {
+            return format!("{origin}{route}");
+        }
+    } else if request_url.is_none() && let Some(url) = self_hosted_url(rule, settings) {
+        return url;
+    }
+    rule.upstream_source.to_string()
 }
 
 #[cfg(test)]
@@ -316,14 +295,9 @@ mod tests {
             ),
             format!("http://127.0.0.1:27100{}", rule.route_path())
         );
-        let with_callback = RuntimeSettings {
-            public_base_url: "https://bogus-display.invalid/".into(),
-            node_mask_public_base_url: "http://host.docker.internal:27100/".into(),
-            ..RuntimeSettings::default()
-        };
         assert_eq!(
-            upstream_fetch_url_for_request(rule, &with_callback, Some("http://127.0.0.1:27100/sub")),
-            format!("http://host.docker.internal:27100{}", rule.route_path())
+            upstream_fetch_url_for_request(rule, &bogus, Some("invalid")),
+            rule.upstream_source
         );
     }
 

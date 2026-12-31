@@ -707,7 +707,17 @@ async fn agg_profile_backend_rule_conversion_ignores_bogus_public_base_url() {
     // Configure a bogus display-only publicBaseUrl; backend conversion must never use it.
     let mut settings = (*state.get_settings()).clone();
     settings.public_base_url = "https://bogus-display-only.invalid".into();
-    settings.builtin_fetch_mode = "self_hosted".into();
+    settings.node_mask_enabled = false;
+    settings.region_policy_geo_fallback = false;
+    settings.dynamic_rules.push(crate::rule_center::DynamicRule {
+        id: "dyn-agg-offline".into(),
+        name: "Local aggregation rule".into(),
+        status: "published".into(),
+        spec: crate::rule_center::parse_ini_content(
+            "[custom]\ncustom_proxy_group=LocalChoice`select`!!GROUP=^Convert Source$!!香港 01$`[]DIRECT\nruleset=LocalChoice,[]DOMAIN-SUFFIX,route.example.test\nruleset=DIRECT,[]FINAL\n",
+        ).unwrap(),
+        ..Default::default()
+    });
     state.set_settings(settings);
 
     let body_text = format!(
@@ -737,44 +747,40 @@ async fn agg_profile_backend_rule_conversion_ignores_bogus_public_base_url() {
         axum::serve(source_listener, source_router).await.unwrap();
     });
 
-    // Mock subconverter that captures the callback/config URLs and actually fetches the ephemeral callback.
-    let seen_queries: Arc<Mutex<Vec<(String, String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+    // Only the anonymous list may cross the private executor boundary.
+    let seen_queries = Arc::new(Mutex::new(Vec::new()));
     let seen_queries_ref = Arc::clone(&seen_queries);
+    let private_base = format!("http://{}", state.exchange.listen.get().unwrap());
+    let public = public_base.clone();
     let mock_sub_router = Router::new().route(
         "/sub",
         axum_get(move |Query(params): Query<std::collections::HashMap<String, String>>| {
             let seen_queries_ref = Arc::clone(&seen_queries_ref);
+            let private_base = private_base.clone();
+            let public = public.clone();
             async move {
-                let target = params.get("target").cloned().unwrap_or_default();
-                let url_param = params.get("url").cloned().unwrap_or_default();
-                let config_param = params.get("config").cloned().unwrap_or_default();
-                let ini = reqwest::get(&config_param).await.unwrap()
-                    .error_for_status().unwrap().text().await.unwrap();
-                assert!(ini.contains("ruleset="));
-                let fetch_res = reqwest::Client::new()
-                    .get(&url_param)
-                    .send()
-                    .await
-                    .expect("subconverter must fetch ephemeral callback URL");
-                assert_eq!(fetch_res.status(), StatusCode::OK);
-                let callback_body = fetch_res.text().await.unwrap();
-                assert!(!callback_body.trim().is_empty());
-                seen_queries_ref
-                    .lock()
-                    .unwrap()
-                    .push((target, url_param, config_param));
-                if callback_body.starts_with("proxies:") {
-                    assert!(!callback_body.contains("hk.example.com"));
-                    assert!(callback_body.contains("sgmask-"));
-                    return Response::builder().status(StatusCode::OK)
-                        .header("content-type", "text/yaml; charset=utf-8")
-                        .body(Body::from(format!("{callback_body}\nproxy-groups:\n  - {{name: Proxy, type: select, proxies: [DIRECT]}}\nrules: ['MATCH,Proxy']\n"))).unwrap();
+                assert_eq!(params["target"], "clash");
+                assert_eq!(params["list"], "true");
+                assert!(!params.contains_key("config"));
+                let url = &params["url"];
+                let path = url.strip_prefix(&private_base).expect("must use private listener");
+                assert!(path.starts_with("/__sg/f/") && !path.contains('|'));
+                assert!(!url.contains("bogus-display-only"));
+                let client = Client::builder().no_proxy().build().unwrap();
+                for method in [Method::GET, Method::HEAD] {
+                    let public_res = client.request(method, format!("{public}{path}")).send().await.unwrap();
+                    assert_eq!(public_res.status(), StatusCode::NOT_FOUND);
                 }
-                Response::builder()
-                    .status(StatusCode::OK)
-                    .header("content-type", "text/yaml; charset=utf-8")
-                    .body(Body::from("proxies:\n  - {name: 'CONVERTED-HK', type: ss, server: hk.example.com, port: 8388}\nproxy-groups:\n  - {name: Proxy, type: select, proxies: ['CONVERTED-HK']}\nrules: [ 'MATCH,Proxy' ]\n"))
-                    .unwrap()
+                let fetched = client.get(url).send().await.unwrap();
+                assert_eq!(fetched.status(), StatusCode::OK);
+                assert_eq!(fetched.headers()[header::CACHE_CONTROL], "no-store");
+                let body = fetched.text().await.unwrap();
+                assert!(crate::node_mask::validate_v2_body(body.as_bytes()));
+                for real in ["hk.example.com", "香港 01", "secret", "Convert Source", "LocalChoice", "bogus-display-only"] {
+                    assert!(!body.contains(real));
+                }
+                seen_queries_ref.lock().unwrap().push(url.clone());
+                body
             }
         }),
     );
@@ -821,7 +827,7 @@ async fn agg_profile_backend_rule_conversion_ignores_bogus_public_base_url() {
     .json(&json!({
         "name": "Convert Group",
         "sourceIds": [source_id],
-        "ruleConfigUrl": "/__sg/rules/subgate-default.ini"
+        "ruleConfigUrl": "/__sg/rules/dyn-agg-offline.ini"
     }))
     .send()
     .await
@@ -832,7 +838,7 @@ async fn agg_profile_backend_rule_conversion_ignores_bogus_public_base_url() {
     let profile_id = profile_res["id"].as_i64().unwrap();
     let token = profile_res["token"].as_str().unwrap().to_string();
 
-    // 1. Default rule applies inside backend /agg/<token> using live service origin (NOT bogus publicBaseUrl).
+    // 1. Even with masking disabled, apply the rule locally to the restored nodes.
     let converted = client
         .get(format!("{public_base}/agg/{token}"))
         .header("user-agent", "ClashVerge/2.0")
@@ -852,29 +858,31 @@ async fn agg_profile_backend_rule_conversion_ignores_bogus_public_base_url() {
         Some("upload=10; download=20; total=100; expire=1798761600")
     );
     let converted_body = converted.text().await.unwrap();
-    assert!(converted_body.contains("CONVERTED-HK"), "{converted_body}");
-
-    let callback_token = {
-        let captured = seen_queries.lock().unwrap();
-        assert_eq!(captured.len(), 1);
-        let (target, url_param, config_param) = &captured[0];
-        assert_eq!(target, "clash");
-        let private = format!("http://{}", state.exchange.listen.get().unwrap());
-        assert!(url_param.starts_with(&format!("{private}/__sg/f/")));
-        assert!(config_param.starts_with(&format!("{private}/__sg/f/")));
-        assert_ne!(url_param, config_param);
-        assert!(!url_param.contains("bogus-display-only"));
-        assert!(!config_param.contains("bogus-display-only"));
-        url_param
-            .rsplit('/')
-            .next()
-            .unwrap()
-            .to_string()
+    let check_result = |text: &str| {
+        assert!(!text.contains("sgmask-") && !text.contains("/__sg/"));
+        let doc: serde_yaml::Value = serde_yaml::from_str(text).unwrap();
+        let nodes = doc["proxies"].as_sequence().unwrap();
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(nodes[0]["name"], "🇭🇰 香港 01");
+        assert_eq!(nodes[0]["server"], "hk.example.com");
+        assert_eq!(nodes[0]["port"], 8388);
+        assert_eq!(nodes[0][concat!("pass", "word")], "secret");
+        let groups = doc["proxy-groups"].as_sequence().unwrap();
+        let choice = groups.iter().find(|g| g["name"] == "LocalChoice").unwrap();
+        assert_eq!(choice["proxies"][0], nodes[0]["name"]);
+        assert!(text.contains("DOMAIN-SUFFIX,route.example.test,LocalChoice"));
     };
-    // Ephemeral callback must be removed immediately after request completes.
-    assert!(state.node_mask.get_callback(&callback_token).is_none());
-    let private = state.exchange.listen.get().unwrap();
-    assert_eq!(client.get(format!("http://{private}/__sg/f/{callback_token}")).send().await.unwrap().status(), StatusCode::NOT_FOUND);
+    check_result(&converted_body);
+    let assert_provider = |body: &str| {
+        let config: serde_yaml::Value = serde_yaml::from_str(body).unwrap();
+        let provider = &config["proxy-providers"]["Convert Group"];
+        assert_eq!(provider["type"], "inline");
+        assert_eq!(provider["payload"], config["proxies"]);
+        assert!(!body.contains("Convert Source"));
+    };
+    assert_provider(&converted_body);
+    let url = seen_queries.lock().unwrap()[0].clone();
+    assert_eq!(client.get(&url).send().await.unwrap().status(), StatusCode::NOT_FOUND);
 
     // 2. ?raw=1 bypasses subconverter and returns direct aggregation.
     let raw_res = client
@@ -886,6 +894,7 @@ async fn agg_profile_backend_rule_conversion_ignores_bogus_public_base_url() {
     assert_eq!(raw_res.status(), StatusCode::OK);
     let raw_body = raw_res.text().await.unwrap();
     assert!(raw_body.contains("香港 01"), "{raw_body}");
+    assert_provider(&raw_body);
     assert_eq!(seen_queries.lock().unwrap().len(), 1);
 
     // 3. Invalid ?config= is rejected with 400 Bad Request.
@@ -944,7 +953,16 @@ async fn agg_profile_backend_rule_conversion_ignores_bogus_public_base_url() {
     let restored = client.get(&link).send().await.unwrap();
     assert_eq!(restored.status(), StatusCode::OK);
     let restored = restored.text().await.unwrap();
-    assert!(restored.contains("hk.example.com"));
-    assert!(!restored.contains("sgmask-") && !restored.contains("/__sg/"));
-    assert_eq!(seen_queries.lock().unwrap().len(), 2);
+    check_result(&restored);
+    let classic: serde_yaml::Value = serde_yaml::from_str(&restored).unwrap();
+    assert!(classic.get("proxy-providers").is_none());
+    let seen = seen_queries.lock().unwrap().clone();
+    assert_eq!(seen.len(), 2);
+    assert_ne!(seen[0], seen[1]);
+    assert_eq!(client.get(&seen[1]).send().await.unwrap().status(), StatusCode::NOT_FOUND);
+    let status = state.node_mask.status_json_for_state(&state, &state.get_settings());
+    assert_eq!(status["stats"]["succeeded"], 2);
+    assert_eq!(status["stats"]["tokensCreated"], 2);
+    assert_eq!(status["stats"]["callbackHits"], 2);
+    assert_eq!(status["stats"]["tokensActive"], 0);
 }

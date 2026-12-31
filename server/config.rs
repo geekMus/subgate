@@ -2,7 +2,7 @@ use std::env;
 use std::path::PathBuf;
 
 use crate::models::{
-    DEFAULT_AGG_REFRESH_MINUTES, DEFAULT_TRUSTED_PROXIES, RuntimeSettings,
+    DEFAULT_AGG_REFRESH_MINUTES, DEFAULT_NODE_MASK_ENABLED, DEFAULT_TRUSTED_PROXIES, RuntimeSettings,
     default_remote_config_tag_palette, default_remote_configs,
 };
 
@@ -187,14 +187,6 @@ impl ServerConfig {
                     _ => "auto".into(),
                 },
                 region_policy_geo_fallback: parse_bool("REGION_POLICY_GEO_FALLBACK", true),
-                region_policy_conflict: match env_var("REGION_POLICY_CONFLICT")
-                    .unwrap_or_default()
-                    .to_ascii_lowercase()
-                    .as_str()
-                {
-                    "geo_first" => "geo_first".into(),
-                    _ => "name_first".into(),
-                },
                 region_priority: env_var("REGION_PRIORITY")
                     .map(|raw| {
                         crate::regions::normalize_priority_codes(raw.split(','))
@@ -206,15 +198,13 @@ impl ServerConfig {
                 short_link_enabled: true,
                 short_link_default_ttl_days: 90,
                 short_link_sliding_renewal: true,
-                short_link_public_base_url: String::new(),
                 short_link_create_per_minute: 10,
                 public_page_enabled: true,
                 public_convert_enabled: true,
                 public_aggregation_enabled: true,
                 remote_configs: default_remote_configs(),
                 remote_config_tag_palette: default_remote_config_tag_palette(),
-                node_mask_enabled: parse_bool("NODE_MASK_ENABLED", false),
-                node_mask_public_base_url: env_var("NODE_MASK_PUBLIC_BASE_URL").unwrap_or_default(),
+                node_mask_enabled: parse_bool("NODE_MASK_ENABLED", DEFAULT_NODE_MASK_ENABLED),
                 agg_default_refresh_minutes: DEFAULT_AGG_REFRESH_MINUTES,
                 proxy_mode: crate::net_proxy::PROXY_MODE_DIRECT.into(),
                 proxy_url: String::new(),

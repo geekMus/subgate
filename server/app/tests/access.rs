@@ -15,7 +15,7 @@ async fn public_port_hides_admin_surface_and_admin_requires_login() {
         ..RuntimeSettings::default()
     };
     let state = AppState::new(cfg).unwrap();
-    let (public_base, admin_base) = spawn_dual(state).await;
+    let (public_base, admin_base) = spawn_dual(state.clone()).await;
     let client = Client::new();
     let no_redirect = Client::builder()
         .redirect(reqwest::redirect::Policy::none())
@@ -85,7 +85,20 @@ async fn public_port_hides_admin_surface_and_admin_requires_login() {
             .unwrap();
         assert_eq!(res.status(), StatusCode::FORBIDDEN, "blocked path {path}");
     }
-    // /sub stays reachable on the public listener (502 because the seeded upstream is unreachable).
+    // A fresh instance must refuse protected requests without a usable executor.
+    assert!(state.get_settings().node_mask_enabled);
+    let protected = client
+        .get(format!("{public_base}/sub?target=clash&url=https%3A%2F%2Fexample.com%2Fsub"))
+        .send().await.unwrap();
+    assert_eq!(protected.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let failure: serde_json::Value = protected.json().await.unwrap();
+    assert_eq!(failure["reason"], "backend_unavailable");
+    assert_eq!(failure["retryable"], true);
+
+    // Explicit opt-out retains the ordinary gateway's 502 error contract.
+    let mut settings = (*state.get_settings()).clone();
+    settings.node_mask_enabled = false;
+    state.set_settings(settings);
     let sub = client
         .get(format!(
             "{public_base}/sub?target=clash&url=https%3A%2F%2Fexample.com%2Fsub%3Ftoken%3Dabc"

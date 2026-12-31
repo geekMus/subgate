@@ -27,12 +27,30 @@ impl Failure {
     pub const UNAVAILABLE: Self = Self::new(503, "backend_unavailable", true);
     pub const UNREACHABLE: Self = Self::new(503, "callback_unreachable", true);
     pub const UNSUPPORTED: Self = Self::new(422, "backend_capability_missing", false);
+    pub const SELF: Self = Self::new(422, "backend_self_reference", false);
+    pub const CYCLE: Self = Self::new(422, "cascade_loop", false);
+    pub const DEPTH: Self = Self::new(422, "cascade_depth_exceeded", false);
+    pub const NO_EXECUTOR: Self = Self::new(503, "backend_no_executor", true);
+    pub const PROTOCOL: Self = Self::new(422, "native_protocol_missing", false);
+    pub const BAD_CAPS: Self = Self::new(422, "backend_capability_invalid", false);
     pub const RULE: Self = Self::new(422, "rule_snapshot_unsupported", false);
     pub const AUTH: Self = Self::new(503, "backend_auth_required", false);
     pub const TIMEOUT: Self = Self::new(504, "backend_timeout", true);
     pub const OUTPUT: Self = Self::new(502, "conversion_result_invalid", false);
     pub const TARGET: Self = Self::new(422, "target_unsupported", false);
     pub const DISABLED: Self = Self::new(404, "service_disabled", false);
+
+    /// A direct 422 can travel back as a valid peer's ready=false (503).
+    /// Only the stable cause survives that boundary, not the transport status.
+    pub(super) fn relay_cause(self) -> Option<Self> {
+        if self.reason == Self::SELF.reason || self.reason == Self::CYCLE.reason {
+            Some(Self::CYCLE)
+        } else if self.reason == Self::DEPTH.reason {
+            Some(Self::DEPTH)
+        } else {
+            None
+        }
+    }
 
     pub fn cached(self) -> CachedResponse {
         let (code, message) = match self.status {
@@ -45,6 +63,10 @@ impl Failure {
             413 => (
                 "payload_too_large",
                 "Conversion payload exceeds the service limit.",
+            ),
+            422 if self.reason == "rule_dependency_unsupported" => (
+                "conversion_unsupported",
+                "A rule dependency is unsupported. Check the selected rule and its lists.",
             ),
             422 => (
                 "conversion_unsupported",

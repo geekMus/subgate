@@ -3,8 +3,8 @@ use axum::extract::Query;
 use reqwest::RequestBuilder;
 use serde_json::Value;
 
-const CAP: &str = "/api/exchange/v1/capabilities";
-const CONVERT: &str = "/api/exchange/v1/convert";
+const CAP: &str = "/api/exchange/v2/capabilities";
+const CONVERT: &str = "/api/exchange/v2/convert";
 const ADMIN: &str = "/api/admin/exchange";
 
 // Never follow redirects or pass a loopback callback through an environment proxy.
@@ -41,8 +41,8 @@ async fn rejected(req: RequestBuilder, status: u16, reason: &str) {
     assert_eq!(data["status"], status);
 }
 
-async fn payload(state: &AppState) -> Value {
-    let masked = crate::node_mask::prepare_remote_snapshot(
+async fn submission(state: &AppState) -> Value {
+    let masked = crate::node_mask::prepare_v2_snapshot(
         state,
         "target=clash",
         &HeaderMap::new(),
@@ -51,8 +51,8 @@ async fn payload(state: &AppState) -> Value {
     ).await.unwrap();
     let source = String::from_utf8(masked.sources()[0].1.to_vec()).unwrap();
     masked.finish_success();
-    assert!(crate::node_mask::validate_snapshot_body(source.as_bytes()));
-    json!({"version":1, "target":"clash", "sources":[source], "options":{}, "rule":null})
+    assert!(crate::node_mask::validate_v2_body(source.as_bytes()));
+    json!({"version":2,"requestId":"1234567890abcdef1234567890abcdef","target":"clash","sources":[source],"cascade":{"nonce":"1234567890abcdef1234567890abcdef","via":["1234567890abcdef1234567890abcdef"],"work":16,"budgetMs":5000}})
 }
 
 fn admin_cookie(state: &AppState) -> String {
@@ -80,11 +80,11 @@ async fn capabilities_admin_auth_credential_lifecycle_and_master_switch() {
     let client = local_client();
     let root = format!("{admin}{ADMIN}");
     let caps = || client.get(format!("{public}{CAP}"));
-    let input = payload(&state).await;
+    let input = submission(&state).await;
     let convert = || client.post(format!("{public}{CONVERT}")).json(&input);
     let initial = ok_json(caps()).await;
     assert_eq!(initial["protocol"], "subgate");
-    assert_eq!(initial["version"], 1);
+    assert_eq!(initial["version"], 2);
     assert_eq!(initial["access"], "public");
     assert_eq!(initial["ready"], false);
     assert_eq!(initial["ruleSnapshot"], true);
@@ -95,7 +95,15 @@ async fn capabilities_admin_auth_credential_lifecycle_and_master_switch() {
             .iter()
             .any(|t| t == "clash")
     );
-    rejected(convert(), 503, "backend_unavailable").await;
+    rejected(convert(), 503, "backend_no_executor").await;
+    for request in [
+        client.get(format!("{public}/api/exchange/v1/capabilities")),
+        client
+            .post(format!("{public}/api/exchange/v1/convert"))
+            .json(&input),
+    ] {
+        assert_eq!(send(request).await.status(), StatusCode::NOT_FOUND);
+    }
 
     // The protected router must authenticate before body extraction or mutation.
     for req in [
@@ -115,7 +123,7 @@ async fn capabilities_admin_auth_credential_lifecycle_and_master_switch() {
     rejected(convert(), 401, "credential_required").await;
     let token = issue(&client, &admin, &cookie).await;
     let valid = || convert().bearer_auth(&token);
-    rejected(valid(), 503, "backend_unavailable").await;
+    rejected(valid(), 503, "backend_no_executor").await;
     let listing = ok_json(auth(client.get(&root))).await;
     assert!(!listing.to_string().contains(&token));
     let record = &listing["credentials"][0];
@@ -125,7 +133,7 @@ async fn capabilities_admin_auth_credential_lifecycle_and_master_switch() {
     for enabled in [false, true] {
         ok_json(auth(client.put(&item)).json(&json!({"enabled":enabled}))).await;
         if enabled {
-            rejected(valid(), 503, "backend_unavailable").await;
+            rejected(valid(), 503, "backend_no_executor").await;
         } else {
             rejected(valid(), 403, "access_denied").await;
         }
@@ -152,7 +160,7 @@ async fn rejects_invalid_snapshots_options_and_capacity_before_dispatch() {
     let (state, public, _, _) = test_admin_state().await;
     let client = local_client();
     let endpoint = format!("{public}{CONVERT}");
-    let input = payload(&state).await;
+    let input = submission(&state).await;
     let post = |value: &Value| client.post(&endpoint).json(value);
     let mut invalid = input.clone();
     invalid["sources"][0] = json!(format!(
@@ -160,6 +168,17 @@ async fn rejects_invalid_snapshots_options_and_capacity_before_dispatch() {
         input["sources"][0].as_str().unwrap()
     ));
     rejected(post(&invalid), 400, "invalid_payload").await;
+    for (key, value) in [
+        ("version", json!(1)),
+        ("requestId", json!("not-a-request-id")),
+        ("rule", Value::Null),
+        ("sources", json!([LOCAL_NODE])),
+        ("sources", json!([input["sources"][0], input["sources"][0]])),
+    ] {
+        let mut invalid = input.clone();
+        invalid[key] = value;
+        rejected(post(&invalid), 400, "invalid_payload").await;
+    }
     for options in [
         json!({"config":"true"}),
         json!({"udp":"maybe"}),
@@ -190,7 +209,7 @@ async fn rejects_invalid_snapshots_options_and_capacity_before_dispatch() {
         .collect();
     rejected(post(&input), 503, "capacity_exhausted").await;
     drop(permits);
-    rejected(post(&input), 503, "backend_unavailable").await;
+    rejected(post(&input), 503, "backend_no_executor").await;
 }
 
 #[derive(Clone)]
@@ -202,9 +221,8 @@ struct Converter {
     callback: Share<Option<String>>,
 }
 
-// A local region repair would replace DIRECT with the HK member. The receiver must
-// return the converter's exact bytes and leave that decision to the origin gateway.
-const GROUPS: &str = "- {name: '🇭🇰 net-abc1-hk-01-xyz', type: socks5, server: fixture.invalid, port: 443}\nproxy-groups:\n- {name: '🇭🇰 香港节点', type: url-test, proxies: [DIRECT]}\n";
+// The executor may return extra policy. Only the verified node order may leave the gateway.
+const GROUPS: &str = "proxy-groups:\n- {name: '🇭🇰 香港节点', type: url-test, proxies: [DIRECT]}\n";
 
 async fn mock_convert(
     State(mock): State<Converter>,
@@ -214,6 +232,9 @@ async fn mock_convert(
     assert!(!headers.contains_key(header::AUTHORIZATION));
     assert!(!query.contains_key("token"));
     assert_eq!(query["target"], "clash");
+    assert_eq!(query["list"], "true");
+    assert_eq!(query["emoji"], "false");
+    assert!(!query.contains_key("config"));
     let callback = &query["url"];
     let path = callback
         .strip_prefix(&mock.private)
@@ -235,15 +256,18 @@ async fn mock_convert(
 }
 
 #[tokio::test]
-async fn bearer_conversion_pulls_private_snapshot_once_and_preserves_converter_output() {
+async fn bearer_conversion_pulls_private_snapshot_once_and_returns_only_verified_order() {
     let (state, public, admin, _) = test_admin_state().await;
     let client = local_client();
     let cookie = admin_cookie(&state);
     let token = issue(&client, &admin, &cookie).await;
-    let input = payload(&state).await;
+    let input = submission(&state).await;
     let source = input["sources"][0].as_str().unwrap().to_owned();
-    let expected = format!("{source}{GROUPS}");
-    assert!(crate::region_groups::repair_clash_yaml(expected.as_bytes(), false).is_some());
+    let nodes: Value = serde_yaml::from_str(&source).unwrap();
+    let expected = json!({
+        "version": 2, "target": "clash", "requestId": input["requestId"],
+        "order": [nodes["proxies"][0]["name"]]
+    });
     let private = format!("http://{}", state.exchange.listen.get().unwrap());
     let callback = share(None);
     let mock = Converter {
@@ -283,7 +307,8 @@ async fn bearer_conversion_pulls_private_snapshot_once_and_preserves_converter_o
     .await;
     assert_eq!(res.status(), StatusCode::OK);
     assert_eq!(res.headers()[header::CACHE_CONTROL], "no-store");
-    assert!(res.bytes().await.unwrap().as_ref() == expected.as_bytes());
+    assert_eq!(res.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+    assert_eq!(res.json::<Value>().await.unwrap(), expected);
     assert!(state.region_diagnostics().is_empty());
     let url = callback
         .lock()
@@ -325,7 +350,6 @@ impl SubRoute {
         let (state, public, admin, _) = test_admin_state().await;
         let mut settings = (*state.get_settings()).clone();
         settings.node_mask_enabled = true;
-        settings.node_mask_public_base_url.clear();
         settings.public_base_url.clear();
         settings.region_policy_geo_fallback = false;
         state.set_settings(settings);
@@ -401,7 +425,7 @@ impl SubRoute {
 }
 
 #[tokio::test]
-async fn masked_sub_rejects_legacy_without_public_callback_but_plain_sub_still_works() {
+async fn masked_sub_rejects_legacy_but_plain_sub_still_works() {
     let app = SubRoute::new().await;
     let (id, legacy) = app.legacy().await;
     rejected(
@@ -425,6 +449,42 @@ async fn masked_sub_rejects_legacy_without_public_callback_but_plain_sub_still_w
 }
 
 #[tokio::test]
+async fn private_probe_reads_only_one_anonymous_list_and_no_config() {
+    let app = SubRoute::new().await;
+    let router = Router::new().route(
+        "/sub",
+        axum_get(|Query(q): Query<HashMap<String, String>>| async move {
+            assert_eq!(q["target"], "clash");
+            assert_eq!(q["list"], "true");
+            assert!(!q.contains_key("config"));
+            assert!(!q["url"].contains('|'));
+            let response = send(local_client().get(&q["url"])).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let text = response.text().await.unwrap();
+            let doc: Value = serde_yaml::from_str(&text).unwrap();
+            assert_eq!(doc["proxies"].as_array().unwrap().len(), 1);
+            assert_eq!(doc["proxies"][0]["name"], "SG-CHECK");
+            text
+        }),
+    );
+    let (id, hits) = app.backend("private_pull", router).await;
+    let url = format!("{}{ADMIN}/backends", app.admin);
+    let cookie = admin_cookie(&app.state);
+    ok_json(
+        app.client
+            .post(format!("{url}/{id}/probe"))
+            .header(header::COOKIE, &cookie),
+    )
+    .await;
+    let listing = ok_json(app.client.get(url).header(header::COOKIE, &cookie)).await;
+    let item = &listing["items"][0];
+    assert_eq!(item["mask"], true);
+    assert!(item.get("version").is_none());
+    assert_eq!(hits.load(Ordering::Relaxed), 1);
+    assert_eq!(app.reads.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
 async fn masked_sub_skips_incompatible_canary_before_single_attempt_and_serves_head() {
     let app = SubRoute::new().await;
     let (legacy_id, legacy) = app.legacy().await;
@@ -435,6 +495,8 @@ async fn masked_sub_skips_incompatible_canary_before_single_attempt_and_serves_h
     let router = Router::new().route(
         "/sub",
         axum_get(move |Query(q): Query<HashMap<String, String>>| async move {
+            assert_eq!(q["list"], "true");
+            assert!(!q.contains_key("config"));
             let url = &q["url"];
             assert!(url.starts_with(&private));
             assert!(!url.contains("/fixture"));
@@ -446,6 +508,8 @@ async fn masked_sub_skips_incompatible_canary_before_single_attempt_and_serves_h
                 .map_err(reqwest::Error::without_url)
                 .unwrap();
             assert!(!body.contains("local-node.invalid"));
+            assert!(!body.contains("local-fixture"));
+            assert!(crate::node_mask::validate_v2_body(body.as_bytes()));
             assert!(body.contains("sgmask-"));
             body
         }),
@@ -484,10 +548,15 @@ async fn dynamic_rule_for_unsupported_target_fails_before_source_or_backend_io()
         )
         .await;
     let config = crate::rule_center::dynamic_rule_route_path(crate::rule_center::DEFAULT_RULE_ID);
-    let req = app
-        .request(Method::GET, "singbox")
-        .query(&[("config", config)]);
-    rejected(req, 422, "target_unsupported").await;
+    for (target, reason) in [
+        ("unknown", "target_unsupported"),
+        ("ss", "rule_not_representable"),
+    ] {
+        let req = app
+            .request(Method::GET, target)
+            .query(&[("config", &config)]);
+        rejected(req, 422, reason).await;
+    }
     assert!(app.last_attempts().is_empty());
     assert_eq!(app.reads.load(Ordering::Relaxed), 0);
     assert_eq!(hits.load(Ordering::Relaxed), 0);
@@ -539,6 +608,32 @@ async fn masked_sub_rejects_success_without_private_callback_read() {
     assert_eq!(app.last_attempts(), [id]);
     assert_eq!(app.reads.load(Ordering::Relaxed), 1);
     assert_eq!(hits.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn private_normalization_rejects_changed_node_identity_without_legacy_fallback() {
+    let app = SubRoute::new().await;
+    let (_, legacy) = app.legacy().await;
+    let router = Router::new().route(
+        "/sub",
+        axum_get(|Query(q): Query<HashMap<String, String>>| async move {
+            let res = send(local_client().get(&q["url"])).await;
+            let body = res.text().await.unwrap();
+            assert!(crate::node_mask::validate_v2_body(body.as_bytes()));
+            body.replace(".invalid", ".example")
+        }),
+    );
+    let (id, hits) = app.backend("private_pull", router).await;
+    rejected(
+        app.request(Method::GET, "clash"),
+        502,
+        "conversion_result_invalid",
+    )
+    .await;
+    assert_eq!(app.last_attempts(), [id]);
+    assert_eq!(app.reads.load(Ordering::Relaxed), 1);
+    assert_eq!(hits.load(Ordering::Relaxed), 1);
+    assert_eq!(legacy.load(Ordering::Relaxed), 0);
 }
 
 #[tokio::test]
@@ -623,7 +718,12 @@ async fn exchange_backend_policy_enforces_auto_transport_and_legacy_guard() {
     let cookie = admin_cookie(&app.state);
     let private_id = seed_test_backend(&app.state, "lan", "http://127.0.0.1:25501", "");
     let http_id = seed_test_backend(&app.state, "pub-http", "http://converter.example.com", "");
-    let https_id = seed_test_backend(&app.state, "pub-https", "https://third-party.example.com", "");
+    let https_id = seed_test_backend(
+        &app.state,
+        "pub-https",
+        "https://third-party.example.com",
+        "",
+    );
 
     let get_items = || async {
         ok_json(
@@ -644,6 +744,7 @@ async fn exchange_backend_policy_enforces_auto_transport_and_legacy_guard() {
     };
 
     let items = get_items().await;
+    assert!(items.iter().all(|entry| entry.get("version").is_none()));
     let item = |list: &[Value], id: i64| list.iter().find(|v| v["id"] == id).unwrap().clone();
     assert_eq!(item(&items, private_id)["autoTransport"], "private_pull");
     assert_eq!(item(&items, private_id)["canAllowLegacy"], false);
@@ -661,39 +762,56 @@ async fn exchange_backend_policy_enforces_auto_transport_and_legacy_guard() {
         json!({"mode": "native_push"}),
         json!({"mode": "legacy"}),
     ] {
-        assert_eq!(send(put_backend(private_id, body)).await.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            send(put_backend(private_id, body)).await.status(),
+            StatusCode::BAD_REQUEST
+        );
     }
     let private_cb = format!("http://{}", app.state.exchange.listen.get().unwrap());
     assert_eq!(
-        send(put_backend(private_id, json!({"callbackBase": private_cb}))).await.status(),
+        send(put_backend(private_id, json!({"callbackBase": private_cb})))
+            .await
+            .status(),
         StatusCode::OK
     );
 
     // Public HTTP backend forbids allowLegacy and callbackBase.
     assert_eq!(
-        send(put_backend(http_id, json!({"allowLegacy": true}))).await.status(),
+        send(put_backend(http_id, json!({"allowLegacy": true})))
+            .await
+            .status(),
         StatusCode::BAD_REQUEST
     );
     assert_eq!(
-        send(put_backend(http_id, json!({"callbackBase": private_cb}))).await.status(),
+        send(put_backend(http_id, json!({"callbackBase": private_cb})))
+            .await
+            .status(),
         StatusCode::BAD_REQUEST
     );
 
     // Public HTTPS backend rejects contradictory legacy+credential, allows explicit legacy toggle.
     assert_eq!(
-        send(put_backend(https_id, json!({"allowLegacy": true, "credential": "secret"})))
-            .await
-            .status(),
+        send(put_backend(
+            https_id,
+            json!({"allowLegacy": true, "credential": "secret"})
+        ))
+        .await
+        .status(),
         StatusCode::BAD_REQUEST
     );
     assert_eq!(
-        send(put_backend(https_id, json!({"allowLegacy": true, "mode": "auto"})))
-            .await
-            .status(),
+        send(put_backend(
+            https_id,
+            json!({"allowLegacy": true, "mode": "auto"})
+        ))
+        .await
+        .status(),
         StatusCode::BAD_REQUEST
     );
     assert_eq!(
-        send(put_backend(https_id, json!({"allowLegacy": true}))).await.status(),
+        send(put_backend(https_id, json!({"allowLegacy": true})))
+            .await
+            .status(),
         StatusCode::OK
     );
     let items = get_items().await;
@@ -702,7 +820,9 @@ async fn exchange_backend_policy_enforces_auto_transport_and_legacy_guard() {
     assert!(!crate::exchange::requires_native(&app.state));
 
     assert_eq!(
-        send(put_backend(https_id, json!({"allowLegacy": false}))).await.status(),
+        send(put_backend(https_id, json!({"allowLegacy": false})))
+            .await
+            .status(),
         StatusCode::OK
     );
     let items = get_items().await;

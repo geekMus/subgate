@@ -58,6 +58,8 @@ async fn full_gateway_integration_flow() {
     cfg.host = "127.0.0.1".into();
     cfg.port = 0;
     cfg.admin_password = Some("test-admin-secret".into());
+    // This fixture asserts the ordinary converter's forwarded query and headers.
+    cfg.default_settings.node_mask_enabled = false;
     cfg.default_settings.version_provider = "mus".into();
     cfg.db_path = ":memory:".into();
     cfg.dev_frontend_url = None;

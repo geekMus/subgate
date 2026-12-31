@@ -1542,13 +1542,7 @@ async function loadSettings() {
   loadingSettings.value = true;
   loadError.value = "";
   try {
-    const raw = { ...DEFAULT_SETTINGS, ...(await api.getSettings()) };
-    const unifiedBase = (raw.publicBaseUrl || raw.shortLinkPublicBaseUrl || "").trim();
-    const settings = {
-      ...raw,
-      publicBaseUrl: unifiedBase,
-      shortLinkPublicBaseUrl: unifiedBase,
-    };
+    const settings = { ...DEFAULT_SETTINGS, ...(await api.getSettings()) };
     commitSettings(settings);
     savedConvertEnabled.value = settings.publicConvertEnabled;
     applyBranding(settings);
@@ -1663,7 +1657,6 @@ function settingsPayload(): RuntimeSettings {
     shortLinkCreatePerMinute: inRange(f.shortLinkCreatePerMinute, 1, 1000)
       ? f.shortLinkCreatePerMinute
       : d.shortLinkCreatePerMinute,
-    shortLinkPublicBaseUrl: publicBase,
     remoteConfigs: f.remoteConfigs.map((item) => ({
       group: item.group.trim(),
       label: item.label.trim(),

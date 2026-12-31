@@ -27,6 +27,7 @@ describe("Subgate runtime listener contract", () => {
     for (const [key, port] of Object.entries(defaults)) {
       expect(resolveDefaults(String(subgate.environment[key]))).toBe(port);
     }
+    expect(subgate.environment.NODE_MASK_ENABLED).toBe("${NODE_MASK_ENABLED:-true}");
     expect(subgate.ports.map(resolveDefaults).sort()).toEqual([
       "0.0.0.0:27100:27100",
       "127.0.0.1:27101:27101",

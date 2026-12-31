@@ -1,25 +1,18 @@
-//! v1 is a one-hop conversion protocol, not a general URL proxy. Only the origin
-//! gateway owns the restoration map and applies the selected rule's postprocessor.
-use super::{Failure, backends, cascade, rules::RuleSnapshot, transport};
-use crate::{
-    app::AppState, cache::CachedResponse, net_guard::read_response_bytes_limited, upstream::Backend,
-};
+//! Native exchange accepts only anonymous node material. The origin owns restoration and policy.
+use super::{Failure, backends, cascade, formats, v2};
+use crate::{app::AppState, net_guard::read_response_bytes_limited, upstream::Backend};
 use axum::{
     Json, Router,
-    body::{Body, to_bytes},
+    body::to_bytes,
     extract::{ConnectInfo, Request, State},
-    http::{StatusCode, header},
+    http::header,
     response::{IntoResponse, Response},
     routing::{get, post},
 };
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, net::SocketAddr, time::Duration};
+use std::{net::SocketAddr, time::Duration};
 
-const VERSION: u8 = 1;
 pub(super) const LIMIT: usize = 16 * 1024 * 1024;
-const CAP: &str = "/api/exchange/v1/capabilities";
-const SUBMIT: &str = "/api/exchange/v1/convert";
-pub(super) const TARGETS: &[&str] = &["clash", "mihomo", "clashr"];
 pub(super) const MAX_SOURCES: usize = 16;
 pub(super) const MAX_NODES: usize = 3000;
 pub(super) const MAX_SOURCE_BYTES: usize = 8 * 1024 * 1024;
@@ -37,148 +30,42 @@ pub(super) const V2_PROTOCOLS: &[&str] = &[
     "http",
 ];
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub(super) struct Payload {
-    pub(super) version: u8,
-    pub target: String,
-    pub sources: Vec<String>,
-    pub options: BTreeMap<String, String>,
-    pub rule: Option<RuleSnapshot>,
-}
-
-pub(super) fn validate_sources(sources: &[String], v2: bool) -> Result<(), Failure> {
+pub(super) fn validate_sources(sources: &[String]) -> Result<(), Failure> {
     if sources.is_empty()
-        || sources.len() > 16
-        || sources.iter().map(String::len).sum::<usize>() > 8 * 1024 * 1024
+        || sources.len() > MAX_SOURCES
+        || sources.iter().map(String::len).sum::<usize>() > MAX_SOURCE_BYTES
     {
         return Err(Failure::LARGE);
     }
-    if sources.iter().any(|src| {
-        if v2 {
-            !crate::node_mask::validate_v2_body(src.as_bytes())
-        } else {
-            !crate::node_mask::validate_snapshot_body(src.as_bytes())
-        }
-    }) {
+    if sources
+        .iter()
+        .any(|src| !crate::node_mask::validate_v2_body(src.as_bytes()))
+    {
         return Err(Failure::INVALID);
     }
     if sources
         .iter()
         .map(|s| s.lines().filter(|l| l.starts_with("- ")).count())
         .sum::<usize>()
-        > 3000
+        > MAX_NODES
     {
         return Err(Failure::LARGE);
     }
     Ok(())
 }
 
-impl Payload {
-    fn validate_options(options: &BTreeMap<String, String>) -> Result<(), Failure> {
-        for (k, v) in options {
-            if !matches!(
-                k.as_str(),
-                "emoji"
-                    | "udp"
-                    | "xudp"
-                    | "tfo"
-                    | "scv"
-                    | "fdn"
-                    | "append_type"
-                    | "tls13"
-                    | "sort"
-                    | "new_name"
-                    | "clash.doh"
-                    | "expand"
-                    | "list"
-                    | "insert"
-            ) || !matches!(v.as_str(), "true" | "false" | "1" | "0")
-            {
-                return Err(Failure::INVALID);
-            }
-            if k == "insert" && matches!(v.as_str(), "1" | "true") {
-                return Err(Failure::UNSUPPORTED);
-            }
-        }
-        Ok(())
-    }
-    pub(super) fn validate(&self) -> Result<(), Failure> {
-        if self.version != VERSION || !TARGETS.contains(&self.target.as_str()) {
-            return Err(Failure::TARGET);
-        }
-        validate_sources(&self.sources, false)?;
-        Self::validate_options(&self.options)?;
-        if let Some(rule) = &self.rule {
-            rule.validate()?;
-        }
-        Ok(())
-    }
-    pub(super) fn options(query: &str) -> Result<BTreeMap<String, String>, Failure> {
-        let mut options = BTreeMap::new();
-        for (k, v) in url::form_urlencoded::parse(query.as_bytes()) {
-            let name = k.to_ascii_lowercase();
-            match name.as_str() {
-                "url" | "config" | "target" | "filename" | "token" => continue,
-                "interval" if v.parse::<u32>().is_ok() => continue,
-                "exclude" | "include" | "rename" | "dev_id" if v.is_empty() => continue,
-                "surge.doh" | "singbox.ipv6" => continue,
-                "insert" if v == "true" || v == "1" => return Err(Failure::UNSUPPORTED),
-                _ => {
-                    if options.insert(name, v.into_owned()).is_some() {
-                        return Err(Failure::INVALID);
-                    }
-                }
-            }
-        }
-        options.insert("emoji".into(), "false".into());
-        Self::validate_options(&options).map_err(|_| Failure::UNSUPPORTED)?;
-        Ok(options)
-    }
-    pub(super) fn build(
-        target: &str,
-        query: &str,
-        sources: &[(String, bytes::Bytes)],
-        rule: Option<RuleSnapshot>,
-    ) -> Result<Self, Failure> {
-        let options = Self::options(query)?;
-        let sources = sources
-            .iter()
-            .map(|(prefix, b)| {
-                if !prefix.is_empty() {
-                    return Err(Failure::UNSUPPORTED);
-                }
-                String::from_utf8(b.to_vec()).map_err(|_| Failure::INVALID)
-            })
-            .collect::<Result<_, _>>()?;
-        let payload = Self {
-            version: VERSION,
-            target: target.into(),
-            sources,
-            options,
-            rule,
-        };
-        payload.validate().map_err(|e| {
-            if e == Failure::INVALID {
-                Failure::UNSUPPORTED
-            } else {
-                e
-            }
-        })?;
-        Ok(payload)
-    }
-}
-
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Capabilities {
     protocol: String,
-    pub version: u8,
+    version: u8,
     access: String,
     pub rule_snapshot: bool,
     pub targets: Vec<String>,
     pub max_bytes: usize,
     pub ready: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub features: Vec<String>,
     #[serde(default)]
@@ -192,57 +79,29 @@ pub(super) struct Capabilities {
 }
 async fn capabilities(
     State(state): State<AppState>,
-    uri: axum::http::Uri,
     headers: axum::http::HeaderMap,
 ) -> Result<Response, Failure> {
     let access = state.exchange.access.mode();
     if access == "disabled" || !state.get_settings().public_convert_enabled {
         return Err(Failure::DISABLED);
     }
-    let v2 = uri.path() == super::v2::CAP;
-    let targets = if v2 { super::formats::TARGETS } else { TARGETS };
-    let features = if v2 {
-        super::formats::FEATURES
-            .iter()
-            .map(|s| s.to_string())
-            .collect()
-    } else {
-        Vec::new()
-    };
     let mut caps = Capabilities {
         protocol: "subgate".into(),
-        version: if v2 { 2 } else { 1 },
+        version: 2,
         access,
         rule_snapshot: true,
-        targets: targets.iter().map(|s| s.to_string()).collect(),
-        features,
+        targets: formats::TARGETS.iter().map(|s| s.to_string()).collect(),
+        features: formats::FEATURES.iter().map(|s| s.to_string()).collect(),
         max_bytes: LIMIT,
-        max_sources: 16,
-        max_nodes: 3000,
-        max_source_bytes: 8 * 1024 * 1024,
-        protocols: [
-            "ss",
-            "ssr",
-            "vmess",
-            "vless",
-            "trojan",
-            "hysteria",
-            "hysteria2",
-            "tuic",
-            "anytls",
-            "socks5",
-        ]
-        .iter()
-        .copied()
-        .chain(v2.then_some("http"))
-        .map(|s| s.to_string())
-        .collect(),
+        max_sources: MAX_SOURCES,
+        max_nodes: MAX_NODES,
+        max_source_bytes: MAX_SOURCE_BYTES,
+        protocols: V2_PROTOCOLS.iter().map(|s| s.to_string()).collect(),
         ready: backends::has_executor(&state),
+        reason: None,
     };
-    if v2 {
-        let path = cascade::Trace::probe(&state, &headers)?;
-        cascade::advertise(&state, &mut caps, &path).await;
-    }
+    let path = cascade::Trace::probe(&state, &headers)?;
+    cascade::advertise(&state, &mut caps, &path).await;
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(caps)).into_response())
 }
 
@@ -304,40 +163,21 @@ async fn convert(
         .await
         .map_err(|_| Failure::TIMEOUT)?
         .map_err(|_| Failure::LARGE)?;
-    if parts.uri.path() == super::v2::SUBMIT {
-        let job = tokio::task::spawn_blocking(move || {
-            let mut item: super::v2::Submission =
-                serde_json::from_slice(&data).map_err(|_| Failure::INVALID)?;
-            item.validate()?;
-            Ok::<_, Failure>(item)
-        })
-        .await
-        .map_err(|_| Failure::INVALID)??;
-        return super::v2::receive(&state, &ip, job, started).await;
-    }
-    let payload = tokio::task::spawn_blocking(move || {
-        let payload: Payload = serde_json::from_slice(&data).map_err(|_| Failure::INVALID)?;
-        payload.validate()?;
-        Ok::<_, Failure>(payload)
+    let job = tokio::task::spawn_blocking(move || {
+        let mut item: v2::Submission =
+            serde_json::from_slice(&data).map_err(|_| Failure::INVALID)?;
+        item.validate()?;
+        Ok::<_, Failure>(item)
     })
     .await
     .map_err(|_| Failure::INVALID)??;
-    let response = transport::receive(&state, &ip, &payload).await?;
-    Ok(Response::builder()
-        .status(StatusCode::OK)
-        .header(header::CACHE_CONTROL, "no-store")
-        .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
-        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
-        .body(Body::from(response.body))
-        .unwrap())
+    v2::receive(&state, &ip, job, started).await
 }
 
 pub fn public_routes() -> Router<AppState> {
     Router::new()
-        .route(super::v2::CAP, get(capabilities))
-        .route(super::v2::SUBMIT, post(convert))
-        .route(CAP, get(capabilities))
-        .route(SUBMIT, post(convert))
+        .route(v2::CAP, get(capabilities))
+        .route(v2::SUBMIT, post(convert))
 }
 
 fn endpoint(b: &Backend, path: &str) -> Result<String, Failure> {
@@ -352,106 +192,112 @@ fn endpoint(b: &Backend, path: &str) -> Result<String, Failure> {
     }
     Ok(format!("{}{path}", b.url.trim_end_matches('/')))
 }
+
+// Never relay peer-provided text, URLs or arbitrary reason strings to operators.
+async fn response_reason(res: reqwest::Response) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Reason {
+        reason: String,
+        status: u16,
+    }
+    let status = res.status().as_u16();
+    let bytes = read_response_bytes_limited(res, 8192).await.ok()?;
+    let error: Reason = serde_json::from_slice(&bytes).ok()?;
+    (error.status == status).then_some(error.reason)
+}
+
+fn cascade_failure(reason: Option<&str>, direct: bool) -> Option<Failure> {
+    match reason? {
+        "backend_self_reference" if direct => Some(Failure::SELF),
+        "backend_self_reference" | "cascade_loop" => Some(Failure::CYCLE),
+        "cascade_depth_exceeded" => Some(Failure::DEPTH),
+        _ => None,
+    }
+}
+
 pub(super) async fn discover(
     s: &AppState,
     b: &Backend,
     transit: Option<cascade::Trace>,
 ) -> Result<Capabilities, Failure> {
-    // Fall back only when the v2 route is not implemented. Never treat an authentication,
-    // transport, schema or capacity failure as permission to send a less protected request.
-    for (version, path) in [(2, super::v2::CAP), (1, CAP)] {
-        if version == 1 && transit.is_some() {
-            return Err(Failure::UNSUPPORTED);
-        }
-        let mut request = s.exchange.http.get(endpoint(b, path)?);
-        if version == 2 {
-            let route = transit
-                .clone()
-                .unwrap_or_else(|| cascade::Trace::origin(s, Duration::from_secs(6)));
-            request = request.header(
-                cascade::HEADER,
-                serde_json::to_string(&route).map_err(|_| Failure::INVALID)?,
-            );
-        }
-        let res = request.send().await.map_err(|_| Failure::UNAVAILABLE)?;
-        if version == 2 && matches!(res.status().as_u16(), 404 | 405) {
-            continue;
-        }
-        if !res.status().is_success() {
-            return Err(match res.status().as_u16() {
-                401 | 403 => Failure::AUTH,
-                429 | 500..=599 => Failure::UNAVAILABLE,
-                _ => Failure::UNSUPPORTED,
-            });
-        }
-        let bytes = read_response_bytes_limited(res, 8192)
-            .await
-            .map_err(|_| Failure::UNSUPPORTED)?;
-        let mut caps: Capabilities =
-            serde_json::from_slice(&bytes).map_err(|_| Failure::UNSUPPORTED)?;
-        if caps.protocol != "subgate"
-            || caps.version != version
-            || caps.max_bytes == 0
-            || !matches!(caps.access.as_str(), "public" | "credential")
-            || version == 2 && !caps.features.iter().any(|f| f == super::v2::IDENTITY)
-        {
-            return Err(Failure::UNSUPPORTED);
-        }
-        if caps.access == "credential" && backends::credential(s, b)?.is_none() {
-            return Err(Failure::AUTH);
-        }
-        if !caps.ready {
-            return Err(Failure::UNAVAILABLE);
-        }
-        caps.targets.retain(|t| {
-            if version == 1 {
-                TARGETS.contains(&t.as_str())
-            } else {
-                super::formats::TARGETS.contains(&t.as_str())
+    let direct = transit.is_none();
+    let route = transit.unwrap_or_else(|| cascade::Trace::origin(s, Duration::from_secs(6)));
+    let res = s
+        .exchange
+        .http
+        .get(endpoint(b, v2::CAP)?)
+        .header(
+            cascade::HEADER,
+            serde_json::to_string(&route).map_err(|_| Failure::INVALID)?,
+        )
+        .send()
+        .await
+        .map_err(|_| Failure::UNAVAILABLE)?;
+    if !res.status().is_success() {
+        return Err(match res.status().as_u16() {
+            401 | 403 => Failure::AUTH,
+            404 => {
+                if response_reason(res).await.as_deref() == Some(Failure::DISABLED.reason) {
+                    Failure::new(503, Failure::DISABLED.reason, false)
+                } else {
+                    Failure::PROTOCOL
+                }
             }
+            405 => Failure::PROTOCOL,
+            422 => cascade_failure(response_reason(res).await.as_deref(), direct)
+                .unwrap_or(Failure::BAD_CAPS),
+            429 => Failure::BUSY,
+            500..=599 => Failure::UNAVAILABLE,
+            _ => Failure::BAD_CAPS,
         });
-        caps.features
-            .retain(|f| super::formats::FEATURES.contains(&f.as_str()));
-        caps.max_bytes = caps.max_bytes.min(LIMIT);
-        if caps.targets.is_empty() {
-            return Err(Failure::TARGET);
-        }
-        if version == 2
-            && (caps.max_nodes == 0
-                || caps.max_source_bytes == 0
-                || caps.max_sources == 0
-                || caps.protocols.is_empty())
-        {
-            return Err(Failure::UNSUPPORTED);
-        }
-        return Ok(caps);
     }
-    Err(Failure::UNSUPPORTED)
-}
-pub(super) async fn push(
-    s: &AppState,
-    b: &Backend,
-    payload: &Payload,
-) -> Result<CachedResponse, Failure> {
-    let data = serde_json::to_vec(payload).map_err(|_| Failure::INVALID)?;
-    if data.len() > LIMIT {
-        return Err(Failure::LARGE);
+    let bytes = read_response_bytes_limited(res, 8192)
+        .await
+        .map_err(|_| Failure::BAD_CAPS)?;
+    let mut caps: Capabilities = serde_json::from_slice(&bytes).map_err(|_| Failure::BAD_CAPS)?;
+    if caps.protocol != "subgate"
+        || caps.version != 2
+        || caps.max_bytes == 0
+        || !matches!(caps.access.as_str(), "public" | "credential")
+        || !caps.features.iter().any(|f| f == v2::IDENTITY)
+        || !caps.features.iter().any(|f| f == cascade::FEATURE)
+    {
+        return Err(Failure::BAD_CAPS);
     }
-    let res = submit(s, b, SUBMIT, data, payload.rule.is_some()).await?;
-    transport::read(res).await
+    if caps.access == "credential" && backends::credential(s, b)?.is_none() {
+        return Err(Failure::AUTH);
+    }
+    if !caps.ready {
+        let reason = cascade_failure(caps.reason.as_deref(), false).unwrap_or(Failure::NO_EXECUTOR);
+        return Err(Failure::new(503, reason.reason, reason.retryable));
+    }
+    caps.targets
+        .retain(|t| formats::TARGETS.contains(&t.as_str()));
+    caps.features
+        .retain(|f| formats::FEATURES.contains(&f.as_str()));
+    caps.max_bytes = caps.max_bytes.min(LIMIT);
+    if caps.targets.is_empty() {
+        return Err(Failure::TARGET);
+    }
+    if caps.max_nodes == 0
+        || caps.max_source_bytes == 0
+        || caps.max_sources == 0
+        || caps.protocols.is_empty()
+    {
+        return Err(Failure::BAD_CAPS);
+    }
+    Ok(caps)
 }
 
 pub(super) async fn submit(
     s: &AppState,
     b: &Backend,
-    path: &str,
     data: Vec<u8>,
-    has_rule: bool,
 ) -> Result<reqwest::Response, Failure> {
     let mut req = s
         .exchange
         .http
-        .post(endpoint(b, path)?)
+        .post(endpoint(b, v2::SUBMIT)?)
         .header(header::CONTENT_TYPE, "application/json")
         .body(data);
     if let Some(key) = backends::credential(s, b)? {
@@ -463,9 +309,18 @@ pub(super) async fn submit(
             401 | 403 => Failure::AUTH,
             404 | 405 => Failure::UNSUPPORTED,
             413 => Failure::LARGE,
-            502 if path == super::v2::SUBMIT => Failure::OUTPUT,
-            422 if has_rule => Failure::RULE,
-            422 => Failure::UNSUPPORTED,
+            502 => Failure::OUTPUT,
+            status @ (422 | 503) => {
+                let reason = response_reason(res).await;
+                match cascade_failure(reason.as_deref(), false) {
+                    Some(cause) => cause,
+                    None if status == 422 => Failure::UNSUPPORTED,
+                    None if reason.as_deref() == Some(Failure::NO_EXECUTOR.reason) => {
+                        Failure::NO_EXECUTOR
+                    }
+                    None => Failure::UNAVAILABLE,
+                }
+            }
             429 => Failure::BUSY,
             504 => Failure::TIMEOUT,
             500..=599 => Failure::UNAVAILABLE,

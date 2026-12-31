@@ -86,8 +86,22 @@ pub enum MatchStrength {
 #[derive(Debug, Clone)]
 pub struct NameRegionMatch {
     pub region: &'static RegionDef,
+    #[cfg(test)]
     pub strength: MatchStrength,
+    #[cfg(test)]
     pub via_flag: bool,
+}
+
+impl NameRegionMatch {
+    fn new(region: &'static RegionDef, _strength: MatchStrength, _via_flag: bool) -> Self {
+        Self {
+            region,
+            #[cfg(test)]
+            strength: _strength,
+            #[cfg(test)]
+            via_flag: _via_flag,
+        }
+    }
 }
 
 struct PreparedToken {
@@ -251,46 +265,26 @@ pub fn classify_name(text: &str) -> Option<NameRegionMatch> {
     if flag_region.is_none() || flag_region.is_some_and(|region| region.iso2 == "CN") {
         let subdivision_flag = flag_region.filter(|region| is_china_subdivision(&region.iso2));
         if let Some(region) = subdivision_flag {
-            return Some(NameRegionMatch {
-                region,
-                strength: MatchStrength::Strong,
-                via_flag: true,
-            });
+            return Some(NameRegionMatch::new(region, MatchStrength::Strong, true));
         }
         for token in &prepared.china_subdivision {
             if token_matches(text, &lower, token) {
-                return Some(NameRegionMatch {
-                    region: token.region,
-                    strength: MatchStrength::Strong,
-                    via_flag: false,
-                });
+                return Some(NameRegionMatch::new(token.region, MatchStrength::Strong, false));
             }
         }
     }
     if let Some(region) = flag_region {
-        return Some(NameRegionMatch {
-            region,
-            strength: MatchStrength::Strong,
-            via_flag: true,
-        });
+        return Some(NameRegionMatch::new(region, MatchStrength::Strong, true));
     }
     let lower = text.to_ascii_lowercase();
     for token in &prepared.strong {
         if token_matches(text, &lower, token) {
-            return Some(NameRegionMatch {
-                region: token.region,
-                strength: MatchStrength::Strong,
-                via_flag: false,
-            });
+            return Some(NameRegionMatch::new(token.region, MatchStrength::Strong, false));
         }
     }
     for token in &prepared.weak {
         if token_matches(text, &lower, token) {
-            return Some(NameRegionMatch {
-                region: token.region,
-                strength: MatchStrength::Weak,
-                via_flag: false,
-            });
+            return Some(NameRegionMatch::new(token.region, MatchStrength::Weak, false));
         }
     }
     None

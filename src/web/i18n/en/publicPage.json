@@ -21,7 +21,7 @@
   "clickDropImageReplaceTakesEffect": "Click or drop an image to replace; takes effect after saving",
   "compressedIconTooLarge": "The compressed icon is still too large; use a simpler image",
   "controlsDShortLinkAccessPublic": "Controls /d/* short-link access and the public short-link creation API; when disabled both return 404, while existing short-link records are retained but inaccessible.",
-  "controlsPublicConversionEndpointsSuchSub": "Core switch: controls /sub, /convert, native exchange inbound (v1/v2), public preflight/preview, built-in rule routes, short-link visits, and ruled/extended aggregation conversion.",
+  "controlsPublicConversionEndpointsSuchSub": "Core switch: controls /sub, /convert, inbound native conversion, public preflight/preview, built-in rule routes, short-link visits, and ruled/extended aggregation conversion.",
   "controlsPublicPageUiAssetsPublic": "Controls the public page, /ui/* assets, config, and rule inspection APIs. Preflight, preview, and public short-link creation also require the conversion API.",
   "conversionApiDisabledDShortLinks": "Conversion API is disabled: /d/* short links and the public creation API return 404",
   "countNeedAttention": "{count} need attention",
@@ -126,7 +126,7 @@
   "tryAnotherKeywordClearSearchSee": "Try another keyword, or clear the search to see all groups.",
   "unsupportedImageFormat": "Unsupported image format",
   "uploadSiteIcon": "Upload Site Icon",
-  "usedOnlyDisplayCopyExternalUrls": "Only for displaying and copying subscription links, QR codes and one-click imports (e.g. https://sub.example.com, no path). This is not a callback URL. Node masking and rule snapshots do not require a public domain.",
+  "usedOnlyDisplayCopyExternalUrls": "Subscription links, QR codes and imports use this address (no path). Leave it blank to use the current hostname and public service port. This is not a callback URL.",
   "viewIssueGroup": "View issue group",
   "visitingDCodeUsesSiteSub": "Visiting /d/<code> uses this site's /sub conversion, protection, cache, and logging pipeline; request logs record both the short code and the full link."
 }

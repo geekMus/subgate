@@ -1,6 +1,6 @@
 //! V2 only sends anonymous, ordered node identities. Source labels, filters and
 //! final display names never leave A. The transport must validate the wire body
-//! before sending it; richer local snapshots need not fit the v1 wire schema.
+//! before sending it; richer local snapshots need not fit the wire schema.
 use super::*;
 use crate::exchange::Failure;
 use regex::{Regex, RegexBuilder};
@@ -29,21 +29,20 @@ pub async fn prepare_v2_snapshot(
     aggregate: Option<&[u8]>,
 ) -> Result<MaskedRequest, MaskedRequestError> {
     let options = Options::parse(query_raw).map_err(MaskedRequestError::bad_request)?;
-    prepare_sources(
-        state,
-        query_raw,
-        headers,
-        short_code,
-        aggregate,
-        SnapshotMode::RemoteV2(Box::new(options)),
-    )
-    .await
+    prepare_sources(state, query_raw, headers, short_code, aggregate, options).await
 }
 
 impl MaskedRequest {
     /// Restore only A's own canonical snapshots, never bytes chosen by a peer.
     pub fn restored_nodes(&mut self) -> Result<YamlValue, String> {
-        let restorer = self.restorer.as_ref().ok_or("脱敏还原上下文缺失")?;
+        self.service.tracker.stage(
+            self.task_id,
+            "restore",
+            "还原真实节点",
+            90,
+            Some("正在按目标格式还原响应".into()),
+        );
+        let restorer = &self.restorer;
         let mut nodes = Vec::new();
         let mut total = 0usize;
         for (_, source) in &self.sources {
@@ -55,9 +54,7 @@ impl MaskedRequest {
             let mut doc: YamlValue = serde_yaml::from_slice(&restored).map_err(|_| INVALID_NODE)?;
             nodes.append(doc["proxies"].as_sequence_mut().ok_or(INVALID_NODE)?);
         }
-        if nodes.is_empty()
-            || (!self.source_labels.is_empty() && nodes.len() != self.source_labels.len())
-        {
+        if nodes.is_empty() || nodes.len() != self.source_labels.len() {
             return Err(INVALID_NODE.into());
         }
         self.service

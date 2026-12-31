@@ -18,18 +18,21 @@ export function normalizeBaseUrl(raw?: string | null): string {
   return (raw ?? "").trim().replace(/\/+$/, "");
 }
 
-/**
- * Resolve the effective base URL for public links:
- * prefers the configured `publicBaseUrl` (preserving its scheme), and falls back
- * to `fallbackOrigin` (defaulting to `window.location.origin`) only when unset.
- */
+/** Only an empty setting follows the browser. The admin UI must supply the public port. */
 export function resolvePublicBaseUrl(
   configuredBaseUrl?: string | null,
-  fallbackOrigin: string = defaultBrowserOrigin(),
+  fallbackOrigin = defaultBrowserOrigin(),
+  publicPort?: number,
 ): string {
   const configured = normalizeBaseUrl(configuredBaseUrl);
   if (configured) return configured;
-  return normalizeBaseUrl(fallbackOrigin);
+  const origin = parseHttpUrl(fallbackOrigin);
+  if (!origin) return "";
+  if (publicPort !== undefined) {
+    if (!Number.isInteger(publicPort) || publicPort < 1 || publicPort > 65535) return "";
+    origin.port = String(publicPort);
+  }
+  return origin.origin;
 }
 
 /**
@@ -47,6 +50,7 @@ export function buildAbsolutePublicUrl(
   const base = resolvePublicBaseUrl(configuredBaseUrl, fallbackOrigin);
   if (!base) return trimmedPath;
   return `${base}${trimmedPath.startsWith("/") ? trimmedPath : `/${trimmedPath}`}`;
+
 }
 
 function parseHttpUrl(raw: string): URL | null {

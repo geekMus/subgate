@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   backendExchangeInput,
   exchangeReasonKey,
+  isVerifiedNative,
   parseSurgeVersions,
   summarizeTargets,
   validCallbackBase,
@@ -44,7 +45,7 @@ describe("backend exchange settings", () => {
         autoTransport: "native_push",
         allowLegacy: true,
         callbackBase: "",
-        outbound: "ignored-in-legacy",
+        outbound: "ignored-for-third-party",
         clear: false,
       }),
     ).toEqual({ allowLegacy: true });
@@ -68,6 +69,27 @@ describe("backend exchange settings", () => {
         clear: false,
       }),
     ).toEqual({});
+  });
+
+  test("only successful, locked native probes count as verified", () => {
+    const native = {
+      autoTransport: "native_push",
+      transport: "native_push",
+      checkedAt: 1,
+      reason: "",
+      canAllowLegacy: false,
+      allowLegacy: false,
+    } as const;
+    expect(isVerifiedNative(native)).toBe(true);
+    expect(isVerifiedNative({ ...native, reason: "ok" })).toBe(true);
+    expect(isVerifiedNative(null)).toBe(false);
+    expect(isVerifiedNative({ ...native, checkedAt: null })).toBe(false);
+    expect(isVerifiedNative({ ...native, reason: "backend_no_executor" })).toBe(false);
+    expect(isVerifiedNative({ ...native, canAllowLegacy: true })).toBe(false);
+    expect(isVerifiedNative({ ...native, allowLegacy: true })).toBe(false);
+    for (const transport of ["unknown", "private_pull", "legacy"] as const) {
+      expect(isVerifiedNative({ ...native, transport })).toBe(false);
+    }
   });
 
   test("permits optional internal bases but rejects public literals and non-base URLs", () => {
@@ -101,6 +123,14 @@ describe("backend exchange settings", () => {
     expect(exchangeReasonKey("credential_required")).toBe("exchange.checkCredential");
     expect(exchangeReasonKey("callback_unreachable")).toBe("exchange.checkCallback");
     expect(exchangeReasonKey("service_disabled")).toBe("exchange.remoteDisabled");
+    expect(exchangeReasonKey("backend_self_reference")).toBe("exchange.checkSelfReference");
+    expect(exchangeReasonKey("cascade_loop")).toBe("exchange.checkCascadeLoop");
+    expect(exchangeReasonKey("cascade_depth_exceeded")).toBe("exchange.checkCascadeDepth");
+    expect(exchangeReasonKey("backend_no_executor")).toBe("exchange.checkNoExecutor");
+    expect(exchangeReasonKey("backend_capability_invalid")).toBe("exchange.checkCapabilityResponse");
+    expect(exchangeReasonKey("native_protocol_missing")).toBe("exchange.checkNativeProtocol");
+    expect(exchangeReasonKey("capacity_exhausted")).toBe("exchange.checkCapacity");
+    expect(exchangeReasonKey("target_unsupported")).toBe("exchange.checkTargets");
     expect(exchangeReasonKey("something_unknown")).toBe("exchange.checkSettings");
   });
 });

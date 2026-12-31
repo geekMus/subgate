@@ -1,8 +1,7 @@
 {
-  "skipRoutingRule": "不使用分流规则",
-  "clearRule": "清除规则，仅输出节点",
   "configUnavailable": "无法读取转换服务配置，请刷新页面后重试。",
-  "nodesOnlyHint": "此格式仅输出节点，不套用默认分流规则。",
+  "ruleIncompatibleTarget": "公开页必须使用分流规则。请选择支持规则的格式，并关闭「仅输出节点信息」。",
+  "nodesOnlyHint": "不支持规则",
   "preflightFailed": "无法确认转换服务是否支持此请求，请稍后重试。",
   "preflightHint": "生成链接只检查转换能力，不会拉取订阅源。请用「先检查」验证实际输出。",
   "advancedSettings": "高级设置",

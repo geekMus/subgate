@@ -31,6 +31,8 @@ describe("public error message mapping", () => {
   test("prefers safe localized conversion reasons to generic codes and raw diagnostics", async () => {
     await initLocale(zh, () => import("../src/public/i18n/en"));
     const reasons = [
+      "backend_self_reference", "cascade_loop", "cascade_depth_exceeded", "backend_no_executor",
+      "backend_capability_invalid", "native_protocol_missing",
       "invalid_filter", "rule_not_representable", "unsupported_options", "node_not_representable", "insert_unavailable",
       "backend_capability_missing", "rule_snapshot_unsupported", "inline_limit_exceeded",
       "rule_dependency_unsupported", "target_unsupported", "payload_too_large", "credential_required",
@@ -61,6 +63,7 @@ describe("public error message mapping", () => {
   test("localizes preview warnings by code and HTTP status", async () => {
     await initLocale(zh, () => import("../src/public/i18n/en"));
     await setLocale("zh");
+    expect(resolvePreviewWarning({ code: "url_regex_skipped" })).toContain("已跳过");
     expect(resolvePreviewWarning({ code: "upstream_http_error", message: "5xx" }, 502)).toBe(
       "上游服务返回 5xx 错误，请稍后重试或检查订阅源状态",
     );
@@ -68,6 +71,7 @@ describe("public error message mapping", () => {
       "上游返回 4xx 错误，请检查订阅链接、参数或访问权限",
     );
     await setLocale("en");
+    expect(resolvePreviewWarning({ code: "url_regex_skipped" })).toContain("were skipped");
     expect(resolvePreviewWarning({ code: "empty_nodes", message: "Empty" }, 200)).toBe(
       "Converted output is empty with no usable nodes. Check the source subscription or filters.",
     );

@@ -1,6 +1,6 @@
 //! Origin-only compilation. Never put labels, matching expressions or upstream URLs on the wire.
 use super::{
-    AppState, Failure, Group, Plan, RuleSnapshot, dependency, output, prepare, unsupported,
+    AppState, Failure, Group, Plan, RuleSnapshot, dependency, output, prepare_for, unsupported,
 };
 use regex::{Regex, RegexBuilder};
 use serde_yaml::{Mapping, Value};
@@ -75,7 +75,7 @@ impl LocalTemplate {
                         .map(|m| parse_member(m))
                         .collect::<Result<_, _>>()?,
                 );
-                // The restricted v1 dependency parser is reused, not extended to accept regex over HTTP.
+                // Keep local selectors separate from dependency validation.
                 group.members = vec![".*".into()];
                 ini.push_str("custom_proxy_group=");
                 ini.push_str(&group.render());
@@ -122,14 +122,17 @@ pub(crate) fn precheck(ini: &str, target: &str) -> Result<(), Failure> {
 
 pub(crate) struct LocalRule {
     snapshot: RuleSnapshot,
+    pub(crate) skipped_url_regex: usize,
     members: Vec<Vec<Member>>,
 }
 impl LocalRule {
     pub async fn compile(state: &AppState, ini: &str, target: &str) -> Result<Self, Failure> {
         let template = LocalTemplate::parse(ini, target)?;
-        let snapshot = prepare(state, &template.ini).await?;
+        let clash = matches!(target, "clash" | "clashr" | "mihomo");
+        let (snapshot, skipped_url_regex) = prepare_for(state, &template.ini, clash).await?;
         Ok(Self {
             snapshot,
+            skipped_url_regex,
             members: template.members,
         })
     }
@@ -280,6 +283,75 @@ pub(crate) fn check_url(raw: &str) -> Result<url::Url, Failure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn default_dynamic_clash_keeps_supported_rules_in_mixed_lists() {
+        let ini = crate::rule_center::render_ini(&crate::rule_center::default_dynamic_rule());
+        let template = LocalTemplate::parse(&ini, "clash").unwrap();
+        let plan = Plan::parse(&template.ini).unwrap();
+        let mut docs = vec!["DOMAIN,example.org\n".to_owned(); plan.lists.len()];
+        docs[0] =
+            "DOMAIN,first.test\nURL-REGEX,^https?://example.org/\nDOMAIN-SUFFIX,last.test\n".into();
+        docs[1].push_str("URL-REGEX,(Subject|HELO)\n");
+        assert_eq!(
+            Plan::parse(&template.ini)
+                .unwrap()
+                .finish(docs.clone())
+                .err(),
+            Some(unsupported())
+        );
+        let (snapshot, skipped_url_regex) = plan.finish_for(docs, true).unwrap();
+        assert_eq!(skipped_url_regex, 2);
+        let rule = LocalRule {
+            snapshot,
+            skipped_url_regex,
+            members: template.members,
+        };
+        let doc = serde_yaml::from_str("proxies: [{name: Demo}]").unwrap();
+        let raw = assemble(doc, &["Group".into()], Some(&rule), false).unwrap();
+        let doc: Value = serde_yaml::from_slice(&raw).unwrap();
+        let rules = doc["rules"].as_sequence().unwrap();
+        assert!(!doc["proxy-groups"].as_sequence().unwrap().is_empty());
+        assert!(rules.windows(2).any(|pair| {
+            pair[0].as_str().unwrap().starts_with("DOMAIN,first.test,")
+                && pair[1]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("DOMAIN-SUFFIX,last.test,")
+        }));
+        assert!(
+            rules
+                .last()
+                .unwrap()
+                .as_str()
+                .unwrap()
+                .starts_with("MATCH,")
+        );
+        assert!(
+            !rules
+                .iter()
+                .any(|r| r.as_str().unwrap().contains("URL-REGEX"))
+        );
+    }
+
+    #[test]
+    fn clash_mixed_lists_still_reject_empty_or_unsafe_dependencies() {
+        let ini = "[custom]\nruleset=DIRECT,https://raw.githubusercontent.com/example/rules/main/public.list\n";
+        for list in [
+            "URL-REGEX,^https?://example.org/",
+            "DOMAIN,ok.test\nURL-REGEX,",
+            "DOMAIN,ok.test\nURL-REGEX,foo,REJECT",
+            "DOMAIN,ok.test\nURL-REGEX,foo\tbar",
+            "DOMAIN,ok.test\nURL-REGEX,foo\nSCRIPT,run",
+            "DOMAIN,ok.test\nRULE-SET,unknown",
+            "DOMAIN,ok.test\nUNKNOWN,test",
+        ] {
+            let result = Plan::parse(ini)
+                .unwrap()
+                .finish_for(vec![list.into()], true);
+            assert_eq!(result.err(), Some(unsupported()), "{list}");
+        }
+    }
+
     #[test]
     fn preflight_rejects_known_nonportable_inline_rules() {
         let ini = "[custom]\nruleset=DIRECT,[]GEOIP,LAN\nruleset=DIRECT,[]FINAL\n";

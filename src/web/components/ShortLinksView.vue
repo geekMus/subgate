@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { t } from "@shared/i18n";
-import { buildAbsolutePublicUrl, normalizeBaseUrl } from "@shared/urlScheme";
+import { buildAbsolutePublicUrl } from "@shared/urlScheme";
 import { ruleAwareDisplayUrl } from "@shared/remoteConfig";
 import type { RuntimeSettings, ShortLinkRecord, ShortLinkUpdateInput } from "@shared/types";
 import {
@@ -175,9 +175,7 @@ const togglingIds = reactive(new Set<number>());
 let loadSeq = 0;
 let clockTimer: number | undefined;
 
-const publicBase = computed(() =>
-  normalizeBaseUrl(settings.value?.publicBaseUrl || settings.value?.shortLinkPublicBaseUrl),
-);
+const publicBase = ref("");
 
 const emptyText = computed(() =>
   appliedFilters.query || appliedFilters.status !== "all"
@@ -257,9 +255,12 @@ function copyTargetLink(link: ShortLinkRecord) {
 
 async function loadSettings() {
   try {
-    settings.value = { ...DEFAULT_SETTINGS, ...(await api.getSettings()) };
+    const links = await api.getLinkSettings();
+    settings.value = { ...DEFAULT_SETTINGS, ...links.settings };
+    publicBase.value = links.baseUrl;
   } catch {
     settings.value = null;
+    publicBase.value = "";
   }
 }
 

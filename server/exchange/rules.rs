@@ -4,11 +4,7 @@ pub(crate) mod local;
 mod output;
 mod syntax;
 
-pub(crate) fn precheck_v1(ini: &str) -> Result<(), Failure> {
-    Plan::parse(ini).map(|_| ())
-}
-
-pub use output::{check_output, restore_groups};
+pub use output::check_output;
 
 use std::time::{Duration, Instant};
 
@@ -132,7 +128,8 @@ impl RuleSnapshot {
         Ok(())
     }
 
-    pub fn render(
+    #[cfg(test)]
+    fn render(
         &self,
         mut publish: impl FnMut(&[u8]) -> Result<String, Failure>,
     ) -> Result<String, Failure> {
@@ -248,58 +245,80 @@ impl Plan {
         Ok(plan)
     }
 
-    fn finish(mut self, mut documents: Vec<String>) -> Result<RuleSnapshot, Failure> {
+    #[cfg(test)]
+    fn finish(self, documents: Vec<String>) -> Result<RuleSnapshot, Failure> {
+        self.finish_for(documents, false)
+            .map(|(snapshot, _)| snapshot)
+    }
+
+    fn finish_for(
+        mut self,
+        mut documents: Vec<String>,
+        clash: bool,
+    ) -> Result<(RuleSnapshot, usize), Failure> {
         if self.base.is_some() {
             self.rules.base = Some(Base::parse(&documents.pop().ok_or(Failure::INVALID)?)?);
         }
         if self.lists.len() != documents.len() {
             return Err(Failure::INVALID);
         }
+        let mut skipped = 0;
         self.rules.lists = documents
             .iter()
-            .map(|text| dependency::clean_list(text))
+            .map(|text| dependency::clean_list(text, clash, &mut skipped))
             .collect::<Result<_, _>>()?;
         let snapshot = RuleSnapshot {
             sha256: self.rules.digest()?,
             rules: self.rules,
         };
         snapshot.validate()?;
-        Ok(snapshot)
+        Ok((snapshot, skipped))
     }
 }
 
 // 仅发送端缓存最近一个完整成功快照。固定 TTL（命中不续期），过期重取，失败不使用旧值。
 // 并发冷启动共用一次拉取；连等待锁在内整个准备过程有硬超时。
 struct Cached {
-    key: (Instant, u64, String),
+    key: (Instant, u64, String, bool),
     fetched: Instant,
     snapshot: RuleSnapshot,
+    skipped: usize,
 }
 
-pub async fn prepare(state: &AppState, ini: &str) -> Result<RuleSnapshot, Failure> {
+async fn prepare_for(
+    state: &AppState,
+    ini: &str,
+    clash: bool,
+) -> Result<(RuleSnapshot, usize), Failure> {
     static CACHE: Mutex<Option<Cached>> = Mutex::const_new(None);
     const TTL: Duration = Duration::from_secs(300);
     let plan = Plan::parse(ini)?;
     if plan.lists.is_empty() && plan.base.is_none() {
-        return plan.finish(Vec::new());
+        return plan.finish_for(Vec::new(), clash);
     }
-    let key = (state.started_at, state.settings_revision(), sha256_hex(ini));
+    let key = (
+        state.started_at,
+        state.settings_revision(),
+        sha256_hex(ini),
+        clash,
+    );
     tokio::time::timeout(Duration::from_secs(20), async {
         let mut cache = CACHE.lock().await;
         if let Some(hit) = cache.as_ref()
             && hit.key == key
             && hit.fetched.elapsed() < TTL
         {
-            return Ok(hit.snapshot.clone());
+            return Ok((hit.snapshot.clone(), hit.skipped));
         }
         let documents = dependency::fetch(state, &plan).await?;
-        let snapshot = plan.finish(documents)?;
+        let (snapshot, skipped) = plan.finish_for(documents, clash)?;
         *cache = Some(Cached {
             key,
             fetched: Instant::now(),
             snapshot: snapshot.clone(),
+            skipped,
         });
-        Ok(snapshot)
+        Ok((snapshot, skipped))
     })
     .await
     .map_err(|_| Failure::TIMEOUT)?

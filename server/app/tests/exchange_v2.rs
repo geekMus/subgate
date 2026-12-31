@@ -7,6 +7,7 @@ use serde_json::Value;
 
 mod cascade;
 mod https;
+mod parity;
 
 const SOURCE: &str = "proxies:
 - {name: Vault-A, type: vless, server: alpha.example.test, port: 443, uuid: 11111111-2222-4333-8444-555555555555}
@@ -80,7 +81,6 @@ struct Converter {
     private: String,
     seen: Share<Vec<String>>,
     http: Client,
-    mode: Mode,
 }
 
 async fn convert(
@@ -90,10 +90,8 @@ async fn convert(
     let url = params.remove("url").unwrap();
     assert!(url.starts_with(&mock.private));
     assert_eq!(params["target"], "clash");
-    if mock.mode != Mode::V1Only {
-        assert_eq!(params["list"], "true");
-        assert_eq!(params["emoji"], "false");
-    }
+    assert_eq!(params["list"], "true");
+    assert_eq!(params["emoji"], "false");
     assert!(!params.contains_key("config"));
     assert_anonymous(&serde_json::to_string(&params).unwrap());
     let res = send(mock.http.get(url)).await;
@@ -112,9 +110,7 @@ async fn convert(
         assert!(node["server"].as_str().unwrap().ends_with(".invalid"));
     }
     // A must follow B's order, but restore names and credentials from its own map.
-    if mock.mode != Mode::V1Only {
-        nodes.reverse();
-    }
+    nodes.reverse();
     mock.seen.lock().unwrap().push(body);
     serde_yaml::to_string(&doc).unwrap()
 }
@@ -149,7 +145,6 @@ impl Gateways {
                 private: format!("{private}/__sg/f/"),
                 seen: seen.clone(),
                 http: http.clone(),
-                mode,
             },
         ))
         .await;
@@ -270,7 +265,7 @@ impl Gateways {
         query.finish()
     }
 
-    async fn preflight(&self, query: &str, version: u8) {
+    async fn preflight(&self, query: &str) {
         let info = ok_json(
             self.http
                 .post(format!("{}/api/public/preflight", self.public))
@@ -279,7 +274,7 @@ impl Gateways {
         .await;
         assert_eq!(
             info,
-            json!({"ok":true,"target":self.target,"transport":"native_push","version":version})
+            json!({"ok":true,"target":self.target,"transport":"native_push"})
         );
         assert_eq!(self.reads.load(Ordering::Relaxed), 0);
         self.assert_callbacks(0);
@@ -327,10 +322,10 @@ fn assert_rule(doc: &Value, name: &str) {
 }
 
 #[tokio::test]
-async fn ordinary_sub_negotiates_v2_without_a_public_callback() {
+async fn ordinary_sub_uses_native_exchange_without_a_public_callback() {
     let app = Gateways::new(Mode::V2("clash"), false).await;
     let query = app.query(false);
-    app.preflight(&query, 2).await;
+    app.preflight(&query).await;
     let doc = app.get(&format!("/sub?{query}")).await;
     let nodes = doc["proxies"].as_array().unwrap();
     assert_eq!(nodes.len(), 2);
@@ -347,7 +342,7 @@ async fn ordinary_sub_negotiates_v2_without_a_public_callback() {
 async fn preview_and_short_link_apply_filters_tags_and_rules_only_at_origin() {
     let app = Gateways::new(Mode::V2("clash"), true).await;
     let query = app.query(true);
-    app.preflight(&query, 2).await;
+    app.preflight(&query).await;
     let preview = ok_json(
         app.http
             .post(format!("{}/api/public/preview", app.public))
@@ -393,7 +388,18 @@ async fn aggregation_uses_local_dynamic_rule_over_restored_nodes() {
     )
     .await;
     let token = profile["token"].as_str().unwrap();
-    let doc = app.get(&format!("/agg/{token}?target=clash")).await;
+    let response = send(
+        app.http
+            .get(format!("{}/agg/{token}?target=clash", app.public))
+            .header("user-agent", "OpenClash"),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let text = response.text().await.unwrap();
+    let doc: Value = serde_yaml::from_str(&text).unwrap();
+    assert_eq!(doc["proxy-providers"]["Offline"]["payload"], doc["proxies"]);
+    assert!(!text.contains("PrivateTag") && !text.contains("private-feed"));
+    assert!(!text.contains("sgmask-") && !text.contains("/__sg/"));
     assert_rule(&doc, "Vault-B");
     assert_eq!(doc["proxies"].as_array().unwrap().len(), 2);
     assert!(
@@ -410,7 +416,7 @@ async fn aggregation_uses_local_dynamic_rule_over_restored_nodes() {
 async fn singbox_restores_vless_selector_and_domain_route_at_origin() {
     let app = Gateways::new(Mode::V2("singbox"), true).await;
     let query = app.query(true);
-    app.preflight(&query, 2).await;
+    app.preflight(&query).await;
     let text = app.text(&format!("/sub?{query}")).await;
     let doc: Value = serde_json::from_str(&text).unwrap();
     let out = doc["outbounds"].as_array().unwrap();
@@ -438,7 +444,7 @@ async fn singbox_restores_vless_selector_and_domain_route_at_origin() {
 async fn surge_5_restores_socks_proxy_and_translates_rules_at_origin() {
     let app = Gateways::new(Mode::V2("surge"), true).await;
     let query = app.query(true);
-    app.preflight(&query, 2).await;
+    app.preflight(&query).await;
     let text = app.text(&format!("/sub?{query}")).await;
     assert!(text.contains("[Proxy]\nShown-A = socks5, alpha.example.test, 1080\n"));
     assert!(text.contains("LocalChoice = select, Shown-A, DIRECT\n"));
@@ -462,14 +468,24 @@ async fn origin_rejects_duplicate_alias_in_receipt() {
 }
 
 #[tokio::test]
-async fn v1_only_gateway_still_converts_masked_subscriptions() {
-    let app = Gateways::new(Mode::V1Only, true).await;
+async fn wrong_wire_version_is_rejected_before_source_read_or_submission() {
+    let app = Gateways::new(Mode::WrongVersion, true).await;
     let query = app.query(false);
-    app.preflight(&query, 1).await;
-    let doc = app.get(&format!("/sub?{query}")).await;
-    assert_eq!(doc["proxies"][0]["name"], "Vault-A");
-    assert_eq!(doc["proxies"][0]["server"], "alpha.example.test");
-    app.assert_callbacks(1);
+    for req in [
+        app.http
+            .post(format!("{}/api/public/preflight", app.public))
+            .json(&json!({"path":"/sub","query":query})),
+        app.http.get(format!("{}/sub?{query}", app.public)),
+    ] {
+        let res = send(req).await;
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            res.json::<Value>().await.unwrap()["reason"],
+            "backend_capability_invalid"
+        );
+    }
+    assert_eq!(app.reads.load(Ordering::Relaxed), 0);
+    app.assert_callbacks(0);
 }
 
 #[tokio::test]
@@ -481,6 +497,10 @@ async fn auto_https_missing_capabilities_never_forwards_the_source() {
     )
     .await;
     assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        res.json::<Value>().await.unwrap()["reason"],
+        "native_protocol_missing"
+    );
     assert_eq!(app.reads.load(Ordering::Relaxed), 0);
     app.assert_callbacks(0);
 }
@@ -591,6 +611,7 @@ async fn every_advertised_target_renders_a_matching_subscription() {
                 .json(&json!({"path":"/sub","query":query})),
         )
         .await;
+        assert!(info.get("version").is_none());
         assert_eq!(
             info["transport"],
             if local { "local" } else { "native_push" },
@@ -637,23 +658,21 @@ async fn every_advertised_target_renders_a_matching_subscription() {
 async fn verified_native_https_backend_cannot_be_downgraded_to_legacy() {
     let app = Gateways::new(Mode::V2("clash"), false).await;
     let query = app.query(false);
-    app.preflight(&query, 2).await;
+    app.preflight(&query).await;
 
     let remote_id = app.a.pool.backends()[0].id;
-    let items = ok_json(
-        admin(
-            &app.a,
-            app.http
-                .get(format!("{}/api/admin/exchange/backends", app.admin)),
-        ),
-    )
+    let items = ok_json(admin(
+        &app.a,
+        app.http
+            .get(format!("{}/api/admin/exchange/backends", app.admin)),
+    ))
     .await["items"]
         .as_array()
         .unwrap()
         .clone();
     let entry = items.iter().find(|v| v["id"] == remote_id).unwrap();
     assert_eq!(entry["transport"], "native_push");
-    assert_eq!(entry["version"], 2);
+    assert!(entry.get("version").is_none());
     assert_eq!(entry["autoTransport"], "native_push");
     assert_eq!(entry["canAllowLegacy"], false);
     assert_eq!(entry["allowLegacy"], false);
@@ -670,4 +689,126 @@ async fn verified_native_https_backend_cannot_be_downgraded_to_legacy() {
     )
     .await;
     assert_eq!(downgrade.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn dynamic_rule_uses_restored_server_geo_not_name_flag_or_legacy_alias() {
+    let app = Gateways::new(Mode::V2("clash"), true).await;
+    let mut settings = (*app.a.get_settings()).clone();
+    settings.geo_mode = "local".into();
+    settings.geo_local_db_path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/server/tests/fixtures/GeoIP2-City-Test.mmdb"
+    )
+    .into();
+    settings.region_policy_geo_fallback = true;
+    let rule = settings
+        .dynamic_rules
+        .iter_mut()
+        .find(|rule| rule.id == "dyn-offline")
+        .unwrap();
+    rule.profile.region_aliases = vec![crate::region_policy::RegionAliasRule {
+        token: "Vault".into(),
+        iso2: "US".into(),
+    }];
+    app.a.set_settings(settings);
+    let feed = serve(Router::new().route("/private-feed", axum_get(|| async {
+        "proxies:\n- {name: '🇯🇵 日本', type: socks5, server: 81.2.69.142, port: 1080}\n- {name: Vault-B, type: socks5, server: 81.2.69.142, port: 1081}\n- {name: '🇩🇪 德国', type: socks5, server: 127.0.0.1, port: 1080}\n"
+    }))).await;
+    let doc = app
+        .get(&format!(
+            "/sub?target=clash&url={feed}/private-feed&config={CONFIG}"
+        ))
+        .await;
+    let groups = doc["proxy-groups"].as_array().unwrap();
+    let members = |name: &str| {
+        groups
+            .iter()
+            .find(|g| g["name"] == name)
+            .map(|g| &g["proxies"])
+    };
+    assert_eq!(members("🇬🇧 英国节点"), Some(&json!(["Vault-B", "🇯🇵 日本"])));
+    assert_eq!(members("🌐 其他节点"), Some(&json!(["🇩🇪 德国"])));
+    assert!(members("🇯🇵 日本节点").is_none() && members("🇩🇪 德国节点").is_none());
+    assert_eq!(
+        app.a
+            .metrics
+            .region_geo_lookups_total
+            .load(Ordering::Relaxed),
+        2
+    );
+    app.assert_callbacks(1);
+    assert!(!app.seen.lock().unwrap()[0].contains("81.2.69.142"));
+}
+
+#[tokio::test]
+async fn mihomo_provider_follows_final_nodes_without_exporting_source_config() {
+    let app = Gateways::new(Mode::V2("clash"), true).await;
+    let traffic = "upload=10; download=20; total=100; expire=1893456000";
+    let feed = serve(Router::new().route(
+        "/feed",
+        axum_get(move || async move {
+            let source = format!("{SOURCE}proxy-providers:\n  PrivateTag:\n    type: http\n    url: https://private.example.test/fixture-only\n    header: {{X-Private: [fixture-only]}}\n");
+            ([("subscription-userinfo", traffic)], source)
+        }),
+    )).await;
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("target", "auto")
+        .append_pair("url", &format!("tag:PrivateTag,{feed}/feed"))
+        .append_pair("config", CONFIG)
+        .append_pair("include", "^Vault-A$")
+        .append_pair("rename", "^Vault-@Shown-")
+        .append_pair("filename", "Public")
+        .finish();
+    let path = format!("/sub?{query}");
+    let response = send(
+        app.http
+            .get(format!("{}{path}", app.public))
+            .header("user-agent", "clash-verge/v2.4.5"),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["subscription-userinfo"], traffic);
+    assert_eq!(response.headers()[header::VARY], "User-Agent");
+    let text = response.text().await.unwrap();
+    let doc: Value = serde_yaml::from_str(&text).unwrap();
+    assert_rule(&doc, "Shown-A");
+    assert_eq!(doc["proxies"].as_array().unwrap().len(), 1);
+    assert_eq!(doc["proxy-providers"]["Public"]["type"], "inline");
+    assert_eq!(doc["proxy-providers"]["Public"]["payload"], doc["proxies"]);
+    assert_eq!(
+        crate::parser::extract_node_count(&[], text.as_bytes()),
+        Some(1)
+    );
+    for marker in [
+        "PrivateTag",
+        "fixture-only",
+        "Vault-B",
+        "sgmask-",
+        "/__sg/",
+        "127.0.0.1",
+    ] {
+        assert!(!text.contains(marker));
+    }
+    let short = ok_json(
+        app.http
+            .post(format!("{}/api/public/short-links", app.public))
+            .json(&json!({"targetPath": path})),
+    )
+    .await;
+    let short = send(
+        app.http
+            .get(format!("{}{}", app.public, short["path"].as_str().unwrap()))
+            .header("user-agent", "OpenClash"),
+    )
+    .await;
+    assert_eq!(short.status(), StatusCode::OK);
+    let short_doc: Value = serde_yaml::from_slice(&short.bytes().await.unwrap()).unwrap();
+    assert_eq!(short_doc["proxy-providers"], doc["proxy-providers"]);
+    let plain = app.get(&path).await;
+    assert!(plain.get("proxy-providers").is_none());
+    assert_eq!(plain["proxies"], doc["proxies"]);
+    assert_eq!(plain["proxy-groups"], doc["proxy-groups"]);
+    assert_eq!(plain["rules"], doc["rules"]);
+    app.assert_callbacks(3);
 }

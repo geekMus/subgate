@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { literalMessage, t } from "@shared/i18n";
 import type {
-  RegionAliasRule,
   RuleGroupSpec,
   RulePostprocessProfile,
 } from "@shared/types";
@@ -30,21 +29,8 @@ const emit = defineEmits<{
   validate: [];
 }>();
 
-interface FocusableInput {
-  focus?: () => void;
-}
-const aliasTokenRefs = new Map<number, FocusableInput>();
-function setAliasTokenRef(index: number, el: unknown) {
-  if (el && typeof el === "object" && "focus" in el) {
-    aliasTokenRefs.set(index, el as FocusableInput);
-  } else {
-    aliasTokenRefs.delete(index);
-  }
-}
-
 const selectorsOpen = ref(false);
 const templateOpen = ref(false);
-const aliasesOpen = ref(false);
 const advancedRemovedOpen = ref(false);
 
 const TEMPLATE_TYPE_OPTIONS = computed(() => [
@@ -207,7 +193,7 @@ function removePreferred(selector: string) {
 }
 
 // ---------------------------------------------------------------------------
-// Speed test template & aliases
+// Speed test template
 // ---------------------------------------------------------------------------
 
 const timeoutValue = computed<string>({
@@ -242,14 +228,6 @@ const toleranceValue = computed<string>({
   },
 });
 
-function addAlias() {
-  props.modelValue.regionAliases.push({ token: "", iso2: "" } as RegionAliasRule);
-}
-
-function removeAlias(index: number) {
-  props.modelValue.regionAliases.splice(index, 1);
-  emit("validate");
-}
 </script>
 
 <template>
@@ -259,6 +237,9 @@ function removeAlias(index: number) {
       <div class="flex items-start gap-2">
         <Info class="mt-0.5 h-3.5 w-3.5 shrink-0 text-brand-text" />
         <div class="min-w-0 flex-1 space-y-1.5">
+          <p class="text-xs leading-relaxed text-ink-2">
+            {{ t("ruleEditor.serverGeoOnly") }}
+          </p>
           <p class="text-xs leading-relaxed text-ink-2">
             {{ t("ruleEditor.leaveDefaultsIfUnsureCloseDialog") }}
           </p>
@@ -650,64 +631,6 @@ function removeAlias(index: number) {
       </UiCollapse>
     </section>
 
-    <!-- 6. Advanced: custom region aliases (collapsed by default) -->
-    <section class="sg-dyn-card">
-      <button type="button" class="sg-collapse-head" :aria-expanded="aliasesOpen" @click="aliasesOpen = !aliasesOpen">
-        <div class="min-w-0">
-          <div class="flex flex-wrap items-center gap-2">
-            <h4 class="st-settings-block-title">{{ t("ruleEditor.advancedCustomRegionAliases") }}</h4>
-            <span v-if="modelValue.regionAliases.length" class="st-pill st-pill--compact">
-              {{ modelValue.regionAliases.length }}
-            </span>
-          </div>
-          <p class="st-settings-block-desc">{{ t("ruleEditor.addCustomNodeNameKeywordIso2") }}</p>
-        </div>
-        <ChevronUp v-if="aliasesOpen" class="h-4 w-4 shrink-0 text-ink-3" />
-        <ChevronDown v-else class="h-4 w-4 shrink-0 text-ink-3" />
-      </button>
-      <UiCollapse :open="aliasesOpen">
-        <div class="space-y-2 pt-3">
-          <div v-for="(alias, idx) in modelValue.regionAliases" :key="idx" class="flex items-center gap-2">
-            <el-input
-              :ref="(el: unknown) => setAliasTokenRef(idx, el)"
-              v-model="alias.token"
-              :disabled="disabled"
-              size="small"
-              class="flex-1"
-              :aria-label="t('admin.keywords')"
-              :placeholder="t('ruleEditor.regionPlaceholder')"
-              @blur="emit('validate')"
-            />
-            <el-input
-              :model-value="alias.iso2"
-              :disabled="disabled"
-              size="small"
-              class="w-24 mono"
-              maxlength="2"
-              :aria-label="t('ruleEditor.iso2Code')"
-              placeholder="SG"
-              @update:model-value="(val: string) => (alias.iso2 = val.toUpperCase())"
-              @blur="emit('validate')"
-            />
-            <UiButton
-              v-if="!disabled"
-              type="button"
-              variant="quiet"
-              size="sm"
-              :aria-label="t('admin.delete')"
-              @click="removeAlias(idx)"
-            >
-              <Trash2 class="h-3.5 w-3.5" />
-              <span>{{ t("admin.delete") }}</span>
-            </UiButton>
-          </div>
-          <UiButton v-if="!disabled" type="button" variant="quiet" size="sm" @click="addAlias">
-            <Plus class="h-3.5 w-3.5" />
-            {{ t("ruleEditor.addKeyword") }}
-          </UiButton>
-        </div>
-      </UiCollapse>
-    </section>
   </div>
 </template>
 

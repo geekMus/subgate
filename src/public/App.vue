@@ -73,7 +73,8 @@ import { conversionBody, preflightMode, useConversionRequest, type PreflightMode
 import {
   buildSubPath,
   effectiveRule,
-  isNodeOnlyOutput,
+  isNodeOnlyTarget,
+  isRuleUrl,
   createDefaultForm,
   parseSubPath,
   TARGET_OPTIONS,
@@ -117,7 +118,6 @@ interface PublicConfig {
   publicBaseUrl: string;
   defaultSubscriptionName: string;
   convertEnabled: boolean;
-  preflightEnabled?: boolean;
   shortLink: {
     enabled: boolean;
     serviceEnabled: boolean;
@@ -312,16 +312,10 @@ const currentThemeTitle = computed(() =>
   t("common.currentTheme", { theme: currentTheme.value.label }),
 );
 
-const nodeOnly = computed(() => isNodeOnlyOutput(form));
-const NO_RULE = "__subgate_without_rule__";
-const remoteConfigValue = computed(() => effectiveRule(form, defaultRemoteConfig.value));
-const ruleSelection = computed({
-  get: () => remoteConfigValue.value || (form.skipDefaultRule ? NO_RULE : ""),
+const remoteConfigValue = computed({
+  get: () => effectiveRule(form, defaultRemoteConfig.value),
   set: (value: string | undefined | null) => {
-    const next = (value ?? "").trim();
-    if (!next) return;
-    form.skipDefaultRule = next === NO_RULE;
-    form.remoteConfig = form.skipDefaultRule ? "" : next;
+    form.remoteConfig = value?.trim() ?? "";
   },
 });
 const remoteConfigCustom = computed(() => {
@@ -341,7 +335,7 @@ const selectedRemoteLabel = computed(() => {
   }
   return "";
 });
-const canInspectSelectedRemote = computed(() => Boolean(remoteConfigValue.value));
+const canInspectSelectedRemote = computed(() => isRuleUrl(remoteConfigValue.value));
 
 function remoteTagsForValue(value: unknown): RemoteConfigTag[] {
   const target = String(value ?? "");
@@ -371,7 +365,7 @@ const advancedActiveCount = computed(() => {
 const isDefaultForm = computed(() => {
   if (form.sourceSubUrl.trim()) return false;
   if (form.targetKey !== DEFAULT_FORM_VALUES.targetKey) return false;
-  if (form.remoteConfig || form.skipDefaultRule) return false;
+  if (form.remoteConfig) return false;
   return advancedActiveCount.value === 0;
 });
 const currentPath = computed(() => buildSubPath(form, effectiveOrigin.value, defaultRemoteConfig.value));
@@ -601,7 +595,8 @@ function watchImport(item: QuickImportItem) {
 
 watch(activeImportUrl, clearImportFallback);
 watch([form, activeFeature], cancel, { flush: "sync" });
-watch([nodeOnly, remoteConfigValue], () => { delete errors.remoteConfig; });
+watch(remoteConfigValue, () => { delete errors.remoteConfig; });
+watch(() => [form.targetKey, form.nodeList], () => { delete errors.targetKey; });
 onBeforeUnmount(() => {
   clearImportFallback();
   cancel();
@@ -763,6 +758,7 @@ function runConversion(
 ) {
   if (pending.value || !config.convertEnabled || !ensureValid()) return;
   const path = currentPath.value;
+  if (!path) return;
   if (action === "preview") {
     clearPreview();
     previewPath.value = path;
@@ -868,13 +864,13 @@ watch(canReset, (value) => {
 
 function ensureValid(): boolean {
   clearErrors();
-  const next = validateConverterForm(form);
+  const next = validateConverterForm(form, defaultRemoteConfig.value);
   Object.assign(errors, next);
   if (Object.keys(next).length > 0) {
     if (next.sourceSubUrl) {
       advancedOpen.value = false;
     }
-    if (next.interval) advancedOpen.value = true;
+    if (next.interval || form.nodeList) advancedOpen.value = true;
     return false;
   }
   return true;
@@ -1180,7 +1176,12 @@ onMounted(async () => {
       const data = (await res.json()) as Partial<PublicConfig>;
       if (typeof data.brandName === "string") config.brandName = data.brandName;
       if (typeof data.brandIcon === "string") config.brandIcon = data.brandIcon;
-      if (typeof data.publicBaseUrl === "string") config.publicBaseUrl = data.publicBaseUrl;
+      const publicPort = res.headers.get("x-subgate-public-port");
+      config.publicBaseUrl = resolvePublicBaseUrl(
+        typeof data.publicBaseUrl === "string" ? data.publicBaseUrl : "",
+        fallbackOrigin,
+        publicPort ? Number(publicPort) : undefined,
+      );
       if (typeof data.defaultSubscriptionName === "string") {
         config.defaultSubscriptionName = data.defaultSubscriptionName;
       }
@@ -1216,17 +1217,17 @@ onMounted(async () => {
                 typeof option.label === "string" &&
                 typeof option.value === "string" &&
                 option.label.trim().length > 0 &&
-                option.value.trim().length > 0,
+                isRuleUrl(option.value.trim()),
             ),
           }))
           .filter((group) => group.label.trim().length > 0 && group.options.length > 0);
       }
-      defaultRemoteConfig.value =
-        typeof data.defaultRemoteConfig === "string"
-          ? data.defaultRemoteConfig
-          : (remoteConfigGroups.value[0]?.options[0]?.value ?? "");
+      const configured = typeof data.defaultRemoteConfig === "string" ? data.defaultRemoteConfig.trim() : "";
+      defaultRemoteConfig.value = isRuleUrl(configured)
+        ? configured
+        : (remoteConfigGroups.value[0]?.options[0]?.value.trim() ?? "");
       mode.value = preflightMode(data);
-      config.convertEnabled = mode.value === "enabled" || mode.value === "legacy";
+      config.convertEnabled = mode.value === "enabled";
     } else {
       mode.value = "failed";
     }
@@ -1555,10 +1556,12 @@ onMounted(async () => {
                               :key="option.key"
                               :label="option.label"
                               :value="option.key"
+                              :disabled="isNodeOnlyTarget(option.key)"
                             >
                               <span class="pub-target-option">
                                 <span class="pub-target-option__label">{{ option.label }}</span>
-                                <span v-if="option.tags?.length" class="pub-remote-tags">
+                                <span v-if="isNodeOnlyTarget(option.key)" class="pub-node-only-label">{{ t("converter.nodesOnlyHint") }}</span>
+                                <span v-else-if="option.tags?.length" class="pub-remote-tags">
                                   <span
                                     v-for="(tag, tagIndex) in option.tags"
                                     :key="`${tagIndex}-${tag.text}`"
@@ -1602,7 +1605,9 @@ onMounted(async () => {
                         <el-select
                           id="remote-config"
                           ref="remoteSelectRef"
-                          v-model="ruleSelection"
+                          v-model="remoteConfigValue"
+                          aria-required="true"
+                          :aria-describedby="errors.remoteConfig ? 'remote-config-error' : undefined"
                           class="pub-select"
                           fit-input-width
                           filterable
@@ -1631,7 +1636,6 @@ onMounted(async () => {
                               </span>
                             </span>
                           </template>
-                          <el-option :value="NO_RULE" :label="t('converter.skipRoutingRule')" />
                           <el-option
                             v-if="remoteConfigCustom"
                             :label="internalRuleId(remoteConfigCustom) ? t('common.internalRuleReferenceId', { id: internalRuleId(remoteConfigCustom)! }) : remoteConfigCustom"
@@ -1665,21 +1669,11 @@ onMounted(async () => {
                           </el-option-group>
                         </el-select>
                       </div>
+                      <el-text v-if="errors.remoteConfig" id="remote-config-error" type="danger" size="small" class="pub-error" role="alert">
+                        {{ errors.remoteConfig }}
+                      </el-text>
                     </div>
                   </div>
-
-                  <el-alert
-                    v-if="nodeOnly"
-                    class="pub-note"
-                    :type="form.remoteConfig ? 'warning' : 'info'"
-                    :closable="false"
-                    show-icon
-                    :title="form.remoteConfig ? t('publicErrors.ruleNotRepresentable') : t('converter.nodesOnlyHint')"
-                  >
-                    <button v-if="form.remoteConfig" type="button" class="pub-inline-action" @click="form.remoteConfig = ''">
-                      {{ t("converter.clearRule") }}
-                    </button>
-                  </el-alert>
 
                   <AdvancedOptions
                     v-model:open="advancedOpen"

@@ -83,6 +83,7 @@ import type {
   WeightSuggestionsResponse,
 } from "@shared/types";
 import { acceptLanguage, t } from "@shared/i18n";
+import { resolvePublicBaseUrl } from "@shared/urlScheme";
 
 export class ApiError extends Error {
   constructor(
@@ -96,7 +97,7 @@ export class ApiError extends Error {
 
 let lastSettingsRevision: string | null = null;
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+async function request<T>(path: string, init?: RequestInit, onHeaders?: (headers: Headers) => void): Promise<T> {
   const headers = new Headers(init?.headers);
   if (!headers.has("accept-language")) headers.set("accept-language", acceptLanguage());
   if (init?.body != null && !headers.has("content-type")) {
@@ -125,6 +126,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     throw new ApiError(res.status, message, totpRequired);
   }
 
+  onHeaders?.(res.headers);
   const settingsRev = res.headers.get("x-settings-revision");
   if (settingsRev) {
     lastSettingsRevision = settingsRev;
@@ -277,6 +279,14 @@ export const api = {
   nodeMaskTask: (id: number) => request<NodeMaskTask>(`/api/admin/node-mask/tasks/${id}`),
 
   getSettings: () => request<RuntimeSettings>("/api/admin/settings"),
+  getLinkSettings: async () => {
+    let port = 0;
+    const settings = await request<RuntimeSettings>("/api/admin/settings", undefined, (headers) => {
+      port = Number(headers.get("x-subgate-public-port"));
+    });
+    const baseUrl = resolvePublicBaseUrl(settings.publicBaseUrl, window.location.origin, port);
+    return { settings, baseUrl };
+  },
   remoteConfigPresets: () =>
     request<{ items: RemoteConfigPresetItem[] }>("/api/admin/remote-config-presets"),
   fetchRemoteConfigImport: (url: string) =>

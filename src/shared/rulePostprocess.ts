@@ -10,7 +10,6 @@ export const RULE_POSTPROCESS_SHARE_VERSION = 1;
 
 export interface RulePostprocessShareOptions {
   regionPolicyGeoFallback: boolean;
-  regionPolicyConflict: string;
   regionPriority: string[];
 }
 
@@ -105,7 +104,6 @@ export function buildRulePostprocessShareDocument(
     profile: cloneRulePostprocessProfile(profile),
     options: {
       regionPolicyGeoFallback: Boolean(options.regionPolicyGeoFallback),
-      regionPolicyConflict: options.regionPolicyConflict,
       regionPriority: [...options.regionPriority],
     },
   };
@@ -157,12 +155,6 @@ export function parseRulePostprocessShare(raw: string): RulePostprocessSharePars
   if (optionsRecord) {
     if (typeof optionsRecord.regionPolicyGeoFallback === "boolean") {
       options.regionPolicyGeoFallback = optionsRecord.regionPolicyGeoFallback;
-    }
-    if (
-      optionsRecord.regionPolicyConflict === "name_first" ||
-      optionsRecord.regionPolicyConflict === "geo_first"
-    ) {
-      options.regionPolicyConflict = optionsRecord.regionPolicyConflict;
     }
     if (Array.isArray(optionsRecord.regionPriority)) {
       options.regionPriority = optionsRecord.regionPriority.filter(

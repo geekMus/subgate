@@ -672,6 +672,7 @@ pub fn normalize_remote_configs_with_rules(
     Ok(items)
 }
 
+pub const DEFAULT_NODE_MASK_ENABLED: bool = true;
 pub const DEFAULT_AGG_REFRESH_MINUTES: i64 = 360;
 pub const MIN_AGG_REFRESH_MINUTES: i64 = 1;
 pub const MAX_AGG_REFRESH_MINUTES: i64 = 525_600;
@@ -719,13 +720,11 @@ pub struct RuntimeSettings {
     pub project_rules_include_test: bool,
     /// 项目规则目录缓存有效期（秒）
     pub project_rules_ttl_secs: u64,
-    /// 节点名称无法判断地区时是否使用服务器 IP 归属地补位
+    /// 是否查询节点服务器 IP 归属地。动态分组关闭查询时不按名称推断。
     pub region_policy_geo_fallback: bool,
-    /// 名称信号与服务器归属地冲突时的处理策略：name_first / geo_first
-    pub region_policy_conflict: String,
     /// 动态地区分组输出优先级（ISO2 代码列表，空表示使用内置顺序）
     pub region_priority: Vec<String>,
-    /// 项目级规则后处理方案（基座来源、命名、选择器策略、自定义识别词、追加规则等）
+    /// 项目级规则后处理方案（基座来源、命名、选择器策略、追加规则等）
     pub rule_postprocess: crate::region_policy::RulePostprocessProfile,
     /// 规则管理中创建与发布的规则
     pub dynamic_rules: Vec<crate::rule_center::DynamicRule>,
@@ -735,8 +734,6 @@ pub struct RuntimeSettings {
     pub short_link_default_ttl_days: i64,
     /// 有效访问时是否自动顺延有效期
     pub short_link_sliding_renewal: bool,
-    /// 公开页面/短链的对外基础地址（后台复制完整短链使用，留空则使用相对路径）
-    pub short_link_public_base_url: String,
     /// 公开创建短链口的每 IP 每分钟次数上限
     pub short_link_create_per_minute: u32,
     /// 是否允许访问公开页（/、/ui/* 与 /api/public/config）
@@ -751,8 +748,6 @@ pub struct RuntimeSettings {
     pub remote_config_tag_palette: Vec<String>,
     /// 是否启用节点脱敏模式（网关代拉真订阅，后端只接触假订阅）
     pub node_mask_enabled: bool,
-    /// 节点脱敏模式回调基础地址（必须是后端可访问的 http(s)://域名[:端口]）
-    pub node_mask_public_base_url: String,
     /// 订阅源默认自动刷新间隔（分钟），默认 360（6 小时）
     pub agg_default_refresh_minutes: i64,
     /// 网络出口模式：system（跟随系统环境变量代理）/ direct（强制直连）/ proxy（使用自定义代理）
@@ -794,22 +789,19 @@ impl Default for RuntimeSettings {
             project_rules_include_test: true,
             project_rules_ttl_secs: crate::project_rules::DEFAULT_TTL_SECS,
             region_policy_geo_fallback: true,
-            region_policy_conflict: "name_first".into(),
             region_priority: Vec::new(),
             rule_postprocess: crate::region_policy::RulePostprocessProfile::default(),
             dynamic_rules: crate::rule_center::default_dynamic_rules(),
             short_link_enabled: true,
             short_link_default_ttl_days: 90,
             short_link_sliding_renewal: true,
-            short_link_public_base_url: String::new(),
             short_link_create_per_minute: 10,
             public_page_enabled: true,
             public_convert_enabled: true,
             public_aggregation_enabled: true,
             remote_configs: default_remote_configs(),
             remote_config_tag_palette: default_remote_config_tag_palette(),
-            node_mask_enabled: false,
-            node_mask_public_base_url: String::new(),
+            node_mask_enabled: DEFAULT_NODE_MASK_ENABLED,
             agg_default_refresh_minutes: DEFAULT_AGG_REFRESH_MINUTES,
             proxy_mode: crate::net_proxy::PROXY_MODE_DIRECT.into(),
             proxy_url: String::new(),

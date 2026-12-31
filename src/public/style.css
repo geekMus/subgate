@@ -1229,6 +1229,12 @@ html.pub-textarea-resizing body {
   overflow-wrap: anywhere;
 }
 
+.pub-node-only-label {
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+
 .pub-remote-tags {
   display: inline-flex;
   flex-wrap: wrap;
@@ -2651,10 +2657,6 @@ html.pub-textarea-resizing body {
   border-radius: 10px;
 }
 
-.pub-note .pub-inline-action {
-  min-height: 36px;
-  white-space: normal;
-}
 .pub-note .el-alert__title {
   font-size: 12.5px;
   line-height: 1.4;
