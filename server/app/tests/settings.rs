@@ -224,7 +224,7 @@ async fn brand_settings_persist_and_expose_in_auth_state() {
 
 #[tokio::test]
 async fn settings_revision_conflict_rejects_stale_put() {
-    let (_state, _public_base, admin_base, client) = test_admin_state().await;
+    let (state, _public_base, admin_base, client) = test_admin_state().await;
     let get_res = client
         .get(format!("{admin_base}/api/admin/settings"))
         .header("authorization", "Bearer test-admin-secret")
@@ -232,6 +232,10 @@ async fn settings_revision_conflict_rejects_stale_put() {
         .await
         .unwrap();
     assert_eq!(get_res.status(), StatusCode::OK);
+    assert_eq!(
+        get_res.headers()["x-subgate-public-port"],
+        state.config.port.to_string()
+    );
     let rev1 = get_res
         .headers()
         .get("x-settings-revision")

@@ -1797,6 +1797,11 @@ async fn public_converter_config(State(state): State<AppState>) -> Response {
         "defaultRemoteConfig": default_remote_config,
     }))
     .into_response();
+    // Only the development UI can be served on a separate Vite port.
+    if state.config.dev_public_url.is_some() {
+        res.headers_mut()
+            .insert("x-subgate-public-port", HeaderValue::from(state.config.port));
+    }
     res.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     res

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { acceptLanguage, locale, localeTag, t } from "@shared/i18n";
-import { buildAbsolutePublicUrl, resolvePublicBaseUrl } from "@shared/urlScheme";
+import { buildAbsolutePublicUrl, portableRuleUrl, resolveLinkOrigin, resolvePublicBaseUrl } from "@shared/urlScheme";
 import {
   ArrowLeftRight,
   Bookmark,
@@ -1177,7 +1177,12 @@ onMounted(async () => {
       const data = (await res.json()) as Partial<PublicConfig>;
       if (typeof data.brandName === "string") config.brandName = data.brandName;
       if (typeof data.brandIcon === "string") config.brandIcon = data.brandIcon;
-      if (typeof data.publicBaseUrl === "string") config.publicBaseUrl = data.publicBaseUrl;
+      const publicPort = res.headers.get("x-subgate-public-port");
+      config.publicBaseUrl = resolveLinkOrigin(
+        [typeof data.publicBaseUrl === "string" ? data.publicBaseUrl : ""],
+        fallbackOrigin,
+        publicPort ? Number(publicPort) : undefined,
+      );
       if (typeof data.defaultSubscriptionName === "string") {
         config.defaultSubscriptionName = data.defaultSubscriptionName;
       }
@@ -1214,13 +1219,13 @@ onMounted(async () => {
                 typeof option.value === "string" &&
                 option.label.trim().length > 0 &&
                 isRuleUrl(option.value.trim()),
-            ),
+            ).map((option) => ({ ...option, value: portableRuleUrl(option.value.trim()) })),
           }))
           .filter((group) => group.label.trim().length > 0 && group.options.length > 0);
       }
       const configured = typeof data.defaultRemoteConfig === "string" ? data.defaultRemoteConfig.trim() : "";
       defaultRemoteConfig.value = isRuleUrl(configured)
-        ? configured
+        ? portableRuleUrl(configured)
         : (remoteConfigGroups.value[0]?.options[0]?.value.trim() ?? "");
       mode.value = preflightMode(data);
       config.convertEnabled = mode.value === "enabled" || mode.value === "legacy";

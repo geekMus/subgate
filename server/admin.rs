@@ -1612,6 +1612,8 @@ pub async fn get_settings(State(state): State<AppState>, headers: HeaderMap) -> 
     let settings = state.get_settings();
     let rev = state.settings_revision();
     let mut res = Json(settings.as_ref()).into_response();
+    res.headers_mut()
+        .insert("x-subgate-public-port", HeaderValue::from(state.config.port));
     if let Ok(val) = HeaderValue::from_str(&rev.to_string()) {
         res.headers_mut().insert("x-settings-revision", val);
     }

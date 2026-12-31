@@ -18,18 +18,47 @@ export function normalizeBaseUrl(raw?: string | null): string {
   return (raw ?? "").trim().replace(/\/+$/, "");
 }
 
-/**
- * Resolve the effective base URL for public links:
- * prefers the configured `publicBaseUrl` (preserving its scheme), and falls back
- * to `fallbackOrigin` (defaulting to `window.location.origin`) only when unset.
- */
+function localHost(host: string): boolean {
+  return /^(?:localhost\.?|127(?:\.\d+){3}|0\.0\.0\.0|\[::1?\])$/i.test(host);
+}
+
+/** Use the browser host for local defaults, never the admin/Vite port. */
 export function resolvePublicBaseUrl(
   configuredBaseUrl?: string | null,
   fallbackOrigin: string = defaultBrowserOrigin(),
 ): string {
-  const configured = normalizeBaseUrl(configuredBaseUrl);
-  if (configured) return configured;
-  return normalizeBaseUrl(fallbackOrigin);
+  return resolveLinkOrigin([configuredBaseUrl], fallbackOrigin);
+}
+
+export function resolveLinkOrigin(
+  candidates: (string | null | undefined)[],
+  browserOrigin = defaultBrowserOrigin(),
+  publicPort?: number,
+): string {
+  const browser = parseHttpUrl(browserOrigin);
+  let local: URL | undefined;
+  for (const raw of candidates) {
+    const url = parseHttpUrl(normalizeBaseUrl(raw));
+    if (!url || url.username || url.password || url.search || url.hash || url.pathname !== "/") continue;
+    if (!localHost(url.hostname)) return url.origin;
+    local ??= url;
+  }
+  if (!browser) return local?.origin ?? "";
+  if (publicPort !== undefined) {
+    // Older admin servers do not expose the listener port in a header.
+    browser.port = Number.isInteger(publicPort) && publicPort > 0 && publicPort <= 65535
+      ? String(publicPort) : local?.port || "27100";
+  } else if (local && local.hostname === browser.hostname && local.protocol === browser.protocol) {
+    return local.origin;
+  }
+  return browser.origin;
+}
+
+/** Keep internal rules portable without rewriting a source URL or third-party rule. */
+export function portableRuleUrl(raw: string): string {
+  const url = parseHttpUrl(raw);
+  if (!url || !localHost(url.hostname) || !/^\/__sg\/rules\/[\w.-]+\.ini$/i.test(url.pathname)) return raw;
+  return `${url.pathname}${url.search}${url.hash}`;
 }
 
 /**
@@ -46,7 +75,17 @@ export function buildAbsolutePublicUrl(
   if (/^https?:\/\//i.test(trimmedPath)) return trimmedPath;
   const base = resolvePublicBaseUrl(configuredBaseUrl, fallbackOrigin);
   if (!base) return trimmedPath;
-  return `${base}${trimmedPath.startsWith("/") ? trimmedPath : `/${trimmedPath}`}`;
+  // Preserve the exact encoding of subscription sources, signatures and other parameters.
+  const pathWithRule = trimmedPath.replace(/([?&]config=)([^&#]*)/gi, (pair, prefix, encoded) => {
+    try {
+      const raw = decodeURIComponent(encoded);
+      const rule = portableRuleUrl(raw);
+      return rule === raw ? pair : prefix + encodeURIComponent(rule);
+    } catch {
+      return pair;
+    }
+  });
+  return `${base}${pathWithRule.startsWith("/") ? pathWithRule : `/${pathWithRule}`}`;
 }
 
 function parseHttpUrl(raw: string): URL | null {
