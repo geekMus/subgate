@@ -135,7 +135,7 @@ pub(super) async fn fetch(state: &AppState, plan: &Plan) -> Result<Vec<String>, 
 }
 
 // 注释可能含源地址、作者信息等；只保留生效行，未知语法由快照校验拒绝。
-pub(super) fn clean_list(text: &str) -> Result<String, Failure> {
+pub(super) fn clean_list(text: &str, clash: bool, skipped: &mut usize) -> Result<String, Failure> {
     let mut out = String::new();
     for line in text.trim_start_matches('\u{feff}').lines().map(str::trim) {
         if line.is_empty() || line.starts_with(['#', ';']) || line.starts_with("//") {
@@ -144,6 +144,20 @@ pub(super) fn clean_list(text: &str) -> Result<String, Failure> {
         let line = line
             .split_once(" #")
             .map_or(line, |(rule, _)| rule.trim_end());
+        // Public cross-client lists can contain URL patterns that Clash cannot
+        // match. Never execute or translate them into broader domain rules.
+        // Empty lists, unknown directives and v1 snapshots still fail validation.
+        if clash && let Some(pattern) = line.strip_prefix("URL-REGEX,") {
+            if pattern.trim().is_empty()
+                || pattern.contains(',')
+                || pattern.chars().any(char::is_control)
+                || line.len() > crate::rule_center::MAX_INLINE_RULE_CHARS * 4
+            {
+                return Err(unsupported());
+            }
+            *skipped += 1;
+            continue;
+        }
         out.push_str(line);
         out.push('\n');
         if out.len() > MAX_LIST_BYTES {

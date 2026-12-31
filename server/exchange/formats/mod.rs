@@ -7,6 +7,7 @@ use crate::cache::CachedResponse;
 use serde_yaml::Value;
 use url::form_urlencoded;
 
+pub(crate) const SKIPPED_URL_REGEX: &str = "x-subgate-skipped-url-regex";
 pub(crate) const TARGETS: &[&str] = &[
     "clash",
     "mihomo",
@@ -163,7 +164,7 @@ pub(crate) fn finish(
     response.body = body.into();
     response
         .headers
-        .retain(|(k, _)| k.eq_ignore_ascii_case("subscription-userinfo"));
+        .retain(|(k, _)| k.eq_ignore_ascii_case("subscription-userinfo") || k == SKIPPED_URL_REGEX);
     response
         .headers
         .push(("content-type".into(), format!("{mime}; charset=utf-8")));

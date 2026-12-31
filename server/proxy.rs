@@ -2391,6 +2391,12 @@ pub async fn handle_guarded_preview(
             elapsed_ms,
         );
         preview.bytes = result.response.body.len();
+        if header_from_pairs(&result.response.headers, crate::exchange::formats::SKIPPED_URL_REGEX).is_some() {
+            preview.warnings.push(preview_warning(
+                "url_regex_skipped",
+                "Clash cannot apply URL-REGEX entries in mixed rule lists. Other rules were preserved.",
+            ));
+        }
         preview.format = match effective_target.as_str() {
             "clash" | "clashr" | "mihomo" => "clash_yaml",
             "singbox" => "singbox_json",

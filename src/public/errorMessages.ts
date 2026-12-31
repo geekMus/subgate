@@ -172,6 +172,8 @@ export function resolvePreviewWarning(
   status?: number,
 ): string {
   switch (warning.code) {
+    case "url_regex_skipped":
+      return t("publicErrors.urlRegexSkipped");
     case "upstream_unreachable":
       return t("publicErrors.upstreamUnreachable");
     case "upstream_http_error":

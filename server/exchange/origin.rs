@@ -142,6 +142,14 @@ impl Origin {
             status: 200,
             headers: vec![],
         };
+        if let Some(rule) = &self.rule
+            && rule.skipped_url_regex > 0
+        {
+            response.headers.push((
+                formats::SKIPPED_URL_REGEX.into(),
+                rule.skipped_url_regex.to_string(),
+            ));
+        }
         mask.apply_local_headers(&mut response);
         Ok(response)
     }

@@ -64,6 +64,10 @@ impl Failure {
                 "payload_too_large",
                 "Conversion payload exceeds the service limit.",
             ),
+            422 if self.reason == "rule_dependency_unsupported" => (
+                "conversion_unsupported",
+                "A rule dependency is unsupported. Check the selected rule and its lists.",
+            ),
             422 => (
                 "conversion_unsupported",
                 "No compatible backend for the requested conversion.",
