@@ -160,7 +160,7 @@
   "shareRouting": "分享分流规则",
   "shareRuleSet": "分享规则集",
   "publicLink": "公开直链",
-  "shareRoutingHelp": "任何人都可以通过链接读取已发布的静态 INI，包括启用的规则和策略组。动态策略仅在 Subgate 转换时生效。",
+  "shareRoutingHelp": "任何人都可读取已发布的静态 INI。规则集按地址引用，客户端下次拉取时获取最新内容。动态策略仅在 Subgate 转换时生效。",
   "shareSetHelp": "任何人都可以通过链接读取完整的 .list 正文，包括注释和空行。Clash 客户端也可选用 .yaml 格式。",
   "sharePaused": "分享暂停",
   "shareRequiresSets": "需要先公开规则集",

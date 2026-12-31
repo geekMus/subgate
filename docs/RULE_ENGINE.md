@@ -57,10 +57,12 @@ Subgate 采用「基础规则 + 静态编排 + 动态后处理」的分层模型
 | --- | --- | --- |
 | 分流规则 | `/rules/<id>.ini` | 已发布版本的启用条目、静态策略组和 INI 选项。远程地址按原样保留。动态地区策略、后处理、旧版追加项和管理元数据仅在站内使用。 |
 | 规则集 | `/rulesets/<id>.list` 或 `.txt` | 完整保存的正文，包括注释、空行和末行换行状态。 |
+| 通用格式规则集 | `/rulesets/<id>.classical.list` | Subconverter 可直接读取的通用规则列表，从当前域名或 IP / CIDR 正文生成。 |
 | Clash 规则集 | `/rulesets/<id>.yaml` 或 `.yml` | 从有效条目生成的 `payload`。 |
 
 - 打开或关闭直链与添加到公开页分组分别管理。关闭直链后，公开页或聚合分组使用的 `/__sg/rules/` 转换地址仍按引用关系授权。还原历史版本会回到草稿并关闭直链。
-- 启用的本地规则集引用需全部存在并已公开。配置了公网基址时，`classical` 引用会指向站点的 `.list`，其余情况按匹配顺序内联。依赖转为私有时，相关公网 INI 暂停访问，重新公开后恢复。
+- 启用的本地规则集需全部存在并已公开。公网 INI 保留每条引用的位置和目标策略组，`classical` 引用原始 `.list`，`domain` 与 `ipcidr` 引用 `.classical.list`。客户端下次拉取规则集时即可获取最新正文。仅修改规则集内容时，分流 INI 的地址和 ETag 保持稳定。依赖转为私有时，相关公网 INI 暂停访问，重新公开后恢复。
+- 规则集 URL 优先使用 `PUBLIC_BASE_URL`，留空时按访问分流 INI 的协议、主机和端口生成绝对链接。仅在开启代理信任且请求来自受信代理时，读取 `X-Forwarded-Host` 和 `X-Forwarded-Proto`。
 - 公网文件支持 GET、HEAD 和 ETag 条件请求，每次重验分享状态。关闭、删除或依赖不可用时返回 404。后台通过 `PUT /api/admin/rules/{id}/sharing` 和 `PUT /api/admin/rule-sets/{id}/sharing` 单独保存 `{"publicEnabled":true}` 或 `false`，保留现有正文。新建的分流规则与自定义规则集默认关闭分享。升级时保留已有规则集的公开状态。
 
 ### 导入

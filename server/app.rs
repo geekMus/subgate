@@ -2082,7 +2082,7 @@ async fn public_fallback_handler(
         );
     }
 
-    if let Some(response) = rule_files::response(&state, &path, &method, &headers) {
+    if let Some(response) = rule_files::response(&state, &path, &method, &headers, addr.ip()) {
         return response;
     }
 

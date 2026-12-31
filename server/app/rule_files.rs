@@ -1,11 +1,15 @@
 //! Public rule files share response semantics. Conversion callbacks keep their
 //! own allowlist, independent of the explicit Raw sharing switches.
+use std::net::IpAddr;
+
 use axum::body::Body;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::Response;
 
 use super::{AppState, apply_security_headers, public_error_response};
-use crate::{aggregation, builtin_rules, project_rules, rule_center, rule_sets};
+use crate::project_rules::Channel;
+use crate::rule_sets::PublicFormat;
+use crate::{aggregation, builtin_rules, project_rules, proxy, rule_center, rule_sets};
 
 const TEXT: &str = "text/plain; charset=utf-8";
 const YAML: &str = "text/yaml; charset=utf-8";
@@ -15,6 +19,7 @@ pub(super) fn response(
     path: &str,
     method: &Method,
     headers: &HeaderMap,
+    peer: IpAddr,
 ) -> Option<Response> {
     let is_set = path.starts_with(rule_sets::RULE_SET_ROUTE_PREFIX);
     let is_raw = path.starts_with(rule_center::RAW_RULE_ROUTE_PREFIX);
@@ -29,10 +34,8 @@ pub(super) fn response(
     }
     let file = if is_set {
         rule_set_file(state, path)
-    } else if is_raw {
-        shared_ini(state, path).map(|text| (text, TEXT))
     } else {
-        callback_ini(state, path).map(|text| (text, TEXT))
+        ini_file(state, path, headers, peer).map(|text| (text, TEXT))
     };
     let Some((body, content_type)) = file else {
         return Some(public_error_response(
@@ -55,6 +58,9 @@ pub(super) fn response(
     let mut builder = Response::builder()
         .header(header::ETAG, etag)
         .header(header::CACHE_CONTROL, "public, no-cache");
+    if !is_set {
+        builder = builder.header(header::VARY, "X-Forwarded-Host, X-Forwarded-Proto");
+    }
     if not_modified {
         builder = builder.status(StatusCode::NOT_MODIFIED);
     } else {
@@ -74,7 +80,7 @@ pub(super) fn response(
 }
 
 fn rule_set_file(state: &AppState, path: &str) -> Option<(String, &'static str)> {
-    let (id, is_yaml) = rule_sets::parse_public_route(path)?;
+    let (id, format) = rule_sets::parse_public_route(path)?;
     let record = match state.db.get_rule_set(&id).ok()? {
         Some(record) => record,
         None if project_rules::canonical_set_id(&id) != id => state
@@ -86,32 +92,71 @@ fn rule_set_file(state: &AppState, path: &str) -> Option<(String, &'static str)>
     if !record.public_enabled {
         return None;
     }
-    if is_yaml {
-        Some((rule_sets::render_yaml_text(&record), YAML))
-    } else {
-        Some((rule_sets::render_list_text(&record).to_owned(), TEXT))
+    match format {
+        PublicFormat::Yaml => Some((rule_sets::render_yaml_text(&record), YAML)),
+        PublicFormat::List | PublicFormat::Classical => {
+            Some((rule_sets::render_list_text(record, format), TEXT))
+        }
     }
 }
 
-fn shared_ini(state: &AppState, path: &str) -> Option<String> {
-    let id = path
-        .strip_prefix(rule_center::RAW_RULE_ROUTE_PREFIX)?
-        .strip_suffix(".ini")?;
-    let settings = state.get_settings();
-    let rule = settings
-        .dynamic_rules
-        .iter()
-        .find(|rule| rule.id == id && rule.status == "published" && rule.public_enabled)?;
-    rule_center::render_public_ini_text(&rule_center::render_ini(rule), &state.db, &settings, false)
+fn local_rule_set(line: &str, project_channel: Option<Channel>) -> Option<(&str, String)> {
+    let (target, source) = line.trim().strip_prefix("ruleset=")?.split_once(',')?;
+    let id = source.trim().strip_prefix("ruleset:")?.trim().to_ascii_lowercase();
+    let id = match project_channel {
+        Some(channel) => project_rules::route_id(project_rules::canonical_set_id(&id), channel),
+        None => id,
+    };
+    Some((target.trim(), id))
 }
 
-fn callback_ini(state: &AppState, path: &str) -> Option<String> {
+/// Keep each reference in its original position. The linked file has its own
+/// visibility check and ETag, so editing a set never embeds a stale copy here.
+fn link_rule_sets(
+    state: &AppState,
+    ini: &str,
+    base: Option<&str>,
+    project_channel: Option<Channel>,
+) -> Option<String> {
+    if !ini.contains("ruleset:") {
+        return Some(ini.to_owned());
+    }
+    let mut ids: Vec<_> = ini.lines()
+        .filter_map(|line| local_rule_set(line, project_channel).map(|(_, id)| id))
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    let visible = state.db.public_rule_set_behaviors(&ids).ok()?;
+    let mut result = String::with_capacity(ini.len());
+    for line in ini.lines() {
+        if let Some((target, id)) = local_rule_set(line, project_channel) {
+            let url = rule_sets::ini_rule_set_url(base?, &id, visible.get(&id)?);
+            result.push_str(&format!("ruleset={target},{url}"));
+        } else {
+            result.push_str(line);
+        }
+        result.push('\n');
+    }
+    Some(result)
+}
+
+fn ini_file(state: &AppState, path: &str, headers: &HeaderMap, peer: IpAddr) -> Option<String> {
     let settings = state.get_settings();
-    let render =
-        |ini: &str, preset| rule_center::render_public_ini_text(ini, &state.db, &settings, preset);
+    let trusted = settings.trust_proxy && state.get_trusted_proxies().contains(peer);
+    let base = rule_center::valid_public_base(&settings).map(str::to_owned).or_else(|| {
+        let origin = proxy::request_origin(headers, trusted)?;
+        proxy::extract_url_origin(&origin)
+    });
+    let render = |ini: &str, channel| link_rule_sets(state, ini, base.as_deref(), channel);
+    if let Some(filename) = path.strip_prefix(rule_center::RAW_RULE_ROUTE_PREFIX) {
+        let id = filename.strip_suffix(".ini")?;
+        let rule = settings.dynamic_rules.iter()
+            .find(|rule| rule.id == id && rule.status == "published" && rule.public_enabled)?;
+        return render(&rule_center::render_ini(rule), None);
+    }
     if let Some(rule) = builtin_rules::rule_from_route_path(path) {
         return if settings.builtin_rules_enabled {
-            render(rule.static_config, true)
+            render(rule.static_config, Some(Channel::Stable))
         } else {
             None
         };
@@ -140,9 +185,9 @@ fn callback_ini(state: &AppState, path: &str) -> Option<String> {
         if project_rules::dynamic_rule_is_untouched(rule)
             && let Some(project) = project_rules::resolve_or_embedded(&settings, &rule.id)
         {
-            return render(&project.content, true);
+            return render(&project.content, Some(project.channel));
         }
-        return render(&rule_center::render_ini(rule), false);
+        return render(&rule_center::render_ini(rule), None);
     }
     let route = path.strip_prefix(rule_center::RULE_ROUTE_PREFIX)?;
     let project = project_rules::resolve_or_embedded(&settings, route)?;
@@ -158,5 +203,5 @@ fn callback_ini(state: &AppState, path: &str) -> Option<String> {
     {
         return None;
     }
-    render(&project.content, true)
+    render(&project.content, Some(channel))
 }

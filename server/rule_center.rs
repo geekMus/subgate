@@ -4437,7 +4437,7 @@ fn build_removed_group_map(groups: &[RuleGroupSpec], patterns: &[String]) -> Has
     removed
 }
 
-fn valid_public_base(settings: &RuntimeSettings) -> Option<&str> {
+pub(crate) fn valid_public_base(settings: &RuntimeSettings) -> Option<&str> {
     let base = settings.public_base_url.trim().trim_end_matches('/');
     (!base.is_empty()
         && url::Url::parse(base)
@@ -4549,56 +4549,6 @@ fn collect_omitted_dynamic_policies(
         omitted.push("Clash fake-ip DNS 段注入与 RULE-SET no-resolve 运行时改写".into());
     }
     omitted
-}
-
-fn local_rule_set(line: &str) -> Option<(&str, String)> {
-    let (target, source) = line.trim().strip_prefix("ruleset=")?.split_once(',')?;
-    let id = source.trim().strip_prefix("ruleset:")?.trim().to_ascii_lowercase();
-    Some((target.trim(), id))
-}
-
-/// Only the static INI reaches the public listener. A missing or private dependency
-/// suspends the whole file, so no private lines leak and matching order is preserved.
-pub fn render_public_ini_text(
-    raw_ini: &str,
-    db: &crate::db::GuardDatabase,
-    settings: &RuntimeSettings,
-    fallback_preset: bool,
-) -> Option<String> {
-    if !raw_ini.contains("ruleset:") {
-        return Some(raw_ini.to_owned());
-    }
-    let mut ids: Vec<_> = raw_ini.lines().filter_map(local_rule_set).map(|(_, id)| id).collect();
-    ids.sort_unstable();
-    ids.dedup();
-    let mut sets = db.rule_sets_by_id(&ids).ok()?;
-    for id in ids {
-        if fallback_preset && !sets.contains_key(&id) {
-            let preset = crate::rule_sets::preset_rule_set_by_id(&id)?;
-            sets.insert(id.clone(), preset);
-        }
-        if !sets.get(&id)?.public_enabled {
-            return None;
-        }
-    }
-    let base = valid_public_base(settings);
-    let mut out = String::with_capacity(raw_ini.len());
-    for line in raw_ini.lines() {
-        if let Some((target, id)) = local_rule_set(line) {
-            let record = sets.get(&id)?;
-            if record.behavior == "classical" && let Some(base) = base {
-                out.push_str(&format!("ruleset={target},{base}/rulesets/{id}.list\n"));
-            } else {
-                for entry in crate::rule_sets::to_classical_lines(record) {
-                    out.push_str(&format!("ruleset={target},[]{entry}\n"));
-                }
-            }
-        } else {
-            out.push_str(line);
-            out.push('\n');
-        }
-    }
-    Some(out)
 }
 
 fn persist_imported_rule(
@@ -4780,10 +4730,8 @@ pub fn render_standalone_export(
                             && let Some(base) = base_url
                         {
                             linked_sets += 1;
-                            out.push_str(&format!(
-                                "ruleset={target},{base}/rulesets/{}.list\n",
-                                rs.id
-                            ));
+                            let url = crate::rule_sets::ini_rule_set_url(base, &rs.id, &rs.behavior);
+                            out.push_str(&format!("ruleset={target},{url}\n"));
                         } else {
                             inlined_sets += 1;
                             for mut line in crate::rule_sets::to_classical_lines(rs) {
@@ -5491,11 +5439,11 @@ pub async fn set_rule_sharing_handler(
             return err_response(StatusCode::BAD_REQUEST, "请先发布分流规则再开启分享");
         }
         let ids = enabled_rule_set_ids(&rule.spec);
-        let sets = match state.db.rule_sets_by_id(&ids) {
+        let sets = match state.db.public_rule_set_behaviors(&ids) {
             Ok(sets) => sets,
             Err(err) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
         };
-        if ids.iter().any(|id| !sets.get(id).is_some_and(|set| set.public_enabled)) {
+        if ids.iter().any(|id| !sets.contains_key(id)) {
             return err_response(StatusCode::CONFLICT, "请先公开分流规则引用的所有规则集");
         }
     }
@@ -7443,7 +7391,7 @@ custom_proxy_group=Proxy`select`.*
             "url",
             true,
         );
-        assert!(ini_url.content.contains("https://sub.example.com/rulesets/cn-games.list"));
+        assert!(ini_url.content.contains("https://sub.example.com/rulesets/cn-games.classical.list"));
 
         let clash_inline = render_standalone_export(
             "demo",

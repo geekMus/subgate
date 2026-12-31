@@ -523,6 +523,21 @@ custom_proxy_group=🐟 漏网之鱼`select`[]🚀 节点选择`[]DIRECT
     let remaining_rules = settings["dynamicRules"].as_array().unwrap();
     assert_eq!(remaining_rules.len(), 1);
     assert_eq!(remaining_rules[0]["id"], "cm-online-full-cf");
+    // With no configured public base, the file uses the public listener's origin.
+    let preset = "cm-online-full-cf";
+    let enabled = auth(client.put(format!("{admin_base}/api/admin/rules/{preset}/sharing")))
+        .json(&json!({ "publicEnabled": true })).send().await.unwrap();
+    assert_eq!(enabled.status(), StatusCode::OK);
+    let ini = client.get(format!("{public_base}/rules/{preset}.ini"))
+        .send().await.unwrap().text().await.unwrap();
+    let set_url = format!("{public_base}/rulesets/cn-game-cdn-direct.list");
+    assert!(ini.lines().any(|line| line.starts_with("ruleset=") && line.ends_with(&set_url)));
+    let mut set = state.db.get_rule_set("cn-game-cdn-direct").unwrap().unwrap();
+    set.content = "# edited\nDOMAIN-SUFFIX,live.test\n".into();
+    state.db.upsert_rule_set(&set).unwrap();
+    assert_eq!(client.get(&set_url).send().await.unwrap().text().await.unwrap(), set.content);
+    assert_eq!(client.get(format!("{public_base}/rules/{preset}.ini"))
+        .send().await.unwrap().text().await.unwrap(), ini);
     assert!(!settings["remoteConfigs"]
         .as_array()
         .unwrap()

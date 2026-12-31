@@ -160,7 +160,7 @@
   "shareRouting": "Share routing rule",
   "shareRuleSet": "Share rule set",
   "publicLink": "Public link",
-  "shareRoutingHelp": "Anyone with the link can read the published static INI, including enabled rules and policy groups. Dynamic policies run during Subgate conversion only.",
+  "shareRoutingHelp": "Anyone can read the published static INI. Clients fetch linked rule sets separately and receive updates on their next refresh. Dynamic policies apply only during Subgate conversion.",
   "shareSetHelp": "Anyone with the link can read the full .list file, including comments and blank lines. A .yaml version is available for Clash.",
   "sharePaused": "Paused",
   "shareRequiresSets": "Rule sets need public links",

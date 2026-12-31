@@ -438,8 +438,15 @@ pub fn validate_rule_set_content(behavior: &str, content: &str) -> RuleSetValida
     }
 }
 
-pub fn render_list_text(rs: &RuleSetRecord) -> &str {
-    &rs.content
+pub fn render_list_text(rs: RuleSetRecord, format: PublicFormat) -> String {
+    if format != PublicFormat::Classical || rs.behavior == "classical" {
+        return rs.content;
+    }
+    let mut text = to_classical_lines(&rs).join("\n");
+    if !text.is_empty() {
+        text.push('\n');
+    }
+    text
 }
 
 pub fn render_yaml_text(rs: &RuleSetRecord) -> String {
@@ -503,22 +510,30 @@ pub fn public_urls(settings: &RuntimeSettings, id: &str) -> (String, String) {
     (format!("{prefix}{id}.list"), format!("{prefix}{id}.yaml"))
 }
 
-pub fn parse_public_route(path: &str) -> Option<(String, bool)> {
+#[derive(Debug, PartialEq, Eq)]
+pub enum PublicFormat {
+    List,
+    Yaml,
+    Classical,
+}
+
+/// Subconverter expects a classical list even when the stored lines are bare domains or CIDRs.
+pub fn ini_rule_set_url(base: &str, id: &str, behavior: &str) -> String {
+    let suffix = if behavior == "classical" { ".list" } else { ".classical.list" };
+    format!("{base}{RULE_SET_ROUTE_PREFIX}{id}{suffix}")
+}
+
+pub fn parse_public_route(path: &str) -> Option<(String, PublicFormat)> {
     let rest = path.strip_prefix(RULE_SET_ROUTE_PREFIX)?;
-    if rest.contains('/') {
-        return None;
-    }
-    let (id, is_yaml) = if let Some(stem) = rest.strip_suffix(".list") {
-        (stem, false)
-    } else if let Some(stem) = rest.strip_suffix(".txt") {
-        (stem, false)
-    } else if let Some(stem) = rest.strip_suffix(".yaml") {
-        (stem, true)
+    let (id, format) = if let Some(stem) = rest.strip_suffix(".classical.list") {
+        (stem, PublicFormat::Classical)
+    } else if let Some(stem) = rest.strip_suffix(".list").or_else(|| rest.strip_suffix(".txt")) {
+        (stem, PublicFormat::List)
     } else {
-        let stem = rest.strip_suffix(".yml")?;
-        (stem, true)
+        let stem = rest.strip_suffix(".yaml").or_else(|| rest.strip_suffix(".yml"))?;
+        (stem, PublicFormat::Yaml)
     };
-    is_valid_rule_set_id(id).then(|| (id.to_owned(), is_yaml))
+    is_valid_rule_set_id(id).then(|| (id.to_owned(), format))
 }
 
 fn references_for(settings: &RuntimeSettings, id: &str) -> Vec<RuleSetRef> {
@@ -1609,7 +1624,11 @@ mod tests {
             render_yaml_text(&d_rec),
             "payload:\n  - '+.example.com'\n  - 'exact.test'\n  - '*.sub.test'\n"
         );
-        assert_eq!(render_list_text(&d_rec), d_rec.content);
+        assert_eq!(render_list_text(d_rec.clone(), PublicFormat::List), d_rec.content);
+        assert_eq!(
+            render_list_text(d_rec.clone(), PublicFormat::Classical),
+            "DOMAIN-SUFFIX,example.com\nDOMAIN,exact.test\nDOMAIN-SUFFIX,sub.test\n"
+        );
 
         let ip_rec = RuleSetRecord {
             behavior: "ipcidr".into(),
@@ -1652,11 +1671,15 @@ mod tests {
 
         assert_eq!(
             parse_public_route("/rulesets/cn-games.list"),
-            Some(("cn-games".into(), false))
+            Some(("cn-games".into(), PublicFormat::List))
         );
         assert_eq!(
             parse_public_route("/rulesets/cn-games.yaml"),
-            Some(("cn-games".into(), true))
+            Some(("cn-games".into(), PublicFormat::Yaml))
+        );
+        assert_eq!(
+            parse_public_route("/rulesets/cn-games.classical.list"),
+            Some(("cn-games".into(), PublicFormat::Classical))
         );
         assert!(parse_public_route("/rulesets/a/b.list").is_none());
         assert!(parse_public_route("/rulesets/geosite-cn.list").is_none());

@@ -357,14 +357,8 @@ pub(crate) fn resolve_service_callback_origin_for_peer(
     format!("http://127.0.0.1:{}", state.config.port)
 }
 
-/// Reconstruct the client-facing request URL for audit logs. Forwarded headers
-/// are only trusted when the TCP peer is a configured trusted reverse proxy.
-fn build_request_url(
-    headers: &HeaderMap,
-    path: &str,
-    query_raw: &str,
-    trust_forwarded: bool,
-) -> String {
+/// Only a configured reverse proxy may supply the client-facing scheme and host.
+pub(crate) fn request_origin(headers: &HeaderMap, trust_forwarded: bool) -> Option<String> {
     let host = if trust_forwarded {
         header_first_token(headers, "x-forwarded-host").or_else(|| header_first_token(headers, "host"))
     } else {
@@ -378,12 +372,17 @@ fn build_request_url(
     } else {
         "http"
     };
-    let mut url = String::with_capacity(path.len() + query_raw.len() + 32);
-    if let Some(host) = host.and_then(sanitize_request_host) {
-        url.push_str(scheme);
-        url.push_str("://");
-        url.push_str(&host);
-    }
+    let host = host.and_then(sanitize_request_host)?;
+    Some(format!("{scheme}://{host}"))
+}
+
+fn build_request_url(
+    headers: &HeaderMap,
+    path: &str,
+    query_raw: &str,
+    trust_forwarded: bool,
+) -> String {
+    let mut url = request_origin(headers, trust_forwarded).unwrap_or_default();
     url.push_str(path);
     if !query_raw.is_empty() {
         url.push('?');

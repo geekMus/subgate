@@ -4699,22 +4699,20 @@ impl GuardDatabase {
         stmt.query_map([], rule_set_from_row)?.collect()
     }
 
-    /// Read visibility and content for all referenced sets from the same SQLite snapshot.
-    pub fn rule_sets_by_id(
+    /// Public INIs only need the format of each visible dependency, never its contents.
+    pub fn public_rule_set_behaviors(
         &self,
         ids: &[String],
-    ) -> rusqlite::Result<HashMap<String, crate::rule_sets::RuleSetRecord>> {
+    ) -> rusqlite::Result<HashMap<String, String>> {
         if ids.is_empty() {
             return Ok(HashMap::new());
         }
         let placeholders = std::iter::repeat_n("?", ids.len()).collect::<Vec<_>>().join(",");
         let conn = self.read_guard();
         let mut stmt = conn.prepare(&format!(
-            "SELECT id, name, description, behavior, content, public_enabled, created_at, updated_at
-             FROM rule_sets WHERE id IN ({placeholders})"
+            "SELECT id, behavior FROM rule_sets WHERE public_enabled = 1 AND id IN ({placeholders})"
         ))?;
-        stmt.query_map(params_from_iter(ids), rule_set_from_row)?
-            .map(|row| row.map(|record| (record.id.clone(), record)))
+        stmt.query_map(params_from_iter(ids), |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect()
     }
 
