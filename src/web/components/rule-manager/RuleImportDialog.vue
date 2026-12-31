@@ -246,7 +246,6 @@ function onDropFile(event: DragEvent): void {
           :refreshing="presetRefreshing"
           :cards="presetCards"
           :busy-action="busyAction"
-          :hint="t('ruleHistory.stableTracksMainTestTracksDev')"
           allow-open-existing
           @refresh="refreshPresets"
           @import="importPreset"

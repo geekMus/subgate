@@ -12,7 +12,6 @@ withDefaults(
     refreshing: boolean;
     cards: readonly MergedPresetCard[];
     busyAction?: string | null;
-    hint: string;
     allowOpenExisting?: boolean;
   }>(),
   {
@@ -31,21 +30,19 @@ const emit = defineEmits<{
 
 <template>
   <div class="sg-preset-panel">
-    <div class="sg-preset-bar">
-      <span class="sg-preset-hint">{{ hint }}</span>
-      <UiButton
-        type="button"
-        variant="quiet"
-        size="sm"
-        :loading="refreshing"
-        :disabled="loading || refreshing"
-        :title="t('ruleHistory.refreshNow')"
-        @click="emit('refresh')"
-      >
-        <RefreshCw v-if="!refreshing" class="h-3.5 w-3.5" aria-hidden="true" />
-        <span>{{ refreshing ? t("admin.refreshing") : t("ruleHistory.refreshNow") }}</span>
-      </UiButton>
-    </div>
+    <UiButton
+      type="button"
+      variant="quiet"
+      size="sm"
+      class="self-end"
+      :loading="refreshing"
+      :disabled="loading || refreshing"
+      :title="t('ruleHistory.refreshNow')"
+      @click="emit('refresh')"
+    >
+      <RefreshCw v-if="!refreshing" class="h-3.5 w-3.5" aria-hidden="true" />
+      <span>{{ refreshing ? t("admin.refreshing") : t("ruleHistory.refreshNow") }}</span>
+    </UiButton>
 
     <p v-if="report && report.enabled === false" class="sg-preset-empty">
       {{ t("ruleHistory.catalogDisabledHint") }}
@@ -190,19 +187,6 @@ const emit = defineEmits<{
   display: flex;
   flex-direction: column;
   gap: 10px;
-}
-.sg-preset-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-.sg-preset-hint {
-  margin: 0;
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--st-ink-3);
 }
 .sg-preset-loading {
   display: flex;

@@ -81,7 +81,6 @@
   "snapshotHistoryName": "Snapshot history for \"{name}\"",
   "snapshotRetention": "Snapshots are created before publishing or restoring. Up to 20 revisions are kept per rule.",
   "snapshotsCount": "Snapshots ({count})",
-  "stableTracksMainTestTracksDev": "Stable tracks main and Test tracks dev; importing creates a draft without publishing.",
   "supportsJsonRuleFilesGeneratedExport": "Supports exported JSON rule files or public .ini rule URLs (max 2 MB). Creates a new draft.",
   "switchEditModeRestoreRevision": "Switch to edit mode to restore a revision",
   "test": "Test",

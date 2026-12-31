@@ -353,20 +353,18 @@ function onDropFile(event: DragEvent): void {
       </div>
 
       <div v-if="activeTab === 'preset'" class="sg-imp-panel" role="tabpanel">
-        <div class="sg-preset-bar">
-          <span class="sg-preset-hint">{{ t("ruleHistory.stableTracksMainTestTracksDev") }}</span>
-          <UiButton
-            type="button"
-            variant="quiet"
-            size="sm"
-            :loading="presetRefreshing"
-            :disabled="presetLoading || presetRefreshing"
-            @click="refreshPresets"
-          >
-            <RefreshCw v-if="!presetRefreshing" class="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{{ presetRefreshing ? t("admin.refreshing") : t("ruleHistory.refreshNow") }}</span>
-          </UiButton>
-        </div>
+        <UiButton
+          type="button"
+          variant="quiet"
+          size="sm"
+          class="self-end"
+          :loading="presetRefreshing"
+          :disabled="presetLoading || presetRefreshing"
+          @click="refreshPresets"
+        >
+          <RefreshCw v-if="!presetRefreshing" class="h-3.5 w-3.5" aria-hidden="true" />
+          <span>{{ presetRefreshing ? t("admin.refreshing") : t("ruleHistory.refreshNow") }}</span>
+        </UiButton>
 
         <p v-if="report && report.enabled === false" class="sg-preset-empty">
           {{ t("ruleHistory.catalogDisabledHint") }}
@@ -654,21 +652,6 @@ function onDropFile(event: DragEvent): void {
   display: flex;
   flex-direction: column;
   gap: 10px;
-}
-
-.sg-preset-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-.sg-preset-hint {
-  margin: 0;
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--st-ink-3);
 }
 
 .sg-imp-panel-card {

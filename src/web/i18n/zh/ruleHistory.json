@@ -81,7 +81,6 @@
   "snapshotHistoryName": "规则「{name}」的历史快照",
   "snapshotRetention": "仅在发布或恢复前写入快照，每个规则最多保留 20 条记录。",
   "snapshotsCount": "快照记录（{count}）",
-  "stableTracksMainTestTracksDev": "正式版跟随 main，测试版跟随 dev；导入后仅创建草稿，不自动发布。",
   "supportsJsonRuleFilesGeneratedExport": "支持本页导出的 JSON 规则文件，或公开的 .ini 规则地址（不超过 2 MB），导入后生成新草稿。",
   "switchEditModeRestoreRevision": "请先切换到编辑模式再恢复历史版本",
   "test": "测试",
