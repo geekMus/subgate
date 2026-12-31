@@ -94,6 +94,12 @@ A 按请求选择本地已发布规则，或下载受保护的公网 HTTPS `conf
 
 **跨客户端限制**：开启防 DNS 泄漏会注入 Clash Fake-IP。Surge、Loon、Surfboard、Quan/QuanX、Mellow 不能等价表达这项策略，预检会拒绝。Sing-box 不自动把 GEOIP/GEOSITE 改成第三方远程规则集。公开页请改选兼容的规则或输出格式，系统不会自动移除策略。原生转换不执行脚本改写，因此不支持非空 `dev_id`。依赖按本地安全快照展开，不向客户端交付带私有回读地址的资源引用。
 
+### OpenClash 和 Mihomo 的代理提供者
+
+原生转换、受保护的私有转换以及无规则聚合直出，在 `target=mihomo` 或 Clash 输出识别到 OpenClash、Mihomo、Clash.Meta、Clash Verge、FlClash 客户端时，在本地最终 YAML 中生成一份 `type: inline` 的 `proxy-providers`。只镜像筛选、重命名和策略处理后的 `proxies`，不改写策略组成员，不把上游提供者的地址、请求头或内部来源标签复制给客户端。名称与公开节点或组重名时追加下划线。匿名交换快照不含提供者。
+
+ClashR、旧键名、仅节点输出以及未识别为支持内联集合的经典 Clash 不添加此段。若附加集合会使 YAML 超出 16 MiB，则只返回原配置。集合随订阅更新，不是额外的 HTTP 订阅；`subscription-userinfo` 仍按原有来源及聚合隐藏设置返回。不会代拉来源配置内的嵌套提供者，也不会改写 `rule-providers`。
+
 ### 公开页预检与聚合
 
 公开页在生成长链、短链、预览或快捷导入前先向 A 同源 `POST /api/public/preflight`，JSON 与预览相同：`{"path":"/sub","query":"target=clash&url=..."}`。`query` 是原有编码的查询串，最大 16 KiB；按 IP 每 60 秒最多 30 次，须开启公开页和订阅转换。成功返回 `{ok:true, target, transport}`，传输可为 `local`、`private_pull`、`native_push`、`legacy` 或 `auto`。配置或预检失败时不生成新链接，缺少配置字段也不能绕过预检。预检不抓取订阅源，不能证明依赖可下载、节点可还原或客户端可导入；实际访问会重新检查。不要在代理日志中记录请求体或完整查询串。

@@ -873,6 +873,14 @@ async fn agg_profile_backend_rule_conversion_ignores_bogus_public_base_url() {
         assert!(text.contains("DOMAIN-SUFFIX,route.example.test,LocalChoice"));
     };
     check_result(&converted_body);
+    let assert_provider = |body: &str| {
+        let config: serde_yaml::Value = serde_yaml::from_str(body).unwrap();
+        let provider = &config["proxy-providers"]["Convert Group"];
+        assert_eq!(provider["type"], "inline");
+        assert_eq!(provider["payload"], config["proxies"]);
+        assert!(!body.contains("Convert Source"));
+    };
+    assert_provider(&converted_body);
     let url = seen_queries.lock().unwrap()[0].clone();
     assert_eq!(client.get(&url).send().await.unwrap().status(), StatusCode::NOT_FOUND);
 
@@ -886,6 +894,7 @@ async fn agg_profile_backend_rule_conversion_ignores_bogus_public_base_url() {
     assert_eq!(raw_res.status(), StatusCode::OK);
     let raw_body = raw_res.text().await.unwrap();
     assert!(raw_body.contains("香港 01"), "{raw_body}");
+    assert_provider(&raw_body);
     assert_eq!(seen_queries.lock().unwrap().len(), 1);
 
     // 3. Invalid ?config= is rejected with 400 Bad Request.
@@ -945,6 +954,8 @@ async fn agg_profile_backend_rule_conversion_ignores_bogus_public_base_url() {
     assert_eq!(restored.status(), StatusCode::OK);
     let restored = restored.text().await.unwrap();
     check_result(&restored);
+    let classic: serde_yaml::Value = serde_yaml::from_str(&restored).unwrap();
+    assert!(classic.get("proxy-providers").is_none());
     let seen = seen_queries.lock().unwrap().clone();
     assert_eq!(seen.len(), 2);
     assert_ne!(seen[0], seen[1]);

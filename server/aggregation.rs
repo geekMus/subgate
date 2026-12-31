@@ -178,6 +178,8 @@ pub struct AggProfileRow {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OutputFormat {
     Clash,
+    // Cache full Mihomo documents separately from classic Clash YAML.
+    Mihomo,
     SingBox,
     Base64,
     Uri,
@@ -192,7 +194,7 @@ pub enum OutputFormat {
 impl OutputFormat {
     pub fn content_type(self) -> &'static str {
         match self {
-            Self::Clash => "text/yaml; charset=utf-8",
+            Self::Clash | Self::Mihomo => "text/yaml; charset=utf-8",
             Self::SingBox => "application/json; charset=utf-8",
             Self::SsSub => "application/json; charset=utf-8",
             Self::Base64 | Self::Uri | Self::Ss | Self::Ssr | Self::Ssd | Self::V2Ray | Self::Trojan => "text/plain; charset=utf-8",
@@ -201,7 +203,7 @@ impl OutputFormat {
 
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Clash => "clash",
+            Self::Clash | Self::Mihomo => "clash",
             Self::SingBox => "singbox",
             Self::Base64 => "base64",
             Self::Uri => "uri",
@@ -216,11 +218,17 @@ impl OutputFormat {
 }
 
 pub fn resolve_output_format(explicit: Option<&str>, user_agent: Option<&str>) -> OutputFormat {
+    let clash = if crate::exchange::formats::supports_inline_provider("clash", user_agent.unwrap_or_default()) {
+        OutputFormat::Mihomo
+    } else {
+        OutputFormat::Clash
+    };
     if let Some(raw) = explicit {
         let key = raw.trim().to_ascii_lowercase();
         if !key.is_empty() && key != "auto" {
             return match key.as_str() {
-                "clash" | "mihomo" | "yaml" => OutputFormat::Clash,
+                "clash" | "yaml" => clash,
+                "mihomo" => OutputFormat::Mihomo,
                 "singbox" | "sing-box" | "sfa" | "sfi" | "sfm" | "hiddify" | "karing" | "json" => {
                     OutputFormat::SingBox
                 }
@@ -261,7 +269,7 @@ pub fn resolve_output_format(explicit: Option<&str>, user_agent: Option<&str>) -
     {
         return OutputFormat::Base64;
     }
-    OutputFormat::Clash
+    clash
 }
 
 #[derive(Debug, Clone)]
@@ -3309,7 +3317,7 @@ fn build_singbox_json(profile: &AggProfileRow, built: &BuiltProfile) -> Option<S
     serde_json::to_string_pretty(&doc).ok()
 }
 
-fn build_clash_yaml(profile: &AggProfileRow, built: &BuiltProfile) -> String {
+fn build_clash_yaml(profile: &AggProfileRow, built: &BuiltProfile, format: OutputFormat) -> String {
     fn insert_json(root: &mut serde_yaml::Mapping, key: &str, value: Value) {
         if let Ok(yaml_value) = serde_yaml::to_value(value) {
             root.insert(serde_yaml::Value::String(key.to_string()), yaml_value);
@@ -3378,7 +3386,8 @@ fn build_clash_yaml(profile: &AggProfileRow, built: &BuiltProfile) -> String {
         json!(["GEOIP,CN,DIRECT", "MATCH,🚀 节点选择"])
     };
     insert_json(&mut root, "rules", rules);
-    let body = serde_yaml::to_string(&serde_yaml::Value::Mapping(root)).unwrap_or_default();
+    let provider = (format == OutputFormat::Mihomo).then_some(profile.name.as_str());
+    let body = crate::exchange::formats::render_clash(&root, provider).unwrap_or_default();
     format!(
         "# Subgate 订阅聚合 · {}\n# 生成时间戳：{}\n{}",
         profile.name.replace('\n', " "),
@@ -3683,7 +3692,7 @@ fn cached_profile_output(
     let summary = profile_summary_from_built(&built);
     let all = |body| (body, summary.node_count);
     let (body, node_count) = match format {
-        OutputFormat::Clash => Some(all(build_clash_yaml(profile, &built))),
+        OutputFormat::Clash | OutputFormat::Mihomo => Some(all(build_clash_yaml(profile, &built, format))),
         OutputFormat::SingBox => build_singbox_json(profile, &built).map(all),
         OutputFormat::Uri => build_uri_lines(&built).map(all),
         OutputFormat::Base64 => build_uri_lines(&built)
@@ -5909,6 +5918,13 @@ mod tests {
         assert!(first.body.contains("香港 01"));
         assert!(first.body.contains("日本 01"));
         assert_eq!(first.filename, "分组");
+        let render = |format| {
+            let prepared = prepare_profile_by_token(&db, &profile.token, format, 360, "").unwrap().unwrap();
+            serde_yaml::from_str::<Value>(&prepared.output.body).unwrap()
+        };
+        let modern = render(OutputFormat::Mihomo);
+        assert_eq!(modern["proxy-providers"]["分组"]["payload"], modern["proxies"]);
+        assert!(render(OutputFormat::Clash).get("proxy-providers").is_none());
 
         // 源刷新后输出必须更新（即使发生在同一毫秒内）。
         let refreshed = vec![
@@ -5934,6 +5950,11 @@ mod tests {
         let third = serve_profile_by_token(&db, &updated.token, 30).unwrap().unwrap();
         assert!(!third.body.contains("日本 01"));
         assert!(third.body.contains("美国 01"));
+        let refreshed = render(OutputFormat::Mihomo);
+        let payload = &refreshed["proxy-providers"]["分组"]["payload"];
+        assert_eq!(payload, &refreshed["proxies"]);
+        assert!(payload.to_string().contains("美国 01"));
+        assert!(!payload.to_string().contains("日本 01"));
 
         // 禁用分组后不再返回内容。
         let disabled = db
@@ -6005,13 +6026,19 @@ mod tests {
         assert_eq!(built.proxies[1].0, "香港 01 2");
         assert_eq!(built.region_groups.len(), 2);
         assert_eq!(built.region_groups[0].0, "🇭🇰 香港");
-        let yaml = build_clash_yaml(&profile, &built);
+        let yaml = build_clash_yaml(&profile, &built, OutputFormat::Clash);
         assert!(yaml.contains("proxy-groups:"));
         assert!(yaml.contains("🚀 节点选择"));
         assert!(yaml.contains("🇯🇵 日本"));
         let doc: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
         assert_eq!(doc["proxies"].as_sequence().unwrap().len(), 3);
         assert_eq!(doc["rules"].as_sequence().unwrap().len(), 2);
+        assert!(doc.get("proxy-providers").is_none());
+        let modern = build_clash_yaml(&profile, &built, OutputFormat::Mihomo);
+        let modern: serde_yaml::Value = serde_yaml::from_str(&modern).unwrap();
+        assert_eq!(modern["proxy-providers"]["测试分组"]["payload"], doc["proxies"]);
+        assert_eq!(modern["proxy-groups"], doc["proxy-groups"]);
+        assert_eq!(modern["rules"], doc["rules"]);
     }
 
     #[test]
@@ -6447,7 +6474,10 @@ Connection: close
     #[test]
     fn resolves_output_format_from_explicit_param_and_user_agent() {
         assert_eq!(resolve_output_format(None, None), OutputFormat::Clash);
-        assert_eq!(resolve_output_format(Some("auto"), Some("clash-verge/v2.6.0")), OutputFormat::Clash);
+        assert_eq!(resolve_output_format(Some("auto"), Some("clash-verge/v2.6.0")), OutputFormat::Mihomo);
+        assert_eq!(resolve_output_format(Some("clash"), Some("OpenClash")), OutputFormat::Mihomo);
+        assert_eq!(resolve_output_format(Some("mihomo"), None), OutputFormat::Mihomo);
+        assert_eq!(resolve_output_format(Some("clash"), Some("Clash/1.18")), OutputFormat::Clash);
         assert_eq!(resolve_output_format(Some("auto"), Some("sing-box/1.11.0")), OutputFormat::SingBox);
         assert_eq!(resolve_output_format(None, Some("HiddifyNext/2.5")), OutputFormat::SingBox);
         assert_eq!(resolve_output_format(None, Some("Shadowrocket/2100 CFNetwork")), OutputFormat::Base64);

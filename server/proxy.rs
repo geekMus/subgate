@@ -1907,7 +1907,14 @@ async fn dispatch_with_optional_mask(
             Err(Failure::new(502, "rule_postprocess_failed", false))
         } else if result.canonical.is_some() {
             result.canonical = Some(result.response.body.clone());
-            crate::exchange::formats::finish(&mut result.response, &target, query_raw)
+            let agent = upstream_user_agent(headers);
+            let ua = agent.as_ref().and_then(|h| h.to_str().ok()).unwrap_or_default();
+            let provider = crate::exchange::formats::supports_inline_provider(&target, ua).then(|| {
+                aggregate.map(|a| a.output.filename.clone())
+                    .or_else(|| extract_explicit_filename(query_raw))
+                    .unwrap_or_else(|| "Subgate".to_owned())
+            });
+            crate::exchange::formats::finish(&mut result.response, &target, query_raw, provider.as_deref())
         } else {
             Ok(())
         };

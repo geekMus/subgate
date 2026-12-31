@@ -388,7 +388,18 @@ async fn aggregation_uses_local_dynamic_rule_over_restored_nodes() {
     )
     .await;
     let token = profile["token"].as_str().unwrap();
-    let doc = app.get(&format!("/agg/{token}?target=clash")).await;
+    let response = send(
+        app.http
+            .get(format!("{}/agg/{token}?target=clash", app.public))
+            .header("user-agent", "OpenClash"),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let text = response.text().await.unwrap();
+    let doc: Value = serde_yaml::from_str(&text).unwrap();
+    assert_eq!(doc["proxy-providers"]["Offline"]["payload"], doc["proxies"]);
+    assert!(!text.contains("PrivateTag") && !text.contains("private-feed"));
+    assert!(!text.contains("sgmask-") && !text.contains("/__sg/"));
     assert_rule(&doc, "Vault-B");
     assert_eq!(doc["proxies"].as_array().unwrap().len(), 2);
     assert!(
@@ -728,4 +739,76 @@ async fn dynamic_rule_uses_restored_server_geo_not_name_flag_or_legacy_alias() {
     );
     app.assert_callbacks(1);
     assert!(!app.seen.lock().unwrap()[0].contains("81.2.69.142"));
+}
+
+#[tokio::test]
+async fn mihomo_provider_follows_final_nodes_without_exporting_source_config() {
+    let app = Gateways::new(Mode::V2("clash"), true).await;
+    let traffic = "upload=10; download=20; total=100; expire=1893456000";
+    let feed = serve(Router::new().route(
+        "/feed",
+        axum_get(move || async move {
+            let source = format!("{SOURCE}proxy-providers:\n  PrivateTag:\n    type: http\n    url: https://private.example.test/fixture-only\n    header: {{X-Private: [fixture-only]}}\n");
+            ([("subscription-userinfo", traffic)], source)
+        }),
+    )).await;
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("target", "auto")
+        .append_pair("url", &format!("tag:PrivateTag,{feed}/feed"))
+        .append_pair("config", CONFIG)
+        .append_pair("include", "^Vault-A$")
+        .append_pair("rename", "^Vault-@Shown-")
+        .append_pair("filename", "Public")
+        .finish();
+    let path = format!("/sub?{query}");
+    let response = send(
+        app.http
+            .get(format!("{}{path}", app.public))
+            .header("user-agent", "clash-verge/v2.4.5"),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["subscription-userinfo"], traffic);
+    assert_eq!(response.headers()[header::VARY], "User-Agent");
+    let text = response.text().await.unwrap();
+    let doc: Value = serde_yaml::from_str(&text).unwrap();
+    assert_rule(&doc, "Shown-A");
+    assert_eq!(doc["proxies"].as_array().unwrap().len(), 1);
+    assert_eq!(doc["proxy-providers"]["Public"]["type"], "inline");
+    assert_eq!(doc["proxy-providers"]["Public"]["payload"], doc["proxies"]);
+    assert_eq!(
+        crate::parser::extract_node_count(&[], text.as_bytes()),
+        Some(1)
+    );
+    for marker in [
+        "PrivateTag",
+        "fixture-only",
+        "Vault-B",
+        "sgmask-",
+        "/__sg/",
+        "127.0.0.1",
+    ] {
+        assert!(!text.contains(marker));
+    }
+    let short = ok_json(
+        app.http
+            .post(format!("{}/api/public/short-links", app.public))
+            .json(&json!({"targetPath": path})),
+    )
+    .await;
+    let short = send(
+        app.http
+            .get(format!("{}{}", app.public, short["path"].as_str().unwrap()))
+            .header("user-agent", "OpenClash"),
+    )
+    .await;
+    assert_eq!(short.status(), StatusCode::OK);
+    let short_doc: Value = serde_yaml::from_slice(&short.bytes().await.unwrap()).unwrap();
+    assert_eq!(short_doc["proxy-providers"], doc["proxy-providers"]);
+    let plain = app.get(&path).await;
+    assert!(plain.get("proxy-providers").is_none());
+    assert_eq!(plain["proxies"], doc["proxies"]);
+    assert_eq!(plain["proxy-groups"], doc["proxy-groups"]);
+    assert_eq!(plain["rules"], doc["rules"]);
+    app.assert_callbacks(3);
 }
