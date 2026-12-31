@@ -287,7 +287,12 @@ fn localize_json_value(
             changed
         }
         Value::Object(map) => {
-            let object_container = container_name.or(field_name);
+            // Aggregate region counts have display names. Policy group names are
+            // identifiers shared with rule targets, member lists and the INI text.
+            let object_container = match container_name.or(field_name) {
+                Some("groups") if !map.contains_key("count") => None,
+                name => name,
+            };
             let mut changed = false;
             for (key, value) in map.iter_mut() {
                 changed |= localize_json_value(value, Some(key.as_str()), object_container);
@@ -412,6 +417,10 @@ mod tests {
                 "logs": [{ "at": 1, "level": "info", "text": "已是最新版本" }],
                 "notes": ["基于成功率、EWMA 延迟与熔断状态计算，不会自动修改后端权重。"],
                 "groups": [{ "name": "香港", "count": 3 }],
+                "spec": {
+                    "groups": [{ "name": "🚀 节点选择", "kind": "select", "members": ["[]DIRECT"] }],
+                    "entries": [{ "kind": "inline", "target": "🚀 节点选择", "value": "FINAL" }]
+                },
                 "special": "本机回环"
             });
             localize_json_value(&mut value, None, None);
@@ -422,6 +431,8 @@ mod tests {
             assert_eq!(value["logs"][0]["text"], "Already up to date");
             assert_eq!(value["notes"][0], "Calculated from success rate, EWMA latency, and circuit state; backend weights are not changed automatically.");
             assert_eq!(value["groups"][0]["name"], "Hong Kong");
+            assert_eq!(value["spec"]["groups"][0]["name"], "🚀 节点选择");
+            assert_eq!(value["spec"]["groups"][0]["name"], value["spec"]["entries"][0]["target"]);
             assert_eq!(value["special"], "Loopback");
         });
     }
