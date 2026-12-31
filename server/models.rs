@@ -721,8 +721,6 @@ pub struct RuntimeSettings {
     pub project_rules_ttl_secs: u64,
     /// 是否查询节点服务器 IP 归属地。动态分组关闭查询时不按名称推断。
     pub region_policy_geo_fallback: bool,
-    /// 兼容旧配置的保留字段；动态地区分组不再使用节点名判断归属地。
-    pub region_policy_conflict: String,
     /// 动态地区分组输出优先级（ISO2 代码列表，空表示使用内置顺序）
     pub region_priority: Vec<String>,
     /// 项目级规则后处理方案（基座来源、命名、选择器策略、追加规则等）
@@ -735,8 +733,6 @@ pub struct RuntimeSettings {
     pub short_link_default_ttl_days: i64,
     /// 有效访问时是否自动顺延有效期
     pub short_link_sliding_renewal: bool,
-    /// 公开页面/短链的对外基础地址（后台复制完整短链使用，留空则使用相对路径）
-    pub short_link_public_base_url: String,
     /// 公开创建短链口的每 IP 每分钟次数上限
     pub short_link_create_per_minute: u32,
     /// 是否允许访问公开页（/、/ui/* 与 /api/public/config）
@@ -751,8 +747,6 @@ pub struct RuntimeSettings {
     pub remote_config_tag_palette: Vec<String>,
     /// 是否启用节点脱敏模式（网关代拉真订阅，后端只接触假订阅）
     pub node_mask_enabled: bool,
-    /// 节点脱敏模式回调基础地址（必须是后端可访问的 http(s)://域名[:端口]）
-    pub node_mask_public_base_url: String,
     /// 订阅源默认自动刷新间隔（分钟），默认 360（6 小时）
     pub agg_default_refresh_minutes: i64,
     /// 网络出口模式：system（跟随系统环境变量代理）/ direct（强制直连）/ proxy（使用自定义代理）
@@ -794,14 +788,12 @@ impl Default for RuntimeSettings {
             project_rules_include_test: true,
             project_rules_ttl_secs: crate::project_rules::DEFAULT_TTL_SECS,
             region_policy_geo_fallback: true,
-            region_policy_conflict: "name_first".into(),
             region_priority: Vec::new(),
             rule_postprocess: crate::region_policy::RulePostprocessProfile::default(),
             dynamic_rules: crate::rule_center::default_dynamic_rules(),
             short_link_enabled: true,
             short_link_default_ttl_days: 90,
             short_link_sliding_renewal: true,
-            short_link_public_base_url: String::new(),
             short_link_create_per_minute: 10,
             public_page_enabled: true,
             public_convert_enabled: true,
@@ -809,7 +801,6 @@ impl Default for RuntimeSettings {
             remote_configs: default_remote_configs(),
             remote_config_tag_palette: default_remote_config_tag_palette(),
             node_mask_enabled: false,
-            node_mask_public_base_url: String::new(),
             agg_default_refresh_minutes: DEFAULT_AGG_REFRESH_MINUTES,
             proxy_mode: crate::net_proxy::PROXY_MODE_DIRECT.into(),
             proxy_url: String::new(),

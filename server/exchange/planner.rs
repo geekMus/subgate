@@ -10,8 +10,7 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Route {
     Private,
-    V2,
-    V1,
+    Native,
 }
 
 #[derive(serde::Serialize)]
@@ -19,15 +18,13 @@ pub(crate) struct Readiness {
     ok: bool,
     target: String,
     transport: &'static str,
-    version: Option<u8>,
 }
 impl Readiness {
-    pub(crate) fn new(target: &str, transport: &'static str, version: Option<u8>) -> Self {
+    pub(crate) fn new(target: &str, transport: &'static str) -> Self {
         Self {
             ok: true,
             target: target.into(),
             transport,
-            version,
         }
     }
 }
@@ -58,52 +55,34 @@ impl Job<'_> {
         Ok(())
     }
     pub(super) fn local(&self, state: &AppState) -> Result<bool, Failure> {
-        if formats::node_only(self.target)
-            || (self.target == "singbox" && self.ini.is_none() && self.external().is_none())
-        {
-            self.check_origin(state)?;
-            return Ok(true);
-        }
-        Ok(false)
+        self.check_origin(state)?;
+        Ok(formats::node_only(self.target)
+            || (self.target == "singbox" && self.ini.is_none() && self.external().is_none()))
     }
     fn admit(&self, s: &AppState, b: &Backend, method: Transport) -> Result<Route, Failure> {
         if method == Transport::PrivatePull {
-            if self.ini.is_some() && !matches!(self.target, "clash" | "clashr" | "mihomo") {
-                return Err(Failure::TARGET);
-            }
             return Ok(Route::Private);
         }
         let caps = backends::negotiated(s, b).ok_or(Failure::UNAVAILABLE)?;
         if !caps.targets.iter().any(|t| t == self.target) {
             return Err(Failure::TARGET);
         }
-        if caps.version == 2 {
-            self.check_origin(s)?;
-            if (self.ini.is_some() || self.external().is_some())
-                && !caps.features.iter().any(|f| f == "local-rules")
-            {
-                return Err(Failure::RULE);
-            }
-            if self.target == "surge"
-                && let Some(v) = formats::param(self.query, "ver")
-                && !caps
-                    .features
-                    .iter()
-                    .filter_map(|f| f.strip_prefix("surge:"))
-                    .any(|versions| versions.split(',').any(|s| s == v))
-            {
-                return Err(Failure::TARGET);
-            }
-            return Ok(Route::V2);
-        }
-        if self.external().is_some() {
+        if (self.ini.is_some() || self.external().is_some())
+            && !caps.features.iter().any(|f| f == "local-rules")
+        {
             return Err(Failure::RULE);
         }
-        super::native::Payload::options(self.query)?;
-        if let Some(ini) = &self.ini {
-            rules::precheck_v1(ini)?;
+        if self.target == "surge"
+            && let Some(v) = formats::param(self.query, "ver")
+            && !caps
+                .features
+                .iter()
+                .filter_map(|f| f.strip_prefix("surge:"))
+                .any(|versions| versions.split(',').any(|s| s == v))
+        {
+            return Err(Failure::TARGET);
         }
-        Ok(Route::V1)
+        Ok(Route::Native)
     }
 }
 
@@ -175,7 +154,7 @@ pub(super) async fn candidates(
 
 pub(crate) async fn preflight(state: &AppState, job: &Job<'_>) -> Result<Readiness, Failure> {
     if job.local(state)? {
-        return Ok(Readiness::new(job.target, "local", None));
+        return Ok(Readiness::new(job.target, "local"));
     }
     let choices = candidates(state, job, None, Instant::now() + Duration::from_secs(6)).await;
     let route = choices
@@ -184,10 +163,9 @@ pub(crate) async fn preflight(state: &AppState, job: &Job<'_>) -> Result<Readine
         .map(|c| c.0)
         .min()
         .ok_or(choices.failed)?;
-    let (transport, version) = match route {
-        Route::Private => ("private_pull", None),
-        Route::V1 => ("native_push", Some(1)),
-        Route::V2 => ("native_push", Some(2)),
+    let transport = match route {
+        Route::Private => "private_pull",
+        Route::Native => "native_push",
     };
-    Ok(Readiness::new(job.target, transport, version))
+    Ok(Readiness::new(job.target, transport))
 }

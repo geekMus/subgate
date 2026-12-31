@@ -164,35 +164,29 @@ function exchangeBadge(id: number): { label: string; cls: string } {
     return { label: t("exchange.badgeUnchecked"), cls: "st-ex-badge--muted" };
   }
   if (ex.transport === "native_push") {
-    if (ex.version === 2) return { label: t("exchange.badgeNativeVer", { version: 2 }), cls: "st-ex-badge--v2" };
-    if (ex.version === 1) return { label: t("exchange.badgeNativeVer", { version: 1 }), cls: "st-ex-badge--v1" };
-    return { label: t("exchange.nativePush"), cls: "st-ex-badge--v2" };
+    return { label: t("exchange.nativePush"), cls: "st-ex-badge--native" };
   }
   if (ex.transport === "private_pull") {
     return { label: t("exchange.privatePull"), cls: "st-ex-badge--private" };
   }
-  return { label: t("exchange.legacyOnly"), cls: "st-ex-badge--legacy" };
+  return { label: t("exchange.thirdParty"), cls: "st-ex-badge--third-party" };
 }
 
 function exchangeModeLabel(ex: BackendExchange): string {
-  if (ex.allowLegacy) return t("exchange.legacyOnly");
+  if (ex.allowLegacy) return t("exchange.thirdParty");
   switch (ex.autoTransport) {
     case "private_pull": return t("exchange.privatePull");
     case "native_push": return t("exchange.nativePush");
-    default: return t("exchange.legacy");
+    default: return t("exchange.thirdParty");
   }
 }
 
 function exchangeTransportTitle(ex: BackendExchange): string {
   const failure = exchangeFailureTitle(ex);
   if (failure) return failure;
-  if (ex.transport === "native_push") {
-    return ex.version != null
-      ? `${t("exchange.nativePush")} · v${ex.version}`
-      : t("exchange.nativePush");
-  }
+  if (ex.transport === "native_push") return t("exchange.nativePush");
   if (ex.transport === "private_pull") return t("exchange.privatePull");
-  if (ex.transport === "legacy") return t("exchange.legacy");
+  if (ex.transport === "legacy") return t("exchange.thirdParty");
   return t("exchange.uncheckedTitle", { mode: exchangeModeLabel(ex) });
 }
 
@@ -1514,7 +1508,7 @@ async function confirmDelete() {
             </span>
           </div>
           <p v-else-if="exchangeFor(b.id)!.transport === 'legacy'" class="st-ex-hint">
-            {{ t("exchange.legacyHint") }}
+            {{ t("exchange.thirdPartyHint") }}
           </p>
           <p v-else-if="!exchangeFor(b.id)!.reason" class="st-ex-hint">
             {{ t("exchange.uncheckedHint") }}
@@ -1920,19 +1914,18 @@ async function confirmDelete() {
   line-height: 1;
   white-space: nowrap;
 }
-.st-ex-badge--v2,
+.st-ex-badge--native,
 .st-ex-badge--private {
   border-color: color-mix(in srgb, var(--st-teal) 36%, transparent);
   background: color-mix(in srgb, var(--st-teal) 12%, var(--st-bg));
   color: var(--st-teal);
 }
-.st-ex-badge--warn,
-.st-ex-badge--v1 {
+.st-ex-badge--warn {
   border-color: color-mix(in srgb, var(--st-warn) 38%, transparent);
   background: color-mix(in srgb, var(--st-warn) 12%, var(--st-bg));
   color: var(--st-warn);
 }
-.st-ex-badge--legacy,
+.st-ex-badge--third-party,
 .st-ex-badge--muted {
   color: var(--st-ink-3);
 }

@@ -15,20 +15,19 @@
 | `/d/<code>` | GET / HEAD | 短链跳转（公开创建仅限 `/sub?...`，管理端同时支持 `/agg/<token>`） |
 | `/agg/<token>` | GET / HEAD | 私有聚合订阅（按 UA 自动识别格式，默认禁止浏览器访问，支持 `?target=`、`?format=`、`?config=`、`?raw=1` 及 `?target=surge&ver=5`） |
 | `/__sg/rules/<id>.ini`、`/__sg/rules/<id>--dev.ini` | GET / HEAD | 已发布规则动态渲染（正式版 / 测试版；ETag / 304；仅在被公开配置或聚合分组引用时可访问） |
-| `/api/exchange/v2/capabilities`、`/api/exchange/v1/capabilities` | GET | 目标、访问模式、大小及就绪提示；v2 还协商 `canonical-nodes` 等特性 |
-| `/api/exchange/v2/convert`、`/api/exchange/v1/convert` | POST | v2 接收规范化脱敏节点，返回匿名 ID 顺序；v1 保留受限快照。均不接受原始订阅 URL，见 [EXCHANGE.md](EXCHANGE.md) |
-| `/__sg/f/<token>` | GET / HEAD | 仅供显式配置旧版回调的普通脱敏兼容，不读取私有监听中的资源 |
+| `/api/exchange/v2/capabilities` | GET | 原生转换目标、访问模式、大小、就绪状态及 `canonical-nodes` 等特性 |
+| `/api/exchange/v2/convert` | POST | 接收规范化匿名节点，返回匿名 ID 顺序；不接受原始订阅 URL 或规则正文，见 [EXCHANGE.md](EXCHANGE.md) |
 | `/`、`/ui/*` | GET | 公开转换页（后台可关闭） |
 | `/api/public/config`、`/api/public/project-rules`、`/api/public/short-links`、`/api/public/preview` | GET / POST | 公开页配置、项目规则正式版清单、短链创建与订阅快检 |
 | `/api/public/preflight` | POST | 同源 JSON `{path:"/sub", query:"已编码的查询串"}`，最大查询串 16 KiB，每 IP 每分钟 30 次；不拉取订阅源 |
 | `/api/public/rules/inspect/sources`、`/api/public/rules/inspect` | GET / POST | 公开页规则检验（每分钟限流 20 次） |
 | `/version`、`/healthz` | GET | 版本与健康检查 |
 
-后台「公开服务配置」可独立开关公开页、转换接口、短链与聚合订阅，关闭后对应入口返回 404，数据保留。已保存的「订阅转换接口」也是原生服务总开关；原生模式和凭证单独保存，不会给传统 `/sub` 加上凭证校验。
+后台「公开服务配置」可独立开关公开页、转换接口、短链与聚合订阅，关闭后对应入口返回 404，数据保留。已保存的「订阅转换接口」也是原生转换服务总开关；原生模式和凭证单独保存，不会给传统 `/sub` 加上凭证校验。
 
-聚合分组、导出、统计和短链优先使用显式的非回环公开服务地址。留空或仍是回环地址时，后台使用当前浏览器的协议和主机名，加上 `GET /api/admin/settings` 只读响应头 `X-Subgate-Public-Port` 提供的用户端口 `PORT`，不会把管理端口或 Vite 端口拼入链接。公开页使用当前对外源站（开发模式下 `/api/public/config` 也提供用户端口）。本站回环规则链接使用相对路径。推算的地址不回写设置，不参与服务端回调地址选择。反代域名或对外端口与此不同的，请配置真实公开服务地址。
+聚合分组、导出、统计和短链使用已配置的公开访问地址，包括显式填写的 `localhost`、`127.0.0.1` 或 `[::1]`。仅在留空时，后台使用当前浏览器的协议和主机名，加上 `GET /api/admin/settings` 只读响应头 `X-Subgate-Public-Port` 提供的用户端口 `PORT`，不会把管理端口或 Vite 端口拼入链接。公开页使用当前对外源站（开发模式下 `/api/public/config` 也提供用户端口）。未配置地址时，本站规则使用相对路径。推算的地址不回写设置，不参与服务端回调地址选择。反代域名或对外端口与此不同的，请配置真实公开服务地址。
 
-公开页读取 `GET /api/public/config`，当 `preflightEnabled: true` 时，在生成长链、短链、预览或快捷导入前先预检。成功返回 `{ok:true, target, transport, version}`，不保证源站可达、规则依赖可下载或实际输出一定可表示。只有有效旧站配置缺少该字段时才跳过，接口离线或响应异常不会自动放行。公开页必须选择分流规则或输入有效规则地址，未指定时使用站点默认规则或第一条有效规则。旧预设和反解析的链接同样受此限制。纯节点格式与 `list=true` 无法携带规则，公开页不提供这类输出；直接 API 和后台聚合导出保持原行为。
+公开页读取 `GET /api/public/config`，生成长链、短链、预览或快捷导入前必须调用 `POST /api/public/preflight`。成功返回 `{ok:true, target, transport}`，不保证源站可达、规则依赖可下载或实际输出一定可表示。缺少配置字段、接口离线或响应异常不能绕过预检。公开页必须选择分流规则或输入有效规则地址，未指定时使用站点默认规则或第一条有效规则。预设和反解析的链接同样受此限制。纯节点格式与 `list=true` 无法携带规则，公开页不提供这类输出；直接 API 和后台聚合导出保持原行为。
 
 所有非 HTML 的公开错误响应以及全部 `/api/public/*` 接口错误均统一返回英文结构化 JSON（`Content-Type: application/json; charset=utf-8`、`Cache-Control: no-store`）：
 
@@ -40,7 +39,7 @@
 }
 ```
 
-原生交换的业务错误还包含 `reason`、`retryable` 和 `requestId`（同 `X-Request-ID`），示例及处理方式见 [EXCHANGE.md](EXCHANGE.md)。
+原生转换的业务错误还包含 `reason`、`retryable` 和 `requestId`（同 `X-Request-ID`），示例及处理方式见 [EXCHANGE.md](EXCHANGE.md)。
 
 浏览器通过 `Accept: text/html` 访问错误页面时默认返回英文页面（传入 `Accept-Language: zh-CN` 时返回中文）；公开前端会按稳定的 `code` 字段自动映射当前界面语言。
 
@@ -53,7 +52,7 @@
 | 基础 | `HOST` / `PORT` | `0.0.0.0` / `27100` | 公网监听地址与端口 |
 | | `ADMIN_HOST` / `ADMIN_PORT` | `127.0.0.1` / `27101` | 管理监听地址与端口（镜像内 `0.0.0.0`，建议回环映射） |
 | | `EXCHANGE_HOST` / `EXCHANGE_PORT` | `127.0.0.1` / `27104` | 回读监听，Docker 容器默认 `0.0.0.0`，不要发布端口 |
-| | `EXCHANGE_INSERT_FILE` | 空（关闭） | A 启动时读取一次的管理员普通订阅文件，非空且 ≤ 1 MiB；所有可用插入功能的用户均可获得节点，勿放私人节点。未配置时本地/v2 `insert=true` 返回 422 `insert_unavailable` |
+| | `EXCHANGE_INSERT_FILE` | 空（关闭） | A 启动时读取一次的管理员普通订阅文件，非空且 ≤ 1 MiB；所有可用插入功能的用户均可获得节点，勿放私人节点。未配置时受保护的转换或本地任务请求 `insert=true` 返回 422 `insert_unavailable` |
 | | `DATA_DIR` / `DB_PATH` | `data` / `<DATA_DIR>/subgate.db` | 数据目录与 SQLite 路径（支持 `:memory:`） |
 | | `ADMIN_PASSWORD` | 无 | 初始密码（未设时 release 为 `password`，debug 为 `pw`）；数据库密码优先 |
 | | `SESSION_TTL_HOURS` | `168` | 后台管理登录会话有效期（小时，控制 `sg_session`） |
@@ -68,14 +67,13 @@
 | | `LOG_RETENTION_DAYS` / `LOG_MAX_ROWS` | `30` / `200000` | 日志保留天数与行数上限 |
 | 规则与地区 | `GEO_MODE` / `GEO_LOCAL_DB_PATH` | `online` / 空 | 归属地模式（`online`/`local`/`auto`/`off`）与 MMDB 路径 |
 | | `REGION_POLICY_GEO_FALLBACK` | `true` | 是否查询服务器 IP 归属地。动态分组关闭查询或 `GEO_MODE=off` 时不按名称推断，按兜底设置处理 |
-| | `REGION_POLICY_CONFLICT` | `name_first` | 兼容旧配置，仅保留读写；`name_first`、`geo_first` 不再改变动态地区归类 |
 | | `REGION_PRIORITY` | 空 | 动态地区组 ISO2 优先级列表 |
 | | `PROJECT_RULES_ENABLED` / `SOURCE` / `CUSTOM_BASE_URL` | `true` / `auto` / 空 | 项目规则目录开关、来源（`auto`/`custom`；兼容旧值 `mirror`/`self_hosted` 归一为 `auto`）与自定义基址 |
 | | `PROJECT_RULES_INCLUDE_TEST` / `TTL_SECS` | `true` / `1800` | 是否拉取 `dev` 测试通道与清单缓存 TTL（秒，60–86400） |
 | | `REMOTE_CONFIG_PRESET_RAW_BASE` | 仓库 RAW 基址 | 公开服务配置预设（`cm-acl-rule-configs.json`）的仓库 RAW 基址覆盖 |
 | | `BUILTIN_RULES_ENABLED` / `BUILTIN_FETCH_MODE` | `true` / `auto` | 内置规则开关与拉取模式（`auto`/`self_hosted`/`mirror`） |
 | 其它 | `PUBLIC_BASE_URL` / `VERSION_PROVIDER` | 空 | 对外展示/分享基址与页脚版权名 |
-| | `NODE_MASK_ENABLED` / `NODE_MASK_PUBLIC_BASE_URL` | `false` / 空 | 节点脱敏初始开关、旧版兼容回调地址（建议清空，不用于聚合或内部规则） |
+| | `NODE_MASK_ENABLED` | `false` | 节点脱敏初始开关；开启后普通转换也要求保护，不能转给传统第三方转换器 |
 | | `NODE_MASK_INTERNAL_BASE_URL` | 空 | 私有回读全局基址；后端 `callbackBase` 优先，两者均空则自动选择。`PUBLIC_BASE_URL` 不参与回读 |
 | | `SSRF_ALLOW_PRIVATE_NETWORKS` / `SUBGATE_ALLOW_FAKE_IP` | `false` / `true` | 允许服务端抓取回环/私网（元数据与链路本地始终禁止）；是否允许域名解析出 Fake-IP |
 | | `DOCKER_API_URL` / `DOCKER_HOST` / `DOCKER_NETWORK` | 空 | Docker 端点与容器网络（已挂载 socket 时优先；`docker-socket-proxy` 仅走内网，勿在 URL 中嵌入明文凭据） |
@@ -133,9 +131,10 @@
 
 ## 7. 已知限制
 
-- 仅配置一台公网 Subgate B 时，A 可显式选择 `native_push`，协商 v2 后经 HTTPS 推送脱敏节点，由 A 本地组装最终输出。B 可只配置另一台 HTTPS Subgate C。支持 `cascade-v2` 的中继只使用自己的后端与凭证，最多 4 跳，末端仍需私有执行端。v1 仍限可核验的 Clash / Mihomo / ClashR 快照。两版均不自动转为 `data:` URI，不保证任意第三方兼容。见[能力与限制](EXCHANGE.md)。
+- 私有回读与公网原生转换共用受保护的转换引擎。A 抓取真实内容、编译规则、核验匿名 ID 顺序回执，在本地执行后处理并渲染。私有执行器和公网 Subgate 只处理匿名节点。普通、不受保护的直接请求可使用传统第三方转换器，可能将源 URL 交给对方；受保护请求绝不降级为明文转发或 `data:` URI。
+- A 可只填一台公网 Subgate B 的 HTTPS 主地址并检测 `native_push`，只需出站访问源、规则依赖和 B，无需本地转换器或公网回调。B 可只配置另一台 HTTPS Subgate C。支持 `cascade-v2` 的中继只使用自己的后端与凭证，最多 4 跳，仅末端需要私有执行器。见[能力与限制](EXCHANGE.md)。
 - 托管转换器仅支持 Docker，不再支持本地进程模式。
 - 规则检验为静态分析，不发真实代理请求；公开页仅可见已发布且被引用的规则。
-- v2 在 A 的本地规范化配置上执行适用的地区分组、清理、附加规则和 DNS 策略，再渲染目标格式；无法完整表示的策略或节点会报错。传统及 v1 的动态后处理仍限支持的 Clash 系结果。
+- 受保护的转换在 A 的本地规范化配置上执行适用的地区分组、清理、附加规则和 DNS 策略，再渲染目标格式；无法完整表示的策略或节点会报错，不执行任意脚本或模板。传统转发的动态后处理仍限支持的 Clash 系结果。
 - 「防 DNS 泄露」与「移除仅含 DIRECT 的策略组」默认开启，可在「规则管理 → 动态策略」按规则调整。
 - 「系统代理」读取进程环境变量代理，不读取 Windows 注册表 / WinHTTP 设置。

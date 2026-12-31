@@ -146,7 +146,7 @@ pub(super) fn clean_list(text: &str, clash: bool, skipped: &mut usize) -> Result
             .map_or(line, |(rule, _)| rule.trim_end());
         // Public cross-client lists can contain URL patterns that Clash cannot
         // match. Never execute or translate them into broader domain rules.
-        // Empty lists, unknown directives and v1 snapshots still fail validation.
+        // Empty lists and unknown directives still fail validation.
         if clash && let Some(pattern) = line.strip_prefix("URL-REGEX,") {
             if pattern.trim().is_empty()
                 || pattern.contains(',')

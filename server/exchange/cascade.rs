@@ -46,14 +46,7 @@ impl Trace {
         path.via.push(path.tag(s));
         path
     }
-    pub(super) fn enter(s: &AppState, incoming: Option<Self>) -> Result<Self, Failure> {
-        // A pre-cascade v2 sender has already used its first network hop.
-        let mut path = incoming.unwrap_or_else(|| Self {
-            nonce: id(),
-            via: vec![id()],
-            budget_ms: MAX_MS,
-            work: MAX_WORK,
-        });
+    pub(super) fn enter(s: &AppState, mut path: Self) -> Result<Self, Failure> {
         if !valid_id(&path.nonce)
             || path.via.is_empty()
             || !path.via.iter().all(|v| valid_id(v))
@@ -91,7 +84,10 @@ impl Trace {
         } else {
             None
         };
-        Self::enter(s, path)
+        match path {
+            Some(trace) => Self::enter(s, trace),
+            None => Ok(Self::origin(s, Duration::from_millis(MAX_MS))),
+        }
     }
     pub(super) fn deadline(&self, start: Instant, limit: u64) -> Instant {
         start + Duration::from_millis(self.budget_ms.min(limit))
@@ -183,9 +179,7 @@ pub(super) async fn candidates(
             return Err(path.exhausted());
         }
         if let Some(c) = backends::negotiated(s, &b) {
-            if c.version == 2 {
-                ready.push((b, c));
-            }
+            ready.push((b, c));
         } else {
             cold.push(b);
         }

@@ -22,10 +22,9 @@ use crate::proxy::upstream_user_agent;
 
 mod snapshot;
 mod v2;
-pub use snapshot::{validate_snapshot_body, validate_v2_body};
+pub use snapshot::validate_v2_body;
 pub use v2::{prepare_v2_snapshot, validate_v2_options};
 
-pub const MASK_CALLBACK_PREFIX: &str = "/__sg/f/";
 pub const MASK_SUPPORTED_PATH: &str = "/sub";
 const MASK_UNSUPPORTED_PATHS: &[&str] = &["/sub2clashr", "/surge2clash", "/convert"];
 
@@ -37,9 +36,6 @@ const MAX_SOURCE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_TOTAL_FAKE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_NODES: usize = 3000;
 const FETCH_TIMEOUT: Duration = Duration::from_secs(12);
-const STORE_TTL_MS: i64 = 120_000;
-const MAX_STORE_ENTRIES: usize = 256;
-const MAX_STORE_BYTES: usize = 32 * 1024 * 1024;
 const MAX_TASKS: usize = 200;
 const MAX_TASK_EVENTS: usize = 24;
 const MAX_TASK_DETAILS: usize = 120;
@@ -67,17 +63,8 @@ pub struct MaskTaskDetail {
 }
 
 #[derive(Debug, Clone, Default)]
-struct RestoreReport {
-    used: HashMap<String, u32>,
-    callbacks: u32,
-    replaced_total: u32,
-    verified: bool,
-}
-
-#[derive(Debug, Default)]
 struct RestoreStats {
     used: HashMap<String, u32>,
-    callbacks: u32,
     replaced_total: u32,
     verified: bool,
 }
@@ -86,11 +73,6 @@ impl RestoreStats {
     fn record(&mut self, placeholder: &str) {
         *self.used.entry(placeholder.to_string()).or_insert(0) += 1;
         self.replaced_total = self.replaced_total.saturating_add(1);
-    }
-
-    fn record_callbacks(&mut self, count: u32) {
-        self.callbacks = self.callbacks.saturating_add(count);
-        self.replaced_total = self.replaced_total.saturating_add(count);
     }
 }
 
@@ -105,7 +87,6 @@ pub struct MaskDetailSummary {
     pub paths: u32,
     pub uuids: u32,
     pub credentials: u32,
-    pub callbacks: u32,
     pub replaced_total: u32,
     pub used_values: u32,
     pub verified: bool,
@@ -277,7 +258,7 @@ impl MaskTracker {
         }
     }
 
-    fn apply_restore_report(&self, id: u64, report: &RestoreReport) {
+    fn apply_restore_report(&self, id: u64, report: &RestoreStats) {
         let mut inner = self.lock();
         let Some(task) = inner.tasks.iter_mut().find(|task| task.id == id) else {
             return;
@@ -292,7 +273,6 @@ impl MaskTracker {
         }
         task.detail_summary.used_values = used_values;
         task.detail_summary.replaced_total = report.replaced_total;
-        task.detail_summary.callbacks = report.callbacks;
         task.detail_summary.verified = report.verified;
         task.updated_at = now_ms();
     }
@@ -401,176 +381,9 @@ impl MaskTracker {
             }
         })
     }
-
-}
-
-struct MaskEntry {
-    body: Bytes,
-    content_type: String,
-    created_at: i64,
-    expires_at: i64,
-    hits: u32,
-}
-
-struct StoreInner {
-    entries: HashMap<String, MaskEntry>,
-    total_bytes: usize,
-    created: u64,
-    hits: u64,
-    removed: u64,
-    expired: u64,
-}
-
-struct MaskStore {
-    inner: Mutex<StoreInner>,
-}
-
-impl MaskStore {
-    fn new() -> Self {
-        Self {
-            inner: Mutex::new(StoreInner {
-                entries: HashMap::new(),
-                total_bytes: 0,
-                created: 0,
-                hits: 0,
-                removed: 0,
-                expired: 0,
-            }),
-        }
-    }
-
-    fn lock(&self) -> std::sync::MutexGuard<'_, StoreInner> {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    fn sweep(inner: &mut StoreInner, now: i64) {
-        let mut freed = 0usize;
-        let mut expired = 0u64;
-        inner.entries.retain(|_, entry| {
-            if entry.expires_at <= now {
-                freed = freed.saturating_add(entry.body.len());
-                expired = expired.saturating_add(1);
-                false
-            } else {
-                true
-            }
-        });
-        if expired > 0 {
-            inner.total_bytes = inner.total_bytes.saturating_sub(freed);
-            inner.expired = inner.expired.saturating_add(expired);
-        }
-    }
-
-    fn create(&self, body: Vec<u8>, content_type: &str) -> Result<(String, Bytes), String> {
-        if body.is_empty() {
-            return Err("假订阅内容为空".into());
-        }
-        if body.len() > MAX_SOURCE_BYTES * 2 {
-            return Err("假订阅内容过大".into());
-        }
-        let now = now_ms();
-        let mut inner = self.lock();
-        Self::sweep(&mut inner, now);
-        while inner.entries.len() >= MAX_STORE_ENTRIES
-            || inner.total_bytes.saturating_add(body.len()) > MAX_STORE_BYTES
-        {
-            let Some(oldest_key) = inner
-                .entries
-                .iter()
-                .min_by_key(|(_, entry)| entry.created_at)
-                .map(|(key, _)| key.clone())
-            else {
-                return Err("假订阅暂存空间不足".into());
-            };
-            if let Some(entry) = inner.entries.remove(&oldest_key) {
-                inner.total_bytes = inner.total_bytes.saturating_sub(entry.body.len());
-                inner.removed = inner.removed.saturating_add(1);
-            }
-        }
-        let mut rng = rand::rng();
-        let mut token = String::new();
-        for _ in 0..8 {
-            let mut bytes = [0u8; 24];
-            rng.fill_bytes(&mut bytes);
-            token = hex::encode(bytes);
-            if !inner.entries.contains_key(&token) {
-                break;
-            }
-            token.clear();
-        }
-        if token.is_empty() {
-            return Err("无法生成回调凭证".into());
-        }
-        let body = Bytes::from(body);
-        inner.total_bytes = inner.total_bytes.saturating_add(body.len());
-        inner.created = inner.created.saturating_add(1);
-        inner.entries.insert(
-            token.clone(),
-            MaskEntry {
-                body: body.clone(),
-                content_type: content_type.to_string(),
-                created_at: now,
-                expires_at: now.saturating_add(STORE_TTL_MS),
-                hits: 0,
-            },
-        );
-        Ok((token, body))
-    }
-
-    fn get(&self, token: &str) -> Option<(Bytes, String)> {
-        let now = now_ms();
-        let mut inner = self.lock();
-        let expired = inner
-            .entries
-            .get(token)
-            .is_some_and(|entry| entry.expires_at <= now);
-        if expired {
-            if let Some(entry) = inner.entries.remove(token) {
-                inner.total_bytes = inner.total_bytes.saturating_sub(entry.body.len());
-                inner.expired = inner.expired.saturating_add(1);
-            }
-            return None;
-        }
-        inner.hits = inner.hits.saturating_add(1);
-        let entry = inner.entries.get_mut(token)?;
-        entry.hits = entry.hits.saturating_add(1);
-        Some((entry.body.clone(), entry.content_type.clone()))
-    }
-
-    fn remove_tokens(&self, tokens: &[String]) {
-        if tokens.is_empty() {
-            return;
-        }
-        let mut inner = self.lock();
-        for token in tokens {
-            if let Some(entry) = inner.entries.remove(token) {
-                inner.total_bytes = inner.total_bytes.saturating_sub(entry.body.len());
-                inner.removed = inner.removed.saturating_add(1);
-            }
-        }
-    }
-
-    fn cleanup(&self) {
-        let now = now_ms();
-        let mut inner = self.lock();
-        Self::sweep(&mut inner, now);
-    }
-
-    fn stats_json(&self) -> serde_json::Value {
-        let inner = self.lock();
-        json!({
-            "tokensActive": inner.entries.len(),
-            "bytesActive": inner.total_bytes,
-            "tokensCreated": inner.created,
-            "callbackHits": inner.hits,
-            "tokensRemoved": inner.removed,
-            "tokensExpired": inner.expired,
-        })
-    }
 }
 
 pub struct NodeMaskService {
-    store: MaskStore,
     tracker: MaskTracker,
 }
 
@@ -583,68 +396,18 @@ impl Default for NodeMaskService {
 impl NodeMaskService {
     pub fn new() -> Self {
         Self {
-            store: MaskStore::new(),
             tracker: MaskTracker::new(),
         }
-    }
-
-    pub fn cleanup(&self) {
-        self.store.cleanup();
-    }
-
-    pub fn get_callback(&self, token: &str) -> Option<(Bytes, String)> {
-        self.store.get(token)
-    }
-
-    pub fn put_ephemeral_callback(
-        &self,
-        body: Vec<u8>,
-        content_type: &str,
-    ) -> Result<String, String> {
-        self.store.create(body, content_type).map(|(token, _)| token)
     }
 
     pub fn task_json(&self, id: u64) -> Option<serde_json::Value> {
         self.tracker.task_json(id)
     }
 
-    pub fn status_json(&self, settings: &RuntimeSettings) -> serde_json::Value {
-        let mut value = self.tracker.status_json();
-        let store_stats = self.store.stats_json();
-        if let (Some(stats), Some(store)) = (value.get_mut("stats"), store_stats.as_object()) {
-            for (key, val) in store {
-                stats[key] = val.clone();
-            }
-        }
-        value["enabled"] = json!(settings.node_mask_enabled);
-        value["publicBaseUrl"] = json!(settings.node_mask_public_base_url);
-        value["callbackPathPrefix"] = json!(MASK_CALLBACK_PREFIX);
-        value["requiresReachableDomain"] = json!(false);
-        value
-    }
-
     pub fn status_json_for_state(&self, state: &AppState, settings: &RuntimeSettings) -> serde_json::Value {
-        let mut value = self.status_json(settings);
+        let mut value = self.tracker.status_json();
+        value["enabled"] = json!(settings.node_mask_enabled);
         state.exchange.add_exchange_stats(&mut value["stats"]);
-        let fallback_url = state.pool.backends().iter()
-            .filter(|backend| backend.enabled && !backend.drain)
-            .find_map(|backend| crate::exchange::private_base(state, backend));
-        let explicit = settings.node_mask_public_base_url.trim().trim_end_matches('/');
-        let automatic = explicit.is_empty() || !crate::exchange::legacy_only(state, None);
-        value["hasInternalBackend"] = json!(fallback_url.is_some());
-        value["internalFallbackUrl"] = json!(fallback_url);
-        value["effectiveBaseUrl"] = json!(if automatic {
-            fallback_url.as_deref().unwrap_or_default()
-        } else {
-            explicit
-        });
-        value["usingInternalFallback"] = json!(automatic && fallback_url.is_some());
-        value["transportMode"] = json!(if automatic { "auto" } else { "legacy" });
-        value["transportHint"] = json!(if automatic {
-            "按后端能力自动选择私有回读或原生传输，无需配置公网地址"
-        } else {
-            "已配置旧版回调地址"
-        });
         value
     }
 }
@@ -712,9 +475,6 @@ pub struct MaskedRequestError {
 impl MaskedRequestError {
     fn bad_request(message: impl Into<String>) -> Self {
         Self { status: 400, message: message.into() }
-    }
-    fn config(message: impl Into<String>) -> Self {
-        Self { status: 503, message: message.into() }
     }
     fn upstream(message: impl Into<String>) -> Self {
         Self { status: 502, message: message.into() }
@@ -1022,7 +782,6 @@ fn build_details(
         paths,
         uuids,
         credentials,
-        callbacks: 0,
         replaced_total: 0,
         used_values: 0,
         verified: false,
@@ -2798,72 +2557,22 @@ fn parse_canonical_nodes(content: &[u8], ctx: &mut Sanitizer) -> Result<Vec<Yaml
 
 struct ResponseRestorer {
     map: MaskMap,
-    callback_replacements: Vec<(String, String)>,
     userinfo: Option<String>,
     stats: RefCell<RestoreStats>,
 }
 
 impl ResponseRestorer {
-    fn report(&self) -> RestoreReport {
-        let stats = self.stats.borrow();
-        RestoreReport {
-            used: stats.used.clone(),
-            callbacks: stats.callbacks,
-            replaced_total: stats.replaced_total,
-            verified: stats.verified,
-        }
+    fn report(&self) -> RestoreStats {
+        self.stats.borrow().clone()
     }
 
+    // Restore only our own serialized YAML, never a backend-supplied document.
     fn restore_text_body(&self, body: &[u8]) -> Result<Vec<u8>, String> {
-        let text = std::str::from_utf8(body).map_err(|_| "后端响应不是有效的 UTF-8 文本".to_string())?;
-        let trimmed = text.trim_start_matches('\u{feff}');
-        if trimmed.trim().is_empty() {
-            self.stats.borrow_mut().verified = true;
-            return Ok(body.to_vec());
-        }
-        let mut restored = self.restore_core(trimmed)?;
-        const URL_ENCODE_SET: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
-            .remove(b'-')
-            .remove(b'_')
-            .remove(b'.')
-            .remove(b'~');
-        let mut callback_hits = 0u32;
-        for (fake_url, real_url) in &self.callback_replacements {
-            if !fake_url.is_empty() && restored.contains(fake_url.as_str()) {
-                callback_hits = callback_hits.saturating_add(
-                    restored
-                        .matches(fake_url.as_str())
-                        .count()
-                        .min(u32::MAX as usize) as u32,
-                );
-                restored = restored.replace(fake_url, real_url);
-            }
-            let encoded_fake = percent_encoding::utf8_percent_encode(fake_url, URL_ENCODE_SET).to_string();
-            if restored.contains(encoded_fake.as_str()) {
-                callback_hits = callback_hits.saturating_add(
-                    restored
-                        .matches(encoded_fake.as_str())
-                        .count()
-                        .min(u32::MAX as usize) as u32,
-                );
-                let encoded_real = percent_encoding::utf8_percent_encode(real_url, URL_ENCODE_SET).to_string();
-                restored = restored.replace(&encoded_fake, &encoded_real);
-            }
-            let token = fake_url.rsplit('/').next().unwrap_or("");
-            if token.len() >= 16
-                && let Some(offset) = restored.find(token)
-            {
-                let (line, column) = line_col_of(&restored, offset);
-                return Err(format!(
-                    "还原后仍残留假回调凭证 {token}（第 {line} 行第 {column} 列）"
-                ));
-            }
-        }
+        let mut doc: YamlValue = serde_yaml::from_slice(body).map_err(|_| "Clash YAML 解析失败")?;
+        self.restore_yaml_value(&mut doc);
+        let restored = serde_yaml::to_string(&doc).map_err(|_| "还原 YAML 输出失败")?;
         if crate::proxy::is_internal_callback_url(&restored) {
             return Err("还原后仍残留临时回读地址".into());
-        }
-        if callback_hits > 0 {
-            self.stats.borrow_mut().record_callbacks(callback_hits);
         }
         let marker = format!("{MASK_PLACEHOLDER_PREFIX}-{}", self.map.nonce);
         if let Some((token, offset)) = find_residual_marker(&restored, &marker) {
@@ -2882,54 +2591,6 @@ impl ResponseRestorer {
         }
         self.stats.borrow_mut().verified = true;
         Ok(restored.into_bytes())
-    }
-
-    fn restore_core(&self, trimmed: &str) -> Result<String, String> {
-        let looks_json = trimmed.starts_with('{') || trimmed.starts_with('[');
-        if looks_json
-            && let Ok(mut value) = serde_json::from_str::<JsonValue>(trimmed)
-        {
-            self.restore_json_value(&mut value);
-            return serde_json::to_string(&value).map_err(|_| "还原 JSON 输出失败".to_string());
-        }
-        let looks_yaml = trimmed.lines().any(|line| {
-            let l = line.trim_start();
-            l.starts_with("proxies:") || l.starts_with("Proxy:") || l.starts_with("proxy-groups:") || l.starts_with("Proxy Group:")
-        });
-        if looks_yaml
-            && let Ok(mut value) = serde_yaml::from_str::<YamlValue>(trimmed)
-        {
-            self.restore_yaml_value(&mut value);
-            return serde_yaml::to_string(&value).map_err(|_| "还原 YAML 输出失败".to_string());
-        }
-        let compact: String = trimmed.chars().filter(|c| !c.is_whitespace()).collect();
-        if !trimmed.contains("://") && !trimmed.contains('\n') && compact.len() >= 16
-            && let Some(decoded) = decode_base64_loose(&compact)
-        {
-            let decoded_text = String::from_utf8_lossy(&decoded).to_string();
-            if decoded_text.contains("://") {
-                let mut out_lines = Vec::new();
-                for line in decoded_text.lines() {
-                    out_lines.push(self.restore_line_any(line));
-                }
-                let restored_text = out_lines.join("\n");
-                if crate::proxy::is_internal_callback_url(&restored_text) {
-                    return Err("节点列表中含临时回读地址".into());
-                }
-                let encoded = base64_encode_standard(restored_text.as_bytes());
-                return Ok(encoded);
-            }
-        }
-        let mut out = Vec::new();
-        let has_trailing_newline = trimmed.ends_with('\n');
-        for line in trimmed.lines() {
-            out.push(self.restore_line_any(line));
-        }
-        let mut joined = out.join("\n");
-        if has_trailing_newline {
-            joined.push('\n');
-        }
-        Ok(joined)
     }
 
     fn restore_yaml_value(&self, value: &mut YamlValue) {
@@ -2975,186 +2636,6 @@ impl ResponseRestorer {
             }
             _ => {}
         }
-    }
-
-    fn restore_json_value(&self, value: &mut JsonValue) {
-        match value {
-            JsonValue::String(text) => {
-                *text = self.restore_line_text(text);
-            }
-            JsonValue::Array(items) => {
-                for item in items {
-                    self.restore_json_value(item);
-                }
-            }
-            JsonValue::Object(map) => {
-                for (key, child) in map.iter_mut() {
-                    let norm = normalized_key(key);
-                    if is_port_key(&norm) {
-                        match child {
-                            JsonValue::Number(n) => {
-                                if let Some(port) = n.as_u64().and_then(|v| u16::try_from(v).ok())
-                                    && let Some(real) = self.map.ports.get(&port)
-                                {
-                                    self.stats.borrow_mut().record(&port.to_string());
-                                    *n = (*real).into();
-                                }
-                            }
-                            JsonValue::String(s) => {
-                                if let Ok(port) = s.trim().parse::<u16>()
-                                    && let Some(real) = self.map.ports.get(&port)
-                                {
-                                    self.stats.borrow_mut().record(&port.to_string());
-                                    *s = real.to_string();
-                                } else {
-                                    *s = self.restore_line_text(s);
-                                }
-                            }
-                            _ => self.restore_json_value(child),
-                        }
-                    } else {
-                        self.restore_json_value(child);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn restore_line_any(&self, line: &str) -> String {
-        let trimmed = line.trim();
-        if let Some((scheme, rest)) = trimmed.split_once("://") {
-            let lower = scheme.to_ascii_lowercase();
-            match lower.as_str() {
-                "vmess" => {
-                    let (payload, suffix) = split_suffix(rest, &['?', '#']);
-                    if let Some(decoded) = decode_base64_loose(payload.trim()) {
-                        let text = String::from_utf8_lossy(&decoded).to_string();
-                        if text.trim_start().starts_with('{') {
-                            let restored_text = self.restore_decoded_json_text(&text);
-                            let reencoded = base64_encode_standard(restored_text.as_bytes());
-                            let mut out = format!("{scheme}://{reencoded}");
-                            if let Some(suffix) = suffix {
-                                out.push_str(&self.restore_line_text(suffix));
-                            }
-                            return out;
-                        }
-                    }
-                    return self.restore_line_text(line);
-                }
-                "ssr" => {
-                    if let Some(decoded) = decode_base64_loose(rest.trim()) {
-                        let text = String::from_utf8_lossy(&decoded).to_string();
-                        let restored = self.restore_ssr_text(&text);
-                        return format!("{scheme}://{}", base64_encode_url_safe(restored.as_bytes()));
-                    }
-                    return self.restore_line_text(line);
-                }
-                "ss" => {
-                    return self.restore_ss_line(scheme, rest);
-                }
-                _ => return self.restore_line_text(line),
-            }
-        }
-        self.restore_line_text(line)
-    }
-
-    fn restore_decoded_json_text(&self, text: &str) -> String {
-        if let Ok(mut value) = serde_json::from_str::<JsonValue>(text) {
-            self.restore_json_value(&mut value);
-            return serde_json::to_string(&value).unwrap_or_else(|_| text.to_string());
-        }
-        self.restore_line_text(text)
-    }
-
-    fn restore_ssr_text(&self, text: &str) -> String {
-        let (main, query) = match text.split_once("/?") {
-            Some((left, right)) => (left, Some(right)),
-            None => (text, None),
-        };
-        let restored_main = self.restore_line_text(main);
-        let Some(query) = query else {
-            return restored_main;
-        };
-        let mut pairs = Vec::new();
-        for pair in query.split('&') {
-            let Some((k, v)) = pair.split_once('=') else { continue; };
-            let lower = k.to_ascii_lowercase();
-            let decoded_val = decode_base64_loose(v).map(|b| String::from_utf8_lossy(&b).to_string());
-            let new_v = match decoded_val {
-                Some(val)
-                    if !val.is_empty()
-                        && (val.contains(&format!("{MASK_PLACEHOLDER_PREFIX}-{}", self.map.nonce))
-                            || val.contains(&self.map.nonce)) =>
-                {
-                    let restored = self.restore_line_text(&val);
-                    if matches!(lower.as_str(), "remarks" | "obfsparam" | "protoparam" | "group") {
-                        base64_encode_url_safe(restored.as_bytes())
-                    } else {
-                        restored
-                    }
-                }
-                _ => v.to_string(),
-            };
-            pairs.push(format!("{k}={new_v}"));
-        }
-        format!("{restored_main}/?{}", pairs.join("&"))
-    }
-
-    fn restore_ss_line(&self, scheme: &str, rest: &str) -> String {
-        let (before_fragment, fragment) = match rest.split_once('#') {
-            Some((l, r)) => (l.to_string(), Some(r.to_string())),
-            None => (rest.to_string(), None),
-        };
-        let (main, query) = match before_fragment.split_once('?') {
-            Some((l, r)) => (l.to_string(), Some(r.to_string())),
-            None => (before_fragment, None),
-        };
-        if let Some((left, right)) = main.rsplit_once('@') {
-            let left_restored = if !left.contains(':') {
-                if let Some(decoded) = decode_base64_loose(left) {
-                    let text = String::from_utf8_lossy(&decoded).to_string();
-                    if text.contains(':') {
-                        let restored = self.restore_line_text(&text);
-                        base64_encode_url_safe(restored.as_bytes())
-                    } else {
-                        self.restore_line_text(left)
-                    }
-                } else {
-                    self.restore_line_text(left)
-                }
-            } else {
-                self.restore_line_text(left)
-            };
-            let right_restored = self.restore_line_text(right);
-            let mut out = format!("{scheme}://{left_restored}@{right_restored}");
-            if let Some(query) = query {
-                out.push('?');
-                out.push_str(&self.restore_line_text(&query));
-            }
-            if let Some(fragment) = fragment {
-                out.push('#');
-                out.push_str(&self.restore_line_text(&fragment));
-            }
-            return out;
-        }
-        if let Some(decoded) = decode_base64_loose(main.trim()) {
-            let text = String::from_utf8_lossy(&decoded).to_string();
-            if text.contains('@') {
-                let restored = self.restore_line_text(&text);
-                let mut out = format!("{scheme}://{}", base64_encode_url_safe(restored.as_bytes()));
-                if let Some(query) = query {
-                    out.push('?');
-                    out.push_str(&self.restore_line_text(&query));
-                }
-                if let Some(fragment) = fragment {
-                    out.push('#');
-                    out.push_str(&self.restore_line_text(&fragment));
-                }
-                return out;
-            }
-        }
-        format!("{scheme}://{}", self.restore_line_text(rest))
     }
 
     fn restore_line_text(&self, line: &str) -> String {
@@ -3377,76 +2858,27 @@ fn find_residual_uuid(
     None
 }
 
-fn base64_encode_with(input: &[u8], table: &[u8; 64], pad: bool) -> String {
-    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
-    for chunk in input.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
-        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
-        let n = (b0 << 16) | (b1 << 8) | b2;
-        out.push(table[((n >> 18) & 63) as usize] as char);
-        out.push(table[((n >> 12) & 63) as usize] as char);
-        if chunk.len() > 1 {
-            out.push(table[((n >> 6) & 63) as usize] as char);
-        } else if pad {
-            out.push('=');
-        }
-        if chunk.len() > 2 {
-            out.push(table[(n & 63) as usize] as char);
-        } else if pad {
-            out.push('=');
-        }
-    }
-    out
-}
+#[cfg(test)]
+use crate::aggregation::encode_base64_standard as base64_encode_standard;
 
-fn base64_encode_standard(input: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    base64_encode_with(input, TABLE, true)
-}
-
+#[cfg(test)]
 fn base64_encode_url_safe(input: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    base64_encode_with(input, TABLE, false)
+    base64_encode_standard(input).trim_end_matches('=').replace('+', "-").replace('/', "_")
 }
 
 pub struct MaskedRequest {
     service: Arc<NodeMaskService>,
     task_id: u64,
-    forward_query_raw: String,
     sources: Vec<(String, Bytes)>,
     source_labels: Vec<String>,
-    originals: Vec<String>,
-    remote_target: bool,
-    restorer: Option<ResponseRestorer>,
-    tokens: Vec<String>,
+    restorer: ResponseRestorer,
     finished: bool,
 }
 
 impl MaskedRequest {
-    pub fn forward_query_raw(&self) -> &str {
-        &self.forward_query_raw
-    }
-
-    /// 标签仅供本地转换使用；匿名传输只发送通过 validate_snapshot_body 的正文。
+    /// 仅包含本地脱敏快照；外发前仍须投影并校验匿名传输格式。
     pub fn sources(&self) -> Vec<(String, Bytes)> {
         self.sources.clone()
-    }
-
-    /// 每次尝试都重新绑定；聚合没有原始 URL，不能把临时地址还给客户端。
-    pub fn bind_urls(&mut self, urls: &[String]) {
-        if let Some(restorer) = &mut self.restorer {
-            restorer.callback_replacements = urls.iter().enumerate()
-                .filter(|(_, url)| !url.is_empty())
-                .map(|(i, url)| {
-                    let original = self.originals.get(i)
-                        .filter(|_| urls.len() == self.originals.len())
-                        .filter(|s| !crate::proxy::is_internal_callback_url(s))
-                        .cloned().unwrap_or_default();
-                    (url.clone(), original)
-                })
-                .collect();
-        }
     }
 
     pub fn mark_dispatching(&self) {
@@ -3463,42 +2895,13 @@ impl MaskedRequest {
         self.service.tracker.set_backend(self.task_id, backend_name);
     }
 
-    pub fn restore_response(&mut self, response: &mut CachedResponse) -> Result<(), String> {
-        let restorer = self
-            .restorer
-            .as_ref()
-            .ok_or_else(|| "脱敏还原上下文缺失".to_string())?;
-        self.service.tracker.stage(
-            self.task_id,
-            "restore",
-            "还原真实节点",
-            90,
-            Some("正在按目标格式还原响应".into()),
-        );
-        response.headers.retain(|(_, v)| !crate::proxy::is_internal_callback_url(v));
-        if (200..300).contains(&response.status) && !response.body.is_empty() {
-            match restorer.restore_text_body(&response.body) {
-                Ok(restored) => response.body = restored.into(),
-                Err(err) => {
-                    let report = restorer.report();
-                    self.service.tracker.apply_restore_report(self.task_id, &report);
-                    return Err(err);
-                }
-            }
-        }
-        let report = restorer.report();
-        self.service.tracker.apply_restore_report(self.task_id, &report);
-        self.apply_local_headers(response);
-        Ok(())
-    }
-
     pub fn apply_local_headers(&self, response: &mut CachedResponse) {
         response.headers.retain(|(key, value)| {
             !key.eq_ignore_ascii_case("subscription-userinfo")
                 && !key.eq_ignore_ascii_case("x-subgate-node-mask")
                 && !crate::proxy::is_internal_callback_url(value)
         });
-        if let Some(userinfo) = self.restorer.as_ref().and_then(|r| r.userinfo.as_ref()) {
+        if let Some(userinfo) = &self.restorer.userinfo {
             response
                 .headers
                 .push(("subscription-userinfo".into(), userinfo.clone()));
@@ -3509,7 +2912,6 @@ impl MaskedRequest {
     }
 
     pub fn finish_success(mut self) {
-        self.cleanup_tokens();
         let _ = self
             .service
             .tracker
@@ -3518,21 +2920,13 @@ impl MaskedRequest {
     }
 
     pub fn finish_failure(mut self, reason: &str) {
-        self.cleanup_tokens();
         let _ = self.service.tracker.finish_failure(self.task_id, reason);
         self.finished = true;
-    }
-
-    fn cleanup_tokens(&self) {
-        self.service.store.remove_tokens(&self.tokens);
     }
 }
 
 impl Drop for MaskedRequest {
     fn drop(&mut self) {
-        if !self.tokens.is_empty() {
-            self.cleanup_tokens();
-        }
         if !self.finished {
             let _ = self
                 .service
@@ -3672,218 +3066,25 @@ async fn fetch_mask_source(
     Ok((bytes, userinfo))
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ResolvedMaskBaseUrl {
-    pub base_url: String,
-    pub using_internal_fallback: bool,
-}
-
-fn url_targets_internal_network(raw: &str) -> bool {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    matches!(
-        crate::net_guard::parse_and_validate_url(trimmed, crate::net_guard::OutboundPolicy::PublicOnly),
-        Err(crate::net_guard::OutboundError::BlockedPrivate)
-    ) && crate::net_guard::parse_and_validate_url(trimmed, crate::net_guard::OutboundPolicy::AllowPrivate).is_ok()
-}
-
-pub fn pool_has_internal_reachable_backend(backends: &[crate::upstream::Backend]) -> bool {
-    backends.iter().any(|b| {
-        b.enabled
-            && !b.drain
-            && (b.source == "managed"
-                || !b.internal_url.trim().is_empty()
-                || url_targets_internal_network(&b.url))
-    })
-}
-
-pub fn detect_internal_callback_base_url(port: u16) -> Option<String> {
-    if let Ok(explicit) = std::env::var("NODE_MASK_INTERNAL_BASE_URL")
-        && !explicit.trim().is_empty()
-        && let Ok(valid) = crate::net_guard::validate_internal_url(&explicit)
-    {
-        return Some(valid);
-    }
-    if port == 0 {
-        return None;
-    }
-    if let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0")
-        && sock.connect("192.0.2.1:80").is_ok()
-        && let Ok(local) = sock.local_addr()
-    {
-        let ip = local.ip();
-        if !ip.is_unspecified() && !ip.is_loopback() {
-            let candidate = match ip {
-                std::net::IpAddr::V4(v4) => format!("http://{v4}:{port}"),
-                std::net::IpAddr::V6(v6) => format!("http://[{v6}]:{port}"),
-            };
-            if let Ok(valid) = crate::net_guard::validate_internal_url(&candidate) {
-                return Some(valid);
-            }
-        }
-    }
-    if let Ok(host) = std::env::var("HOSTNAME")
-        && !host.trim().is_empty()
-    {
-        let candidate = format!("http://{}:{port}", host.trim());
-        if let Ok(valid) = crate::net_guard::validate_internal_url(&candidate) {
-            return Some(valid);
-        }
-    }
-    Some(format!("http://127.0.0.1:{port}"))
-}
-
-pub fn resolve_mask_base_url_from_parts(
-    public_base_url: &str,
-    has_internal_backend: bool,
-    internal_fallback: Option<&str>,
-) -> Result<ResolvedMaskBaseUrl, String> {
-    let pub_trimmed = public_base_url.trim().trim_end_matches('/');
-    if !pub_trimmed.is_empty() {
-        let parsed = Url::parse(pub_trimmed).map_err(|_| "节点脱敏公开基础地址格式无效".to_string())?;
-        if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
-            return Err("节点脱敏公开基础地址格式无效".to_string());
-        }
-        return Ok(ResolvedMaskBaseUrl {
-            base_url: pub_trimmed.to_string(),
-            using_internal_fallback: false,
-        });
-    }
-    if has_internal_backend {
-        if let Some(raw_internal) = internal_fallback
-            && !raw_internal.trim().is_empty()
-            && let Ok(valid) = crate::net_guard::validate_internal_url(raw_internal)
-        {
-            return Ok(ResolvedMaskBaseUrl {
-                base_url: valid,
-                using_internal_fallback: true,
-            });
-        }
-        return Err(
-            "节点脱敏模式尚未配置公开基础地址，且无法自动探测可用的内网回源地址，请填写公开基础地址"
-                .to_string(),
-        );
-    }
-    Err("当前后端池无可用内网或托管后端，启用节点脱敏必须配置后端可访问的公开基础地址".to_string())
-}
-
-pub fn resolve_mask_base_url(
-    state: &AppState,
-    settings: &RuntimeSettings,
-) -> Result<ResolvedMaskBaseUrl, String> {
-    let has_internal = pool_has_internal_reachable_backend(&state.pool.backends());
-    let fallback = if has_internal {
-        detect_internal_callback_base_url(state.config.port)
-    } else {
-        None
-    };
-    resolve_mask_base_url_from_parts(
-        &settings.node_mask_public_base_url,
-        has_internal,
-        fallback.as_deref(),
-    )
-}
-
-pub async fn prepare_masked_request(
-    state: &AppState,
-    query_raw: &str,
-    headers: &HeaderMap,
-    short_code: Option<&str>,
-) -> Result<MaskedRequest, MaskedRequestError> {
-    let base_url = resolve_mask_base_url(state, &state.get_settings())
-        .map_err(MaskedRequestError::config)?.base_url;
-    let mut request = prepare_snapshot(state, query_raw, headers, short_code, None).await?;
-    let mut urls = Vec::with_capacity(request.sources.len());
-    let mut parts = Vec::with_capacity(request.sources.len());
-    for (tag, body) in &request.sources {
-        let token = request.service.put_ephemeral_callback(body.to_vec(), "text/plain; charset=utf-8")
-            .map_err(|msg| {
-                request.service.tracker.finish_failure(request.task_id, &msg);
-                MaskedRequestError::upstream(msg)
-            })?;
-        let callback = format!("{base_url}{MASK_CALLBACK_PREFIX}{token}");
-        request.tokens.push(token);
-        parts.push(format!("{tag}{callback}"));
-        urls.push(callback);
-    }
-    request.bind_urls(&urls);
-    let mut serializer = url::form_urlencoded::Serializer::new(String::new());
-    let mut replaced = false;
-    for (key, value) in url::form_urlencoded::parse(query_raw.as_bytes()) {
-        if key.eq_ignore_ascii_case("url") {
-            if !replaced {
-                serializer.append_pair(&key, &parts.join("|"));
-                replaced = true;
-            }
-        } else {
-            serializer.append_pair(&key, &value);
-        }
-    }
-    request.forward_query_raw = serializer.finish();
-    Ok(request)
-}
-
-pub async fn prepare_snapshot(
-    state: &AppState,
-    query_raw: &str,
-    headers: &HeaderMap,
-    short_code: Option<&str>,
-    aggregate: Option<&[u8]>,
-) -> Result<MaskedRequest, MaskedRequestError> {
-    prepare_sources(state, query_raw, headers, short_code, aggregate, SnapshotMode::Private).await
-}
-
-/// 原生传输专用：不发送原名、标签、原始 URL 或未通过安全校验的扩展字段。
-pub async fn prepare_remote_snapshot(
-    state: &AppState,
-    query_raw: &str,
-    headers: &HeaderMap,
-    short_code: Option<&str>,
-    aggregate: Option<&[u8]>,
-) -> Result<MaskedRequest, MaskedRequestError> {
-    prepare_sources(state, query_raw, headers, short_code, aggregate, SnapshotMode::RemoteV1).await
-}
-
-enum SnapshotMode {
-    Private,
-    RemoteV1,
-    RemoteV2(Box<v2::Options>),
-}
-
 async fn prepare_sources(
     state: &AppState,
     query_raw: &str,
     headers: &HeaderMap,
     short_code: Option<&str>,
     aggregate: Option<&[u8]>,
-    mode: SnapshotMode,
+    options: v2::Options,
 ) -> Result<MaskedRequest, MaskedRequestError> {
-    let remote = !matches!(mode, SnapshotMode::Private);
-    let v1 = matches!(mode, SnapshotMode::RemoteV1);
     validate_options(query_raw, aggregate.is_some()).map_err(MaskedRequestError::bad_request)?;
     let specs = if aggregate.is_some() {
         vec![SourceSpec { tag_prefix: String::new(), source: String::new() }]
     } else {
         parse_url_sources(query_raw)?
     };
-    if let SnapshotMode::RemoteV2(options) = &mode {
-        options.check_sources(&specs, aggregate)?;
-    }
-    if v1 && specs.iter().any(|spec| !spec.tag_prefix.is_empty()) {
-        return Err(MaskedRequestError::bad_request("原生传输不支持带标签的订阅来源"));
-    }
+    options.check_sources(&specs, aggregate)?;
     let target = url::form_urlencoded::parse(query_raw.as_bytes())
         .find(|(k, _)| k.eq_ignore_ascii_case("target"))
         .map(|(_, v)| v.trim().to_string())
         .unwrap_or_default();
-    let remote_target = if target.eq_ignore_ascii_case("auto") {
-        let ua = headers.get("user-agent").and_then(|v| v.to_str().ok()).unwrap_or_default();
-        crate::parser::resolve_auto_target(ua).target == "clash"
-    } else {
-        matches!(target.to_ascii_lowercase().as_str(), "clash" | "clashr" | "mihomo")
-    };
     let service = state.node_mask.clone();
     let task_id = service.tracker.begin(&target, short_code);
     let mut task_guard = PrepareTaskGuard {
@@ -3955,12 +3156,8 @@ async fn prepare_sources(
         service
             .tracker
             .stage(task_id, "sanitize", "解析并脱敏节点", 45, Some(format!("正在处理来源 {}", idx + 1)));
-        let mut nodes = if let SnapshotMode::RemoteV2(options) = &mode {
-            total_input = total_input.saturating_add(content.len());
-            options.parse_source(&content, total_input, &mut sanitizer)
-        } else {
-            parse_canonical_nodes(&content, &mut sanitizer)
-        }.map_err(|msg| {
+        total_input = total_input.saturating_add(content.len());
+        let mut nodes = options.parse_source(&content, total_input, &mut sanitizer).map_err(|msg| {
             let _ = service.tracker.finish_failure(task_id, &msg);
             MaskedRequestError::bad_request(msg)
         })?;
@@ -3969,56 +3166,36 @@ async fn prepare_sources(
             let _ = service.tracker.finish_failure(task_id, msg);
             return Err(MaskedRequestError::bad_request(msg));
         }
-        if remote {
-            snapshot::protect_names(&mut nodes, &mut sanitizer);
-        }
+        snapshot::protect_names(&mut nodes, &mut sanitizer);
         fake_sources.push(nodes);
     }
-    let mut source_labels = Vec::new();
-    if let SnapshotMode::RemoteV2(options) = &mode {
-        let (nodes, labels) = options.process(&specs, fake_sources, &mut sanitizer, headers)
-            .map_err(|msg| {
-                let _ = service.tracker.finish_failure(task_id, msg);
-                MaskedRequestError::bad_request(msg)
-            })?;
-        // Sorting and de-duplication span sources; labels stay exclusively on A.
-        fake_sources = vec![nodes];
-        source_labels = labels;
-    }
+    // Sorting and de-duplication span sources; labels stay exclusively on A.
+    let (nodes, source_labels) = options.process(&specs, fake_sources, &mut sanitizer, headers)
+        .map_err(|msg| {
+            let _ = service.tracker.finish_failure(task_id, msg);
+            MaskedRequestError::bad_request(msg)
+        })?;
     let (_node_count, map) = sanitizer.finish_map().map_err(|msg| {
         let _ = service.tracker.finish_failure(task_id, &msg);
         MaskedRequestError::bad_request(msg)
     })?;
     service.tracker.stage(task_id, "store", "生成脱敏快照", 60, Some("已生成假订阅，等待选择传输方式".into()));
 
-    let mut fake_bodies = Vec::with_capacity(specs.len());
-    let mut total_fake_bytes = 0usize;
-    for (spec, nodes) in specs.iter().zip(fake_sources) {
-        let fake_body = serialize_canonical_nodes(nodes, &map).map_err(|msg| {
-            let _ = service.tracker.finish_failure(task_id, &msg);
-            MaskedRequestError::upstream(msg)
-        })?;
-        if fake_body.is_empty() {
-            let msg = "来源未生成假订阅内容";
-            let _ = service.tracker.finish_failure(task_id, msg);
-            return Err(MaskedRequestError::upstream(msg));
-        }
-        if fake_body.len() > MAX_TOTAL_FAKE_BYTES
-            || total_fake_bytes.saturating_add(fake_body.len()) > MAX_TOTAL_FAKE_BYTES
-        {
-            let msg = "订阅节点过多或体积过大";
-            let _ = service.tracker.finish_failure(task_id, msg);
-            return Err(MaskedRequestError::bad_request(msg));
-        }
-        if v1 && !validate_snapshot_body(&fake_body) {
-            let msg = "节点字段不符合原生传输的安全格式";
-            let _ = service.tracker.finish_failure(task_id, msg);
-            return Err(MaskedRequestError::bad_request(msg));
-        }
-        total_fake_bytes = total_fake_bytes.saturating_add(fake_body.len());
-        let prefix = if remote { String::new() } else { spec.tag_prefix.clone() };
-        fake_bodies.push((prefix, Bytes::from(fake_body)));
+    let fake_body = serialize_canonical_nodes(nodes, &map).map_err(|msg| {
+        let _ = service.tracker.finish_failure(task_id, &msg);
+        MaskedRequestError::upstream(msg)
+    })?;
+    if fake_body.is_empty() {
+        let msg = "来源未生成假订阅内容";
+        let _ = service.tracker.finish_failure(task_id, msg);
+        return Err(MaskedRequestError::upstream(msg));
     }
+    if fake_body.len() > MAX_TOTAL_FAKE_BYTES {
+        let msg = "订阅节点过多或体积过大";
+        let _ = service.tracker.finish_failure(task_id, msg);
+        return Err(MaskedRequestError::bad_request(msg));
+    }
+    let fake_bodies = vec![(String::new(), Bytes::from(fake_body))];
     let (details, summary) = build_details(&map, &fake_bodies);
     service.tracker.set_details(task_id, details, summary);
 
@@ -4026,18 +3203,13 @@ async fn prepare_sources(
     Ok(MaskedRequest {
         service,
         task_id,
-        forward_query_raw: String::new(),
         sources: fake_bodies,
         source_labels,
-        originals: if remote { Vec::new() } else { specs.into_iter().map(|spec| spec.source).collect() },
-        remote_target,
-        restorer: Some(ResponseRestorer {
+        restorer: ResponseRestorer {
             map,
-            callback_replacements: Vec::new(),
             userinfo: first_userinfo,
             stats: RefCell::new(RestoreStats::default()),
-        }),
-        tokens: Vec::new(),
+        },
         finished: false,
     })
 }
@@ -4082,7 +3254,6 @@ mod tests {
         assert!(fake_text.contains("HK 01"));
         let restorer = ResponseRestorer {
             map,
-            callback_replacements: Vec::new(),
             userinfo: Some("upload=1; download=2; total=3".into()),
             stats: RefCell::new(RestoreStats::default()),
         };
@@ -4121,7 +3292,6 @@ mod tests {
         assert!(!fake_text.contains("11111111-2222-3333-4444-555555555555"));
         let restorer = ResponseRestorer {
             map,
-            callback_replacements: Vec::new(),
             userinfo: None,
             stats: RefCell::new(RestoreStats::default()),
         };
@@ -4160,7 +3330,6 @@ mod tests {
         assert!(!fake_text.contains("ss.real.test"));
         let restorer = ResponseRestorer {
             map,
-            callback_replacements: Vec::new(),
             userinfo: None,
             stats: RefCell::new(RestoreStats::default()),
         };
@@ -4195,7 +3364,6 @@ mod tests {
         assert!(!fake_text.contains("11111111-2222-3333-4444-555555555555"));
         let restorer = ResponseRestorer {
             map,
-            callback_replacements: Vec::new(),
             userinfo: None,
             stats: RefCell::new(RestoreStats::default()),
         };
@@ -4227,7 +3395,6 @@ mod tests {
         assert!(!fake_text.contains("/v2"));
         let restorer = ResponseRestorer {
             map,
-            callback_replacements: Vec::new(),
             userinfo: None,
             stats: RefCell::new(RestoreStats::default()),
         };
@@ -4280,7 +3447,6 @@ mod tests {
         }
         let restorer = ResponseRestorer {
             map,
-            callback_replacements: Vec::new(),
             userinfo: None,
             stats: RefCell::new(RestoreStats::default()),
         };
@@ -4301,7 +3467,7 @@ mod tests {
         let uuid_fake = sanitizer.fake_uuid(uuid_real);
         sanitizer.record_node(Some(&host), Some(port)).unwrap();
         let (_, map) = sanitizer.finish_map().unwrap();
-        let restorer = ResponseRestorer { map, callback_replacements: Vec::new(), userinfo: None, stats: RefCell::new(RestoreStats::default()) };
+        let restorer = ResponseRestorer { map, userinfo: None, stats: RefCell::new(RestoreStats::default()) };
         let line = format!("trojan://{pass}@{host}:{port}?sni={host}#SG");
         let restored = restorer.restore_line_text(&line);
         assert!(restored.contains("node.real.test"));
@@ -4327,19 +3493,15 @@ mod tests {
     }
 
     #[test]
-    fn token_store_lifecycle_and_task_tracker() {
+    fn task_tracker_records_completion_once() {
         let service = NodeMaskService::new();
-        let (token, _) = service.store.create(b"proxies: []".to_vec(), "text/plain").unwrap();
-        let (first, _) = service.get_callback(&token).unwrap();
-        let (second, _) = service.get_callback(&token).unwrap();
-        assert_eq!(first.as_ref(), second.as_ref());
-        service.store.remove_tokens(std::slice::from_ref(&token));
-        assert!(service.get_callback(&token).is_none());
-
         let task_id = service.tracker.begin("clash", Some("abc"));
         service.tracker.stage(task_id, "fetch", "拉取原订阅", 20, None);
         assert!(service.tracker.finish_success(task_id));
-        let status = service.status_json(&RuntimeSettings::default());
+        assert!(!service.tracker.finish_failure(task_id, "interrupted"));
+        let status = service.tracker.status_json();
+        assert_eq!(status["stats"]["succeeded"], 1);
+        assert_eq!(status["stats"]["failed"], 0);
         assert!(status["stats"].get("nodesMasked").is_none());
         assert!(status["recent"].as_array().unwrap().iter().any(|t| t["status"] == "success"));
     }
@@ -4421,7 +3583,6 @@ mod tests {
         }
         let restorer = ResponseRestorer {
             map,
-            callback_replacements: Vec::new(),
             userinfo: None,
             stats: RefCell::new(RestoreStats::default()),
         };
@@ -4436,7 +3597,7 @@ mod tests {
     }
 
     #[test]
-    fn singbox_json_response_restores_masked_fields() {
+    fn local_snapshot_restores_nested_singbox_fields() {
         let real_host = "node.singbox.test";
         let real_sni = "edge.singbox.test";
         let real_uuid = "11111111-2222-3333-4444-555555555555";
@@ -4457,7 +3618,6 @@ mod tests {
         let (_, map) = sanitizer.finish_map().unwrap();
         let restorer = ResponseRestorer {
             map,
-            callback_replacements: Vec::new(),
             userinfo: None,
             stats: RefCell::new(RestoreStats::default()),
         };
@@ -4496,7 +3656,7 @@ mod tests {
         }
         assert!(!restored_text.contains(".invalid"));
         assert!(!restored_text.contains("sgm"));
-        let parsed: JsonValue = serde_json::from_str(&restored_text).unwrap();
+        let parsed: JsonValue = serde_yaml::from_str(&restored_text).unwrap();
         assert_eq!(parsed["outbounds"][0]["server"], real_host);
         assert_eq!(parsed["outbounds"][0]["server_port"], 8443);
         assert_eq!(parsed["outbounds"][0]["uuid"], real_uuid);
@@ -4552,6 +3712,8 @@ mod tests {
                       headers: axum::http::HeaderMap| {
                 let seen = Arc::clone(&seen_route);
                 async move {
+                    assert_eq!(params["list"], "true");
+                    assert!(!params.contains_key("config"));
                     let callback_url = params.get("url").cloned().unwrap_or_default();
                     let referer = headers
                         .get("referer")
@@ -4614,11 +3776,14 @@ mod tests {
 
         let public_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let public_addr = public_listener.local_addr().unwrap();
-        let mut settings = state.get_settings().as_ref().clone();
-        // Exercise the explicitly opted-in legacy path; automatic routing must never use the public origin.
-        crate::exchange::opt_in_legacy(&state, state.pool.backends()[0].id).await;
-        settings.node_mask_public_base_url = format!("http://{public_addr}");
-        state.set_settings(settings);
+        let private = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let private_addr = private.local_addr().unwrap();
+        state.exchange.listen.set(private_addr).unwrap();
+        let internal = crate::exchange::private_router(state.clone());
+        tokio::spawn(async move {
+            axum::serve(private, internal.into_make_service_with_connect_info::<std::net::SocketAddr>())
+                .await.unwrap();
+        });
         let serve_state = state.clone();
         tokio::spawn(async move {
             axum::serve(
@@ -4642,10 +3807,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(
-            response.headers().get("x-subgate-node-mask").and_then(|v| v.to_str().ok()),
-            Some("applied")
-        );
+        // Final serialization retains local usage metadata, not internal transport headers.
+        assert!(!response.headers().contains_key("x-subgate-node-mask"));
+        assert!(!response.headers().contains_key("x-subgate-executor"));
         let userinfo = response
             .headers()
             .get("subscription-userinfo")
@@ -4665,20 +3829,22 @@ mod tests {
         let (callback_url, fake_body, referer) = seen.lock().unwrap().clone();
         assert!(referer.is_empty(), "backend received referer: {referer}");
         assert!(fake_body.starts_with("proxies:"));
-        assert!(callback_url.contains(MASK_CALLBACK_PREFIX));
+        assert!(callback_url.starts_with(&format!("http://{private_addr}/__sg/f/")));
+        assert!(validate_v2_body(fake_body.as_bytes()));
         assert!(!callback_url.contains("real-sub-token"));
         assert!(!fake_body.contains("real-node.example.com"));
         assert!(!fake_body.contains("real-secret-pass"));
         assert!(!fake_body.contains("tls.real-node.example.com"));
         assert!(!fake_body.contains("secret-ws"));
         assert!(!fake_body.contains("cdn.real-node.example.com"));
-        assert!(fake_body.contains("HK 01"));
+        assert!(!fake_body.contains("HK 01"));
+        assert!(body.contains("HK 01"));
         assert_eq!(sub_hits.load(Ordering::SeqCst), 1);
 
         let after = client.get(&callback_url).send().await.unwrap();
         assert_eq!(after.status(), StatusCode::NOT_FOUND);
 
-        let status = state.node_mask.status_json(&state.get_settings());
+        let status = state.node_mask.status_json_for_state(&state, &state.get_settings());
         assert_eq!(status["stats"]["succeeded"], 1);
         assert_eq!(status["stats"]["failed"], 0);
         assert!(status["stats"].get("nodesMasked").is_none());
@@ -4800,7 +3966,6 @@ mod tests {
         let nonce = map.nonce.clone();
         let restorer = ResponseRestorer {
             map,
-            callback_replacements: Vec::new(),
             userinfo: None,
             stats: RefCell::new(RestoreStats::default()),
         };
@@ -4817,7 +3982,7 @@ mod tests {
         assert!(!restored_text.contains(UUID_MARKER_PREFIX));
 
         let leftover = format!("{prefix}{nonce}-unknown");
-        let residual_body = format!("first line\n  server: {leftover}\n");
+        let residual_body = format!("proxies:\n- server: {leftover}\n");
         let err = restorer
             .restore_text_body(residual_body.as_bytes())
             .expect_err("residual marker should fail closed");
@@ -4825,30 +3990,11 @@ mod tests {
         assert!(err.contains("第 2 行"), "error should contain line: {err}");
         assert!(err.contains("第 11 列"), "error should contain column: {err}");
 
-        let callback_token = ["callback", "token", "abc123"].concat();
-        let mut callback_sanitizer = Sanitizer::new();
-        let callback_host = callback_sanitizer.fake_host("callback.example.com");
-        let callback_port = callback_sanitizer.fake_port(8443);
-        callback_sanitizer
-            .record_node(Some(&callback_host), Some(callback_port))
-            .unwrap();
-        let (_, callback_map) = callback_sanitizer.finish_map().unwrap();
-        let callback_restorer = ResponseRestorer {
-            map: callback_map,
-            callback_replacements: vec![(
-                format!("http://node-mask.invalid/__sg/f/{callback_token}"),
-                "http://real.example.com/sub".into(),
-            )],
-            userinfo: None,
-            stats: RefCell::new(RestoreStats::default()),
-        };
-        let callback_body = format!("first line\n  url: http://real.example.com/api/{callback_token}\n");
-        let callback_err = callback_restorer
-            .restore_text_body(callback_body.as_bytes())
-            .expect_err("residual callback token should fail closed");
-        assert!(callback_err.contains(&callback_token), "{callback_err}");
-        assert!(callback_err.contains("第 2 行"), "{callback_err}");
-        assert!(callback_err.contains("第 36 列"), "{callback_err}");
+        for path in ["/__sg/f/ephemeral", "%2F__sg%2Ff%2Fephemeral"] {
+            let body = format!("proxies:\n- name: http://example.test{path}\n");
+            let error = restorer.restore_text_body(body.as_bytes()).unwrap_err();
+            assert!(error.contains("临时回读地址"));
+        }
     }
 
     #[test]
@@ -4862,19 +4008,13 @@ mod tests {
         let (_, map) = sanitizer.finish_map().unwrap();
         let restorer = ResponseRestorer {
             map,
-            callback_replacements: Vec::new(),
             userinfo: None,
             stats: RefCell::new(RestoreStats::default()),
         };
-        let input = format!(
-            "A = ss, {fake_host}, {fake_p1}\nB = ss, {fake_host}, {fake_p2}\n"
-        );
-        let restored = String::from_utf8(
-            restorer.restore_text_body(input.as_bytes()).unwrap(),
-        )
-        .unwrap();
-        assert!(restored.contains("relay.example.com, 10001"), "{restored}");
-        assert!(restored.contains("relay.example.com, 10002"), "{restored}");
+        for (fake, real) in [(fake_p1, 10001), (fake_p2, 10002)] {
+            let input = format!("A = ss, {fake_host}, {fake}");
+            assert_eq!(restorer.restore_line_text(&input), format!("A = ss, relay.example.com, {real}"));
+        }
 
         // Must not panic if UUID_MARKER_PREFIX is followed by multibyte UTF-8 text.
         let mut uuids = HashMap::new();
@@ -4890,67 +4030,14 @@ mod tests {
     }
 
     #[test]
-    fn resolve_mask_base_url_prefers_public_and_falls_back_to_internal_when_internal_backend_exists() {
-        // 1. Public base URL always takes highest priority
-        let pub_res = resolve_mask_base_url_from_parts(
-            "https://sub.example.com/",
-            true,
-            Some("http://172.28.0.2:27100"),
-        )
-        .unwrap();
-        assert_eq!(pub_res.base_url, "https://sub.example.com");
-        assert!(!pub_res.using_internal_fallback);
-
-        // 2. Empty public URL with internal/managed backend falls back to internal base URL
-        let int_res = resolve_mask_base_url_from_parts(
-            "",
-            true,
-            Some("http://172.28.0.2:27100"),
-        )
-        .unwrap();
-        assert_eq!(int_res.base_url, "http://172.28.0.2:27100");
-        assert!(int_res.using_internal_fallback);
-
-        // 3. Empty public URL with only public backends still requires public base URL
-        let err = resolve_mask_base_url_from_parts("", false, Some("http://172.28.0.2:27100"))
-            .unwrap_err();
-        assert!(err.contains("必须配置后端可访问的公开基础地址"), "err={err}");
-
-        // 4. Pool helper recognizes internal IP backend like 172.28.0.5:25500
-        let internal_ip_backend = crate::upstream::Backend {
-            id: 1,
-            name: "conv".into(),
-            url: "http://172.28.0.5:25500".into(),
-            internal_url: String::new(),
-            token: String::new(),
-            weight: 100,
-            enabled: true,
-            drain: false,
-            timeout_ms: None,
-            tags: String::new(),
-            source: "manual".into(),
-            adapter_kind: crate::backend_adapter::BackendAdapterKind::Subconverter,
-            created_at: 0,
-            updated_at: 0,
-        };
-        assert!(pool_has_internal_reachable_backend(&[internal_ip_backend]));
-
-        let public_only_backend = crate::upstream::Backend {
-            id: 2,
-            name: "pub".into(),
-            url: "https://conv.example.com".into(),
-            internal_url: String::new(),
-            token: String::new(),
-            weight: 100,
-            enabled: true,
-            drain: false,
-            timeout_ms: None,
-            tags: String::new(),
-            source: "manual".into(),
-            adapter_kind: crate::backend_adapter::BackendAdapterKind::Subconverter,
-            created_at: 0,
-            updated_at: 0,
-        };
-        assert!(!pool_has_internal_reachable_backend(&[public_only_backend]));
+    fn mask_query_accepts_anonymous_targets_and_local_options_but_not_scripts() {
+        for target in crate::exchange::formats::TARGETS {
+            let query = format!("target={target}&url=tag:one,https://example.test/feed&include=HK&sort=true");
+            assert!(validate_mask_request_query(&query).is_ok());
+            for option in ["upload=1", "sort_script=x", "filter_script=x"] {
+                assert!(validate_mask_request_query(&format!("{query}&{option}")).is_err());
+            }
+        }
+        assert!(validate_mask_request_query("target=auto&url=").is_err());
     }
 }

@@ -70,7 +70,6 @@ const EMPTY_SUMMARY: NodeMaskDetailSummary = {
   paths: 0,
   uuids: 0,
   credentials: 0,
-  callbacks: 0,
   replacedTotal: 0,
   usedValues: 0,
   verified: false,
@@ -218,9 +217,9 @@ const statItems = computed(() => {
       hint: pending ? t("nodeMask.waitingBackendResponse") : t("nodeMask.successfullyRestoredValues"),
     },
     {
-      label: t("nodeMask.callbackUrl"),
-      value: pending ? "—" : t("admin.times", { count: s.callbacks }),
-      hint: pending ? t("nodeMask.waitingBackendResponse") : t("nodeMask.callbackUrlRestores"),
+      label: t("nodeMask.host"),
+      value: String(s.hosts),
+      hint: t("nodeMask.distinctHosts"),
     },
   ];
 });

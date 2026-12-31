@@ -75,14 +75,12 @@ async fn tagged_sources_are_filtered_sorted_and_restored_in_wire_order() {
     let mut req = prepare_v2_snapshot(&state, &query, &HeaderMap::new(), None, None)
         .await
         .unwrap();
-    assert!(req.forward_query_raw().is_empty());
     assert_eq!(req.source_labels(), ["select-b", "select-c", "select-a"]);
     let wire = req.sources();
     assert_eq!(wire.len(), 1);
     let (prefix, body) = &wire[0];
     assert!(prefix.is_empty());
-    assert!(validate_snapshot_body(body));
-    assert!(req.validate_remote_output(body));
+    assert!(validate_v2_body(body));
     let fake = std::str::from_utf8(body).unwrap();
     for text in [
         ".example.test",
@@ -128,7 +126,7 @@ async fn tagged_sources_are_filtered_sorted_and_restored_in_wire_order() {
     assert_eq!(nodes[2]["ws-opts"]["headers"]["Host"], "cdn.example.test");
     assert!(nodes[2].get("packet-encoding").is_none());
     assert_eq!(
-        state.node_mask.status_json(&state.get_settings())["stats"]["tokensCreated"],
+        state.node_mask.status_json_for_state(&state, &state.get_settings())["stats"]["tokensCreated"],
         0
     );
     req.finish_success();
@@ -159,7 +157,7 @@ async fn singbox_json_and_base64_preserve_tls_and_skip_non_nodes() {
         .unwrap();
         assert_eq!(req.source_labels(), ["local"]);
         let wire = req.sources();
-        assert!(validate_snapshot_body(&wire[0].1));
+        assert!(validate_v2_body(&wire[0].1));
         let doc = req.restored_nodes().unwrap();
         assert_eq!(doc.as_mapping().unwrap().len(), 1);
         let nodes = doc["proxies"].as_sequence().unwrap();
@@ -190,7 +188,7 @@ async fn local_extensions_and_metadata_do_not_relax_wire_validation() {
     .await
     .unwrap();
     let wire = req.sources();
-    assert!(!validate_snapshot_body(&wire[0].1));
+    assert!(!validate_v2_body(&wire[0].1));
     assert!(
         !std::str::from_utf8(&wire[0].1)
             .unwrap()
@@ -203,7 +201,7 @@ async fn local_extensions_and_metadata_do_not_relax_wire_validation() {
     assert_eq!(n["smux"]["protocol"], "h2mux");
     assert_eq!(n["ws-opts"]["headers"]["X-Test"][1], "two");
     assert!(doc.get("rules").is_none());
-    req.restorer.as_mut().unwrap().userinfo = Some("total=100".to_string());
+    req.restorer.userinfo = Some("total=100".to_string());
     let mut response = CachedResponse {
         status: 200,
         body: Bytes::new(),
@@ -241,7 +239,7 @@ async fn aggregate_metadata_never_becomes_a_wire_field() {
     .await
     .unwrap();
     let sources = req.sources();
-    assert!(validate_snapshot_body(&sources[0].1));
+    assert!(validate_v2_body(&sources[0].1));
     let wire = std::str::from_utf8(&sources[0].1).unwrap();
     for private in [
         "label-a",

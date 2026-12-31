@@ -9,14 +9,12 @@ import {
   CircleX,
   Clock3,
   FileDiff,
-  Globe,
   LockKeyhole,
   RefreshCw,
   Save,
-  Server,
   ShieldCheck,
 } from "lucide-vue-next";
-import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { api } from "../api";
 import { formatBytes, formatTime } from "../format";
 import NodeMaskDetailPanel from "./NodeMaskDetailPanel.vue";
@@ -50,13 +48,12 @@ const refreshing = shallowRef(false);
 const saving = shallowRef(false);
 const statusError = shallowRef("");
 const settingsError = shallowRef("");
-const saveError = shallowRef("");
 const detailTaskId = shallowRef<number | null>(null);
 const detailOpen = shallowRef(false);
 const taskDetails = ref<Record<number, NodeMaskTask>>({});
 const detailLoading = ref<Record<number, boolean>>({});
 const detailError = ref<Record<number, string>>({});
-const edit = reactive({ enabled: false, publicBaseUrl: "" });
+const enabled = shallowRef(false);
 let pollTimer: ReturnType<typeof setTimeout> | null = null;
 let pollDisposed = false;
 const ACTIVE_POLL_MS = 1500;
@@ -68,22 +65,9 @@ const historyTasks = computed(() =>
 );
 const stats = computed(() => status.value?.stats);
 const savedEnabled = computed(
-  () => status.value?.enabled ?? settings.value?.nodeMaskEnabled ?? edit.enabled,
+  () => status.value?.enabled ?? settings.value?.nodeMaskEnabled ?? enabled.value,
 );
-const draftDirty = computed(() => {
-  const base = settings.value;
-  if (!base) return false;
-  return (
-    edit.enabled !== base.nodeMaskEnabled ||
-    edit.publicBaseUrl.trim() !== (base.nodeMaskPublicBaseUrl ?? "").trim()
-  );
-});
-watch(
-  [() => edit.enabled, () => edit.publicBaseUrl],
-  () => {
-    saveError.value = "";
-  },
-);
+const draftDirty = computed(() => settings.value !== null && enabled.value !== settings.value.nodeMaskEnabled);
 watch(
   draftDirty,
   (dirty) => {
@@ -102,11 +86,7 @@ const loadAlert = computed(() => {
       : statusError.value
         ? t("nodeMask.failedLoadMaskingRuntimeStatus")
         : t("nodeMask.failedLoadNodeMaskingSettings");
-  const hint =
-    statusError.value && /404/.test(statusError.value)
-      ? t("nodeMask.backendMayStillRunningOlderVersion")
-      : "";
-  return { title, message: messages.join(" | "), hint };
+  return { title, message: messages.join(" | ") };
 });
 
 const overviewMetrics = computed(() => {
@@ -278,27 +258,6 @@ function handleDetailOpen(open: boolean) {
   else closeTaskDetail();
 }
 
-function validateBaseUrl(raw: string): string {
-  const value = raw.trim();
-  if (!value) return "";
-  if (value.length > 512) return t("nodeMask.backendAccessUrlCannotExceed512");
-  try {
-    const parsed = new URL(value);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-      return t("nodeMask.backendAccessUrlOnlySupportsHttp");
-    }
-    const credential = (parsed as unknown as Record<string, unknown>)["pass" + "word"];
-    if (parsed.username || credential) return t("nodeMask.backendAccessUrlCannotContainUsername");
-    if (parsed.search || parsed.hash) return t("nodeMask.backendAccessUrlCannotContainQuery");
-    if (parsed.pathname && parsed.pathname !== "/") {
-      return t("nodeMask.enterOnlySchemeDomainOptionalPort");
-    }
-  } catch {
-    return t("nodeMask.invalidBackendAccessUrlFormat");
-  }
-  return "";
-}
-
 async function refreshStatus(silent = false) {
   if (refreshing.value) return;
   refreshing.value = true;
@@ -318,10 +277,8 @@ async function loadSettings() {
   try {
     const loaded = await api.getSettings();
     settings.value = loaded;
-    edit.enabled = loaded.nodeMaskEnabled;
-    edit.publicBaseUrl = loaded.nodeMaskPublicBaseUrl;
+    enabled.value = loaded.nodeMaskEnabled;
     settingsError.value = "";
-    saveError.value = "";
   } catch (err) {
     settingsError.value = errorMessage(err);
   }
@@ -338,24 +295,16 @@ async function reloadAll() {
 
 async function saveMaskSettings() {
   if (saving.value) return;
-  const urlError = validateBaseUrl(edit.publicBaseUrl);
-  if (urlError) {
-    saveError.value = urlError;
-    return;
-  }
   const base = settings.value;
   if (!base) return;
   saving.value = true;
-  saveError.value = "";
   try {
     const saved = await api.saveSettings({
       ...base,
-      nodeMaskEnabled: edit.enabled,
-      nodeMaskPublicBaseUrl: edit.publicBaseUrl.trim(),
+      nodeMaskEnabled: enabled.value,
     });
     settings.value = saved;
-    edit.enabled = saved.nodeMaskEnabled;
-    edit.publicBaseUrl = saved.nodeMaskPublicBaseUrl;
+    enabled.value = saved.nodeMaskEnabled;
     emit("notify", saved.nodeMaskEnabled ? t("nodeMask.nodeMaskingModeEnabledActive") : t("nodeMask.nodeMaskingModeDisabled"), "ok");
     await refreshStatus(true);
   } catch (err) {
@@ -421,24 +370,7 @@ onBeforeUnmount(() => {
         </div>
         <div class="nm-switch-control">
           <span class="nm-switch-label">{{ t("admin.enable") }}</span>
-          <UiSwitch v-model="edit.enabled" :disabled="saving || !settings" :label="t('nodeMask.enableNodeMaskingMode')" />
-        </div>
-      </div>
-
-      <div class="nm-config-body">
-        <label class="st-label nm-config-label" for="node-mask-base-url">{{ t("nodeMask.backendAccessUrl") }}</label>
-        <div class="nm-url-row">
-          <el-input
-            id="node-mask-base-url"
-            v-model="edit.publicBaseUrl"
-            :aria-label="t('nodeMask.backendAccessUrl')"
-            class="mono nm-config-input"
-            :placeholder="t('nodeMask.legacyPlaceholder')"
-            :class="{ 'st-field-invalid': Boolean(saveError) }"
-            :disabled="saving"
-          >
-            <template #prefix><Globe class="h-3.5 w-3.5" /></template>
-          </el-input>
+          <UiSwitch v-model="enabled" :disabled="saving || !settings" :label="t('nodeMask.enableNodeMaskingMode')" />
           <UiButton
             class="nm-save-btn"
             variant="primary"
@@ -451,9 +383,6 @@ onBeforeUnmount(() => {
             {{ t("admin.saveSettings") }}
           </UiButton>
         </div>
-        <p class="st-hint">{{ t("nodeMask.exchangeHint") }}</p>
-        <p v-if="saveError" class="nm-field-error" role="alert">{{ saveError }}</p>
-        <p v-else-if="settingsError" class="nm-field-error">{{ t("nodeMask.failedLoadSettingsError", { error: settingsError }) }}</p>
       </div>
     </section>
 
@@ -462,7 +391,6 @@ onBeforeUnmount(() => {
       <div class="nm-alert-copy">
         <p class="nm-alert-title">{{ loadAlert.title }}</p>
         <p class="nm-alert-desc">{{ loadAlert.message }}</p>
-        <p v-if="loadAlert.hint" class="nm-alert-hint">{{ loadAlert.hint }}</p>
       </div>
       <UiButton variant="quiet" size="sm" :loading="loading || refreshing" @click="reloadAll">
         <RefreshCw class="h-3.5 w-3.5" />
@@ -774,46 +702,10 @@ onBeforeUnmount(() => {
   line-height: 1.35;
   white-space: nowrap;
 }
-.nm-config-body {
-  padding: 12px 14px;
-  border-top: 1px solid var(--st-line);
-}
-.nm-config-label {
-  display: block;
-  margin-bottom: 6px;
-  color: var(--st-ink-2);
-  font-size: 12px;
-  font-weight: 550;
-}
-.nm-url-row {
-  display: flex;
-  align-items: stretch;
-  gap: 8px;
-  min-width: 0;
-}
-.nm-url-row .nm-config-input {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-.nm-config-input :deep(.el-input__wrapper) {
-  min-height: 36px;
-  border-radius: 8px;
-  box-shadow: 0 0 0 1px var(--st-line-2) inset;
-}
-.nm-config-input :deep(.el-input__prefix) {
-  color: var(--st-ink-3);
-}
 .nm-save-btn {
   flex: none;
   min-height: 36px;
   padding-inline: 14px;
-}
-.nm-field-error {
-  margin: 6px 0 0;
-  color: var(--st-danger);
-  font-size: 11.5px;
-  font-weight: 500;
-  line-height: 1.45;
 }
 
 /* 加载告警 */
@@ -853,12 +745,6 @@ onBeforeUnmount(() => {
   font-size: 11.5px;
   line-height: 1.55;
   overflow-wrap: anywhere;
-}
-.nm-alert-hint {
-  margin: 4px 0 0;
-  color: var(--st-ink-3);
-  font-size: 11px;
-  line-height: 1.5;
 }
 
 /* 运行概览 */
@@ -1438,20 +1324,17 @@ onBeforeUnmount(() => {
 
 @media (max-width: 639px) {
   .nm-config-head {
+    flex-wrap: wrap;
     padding: 11px 12px;
   }
   .nm-config-title {
     font-size: 15px;
   }
-  .nm-config-body {
-    padding: 11px 12px 12px;
-  }
-  .nm-url-row {
-    flex-direction: column;
+  .nm-switch-control {
+    width: 100%;
   }
   .nm-save-btn {
-    width: 100%;
-    min-height: 36px;
+    margin-left: auto;
   }
   .nm-overview-head {
     padding: 10px 12px;

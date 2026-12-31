@@ -452,7 +452,6 @@ rules:
     settings.geo_mode = "local".into();
     settings.geo_local_db_path = db_path;
     settings.region_policy_geo_fallback = true;
-    settings.region_policy_conflict = "name_first".into();
     settings.rule_postprocess.region_aliases = vec![crate::region_policy::RegionAliasRule {
         token: "Tokyo".into(), iso2: "JP".into(),
     }];
@@ -545,7 +544,7 @@ async fn region_policy_settings_validate_and_persist() {
     assert_eq!(saved["publicBaseUrl"], "https://sub.example.com");
     assert_eq!(saved["builtinFetchMode"], "mirror");
     assert_eq!(saved["regionPolicyGeoFallback"], false);
-    assert_eq!(saved["regionPolicyConflict"], "geo_first");
+    assert!(saved.get("regionPolicyConflict").is_none());
     assert_eq!(saved["regionPriority"], json!(["TR", "IN"]));
 
     let public_config: serde_json::Value = client
@@ -564,7 +563,6 @@ async fn region_policy_settings_validate_and_persist() {
     for (key, value) in [
         ("regionPriority", json!(["ZZ"])),
         ("builtinFetchMode", json!("invalid")),
-        ("regionPolicyConflict", json!("invalid")),
         ("publicBaseUrl", json!("https://sub.example.com/path")),
     ] {
         let mut bad = saved.clone();

@@ -6,31 +6,29 @@ async fn dynamic_rule_authoring_publish_public_route_and_conversion_flow() {
 
     let fixture = r#"proxies:
   - name: "🇩🇪 德国 01"
-    type: vless
+    type: socks5
     server: 81.2.69.142
     port: 443
   - name: "TR Istanbul"
-    type: vless
+    type: socks5
     server: 81.2.69.141
     port: 443
   - name: "node-in-01"
-    type: vless
+    type: socks5
     server: 127.0.0.1
     port: 443
-proxy-groups:
-  - name: "🚀 节点选择"
-    type: select
-    proxies: ["🇭🇰 香港节点", "DIRECT"]
-  - name: "🇭🇰 香港节点"
-    type: url-test
-    proxies: []
-    url: http://www.gstatic.com/generate_204
-    interval: 300
-rules:
-  - MATCH,🚀 节点选择
 "#;
-    let seen_config = Arc::new(Mutex::new(Vec::<String>::new()));
-    let seen_clone = Arc::clone(&seen_config);
+    // No external lists: the origin owns all policy and final node names.
+    let ini = r#"[custom]
+ruleset=REJECT,[]DOMAIN-SUFFIX,doubleclick.net
+ruleset=DIRECT,[]GEOIP,CN
+ruleset=🐟 漏网之鱼,[]FINAL
+custom_proxy_group=🚀 节点选择`select`[]🇭🇰 香港节点`[]DIRECT
+custom_proxy_group=🇭🇰 香港节点`url-test`.*`http://www.gstatic.com/generate_204`300,,50
+custom_proxy_group=🐟 漏网之鱼`select`[]🚀 节点选择`[]DIRECT
+"#;
+    let seen_urls = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen_clone = Arc::clone(&seen_urls);
     let upstream_router = Router::new()
         .route("/version", axum_get(|| async { "subconverter v0.9.0 mock" }))
         .route(
@@ -41,16 +39,20 @@ rules:
                 >| {
                     let seen = Arc::clone(&seen_clone);
                     async move {
-                        if let Some(config) = q.get("config") {
-                            let ini = reqwest::get(config).await.unwrap()
-                                .error_for_status().unwrap().text().await.unwrap();
-                            assert!(ini.contains("ruleset="));
-                            seen.lock().unwrap().push(config.clone());
-                        }
+                        assert_eq!(q["target"], "clash");
+                        assert_eq!(q["list"], "true");
+                        assert!(!q.contains_key("config"));
+                        let url = &q["url"];
+                        assert!(!url.contains('|'));
+                        let body = reqwest::get(url).await.unwrap()
+                            .error_for_status().unwrap().text().await.unwrap();
+                        assert!(crate::node_mask::validate_v2_body(body.as_bytes()));
+                        assert!(!body.contains("81.2.69.") && !body.contains("Istanbul"));
+                        seen.lock().unwrap().push(url.clone());
                         Response::builder()
                             .status(StatusCode::OK)
                             .header("content-type", "text/yaml; charset=utf-8")
-                            .body(Body::from(fixture))
+                            .body(Body::from(body))
                             .unwrap()
                     }
                 },
@@ -126,7 +128,7 @@ rules:
                 "kind": "content",
                 "label": crate::rule_center::DEFAULT_RULE_NAME,
                 "group": "内置规则",
-                "content": crate::builtin_rules::all()[0].static_config
+                "content": ini
             })),
     )
     .send()
@@ -304,7 +306,8 @@ rules:
     let config = format!("https://rules.subgate.invalid{route}");
     let mut serializer = url::form_urlencoded::Serializer::new(String::new());
     serializer.append_pair("target", "clash");
-    serializer.append_pair("url", "https://sub.example.com/sub");
+    let source = format!("data:text/plain;base64,{}", crate::aggregation::encode_base64_standard(fixture.as_bytes()));
+    serializer.append_pair("url", &source);
     serializer.append_pair("config", &config);
     let query = serializer.finish();
     let res = client
@@ -327,7 +330,7 @@ rules:
         assert_eq!(group["proxies"][0], node);
     }
     assert!(body.contains("DOMAIN-SUFFIX,extra-test.example,DIRECT"), "{body}");
-    let seen = seen_config.lock().unwrap().clone();
+    let seen = seen_urls.lock().unwrap().clone();
     assert_eq!(seen.len(), 1);
     assert!(seen[0].starts_with("http://127.0.0.1:"), "{}", seen[0]);
     assert!(seen[0].starts_with(&format!("http://{}/__sg/f/", state.exchange.listen.get().unwrap())));

@@ -20,6 +20,13 @@ export function validCallbackBase(raw: string): boolean {
   }
 }
 
+export function isVerifiedNative(item: Pick<BackendExchange,
+  "autoTransport" | "transport" | "checkedAt" | "reason" | "canAllowLegacy" | "allowLegacy"
+> | null): boolean {
+  return item?.autoTransport === "native_push" && item.transport === "native_push" &&
+    item.checkedAt != null && (!item.reason || item.reason === "ok") && !item.canAllowLegacy && !item.allowLegacy;
+}
+
 export function backendExchangeInput(params: {
   autoTransport: BackendExchange["autoTransport"];
   allowLegacy: boolean;

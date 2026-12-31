@@ -1,5 +1,5 @@
 //! Origin-owned transformation. The final renderer never sees a backend document.
-use super::{Failure, Job, backends, formats, rules::local, v2};
+use super::{Failure, Job, backends, formats, planner::Route, rules::local, v2};
 use crate::{
     app::AppState,
     cache::CachedResponse,
@@ -40,7 +40,7 @@ impl Origin {
         &mut self,
         state: &AppState,
         job: &Job<'_>,
-        peer: Option<(&Backend, Duration, std::time::Instant)>,
+        peer: Option<(&Backend, Route, Duration, std::time::Instant)>,
     ) -> Result<CachedResponse, Failure> {
         if self.mask.is_none() {
             if self.rule.is_none() {
@@ -86,9 +86,8 @@ impl Origin {
             }
             labels.clone_from(&snapshot.labels);
         }
-        if let Some((b, budget, deadline)) = peer {
+        if let Some((b, route, budget, deadline)) = peer {
             mask.mark_backend(&b.name);
-            let caps = backends::negotiated(state, b).ok_or(Failure::UNAVAILABLE)?;
             if self.wire.is_none() {
                 self.wire = Some(v2::Submission::build(job, mask)?);
             }
@@ -97,10 +96,20 @@ impl Origin {
             if budget.as_millis() == 0 {
                 return Err(Failure::TIMEOUT);
             }
-            let path = super::cascade::Trace::origin(state, budget);
-            let (order, _) = tokio::time::timeout(budget, v2::push(state, b, wire, &caps, path))
-                .await
-                .map_err(|_| Failure::TIMEOUT)??;
+            let order = tokio::time::timeout(budget, async {
+                match route {
+                    Route::Private => v2::execute_private(state, b, wire, budget).await,
+                    Route::Native => {
+                        let caps = backends::negotiated(state, b).ok_or(Failure::UNAVAILABLE)?;
+                        let path = super::cascade::Trace::origin(state, budget);
+                        v2::push(state, b, wire, &caps, path)
+                            .await
+                            .map(|(order, _)| order)
+                    }
+                }
+            })
+            .await
+            .map_err(|_| Failure::TIMEOUT)??;
             let original = nodes["proxies"].as_sequence_mut().ok_or(Failure::OUTPUT)?;
             if order.len() != original.len() || order.len() != labels.len() {
                 return Err(Failure::OUTPUT);

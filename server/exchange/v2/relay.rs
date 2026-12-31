@@ -1,12 +1,11 @@
 //! Transit is intentionally not `/sub`: no source fetching, rendering, rules,
 //! user headers or caller-provided URLs. A hop chooses only from its own pool.
-use super::{Submission, push, verified_order};
+use super::{Submission, normalize_order, push};
 use crate::{
     app::AppState,
     exchange::{
         Failure, backends,
         cascade::{self, Trace},
-        transport,
     },
     upstream::SelectionContext,
 };
@@ -104,8 +103,7 @@ pub(super) async fn execute(
                 return Err(Failure::UNAVAILABLE);
             }
             path.spent();
-            let data = transport::normalize(state, &b, &job.sources, budget).await?;
-            verified_order(&job.sources, &data.body)
+            normalize_order(state, &b, job, budget).await
         })
         .await
         .unwrap_or(Err(Failure::TIMEOUT));

@@ -17,8 +17,8 @@ use std::net::SocketAddr;
 use std::sync::{Arc, OnceLock};
 use tokio::sync::Semaphore;
 
-pub(crate) use backends::requires_native;
-pub use backends::{admin_routes, legacy_only, private_base, refresh};
+pub(crate) use backends::{allows_forward, requires_native};
+pub use backends::{admin_routes, refresh};
 pub use error::Failure;
 pub use native::public_routes;
 pub(crate) use planner::{Readiness, preflight};

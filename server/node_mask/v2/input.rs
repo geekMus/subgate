@@ -1,4 +1,4 @@
-//! Local parsers feed the same canonical sanitizer as legacy snapshots. Never
+//! Local parsers feed the canonical sanitizer. Never
 //! interpret subscription content as a second URL, provider or rule source.
 use super::*;
 
@@ -68,8 +68,7 @@ impl Options {
                 return Err(TOO_LARGE.into());
             }
             let nodes = parse_canonical_nodes(text.as_bytes(), ctx)?;
-            // Older transports tolerate a partially parsed list. V2 must not
-            // silently lose malformed/unsupported input when filtering is off.
+            // Never silently lose malformed/unsupported input when filtering is off.
             if !self.fdn && nodes.len() != count {
                 return Err(INVALID_NODE.into());
             }

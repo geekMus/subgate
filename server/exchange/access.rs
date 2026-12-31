@@ -257,12 +257,10 @@ async fn list(State(state): State<AppState>) -> Response {
             let summary = super::backends::runtime_summary(&state);
             let private_listen = state.exchange.listen.get().map(|addr| addr.to_string());
             let runtime = json!({
-                "protocolVersion": 2,
                 "privateExecutors": summary.private_executors,
-                "v2RelaysReady": summary.v2_relays_ready,
-                "v2RelayCandidates": summary.v2_relay_candidates,
-                "v1Ready": summary.v1_ready,
-                "v2Ready": summary.v2_ready,
+                "relaysReady": summary.relays_ready,
+                "relayCandidates": summary.relay_candidates,
+                "ready": summary.ready,
                 "privateListen": private_listen,
                 "insertLoaded": state.exchange.insert.is_some(),
                 "maxHops": super::cascade::MAX_HOPS,
@@ -272,8 +270,7 @@ async fn list(State(state): State<AppState>) -> Response {
                 "maxNodes": super::native::MAX_NODES,
                 "anonymousRpm": ANONYMOUS_RPM,
                 "concurrencyPerLane": CONCURRENCY_PER_LANE,
-                "v2Targets": super::formats::TARGETS,
-                "v1Targets": super::native::TARGETS,
+                "targets": super::formats::TARGETS,
                 "protocols": super::native::V2_PROTOCOLS,
                 "features": super::formats::FEATURES,
             });
@@ -523,18 +520,36 @@ mod tests {
         };
         let before = body(list(State(state.clone())).await).await;
         let runtime = &before["runtime"];
-        assert_eq!(runtime["protocolVersion"], 2);
         assert_eq!(runtime["maxHops"], super::super::cascade::MAX_HOPS);
         assert_eq!(runtime["maxBytes"], super::super::native::LIMIT);
         assert_eq!(runtime["anonymousRpm"], ANONYMOUS_RPM);
         assert_eq!(runtime["concurrencyPerLane"], CONCURRENCY_PER_LANE);
         assert_eq!(runtime["privateExecutors"], 0);
-        assert_eq!(runtime["v2Ready"], false);
-        assert_eq!(runtime["v1Ready"], false);
-        assert!(runtime["v2Targets"].as_array().is_some_and(|a| !a.is_empty()));
-        assert!(runtime["v1Targets"].as_array().is_some_and(|a| !a.is_empty()));
-        assert!(runtime["protocols"].as_array().is_some_and(|a| !a.is_empty()));
-        assert!(runtime["features"].as_array().is_some_and(|a| !a.is_empty()));
+        assert_eq!(runtime["relaysReady"], 0);
+        assert_eq!(runtime["relayCandidates"], 0);
+        assert_eq!(runtime["ready"], false);
+        assert_eq!(runtime["targets"], json!(super::super::formats::TARGETS));
+        for removed in [
+            "protocolVersion",
+            "v1Ready",
+            "v2Ready",
+            "v2RelaysReady",
+            "v2RelayCandidates",
+            "v1Targets",
+            "v2Targets",
+        ] {
+            assert!(runtime.get(removed).is_none());
+        }
+        assert!(
+            runtime["protocols"]
+                .as_array()
+                .is_some_and(|a| !a.is_empty())
+        );
+        assert!(
+            runtime["features"]
+                .as_array()
+                .is_some_and(|a| !a.is_empty())
+        );
         assert!(runtime["privateListen"].is_null());
         let item = &before["credentials"][0];
         let id = item["id"].as_i64().unwrap();

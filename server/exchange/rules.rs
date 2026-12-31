@@ -4,11 +4,7 @@ pub(crate) mod local;
 mod output;
 mod syntax;
 
-pub(crate) fn precheck_v1(ini: &str) -> Result<(), Failure> {
-    Plan::parse(ini).map(|_| ())
-}
-
-pub use output::{check_output, restore_groups};
+pub use output::check_output;
 
 use std::time::{Duration, Instant};
 
@@ -132,7 +128,8 @@ impl RuleSnapshot {
         Ok(())
     }
 
-    pub fn render(
+    #[cfg(test)]
+    fn render(
         &self,
         mut publish: impl FnMut(&[u8]) -> Result<String, Failure>,
     ) -> Result<String, Failure> {
@@ -286,12 +283,6 @@ struct Cached {
     fetched: Instant,
     snapshot: RuleSnapshot,
     skipped: usize,
-}
-
-pub async fn prepare(state: &AppState, ini: &str) -> Result<RuleSnapshot, Failure> {
-    prepare_for(state, ini, false)
-        .await
-        .map(|(snapshot, _)| snapshot)
 }
 
 async fn prepare_for(

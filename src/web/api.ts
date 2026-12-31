@@ -83,7 +83,7 @@ import type {
   WeightSuggestionsResponse,
 } from "@shared/types";
 import { acceptLanguage, t } from "@shared/i18n";
-import { resolveLinkOrigin } from "@shared/urlScheme";
+import { resolvePublicBaseUrl } from "@shared/urlScheme";
 
 export class ApiError extends Error {
   constructor(
@@ -284,7 +284,7 @@ export const api = {
     const settings = await request<RuntimeSettings>("/api/admin/settings", undefined, (headers) => {
       port = Number(headers.get("x-subgate-public-port"));
     });
-    const baseUrl = resolveLinkOrigin([settings.publicBaseUrl, settings.shortLinkPublicBaseUrl], window.location.origin, port);
+    const baseUrl = resolvePublicBaseUrl(settings.publicBaseUrl, window.location.origin, port);
     return { settings, baseUrl };
   },
   remoteConfigPresets: () =>

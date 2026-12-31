@@ -25,7 +25,6 @@ export const DEFAULT_SETTINGS: RuntimeSettings = {
   builtinRulesEnabled: true,
   builtinFetchMode: "auto",
   regionPolicyGeoFallback: true,
-  regionPolicyConflict: "name_first",
   regionPriority: [],
   rulePostprocess: {
     baseSource: "builtin",
@@ -59,7 +58,6 @@ export const DEFAULT_SETTINGS: RuntimeSettings = {
   shortLinkEnabled: true,
   shortLinkDefaultTtlDays: 90,
   shortLinkSlidingRenewal: true,
-  shortLinkPublicBaseUrl: "",
   shortLinkCreatePerMinute: 10,
   publicPageEnabled: true,
   publicConvertEnabled: true,
@@ -67,7 +65,6 @@ export const DEFAULT_SETTINGS: RuntimeSettings = {
   remoteConfigs: [],
   remoteConfigTagPalette: [...DEFAULT_REMOTE_CONFIG_TAG_PALETTE],
   nodeMaskEnabled: false,
-  nodeMaskPublicBaseUrl: "",
   aggDefaultRefreshMinutes: 360,
   proxyMode: "direct",
   proxyUrl: "",

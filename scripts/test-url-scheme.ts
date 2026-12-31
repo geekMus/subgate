@@ -4,8 +4,6 @@ import {
   normalizeSourceUrls,
   normalizeUserInputUrl,
   resolvePublicBaseUrl,
-  resolveLinkOrigin,
-  portableRuleUrl,
 } from "../src/shared/urlScheme";
 
 // 1. resolvePublicBaseUrl prefers configured publicBaseUrl (preserving https://) and falls back to origin
@@ -80,26 +78,21 @@ assert.equal(
 // The browser, not a proxied Host header, knows which machine the user visited.
 const admin = "http://192.0.2.10:27102";
 const expected = "http://192.0.2.10:27100";
-for (const base of ["", "http://127.0.0.1:27100", "http://localhost:27101", "http://[::1]", "http://0.0.0.0", "bad"]) {
-  assert.equal(resolveLinkOrigin([base], admin, 27100), expected);
-  assert.equal(resolvePublicBaseUrl(base, expected), expected);
+for (const base of ["http://127.0.0.1:8080", "http://localhost:27101", "http://[::1]:8080", "https://custom.example:444"]) {
+  assert.equal(resolvePublicBaseUrl(` ${base}/ `, admin, 27100), base);
+  assert.equal(buildAbsolutePublicUrl("/agg/demo", base, admin), `${base}/agg/demo`);
+  assert.equal(buildAbsolutePublicUrl("/d/demo", base, admin), `${base}/d/demo`);
+  const rule = `${base}/__sg/rules/default.ini`;
+  const path = `/sub?url=https%3A%2F%2Fexample.org&config=${encodeURIComponent(rule)}`;
+  assert.equal(buildAbsolutePublicUrl(path, base, admin), `${base}${path}`);
 }
-assert.equal(resolveLinkOrigin([], "http://[2001:db8::1]:27101", 8123), "http://[2001:db8::1]:8123");
-assert.equal(resolveLinkOrigin(["http://127.0.0.1:8080"], admin, 0), "http://192.0.2.10:8080");
-assert.equal(resolveLinkOrigin([], admin, 0), expected);
-assert.equal(resolveLinkOrigin([], "https://portal.example:8443"), "https://portal.example:8443");
-assert.equal(resolveLinkOrigin(["http://localhost", "https://public.example/"], admin, 8123), "https://public.example");
-assert.equal(resolveLinkOrigin(["https://custom.example:444", "https://legacy.example"], admin, 8123), "https://custom.example:444");
-assert.equal(resolveLinkOrigin([], "http://localhost:27102", 27100), "http://localhost:27100");
-const localRule = "http://127.0.0.1:27100/__sg/rules/default.ini";
-const externalRule = "https://remote.example/__sg/rules/default.ini";
-assert.equal(portableRuleUrl(localRule), "/__sg/rules/default.ini");
-assert.equal(portableRuleUrl(externalRule), externalRule);
-assert.equal(portableRuleUrl("http://localhost/third-party.ini"), "http://localhost/third-party.ini");
-for (const path of ["/agg/demo", "/sub"]) {
-  const link = buildAbsolutePublicUrl(`${path}?url=${encodeURIComponent(localRule)}&config=${encodeURIComponent(localRule)}`, expected, admin);
-  assert.equal(link, `${expected}${path}?url=${encodeURIComponent(localRule)}&config=%2F__sg%2Frules%2Fdefault.ini`);
+for (const base of ["", "  ", null, undefined]) {
+  assert.equal(resolvePublicBaseUrl(base, admin, 27100), expected);
+  assert.equal(resolvePublicBaseUrl(base, "http://[2001:db8::1]:27101", 8123), "http://[2001:db8::1]:8123");
+  assert.equal(resolvePublicBaseUrl(base, "https://portal.example:8443"), "https://portal.example:8443");
+  assert.equal(resolvePublicBaseUrl(base, "http://localhost:27102", 27100), "http://localhost:27100");
 }
-assert.equal(buildAbsolutePublicUrl("/d/demo", expected, admin), `${expected}/d/demo`);
+assert.equal(resolvePublicBaseUrl("", admin, 0), "");
+assert.equal(resolvePublicBaseUrl("", admin, 65536), "");
 
 console.log("test-url-scheme: all assertions passed");

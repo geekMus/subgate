@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { acceptLanguage, locale, localeTag, t } from "@shared/i18n";
-import { buildAbsolutePublicUrl, portableRuleUrl, resolveLinkOrigin, resolvePublicBaseUrl } from "@shared/urlScheme";
+import { buildAbsolutePublicUrl, resolvePublicBaseUrl } from "@shared/urlScheme";
 import {
   ArrowLeftRight,
   Bookmark,
@@ -118,7 +118,6 @@ interface PublicConfig {
   publicBaseUrl: string;
   defaultSubscriptionName: string;
   convertEnabled: boolean;
-  preflightEnabled?: boolean;
   shortLink: {
     enabled: boolean;
     serviceEnabled: boolean;
@@ -1178,8 +1177,8 @@ onMounted(async () => {
       if (typeof data.brandName === "string") config.brandName = data.brandName;
       if (typeof data.brandIcon === "string") config.brandIcon = data.brandIcon;
       const publicPort = res.headers.get("x-subgate-public-port");
-      config.publicBaseUrl = resolveLinkOrigin(
-        [typeof data.publicBaseUrl === "string" ? data.publicBaseUrl : ""],
+      config.publicBaseUrl = resolvePublicBaseUrl(
+        typeof data.publicBaseUrl === "string" ? data.publicBaseUrl : "",
         fallbackOrigin,
         publicPort ? Number(publicPort) : undefined,
       );
@@ -1219,16 +1218,16 @@ onMounted(async () => {
                 typeof option.value === "string" &&
                 option.label.trim().length > 0 &&
                 isRuleUrl(option.value.trim()),
-            ).map((option) => ({ ...option, value: portableRuleUrl(option.value.trim()) })),
+            ),
           }))
           .filter((group) => group.label.trim().length > 0 && group.options.length > 0);
       }
       const configured = typeof data.defaultRemoteConfig === "string" ? data.defaultRemoteConfig.trim() : "";
       defaultRemoteConfig.value = isRuleUrl(configured)
-        ? portableRuleUrl(configured)
+        ? configured
         : (remoteConfigGroups.value[0]?.options[0]?.value.trim() ?? "");
       mode.value = preflightMode(data);
-      config.convertEnabled = mode.value === "enabled" || mode.value === "legacy";
+      config.convertEnabled = mode.value === "enabled";
     } else {
       mode.value = "failed";
     }

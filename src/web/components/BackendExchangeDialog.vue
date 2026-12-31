@@ -13,7 +13,7 @@ import {
 } from "lucide-vue-next";
 import { computed, onMounted, shallowRef } from "vue";
 import { api } from "../api";
-import { backendExchangeInput, formatTargetName, parseSurgeVersions, validCallbackBase } from "../backendExchange";
+import { backendExchangeInput, formatTargetName, isVerifiedNative, parseSurgeVersions, validCallbackBase } from "../backendExchange";
 import { exchangeFailureTitle, exchangeReasonLabel } from "../exchangeReason";
 import { formatBytes, formatTime } from "../format";
 import UiButton from "./ui/UiButton.vue";
@@ -37,7 +37,7 @@ const failureTitle = computed(() => exchangeFailureTitle(current.value));
 const transport = computed(() => {
   if (failureTitle.value) return failureTitle.value;
   const tr = current.value?.transport;
-  if (tr === "legacy") return t("exchange.legacy");
+  if (tr === "legacy") return t("exchange.thirdParty");
   if (tr === "private_pull") return t("exchange.privatePull");
   if (tr === "native_push") return t("exchange.nativePush");
   return t("exchange.badgeUnchecked");
@@ -46,7 +46,7 @@ const transport = computed(() => {
 const autoTransportLabel = computed(() => {
   if (autoTransport.value === "private_pull") return t("exchange.privatePull");
   if (autoTransport.value === "native_push") return t("exchange.nativePush");
-  return t("exchange.legacy");
+  return t("exchange.thirdParty");
 });
 
 const selfReference = computed(() => current.value?.reason === "backend_self_reference");
@@ -87,15 +87,12 @@ const hasDetails = computed(() => {
   return Boolean(cur.targets?.length || cur.protocols?.length || cur.features?.length);
 });
 
-const showLegacyToggle = computed(() => {
+const showThirdPartyToggle = computed(() => {
   const cur = current.value;
   return Boolean(cur && cur.autoTransport === "native_push" && (cur.canAllowLegacy || cur.allowLegacy));
 });
 
-const isVerifiedNative = computed(() => {
-  const cur = current.value;
-  return Boolean(cur && !cur.reason && cur.version != null && cur.autoTransport === "native_push" && !cur.canAllowLegacy && !cur.allowLegacy);
-});
+const verifiedNative = computed(() => isVerifiedNative(current.value));
 
 function capabilityLabel(supported: boolean) {
   if (current.value?.checkedAt == null) return t("common.unknown");
@@ -113,7 +110,7 @@ function featureLabel(raw: string): string {
   }
   switch (raw) {
     case "canonical-nodes": return t("exchange.featCanonicalNodes");
-    case "cascade-v2": return t("exchange.featCascadeV2");
+    case "cascade-v2": return t("exchange.capCascadeShort");
     case "local-rules": return t("exchange.featLocalRules");
     case "local-filters": return t("exchange.featLocalFilters");
     case "source-tags": return t("exchange.featSourceTags");
@@ -125,7 +122,7 @@ function featureLabel(raw: string): string {
 
 const reason = computed(() => exchangeReasonLabel(current.value?.reason));
 
-function onToggleAllowLegacy(val: boolean) {
+function onToggleThirdParty(val: boolean) {
   allowLegacy.value = val;
   if (val) {
     outbound.value = "";
@@ -208,13 +205,6 @@ onMounted(() => run("load"));
         <div class="st-exd-card-head">
           <div class="st-exd-status-group">
             <span class="st-exd-status-title">{{ t("exchange.transport") }}：{{ transport }}</span>
-            <span
-              v-if="current.version != null"
-              class="st-exd-ver"
-              :class="current.version >= 2 ? 'is-v2' : 'is-v1'"
-            >
-              v{{ current.version }}
-            </span>
             <span class="st-exd-time">
               {{
                 current.checkedAt === null
@@ -335,7 +325,6 @@ onMounted(() => run("load"));
                 v-for="feat in current.features"
                 :key="feat"
                 class="st-exd-chip is-accent"
-                :title="feat"
               >
                 {{ featureLabel(feat) }}
               </span>
@@ -389,7 +378,7 @@ onMounted(() => run("load"));
         </template>
 
         <template v-else-if="autoTransport === 'native_push'">
-          <div v-if="isVerifiedNative" class="st-exd-lock-notice">
+          <div v-if="verifiedNative" class="st-exd-lock-notice">
             <Lock class="mt-0.5 h-3.5 w-3.5 shrink-0 text-teal" aria-hidden="true" />
             <span>{{ t("exchange.nativeLockedHint") }}</span>
           </div>
@@ -426,26 +415,26 @@ onMounted(() => run("load"));
             </label>
           </div>
 
-          <div v-if="showLegacyToggle" class="st-exd-legacy-card" :class="{ 'is-active': allowLegacy }">
+          <div v-if="showThirdPartyToggle" class="st-exd-third-party-card" :class="{ 'is-active': allowLegacy }">
             <div class="min-w-0 flex-1 space-y-1">
               <div class="st-exd-label-row">
-                <span class="st-exd-legacy-title">{{ t("exchange.allowLegacyTitle") }}</span>
-                <span class="st-exd-scope-tag is-warn">{{ t("exchange.legacyCompatTag") }}</span>
+                <span class="st-exd-third-party-title">{{ t("exchange.allowThirdPartyTitle") }}</span>
+                <span class="st-exd-scope-tag is-warn">{{ t("exchange.plaintextTag") }}</span>
               </div>
-              <p class="st-exd-legacy-desc">{{ t("exchange.allowLegacyDesc") }}</p>
+              <p class="st-exd-third-party-desc">{{ t("exchange.allowThirdPartyDesc") }}</p>
             </div>
             <UiSwitch
               :model-value="allowLegacy"
-              :label="t('exchange.allowLegacyTitle')"
+              :label="t('exchange.allowThirdPartyTitle')"
               :disabled="!!busy"
-              @update:model-value="(val) => onToggleAllowLegacy(Boolean(val))"
+              @update:model-value="(val) => onToggleThirdParty(Boolean(val))"
             />
           </div>
         </template>
 
         <div v-else class="st-exd-lock-notice is-muted">
           <Info class="mt-0.5 h-3.5 w-3.5 shrink-0 text-ink-3" aria-hidden="true" />
-          <span>{{ t("exchange.httpLegacyOnlyHint") }}</span>
+          <span>{{ t("exchange.httpThirdPartyHint") }}</span>
         </div>
       </section>
     </div>
@@ -505,24 +494,6 @@ onMounted(() => run("load"));
   font-size: 13.5px;
   font-weight: 650;
   line-height: 1.35;
-}
-.st-exd-ver {
-  display: inline-flex;
-  align-items: center;
-  padding: 1px 7px;
-  border-radius: 6px;
-  font-family: var(--st-font-mono);
-  font-size: 11px;
-  font-weight: 700;
-  line-height: 1.5;
-}
-.st-exd-ver.is-v2 {
-  background: color-mix(in srgb, var(--st-teal) 14%, var(--st-bg));
-  color: var(--st-teal);
-}
-.st-exd-ver.is-v1 {
-  background: color-mix(in srgb, var(--st-warn) 14%, var(--st-bg));
-  color: var(--st-warn);
 }
 .st-exd-time {
   color: var(--st-ink-3);
@@ -696,7 +667,7 @@ onMounted(() => run("load"));
   border-color: var(--st-line);
   background: var(--st-bg-soft);
 }
-.st-exd-legacy-card {
+.st-exd-third-party-card {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -709,17 +680,20 @@ onMounted(() => run("load"));
     border-color var(--st-t-fast) var(--st-ease),
     background var(--st-t-fast) var(--st-ease);
 }
-.st-exd-legacy-card.is-active {
+.st-exd-third-party-card.is-active {
   border-color: color-mix(in srgb, var(--st-warn) 42%, var(--st-line));
   background: color-mix(in srgb, var(--st-warn) 7%, var(--st-bg));
 }
-.st-exd-legacy-title {
+.st-exd-third-party-card .st-exd-label-row {
+  flex-wrap: wrap;
+}
+.st-exd-third-party-title {
   color: var(--st-ink);
   font-size: 12.5px;
   font-weight: 600;
   line-height: 1.35;
 }
-.st-exd-legacy-desc {
+.st-exd-third-party-desc {
   margin: 0;
   color: var(--st-ink-2);
   font-size: 11.5px;

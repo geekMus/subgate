@@ -14,7 +14,7 @@ beforeAll(async () => {
 const source = "https://source.invalid/sub?a=1&b=%2B#node";
 const rule = "https://rule.invalid/config?x=1&y=2";
 const path = buildSubPath({ ...createDefaultForm(), targetKey: "surge5", sourceSubUrl: source }, "", rule);
-const valid = { ok: true, target: "surge", transport: "native_push", version: 2 };
+const valid = { ok: true, target: "surge", transport: "native_push" };
 
 describe("conversion output selection", () => {
   test("old presets and links can no longer opt out of the default rule", () => {
@@ -95,37 +95,41 @@ describe("conversion output selection", () => {
 });
 
 describe("public preflight", () => {
-  test("only a successful old config skips the endpoint", async () => {
-    const old = { convertEnabled: true, shortLink: { enabled: true } };
-    expect(preflightMode(old)).toBe("legacy");
-    expect(preflightMode({ ...old, preflightEnabled: true })).toBe("enabled");
-    expect(preflightMode({ ...old, convertEnabled: false })).toBe("disabled");
-    for (const value of [null, {}, { convertEnabled: true }, { ...old, preflightEnabled: false }, { ...old, preflightEnabled: "true" }]) {
+  test("requires explicit preflight support before any conversion can proceed", async () => {
+    const config = { convertEnabled: true, shortLink: { enabled: true } };
+    expect(preflightMode({ ...config, preflightEnabled: true })).toBe("enabled");
+    expect(preflightMode({ ...config, convertEnabled: false })).toBe("disabled");
+    for (const value of [null, {}, config, { convertEnabled: true, preflightEnabled: true },
+      { ...config, preflightEnabled: false }, { ...config, preflightEnabled: "true" }]) {
       expect(preflightMode(value)).toBe("failed");
     }
     let calls = 0;
     let proceeded = 0;
+    const errors: string[] = [];
     const { run } = useConversionRequest(async () => { calls++; return Response.json(valid); });
-    for (const mode of ["disabled", "failed", "loading", "legacy"] as const) {
-      await run("long", mode, path, () => { proceeded++; }, () => {});
+    for (const mode of ["disabled", preflightMode(config), "loading"] as const) {
+      await run("long", mode, path, () => { proceeded++; }, (error) => errors.push(error));
     }
-    expect([calls, proceeded]).toEqual([0, 1]);
+    expect([calls, proceeded]).toEqual([0, 0]);
+    expect(errors).toEqual([
+      t("converter.conversionDisabledError"), t("converter.preflightFailed"), t("converter.preflightFailed"),
+    ]);
   });
 
   test("preflights each action on the same origin using the unchanged preview body", async () => {
     const calls: Array<[string, RequestInit]> = [];
     let proceeded = 0;
-    for (const [transport, version] of [["local", null], ["private_pull", null], ["native_push", 1], ["native_push", 2], ["legacy", null], ["auto", null]]) {
+    for (const transport of ["local", "private_pull", "native_push", "legacy", "auto"]) {
       const { run } = useConversionRequest(async (url, init) => {
         calls.push([url, init]);
-        return Response.json({ ...valid, transport, version });
+        return Response.json({ ...valid, transport });
       });
       for (const action of ["long", "short", "preview", "import"] as const) {
         await run(action, "enabled", path, () => { proceeded++; }, () => {});
       }
     }
-    expect(proceeded).toBe(24);
-    expect(calls).toHaveLength(24);
+    expect(proceeded).toBe(20);
+    expect(calls).toHaveLength(20);
     for (const [url, init] of calls) {
       expect(url).toBe("/api/public/preflight");
       expect(init).toMatchObject({ method: "POST", mode: "same-origin", redirect: "error" });
@@ -140,7 +144,9 @@ describe("public preflight", () => {
       () => Response.json({ error: "raw diagnostic" }, { status: 502 }),
       () => Response.json({ ok: true }),
       () => Response.json({ ...valid, transport: "unknown" }),
-      () => Response.json({ ...valid, version: "2" }),
+      () => Response.json({ ...valid, target: "  " }),
+      () => Response.json({ ...valid, target: 1 }),
+      () => Response.json({ ...valid, transport: null }),
       () => Response.json({ ...valid, ok: false }),
       () => Response.json({ code: "bad_request", reason: "invalid_filter", retryable: false, requestId: "internal-id", error: "raw diagnostic" }, { status: 422 }),
     ]) {

@@ -201,9 +201,13 @@ async fn public_short_link_flow_admin_management_and_logs() {
     assert_eq!(settings["shortLinkEnabled"], true);
     assert_eq!(settings["shortLinkDefaultTtlDays"], 90);
     assert_eq!(settings["shortLinkSlidingRenewal"], true);
-    assert_eq!(settings["shortLinkPublicBaseUrl"], "");
+    assert!(settings.get("shortLinkPublicBaseUrl").is_none());
+    assert!(settings.get("nodeMaskPublicBaseUrl").is_none());
     assert_eq!(settings["shortLinkCreatePerMinute"], 10);
-    settings["shortLinkPublicBaseUrl"] = json!("https://sub.example.com/");
+    settings["publicBaseUrl"] = json!("https://sub.example.com/");
+    // Old clients may still submit retired keys; neither overrides the shared address.
+    settings["shortLinkPublicBaseUrl"] = json!("https://obsolete.invalid/path");
+    settings["nodeMaskPublicBaseUrl"] = json!("https://obsolete.invalid/path");
     settings["shortLinkDefaultTtlDays"] = json!(45);
     settings["shortLinkCreatePerMinute"] = json!(20);
     let saved: serde_json::Value = auth(
@@ -216,11 +220,13 @@ async fn public_short_link_flow_admin_management_and_logs() {
     .json()
     .await
     .unwrap();
-    assert_eq!(saved["shortLinkPublicBaseUrl"], "https://sub.example.com");
+    assert_eq!(saved["publicBaseUrl"], "https://sub.example.com");
+    assert!(saved.get("shortLinkPublicBaseUrl").is_none());
+    assert!(saved.get("nodeMaskPublicBaseUrl").is_none());
     assert_eq!(saved["shortLinkDefaultTtlDays"], 45);
     assert_eq!(saved["shortLinkCreatePerMinute"], 20);
     let mut bad_settings = saved.clone();
-    bad_settings["shortLinkPublicBaseUrl"] = json!("https://sub.example.com/path");
+    bad_settings["publicBaseUrl"] = json!("https://sub.example.com/path");
     let bad_res = auth(
         client.put(format!("{admin_base}/api/admin/settings")),
     )
@@ -320,7 +326,7 @@ async fn public_short_link_flow_admin_management_and_logs() {
     // Creation rate limit and global switch.
     let mut live = state.get_settings().as_ref().clone();
     live.short_link_create_per_minute = 1;
-    live.short_link_public_base_url = String::new();
+    live.public_base_url.clear();
     state.set_settings(live.clone());
     let limited = client
         .post(format!("{public_base}/api/public/short-links"))

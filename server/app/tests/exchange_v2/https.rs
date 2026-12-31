@@ -28,14 +28,14 @@ pub(super) enum Mode {
     V2(&'static str),
     Missing,
     BadReceipt,
-    V1Only,
+    WrongVersion,
 }
 
 impl Mode {
     pub(super) fn target(self) -> &'static str {
         match self {
             Self::V2(target) => target,
-            Self::Missing | Self::V1Only | Self::BadReceipt => "clash",
+            Self::Missing | Self::WrongVersion | Self::BadReceipt => "clash",
         }
     }
 }
@@ -55,43 +55,38 @@ async fn relay(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    if peer.mode == Mode::Missing {
-        if uri.query().is_some()
-            || !matches!(
-                uri.path(),
-                "/api/exchange/v2/capabilities" | "/api/exchange/v1/capabilities"
-            )
-        {
-            peer.seen.lock().unwrap().push("unexpected forward".into());
-        }
-        return StatusCode::NOT_FOUND.into_response();
-    }
     assert!(uri.query().is_none());
     for value in headers.values() {
         assert_anonymous(value.to_str().unwrap());
     }
     let path = uri.path();
-    if peer.mode == Mode::V1Only && path == "/api/exchange/v2/capabilities" {
+    if peer.mode == Mode::Missing {
+        if method != Method::GET || path != "/api/exchange/v2/capabilities" || !body.is_empty() {
+            peer.seen.lock().unwrap().push("unexpected forward".into());
+        }
         return StatusCode::NOT_FOUND.into_response();
     }
-    let version = if peer.mode == Mode::V1Only { 1 } else { 2 };
-    let base = format!("/api/exchange/v{version}");
     let url = format!("{}{path}", peer.public);
     if method == Method::GET {
-        assert_eq!(path, format!("{base}/capabilities"));
+        assert_eq!(path, "/api/exchange/v2/capabilities");
         assert!(body.is_empty());
-        return Json(ok_json(peer.client.get(url)).await).into_response();
+        let mut caps = ok_json(peer.client.get(url)).await;
+        assert_eq!(caps["version"], 2);
+        if peer.mode == Mode::WrongVersion {
+            caps["version"] = json!(1);
+        }
+        return Json(caps).into_response();
     }
     assert_eq!(method, Method::POST);
-    assert_eq!(path, format!("{base}/convert"));
+    assert_eq!(path, "/api/exchange/v2/convert");
     assert_anonymous(std::str::from_utf8(&body).unwrap());
     let task: Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(task["version"], version);
+    assert_eq!(task["version"], 2);
     let target = peer.mode.target();
     assert_eq!(task["target"], target);
     assert_eq!(task["sources"].as_array().unwrap().len(), 1);
     let source = task["sources"][0].as_str().unwrap();
-    assert!(crate::node_mask::validate_snapshot_body(source.as_bytes()));
+    assert!(crate::node_mask::validate_v2_body(source.as_bytes()));
     let res = send(
         peer.client
             .post(url)
@@ -108,9 +103,6 @@ async fn relay(
             .last()
             .is_some_and(|read| read == source)
     );
-    if version == 1 {
-        return res.bytes().await.unwrap().into_response();
-    }
     assert_eq!(task["cascade"]["via"].as_array().unwrap().len(), 1);
     assert!(task["cascade"]["budgetMs"].as_u64().unwrap() > 0);
     let target_version = (target == "surge").then_some("5");

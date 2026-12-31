@@ -1,11 +1,6 @@
 [
   { "zh": "节点筛选或重命名规则无效", "en": "Invalid node filter or rename rule" },
-  { "zh": "原生传输不支持带标签的订阅来源", "en": "Native transfer does not support tagged subscription sources" },
-  { "zh": "节点字段不符合原生传输的安全格式", "en": "Node fields are not in a safe format for native transfer" },
-  { "zh": "按后端能力自动选择私有回读或原生传输，无需配置公网地址", "en": "Automatically choose private pull or native transfer based on backend capabilities. No public URL is required." },
-  { "zh": "已配置旧版回调地址", "en": "A legacy callback URL is configured" },
   { "zh": "还原后仍残留临时回读地址", "en": "A temporary callback URL remains after restoration" },
-  { "zh": "节点列表中含临时回读地址", "en": "The node list contains a temporary callback URL" },
   { "zh": "读取本地聚合", "en": "Read local aggregation" },
   { "zh": "生成脱敏快照", "en": "Generate masked snapshot" },
   { "zh": "已生成假订阅，等待选择传输方式", "en": "Placeholder subscription generated; awaiting transport selection" }

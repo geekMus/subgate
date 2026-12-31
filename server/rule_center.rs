@@ -276,19 +276,13 @@ pub fn dynamic_rule_public_url(id: &str, settings: &crate::models::RuntimeSettin
 }
 
 /// Resolve a fetchable dynamic-rule INI URL for the upstream subconverter.
-/// Binds to the live backend service (`node_mask_public_base_url` or the
-/// incoming request origin) so an arbitrary/display-only `public_base_url`
-/// never breaks backend data fetching.
+/// Prefer the live request origin over the display-only public URL.
 pub fn dynamic_rule_fetch_url(
     id: &str,
     settings: &crate::models::RuntimeSettings,
     request_url: Option<&str>,
 ) -> String {
     let route = dynamic_rule_route_path(id);
-    let callback_base = settings.node_mask_public_base_url.trim().trim_end_matches('/');
-    if !callback_base.is_empty() {
-        return format!("{callback_base}{route}");
-    }
     if let Some(url) = request_url
         && let Some(origin) = crate::proxy::extract_url_origin(url)
     {
@@ -5598,9 +5592,8 @@ pub fn dynamic_rule_cache_fingerprint(rule: &DynamicRule, settings: &RuntimeSett
     hasher.update(serde_json::to_string(&rule.profile).unwrap_or_default().as_bytes());
     hasher.update(
         format!(
-            ":{}:{}:{}:{}:{}",
+            ":{}:{}:{}:{}",
             settings.region_policy_geo_fallback,
-            settings.region_policy_conflict,
             settings.region_priority.join(","),
             settings.geo_mode,
             settings.geo_local_db_path
@@ -6230,18 +6223,9 @@ custom_proxy_group=Proxy`select`.*
             ),
             "http://127.0.0.1:27100/__sg/rules/dyn-abc123.ini"
         );
-        let with_callback_base = crate::models::RuntimeSettings {
-            public_base_url: "https://bogus-display.invalid/".into(),
-            node_mask_public_base_url: "http://host.docker.internal:27100/".into(),
-            ..crate::models::RuntimeSettings::default()
-        };
         assert_eq!(
-            dynamic_rule_fetch_url(
-                &rule.id,
-                &with_callback_base,
-                Some("http://127.0.0.1:27100/sub?x=1")
-            ),
-            "http://host.docker.internal:27100/__sg/rules/dyn-abc123.ini"
+            dynamic_rule_fetch_url(&rule.id, &with_bogus_public, Some("https://live.example.com/sub")),
+            "https://live.example.com/__sg/rules/dyn-abc123.ini"
         );
         let duplicate = vec![rule.clone(), rule];
         assert!(normalize_dynamic_rules(duplicate).is_err());

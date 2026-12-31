@@ -75,7 +75,7 @@ impl LocalTemplate {
                         .map(|m| parse_member(m))
                         .collect::<Result<_, _>>()?,
                 );
-                // The restricted v1 dependency parser is reused, not extended to accept regex over HTTP.
+                // Keep local selectors separate from dependency validation.
                 group.members = vec![".*".into()];
                 ini.push_str("custom_proxy_group=");
                 ini.push_str(&group.render());
