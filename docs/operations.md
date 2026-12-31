@@ -10,7 +10,10 @@
 
 ## 2. 发布流程
 
-- **自动发布**（`.github/workflows/publish-image.yml`）：仅监听 `main` 上影响镜像的文件变更（代码、配置、`Cargo.*`、`package.json`、`Dockerfile` 等；纯文档或工作流修改不触发）。流程：计算日期版本并校验不回退 → 运行 `bun run check` 与 `bun run test` → 四平台并行构建并按 digest 推送 → `imagetools` 合成多架构清单。
+- **自动发布**（`.github/workflows/publish-image.yml`）：仅监听 `main` 上影响镜像的文件变更（代码、配置、`Cargo.*`、`package.json`、`Dockerfile` 等；纯文档或工作流修改不触发）。流程分五个阶段：① 计算日期版本并校验不回退 → ② `bun run check` 与 `bun run test` → ③ 四平台并行构建并按 digest 推送 → ④ `imagetools` 合成多架构清单，校验四平台、`version`/`latest` 摘要一致及 OCI `version`/`revision` 标注，并输出 `manifest_digest` → ⑤ 严格校验/创建指向 `$GITHUB_SHA` 的版本 Git Tag、生成带多架构摘要与提交链接的发布说明并发布 GitHub Release。
+- **阶段 5 的发布说明完全确定性**：由 `scripts/generate-release-notes.ts` 只读取本地 git 提交历史，按本仓库中文 Conventional Commits 的 `type` 与 `scope` 分组（重要与破坏性变更 → 新功能 → 性能改进 → 问题修复 → 优化与改进），`scope` 缺失或未命中时按描述关键词兜底归类；**不调用任何 LLM / 外部 AI 接口**。CLI：`bun run scripts/generate-release-notes.ts --version <VERSION> [--prev-tag <TAG>] [--since-commit <REF>] [--manifest-digest <sha256:...>] [--commit <SHA>] [--repo-url <URL>] [--output <PATH>] [--max-commits <N>]`。无历史标签时可通过手动触发的 `since_commit` 输入指定起始提交，未指定时默认采集最近 20 条非合并提交。
+- **Release 与镜像版本严格一一对应**：阶段 5 会拒绝缺失或非法 `manifest_digest`；若同名 Git Tag 已存在但指向其他提交，直接报错中止；Release 固定使用同名 tag 与 `v<VERSION>` 标题，幂等执行 `gh release edit --latest` / `gh release create --verify-tag --latest`。镜像发布成功后即使本阶段失败，重跑工作流即可补齐 Release。
+- **`.github/release.yml` 仅作兜底**：用于在 GitHub 网页端手动生成 Release Notes；其分组标题与顺序必须与生成脚本保持一致。
 - **手动发布**：在 Actions 页面从 `main` 手动触发 `publish-image.yml`（非 `main` 分支不执行任何 job，同样校验版本号不回退）。
 - **PR 构建校验**（`build-image.yml`）：PR 阶段按同样四平台矩阵只构建不推送。
 
@@ -19,6 +22,8 @@
 公开页使用本站内网地址的聚合链接时，无需调整出站策略。跨站聚合与普通订阅共用出站策略，默认拒绝内网地址。升级后，原先单独放行的内网聚合来源不再生效；不要为本站聚合开启全局内网访问。参见[来源限制和计次](EXCHANGE.md#公开页预检与聚合)。
 
 后台「版本信息」弹窗优先通过官方标签通道的本地镜像摘要（`RepoDigests` / 历史提交摘要）与远端 GHCR `HEAD /manifests/<tag>` 的 `Docker-Content-Digest` 比对判定「有更新」，无法获取 Docker 或远端摘要时回退日期版本号比较并显式标注判据与原因；确认有更新后可执行一键容器自更新（含在线备份、失败自动回滚），或手动执行 `docker compose pull && docker compose up -d` 升级。完整步骤、权限要求与最坏情况手动恢复见 [DEPLOY.md](DEPLOY.md#5-升级与回滚)，演练步骤见 [SELF_UPDATE_DRILL.md](SELF_UPDATE_DRILL.md)。
+
+跨版本更新内容由后端 `GET /api/admin/version/notes` 提供（`mode=pending|since_last|recent`），来源是 GitHub Releases 列表：内存 + SQLite `version.release_notes_cache` 双层缓存、ETag 条件请求（304 只刷新时间戳）、10 分钟 TTL；拉取失败时保留旧缓存并标记 `stale`。返回内容会按语言裁剪并剥离「镜像与安装」「镜像与校验」段落，破坏性变更单独标记；`/api/admin/version/check` 仅在存在与目标镜像标签严格一致的 Release 时返回摘要字段。升级感知状态保存在 `version.last_running` / `version.upgraded_from` / `version.whats_new_dismissed`，`POST /api/admin/version/whats-new/ack` 记录已读。可选设置 `SUBGATE_GITHUB_TOKEN` 提高 GitHub API 速率限制，未设置时匿名访问。
 
 ## 4. 托管转换器运维
 

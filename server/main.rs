@@ -31,6 +31,7 @@ mod public_error;
 mod region_groups;
 mod region_policy;
 mod regions;
+mod release_notes;
 mod rule_center;
 mod secure_store;
 mod self_check;

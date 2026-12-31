@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import { initLocale, setLocale, t } from "../src/shared/i18n";
 import * as zh from "../src/public/i18n/zh";
-import { buildSubPath, createDefaultForm, parseSubPath, validateConverterForm } from "../src/public/converter";
+import { TARGET_OPTIONS, buildSubPath, createDefaultForm, parseSubPath, validateConverterForm } from "../src/public/converter";
 import { applyPresetOptionsToForm, extractPresetOptions } from "../src/public/presets";
 import { preflightMode, useConversionRequest } from "../src/public/preflight";
 import { buildAggExportPath, ruleExportOptions } from "../src/web/utils/aggUrl";
@@ -54,21 +54,61 @@ describe("conversion output selection", () => {
     for (const key of ["udp", "xudp", "tfo", "scv"]) expect(selected).toContain(`&${key}=true`);
   });
 
-  test("node-only presets and list links cannot bypass the public rule requirement", () => {
-    expect(path).toStartWith(`/sub?target=surge&ver=5&url=${encodeURIComponent(source)}&config=${encodeURIComponent(rule)}&`);
-    for (const targetKey of ["mixed", "v2ray", "ss", "sssub", "ssr", "ssd", "trojan"]) {
+  test("all eight node-only formats ignore stale rules and preserve the selected format", () => {
+    for (const targetKey of ["mixed", "uri", "v2ray", "ss", "sssub", "ssr", "ssd", "trojan"]) {
       const form = { ...createDefaultForm(), sourceSubUrl: source, targetKey };
-      expect(buildSubPath(form, "", rule)).toBe("");
-      expect(validateConverterForm(form, rule).targetKey).toBe(t("converter.ruleIncompatibleTarget"));
-      const parsed = parseSubPath(`/sub?target=${targetKey}&url=${encodeURIComponent(source)}&config=${encodeURIComponent(rule)}`);
+      expect(validateConverterForm(form)).toEqual({});
+      const plain = buildSubPath(form);
+      expect(plain).toStartWith(`/sub?target=${targetKey}&url=${encodeURIComponent(source)}&`);
+      expect(plain).not.toMatch(/&(config|expand|dev_id)=/);
+      const parsed = parseSubPath(`${plain}&config=${encodeURIComponent(rule)}&expand=true&dev_id=old`);
       expect(parsed.remoteConfig).toBe(rule);
-      expect(buildSubPath(parsed)).toBe("");
+      expect(buildSubPath(parsed, "", rule)).toBe(plain);
+      applyPresetOptionsToForm(form, { ...extractPresetOptions(parsed), remoteConfig: "invalid" });
+      expect(validateConverterForm(form, rule)).toEqual({});
+      expect(buildSubPath(form, "", rule)).toBe(plain);
+      form.targetKey = "clash";
+      expect(validateConverterForm(form, rule).remoteConfig).toBeTruthy();
+      parsed.targetKey = "clash";
+      expect(buildSubPath(parsed)).toContain(`&config=${encodeURIComponent(rule)}&`);
     }
-    const list = parseSubPath(`/sub?target=clash&list=1&url=${encodeURIComponent(source)}`);
-    expect(buildSubPath(list, "", rule)).toBe("");
-    expect(validateConverterForm(list, rule).targetKey).toBe(t("converter.ruleIncompatibleTarget"));
-    for (const targetKey of ["auto", "clash", "singbox", "loon", "quanx"]) {
-      expect(buildSubPath({ ...createDefaultForm(), targetKey }, "", rule)).toContain(`&config=${encodeURIComponent(rule)}`);
+  });
+
+  test("rule formats require one rule and round-trip every advertised client and Surge version", () => {
+    const keys = ["auto", "clash", "mihomo", "clashr", "singbox", "loon", "quan", "quanx", "surfboard", "mellow",
+      "surge2", "surge3", "surge4", "surge5", "surge6"];
+    expect(TARGET_OPTIONS).toHaveLength(keys.length + 8);
+    for (const targetKey of keys) {
+      const form = { ...createDefaultForm(), sourceSubUrl: source, targetKey, surgeDoh: true };
+      expect(validateConverterForm(form).remoteConfig).toBeTruthy();
+      expect(buildSubPath(form)).toBe("");
+      expect(validateConverterForm(form, rule)).toEqual({});
+      const output = buildSubPath(form, "", rule);
+      const params = new URL(output, "https://site.invalid").searchParams;
+      expect(params.getAll("config")).toEqual([rule]);
+      expect(params.has("surge.doh")).toBe(["surge4", "surge5", "surge6"].includes(targetKey));
+      expect(parseSubPath(output).targetKey).toBe(targetKey);
+    }
+    expect(() => parseSubPath("/sub?target=surge&ver=7&url=x")).toThrow();
+    expect(buildSubPath({ ...createDefaultForm(), targetKey: "unknown" }, "", rule)).toBe("");
+  });
+
+  test("list output omits rules and incompatible full-profile settings across links and presets", () => {
+    for (const { key } of TARGET_OPTIONS) {
+      const form = { ...createDefaultForm(), sourceSubUrl: source, targetKey: key, nodeList: true,
+        remoteConfig: rule, expand: true, clashDoh: true, surgeDoh: true, singboxIpv6: true, devid: "old" };
+      if (key === "mellow") {
+        expect(validateConverterForm(form).targetKey).toBeTruthy();
+        expect(buildSubPath(form)).toBe("");
+        continue;
+      }
+      expect(validateConverterForm(form)).toEqual({});
+      const output = buildSubPath(form, "", rule);
+      expect(output).toContain("&list=true");
+      expect(output).not.toMatch(/&(config|expand|clash.doh|surge.doh|singbox.ipv6|dev_id)=/);
+      const restored = { ...createDefaultForm(), sourceSubUrl: source };
+      applyPresetOptionsToForm(restored, extractPresetOptions(parseSubPath(output)));
+      expect(buildSubPath(restored, "", rule)).toBe(output);
     }
   });
 

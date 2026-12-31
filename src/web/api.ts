@@ -80,6 +80,8 @@ import type {
   SelfUpdateStatus,
   ProjectRulesReport,
   VersionCheckResponse,
+  VersionNotesMode,
+  VersionNotesResponse,
   WeightSuggestionsResponse,
 } from "@shared/types";
 import { acceptLanguage, t } from "@shared/i18n";
@@ -497,6 +499,28 @@ export const api = {
 
   // Managed converters (Docker only) and Docker settings.
   checkVersion: () => request<VersionCheckResponse>("/api/admin/version/check"),
+  getVersionNotes: (params?: {
+    mode?: VersionNotesMode;
+    from?: string;
+    to?: string;
+    limit?: number;
+    lang?: string;
+    refresh?: boolean;
+  }) => {
+    const search = new URLSearchParams();
+    if (params?.mode) search.set("mode", params.mode);
+    if (params?.from) search.set("from", params.from);
+    if (params?.to) search.set("to", params.to);
+    if (params?.limit != null) search.set("limit", String(params.limit));
+    if (params?.lang) search.set("lang", params.lang);
+    if (params?.refresh) search.set("refresh", "1");
+    const query = search.toString();
+    return request<VersionNotesResponse>(`/api/admin/version/notes${query ? `?${query}` : ""}`);
+  },
+  ackWhatsNew: () =>
+    request<{ ok: boolean; dismissedVersion: string }>("/api/admin/version/whats-new/ack", {
+      method: "POST",
+    }),
   selfUpdateCapability: (targetVersion?: string) => {
     const query = targetVersion?.trim()
       ? `?targetVersion=${encodeURIComponent(targetVersion.trim())}`

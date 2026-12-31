@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { t } from "@shared/i18n";
-import type { SelfUpdateCapability, SelfUpdateStatus } from "@shared/types";
+import { locale, t } from "@shared/i18n";
+import type { ReleaseNoteItem, SelfUpdateCapability, SelfUpdateStatus } from "@shared/types";
 import {
+  AlertTriangle,
+  ArrowRight,
   CheckCircle2,
   ChevronDown,
   Loader2,
@@ -15,7 +17,13 @@ import {
 import { computed, onUnmounted, ref, watch } from "vue";
 import { ApiError, api } from "../api";
 import { formatVersionLabel } from "../project";
+import {
+  buildUpdateSummary,
+  DEFAULT_REPO_URL,
+  type ReleaseGroupKey,
+} from "../utils/releaseNotes";
 import DockerSocketGuide from "./DockerSocketGuide.vue";
+import ReleaseInlineTokens from "./ReleaseInlineTokens.vue";
 import CodeViewer from "./ui/CodeViewer.vue";
 import ConfirmDialog from "./ui/ConfirmDialog.vue";
 import UiButton from "./ui/UiButton.vue";
@@ -30,11 +38,19 @@ const props = withDefaults(
     currentVersion?: string | null;
     latestVersion?: string | null;
     updateAvailable?: boolean;
+    pendingNotes?: readonly ReleaseNoteItem[] | null;
+    pendingTotal?: number;
+    hasBreakingChanges?: boolean;
+    repoUrl?: string;
   }>(),
   {
     currentVersion: null,
     latestVersion: null,
     updateAvailable: false,
+    pendingNotes: null,
+    pendingTotal: 0,
+    hasBreakingChanges: false,
+    repoUrl: DEFAULT_REPO_URL,
   },
 );
 
@@ -42,6 +58,7 @@ const emit = defineEmits<{
   notify: [msg: string, tone?: "ok" | "err"];
   updated: [];
   refresh: [];
+  openChangelog: [];
 }>();
 
 const loading = ref(false);
@@ -59,6 +76,10 @@ const detailsExpanded = ref(false);
 
 const confirmOpen = ref(false);
 const confirmStep = ref<1 | 2>(1);
+const confirmNotesLoading = ref(false);
+const confirmNotesExpanded = ref(false);
+const fetchedPendingNotes = ref<ReleaseNoteItem[] | null>(null);
+const fetchedPendingTotal = ref(0);
 
 const nowTick = ref(Date.now());
 let pollTimer: number | null = null;
@@ -287,6 +308,64 @@ const hasSecondaryDetails = computed(() => {
   );
 });
 
+const effectivePendingNotes = computed<readonly ReleaseNoteItem[]>(() => {
+  if (props.pendingNotes && props.pendingNotes.length > 0) return props.pendingNotes;
+  return fetchedPendingNotes.value ?? [];
+});
+
+const effectivePendingTotal = computed(() => {
+  if (props.pendingNotes && props.pendingNotes.length > 0) {
+    return props.pendingTotal || props.pendingNotes.length;
+  }
+  return fetchedPendingTotal.value || effectivePendingNotes.value.length;
+});
+
+const updateSummary = computed(() => {
+  if (effectivePendingNotes.value.length === 0) return null;
+  return buildUpdateSummary(
+    effectivePendingNotes.value,
+    effectivePendingTotal.value,
+    props.repoUrl,
+    5,
+  );
+});
+
+function summaryGroupLabel(key: Exclude<ReleaseGroupKey, "breaking">): string {
+  switch (key) {
+    case "feature":
+      return t("shell.notesGroupFeature");
+    case "perf":
+      return t("shell.notesGroupPerf");
+    case "fix":
+      return t("shell.notesGroupFix");
+    case "improvement":
+      return t("shell.notesGroupImprovement");
+    default:
+      return t("shell.notesGroupOther");
+  }
+}
+
+const showConfirmNotes = computed(
+  () =>
+    confirmStep.value === 1 &&
+    (confirmNotesLoading.value || Boolean(updateSummary.value && updateSummary.value.totalItems > 0)),
+);
+
+const confirmBreakingItems = computed(() => updateSummary.value?.breakingItems ?? []);
+const confirmOtherItems = computed(() => updateSummary.value?.otherItems ?? []);
+const confirmGroupCounts = computed(() => updateSummary.value?.groupCounts ?? []);
+const confirmVisibleOtherItems = computed(() => {
+  if (confirmNotesExpanded.value) return confirmOtherItems.value;
+  return confirmBreakingItems.value.length > 0 ? [] : confirmOtherItems.value.slice(0, 3);
+});
+const hasExpandableOtherItems = computed(
+  () => confirmOtherItems.value.length > (confirmBreakingItems.value.length > 0 ? 0 : 3),
+);
+
+const confirmDialogSize = computed<"sm" | "md">(() =>
+  showConfirmNotes.value ? "md" : "sm",
+);
+
 const confirmTitle = computed(() => {
   if (confirmStep.value === 2) {
     return t("updates.confirmComposeImageTagSync");
@@ -488,11 +567,33 @@ async function probe(showLoading = true) {
   }
 }
 
+async function loadConfirmNotesFallback() {
+  if (props.pendingNotes && props.pendingNotes.length > 0) return;
+  if (fetchedPendingNotes.value !== null || confirmNotesLoading.value) return;
+  confirmNotesLoading.value = true;
+  try {
+    const res = await api.getVersionNotes({
+      mode: "pending",
+      limit: 20,
+      lang: locale.value,
+    });
+    fetchedPendingNotes.value = res.releases ?? [];
+    fetchedPendingTotal.value = res.total ?? res.releases?.length ?? 0;
+  } catch {
+    fetchedPendingNotes.value = [];
+    fetchedPendingTotal.value = 0;
+  } finally {
+    confirmNotesLoading.value = false;
+  }
+}
+
 function openConfirm() {
   if (!canStartUpdate.value) return;
   startError.value = "";
   confirmStep.value = 1;
+  confirmNotesExpanded.value = false;
   confirmOpen.value = true;
+  void loadConfirmNotesFallback();
 }
 
 async function handleConfirmUpdate() {
@@ -873,13 +974,316 @@ onUnmounted(() => {
     :message="confirmMessage"
     :confirm-label="confirmButtonLabel"
     :loading="starting"
+    :size="confirmDialogSize"
     tone="primary"
     @update:open="confirmOpen = $event"
     @confirm="handleConfirmUpdate"
-  />
+  >
+    <div v-if="showConfirmNotes" class="st-su-confirm-notes">
+      <div v-if="confirmNotesLoading && !updateSummary" class="st-su-confirm-loading">
+        <Loader2 class="h-3.5 w-3.5 animate-spin shrink-0" aria-hidden="true" />
+        <span>{{ t("updates.upgradeSummaryLoading") }}</span>
+      </div>
+      <template v-else-if="updateSummary">
+        <div
+          v-if="confirmBreakingItems.length > 0 || hasBreakingChanges"
+          class="st-su-breaking-box"
+        >
+          <div class="st-su-breaking-head">
+            <AlertTriangle class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>
+              {{
+                t("updates.upgradeSummaryBreaking", {
+                  count: Math.max(1, confirmBreakingItems.length),
+                })
+              }}
+            </span>
+          </div>
+          <ul v-if="confirmBreakingItems.length > 0" class="st-su-confirm-list is-breaking">
+            <li
+              v-for="(item, idx) in confirmBreakingItems"
+              :key="`brk:${item.version}:${idx}`"
+              class="st-su-confirm-item is-breaking"
+            >
+              <span class="st-su-confirm-item-text">
+                <ReleaseInlineTokens :tokens="item.tokens" />
+              </span>
+              <span v-if="updateSummary.shownCount > 1" class="st-su-confirm-ver mono">
+                {{ formatVersionLabel(item.version) }}
+              </span>
+            </li>
+          </ul>
+        </div>
+
+        <div class="st-su-confirm-summary-bar">
+          <div class="st-su-confirm-head">
+            <span class="st-su-confirm-title">{{ t("updates.upgradeSummaryTitle") }}</span>
+            <span class="st-su-confirm-total mono">
+              {{ t("updates.upgradeSummaryCount", { count: updateSummary.totalItems }) }}
+            </span>
+          </div>
+
+          <div v-if="confirmGroupCounts.length > 0" class="st-su-counts-row">
+            <span
+              v-for="entry in confirmGroupCounts"
+              :key="entry.key"
+              class="st-su-count-pill"
+            >
+              <span class="st-su-count-dot" :class="`is-${entry.key}`" aria-hidden="true" />
+              <span>{{ summaryGroupLabel(entry.key) }}</span>
+              <span class="st-su-count-num mono">{{ entry.count }}</span>
+            </span>
+          </div>
+
+          <ul v-if="confirmVisibleOtherItems.length > 0" class="st-su-confirm-list">
+            <li
+              v-for="(item, idx) in confirmVisibleOtherItems"
+              :key="`oth:${item.version}:${idx}`"
+              class="st-su-confirm-item"
+            >
+              <span class="st-su-confirm-item-text">
+                <ReleaseInlineTokens :tokens="item.tokens" />
+              </span>
+              <span v-if="updateSummary.shownCount > 1" class="st-su-confirm-ver mono">
+                {{ formatVersionLabel(item.version) }}
+              </span>
+            </li>
+          </ul>
+
+          <div class="st-su-confirm-actions">
+            <button
+              v-if="hasExpandableOtherItems"
+              type="button"
+              class="st-su-confirm-link"
+              @click="confirmNotesExpanded = !confirmNotesExpanded"
+            >
+              {{
+                confirmNotesExpanded
+                  ? t("updates.upgradeSummaryShowLess")
+                  : t("updates.upgradeSummaryShowAll", { count: confirmOtherItems.length })
+              }}
+            </button>
+            <button
+              type="button"
+              class="st-su-confirm-link is-primary"
+              @click="emit('openChangelog')"
+            >
+              <span>{{ t("shell.viewFullChangelog") }}</span>
+              <ArrowRight class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+      </template>
+    </div>
+  </ConfirmDialog>
 </template>
 
 <style scoped>
+.st-su-confirm-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.st-su-confirm-loading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--st-line);
+  border-radius: 10px;
+  background: var(--st-bg-soft);
+  color: var(--st-ink-3);
+  font-size: 12px;
+}
+
+.st-su-breaking-box {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 12px;
+  border-left: 3px solid var(--st-warn);
+  border-radius: 0 8px 8px 0;
+  background: color-mix(in srgb, var(--st-warn) 8%, var(--st-bg));
+}
+
+.st-su-breaking-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--st-warn);
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.st-su-confirm-summary-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--st-line);
+  border-radius: 10px;
+  background: var(--st-bg-soft);
+}
+
+.st-su-confirm-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.st-su-confirm-title {
+  color: var(--st-ink);
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.st-su-confirm-total {
+  color: var(--st-ink-3);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.st-su-counts-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.st-su-count-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--st-bg);
+  color: var(--st-ink-2);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.st-su-count-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--st-ink-3);
+}
+
+.st-su-count-dot.is-feature {
+  background: var(--st-ok);
+}
+
+.st-su-count-dot.is-perf {
+  background: var(--st-brand);
+}
+
+.st-su-count-dot.is-fix {
+  background: var(--st-danger);
+}
+
+.st-su-count-num {
+  color: var(--st-ink-3);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.st-su-confirm-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 200px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-y: auto;
+  color: var(--st-ink-2);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.st-su-confirm-item {
+  position: relative;
+  padding-left: 13px;
+  overflow-wrap: anywhere;
+}
+
+.st-su-confirm-item::before {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 0.65em;
+  width: 4.5px;
+  height: 4.5px;
+  border-radius: 999px;
+  background: var(--st-ink-3);
+  opacity: 0.6;
+}
+
+.st-su-confirm-item.is-breaking {
+  color: var(--st-ink);
+}
+
+.st-su-confirm-item.is-breaking::before {
+  background: var(--st-warn);
+  opacity: 0.9;
+}
+
+.st-su-confirm-ver {
+  margin-left: 6px;
+  color: var(--st-ink-3);
+  font-size: 10.5px;
+  opacity: 0.72;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.st-su-confirm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.st-su-confirm-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 26px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--st-ink-3);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.st-su-confirm-link:hover {
+  color: var(--st-ink);
+}
+
+.st-su-confirm-link.is-primary {
+  margin-left: auto;
+  color: var(--st-brand-text);
+}
+
+.st-su-confirm-link.is-primary:hover {
+  background: color-mix(in srgb, var(--st-brand) 8%, transparent);
+}
+
+@media (max-width: 639px) {
+  .st-su-confirm-link {
+    min-height: 34px;
+    padding: 0 8px;
+  }
+}
+
 .st-self-update-card {
   position: relative;
   margin-top: 12px;

@@ -27,7 +27,7 @@
 
 聚合分组、导出、统计和短链使用已配置的公开访问地址，包括显式填写的 `localhost`、`127.0.0.1` 或 `[::1]`。仅在留空时，后台使用当前浏览器的协议和主机名，加上 `GET /api/admin/settings` 只读响应头 `X-Subgate-Public-Port` 提供的用户端口 `PORT`，不会把管理端口或 Vite 端口拼入链接。公开页使用当前对外源站（开发模式下 `/api/public/config` 也提供用户端口）。未配置地址时，本站规则使用相对路径。推算的地址不回写设置，不参与服务端回调地址选择。反代域名或对外端口与此不同的，请配置真实公开服务地址。
 
-公开页读取 `GET /api/public/config`，生成长链、短链、预览或快捷导入前必须调用 `POST /api/public/preflight`。成功返回 `{ok:true, target, transport}`，不保证源站可达、规则依赖可下载或实际输出一定可表示。缺少配置字段、接口离线或响应异常不能绕过预检。公开页必须选择分流规则或输入有效规则地址，未指定时使用站点默认规则或第一条有效规则。预设和反解析的链接同样受此限制。纯节点格式与 `list=true` 无法携带规则，公开页不提供这类输出；直接 API 和后台聚合导出保持原行为。
+公开页读取 `GET /api/public/config`，生成长链、短链、预览或快捷导入前必须调用 `POST /api/public/preflight`。成功返回 `{ok:true, target, transport}`，不保证源站可达、规则依赖可下载或实际输出一定可表示。缺少配置字段、接口离线或响应异常不能绕过预检。完整配置需要分流规则，未指定时使用站点默认规则或第一条有效规则。选择标有「仅节点」的格式或开启「仅输出节点信息」后，不校验也不发送规则，切回完整配置可继续使用原来的选择。预设和反解析链接遵循相同逻辑。Mellow 不支持列表模式。自动判断会按实际下载客户端决定是否应用规则。详见[输出格式和预检](EXCHANGE.md#公开页预检与聚合)。
 
 所有非 HTML 的公开错误响应以及全部 `/api/public/*` 接口错误均统一返回英文结构化 JSON（`Content-Type: application/json; charset=utf-8`、`Cache-Control: no-store`）：
 
@@ -78,6 +78,7 @@
 | | `SSRF_ALLOW_PRIVATE_NETWORKS` / `SUBGATE_ALLOW_FAKE_IP` | `false` / `true` | 允许服务端抓取回环/私网（元数据与链路本地始终禁止）；是否允许域名解析出 Fake-IP |
 | | `DOCKER_API_URL` / `DOCKER_HOST` / `DOCKER_NETWORK` | 空 | Docker 端点与容器网络（已挂载 socket 时优先；`docker-socket-proxy` 仅走内网，勿在 URL 中嵌入明文凭据） |
 | | `CONVERTER_AUTO_UPDATE_CHECK_SEC` | `60` | 托管转换器自动更新检查间隔（秒） |
+| | `SUBGATE_GITHUB_TOKEN` | 空 | 可选只读 Token：仅在后端拉取 GitHub Releases 更新内容时作为 `Authorization: Bearer` 提高速率限制；不落库、不进日志 |
 
 ## 3. 后台功能一览
 
@@ -102,7 +103,7 @@
 - **数据加密**：订阅地址（含订阅源抓取日志）与上游后端 Token 通过 `db.key`（AES-256-GCM）加密落库；已登录管理端直接显示完整明文。
 - **内存缓存**：仅缓存成功结果，支持并发请求合并与全池失败旧缓存回退；响应头带 `x-subgate-cache` 与 `x-subgate-attempts`。
 - **托管转换器（仅 Docker）**：内置社区增强版 `asdlokj1qpi23/subconverter`，支持蓝绿更新、一键回滚与容器级网络/挂载/DNS/Hosts 配置。
-- **版本检测与容器自更新（版本信息弹窗）**：点击侧边栏版本号即可检查更新并一键升级官方镜像（`ghcr.io/geekmus/subgate`）。「有更新」优先按官方标签通道比对本地镜像摘要（`RepoDigests`，空时用上次自更新历史摘要补偿）与远端 GHCR manifest `Docker-Content-Digest`（与 DPanel 同语义），拿不到 Docker、非官方通道或远端摘要缺失时自动回退版本号比对并在响应/弹窗标明判据与原因；自更新支持在线备份、失败自动回滚与手动命令兜底，详见 [DEPLOY.md](DEPLOY.md#5-升级与回滚)。
+- **版本检测与容器自更新（版本信息弹窗）**：点击侧边栏版本号即可检查更新、预览更新摘要并一键升级官方镜像（`ghcr.io/geekmus/subgate`）。「有更新」优先按官方标签通道比对本地镜像摘要（`RepoDigests`，空时用上次自更新历史摘要补偿）与远端 GHCR manifest `Docker-Content-Digest`（与 DPanel 同语义），拿不到 Docker、非官方通道或远端摘要缺失时自动回退版本号比对并在响应/弹窗标明判据与原因。更新说明由发布工作流按 Conventional Commits 纯确定性生成（Git Tag、Release 与镜像版本严格一一对应，并附带多架构 `sha256` 摘要与提交链接），由后端缓存（内存 + SQLite + ETag 条件请求，10 分钟 TTL），前端零 `v-html` 安全渲染；版本信息弹窗内仅展示精简更新摘要（最多 3 条），完整记录通过独立更新日志弹窗阅读，支持下拉切换待更新变更 / 本次升级 / 最近 10 版 / 最近 20 版与「合并总览 / 按版本」视图切换及桌面端滚动联动目录。点击「更新容器」确认前会单独置顶破坏性变更提醒并汇总其余变更分类数量；从旧版本升级重启后顶部会展示克制的提醒条，点击可直接打开本次升级更新日志，忽略后不再重复提示。自更新支持在线备份、失败自动回滚与手动命令兜底，详见 [DEPLOY.md](DEPLOY.md#5-升级与回滚)。
 
 ## 4. 管理 API
 
@@ -117,7 +118,7 @@
 | 原生转换与交换能力 | `exchange`（GET / PUT）、`exchange/credentials`（POST）、`exchange/credentials/{id}`（PUT / DELETE）、`exchange/backends`（GET）、`exchange/backends/{id}`（PUT）、`exchange/backends/{id}/probe`（POST）；[请求与响应](EXCHANGE.md) |
 | 规则中心 | `rules`（`/{id}/publish`、`/{id}/public-config`、`/{id}/export`、`/{id}/revisions`、`/{id}/revisions/{rev_id}`、`/{id}/revisions/{rev_id}/restore`、`/import`、`/restore-preset`、`/sources`、`/parse`、`/validate`、`/preview`、`/inspect`、`/inspect/sources`）、`rule-postprocess/defaults`、`project-rules`（`/refresh`、`/apply`、`/remove`）、`remote-config-presets`（`/{id}`） |
 | 聚合订阅 | `aggregation/sources/*`、`aggregation/profiles/*`（含 `nodes`/`stats`/`logs`/`short-links`/`reset-token`） |
-| 运维 | `self-check`、`config/export`、`config/import`、`version/check`、`version/self-update/*`（`capability`/`status`/`start`）、`ip-geo`、`region-diagnostics` |
+| 运维 | `self-check`、`config/export`、`config/import`、`version/check`、`version/notes`、`version/whats-new/ack`、`version/self-update/*`（`capability`/`status`/`start`）、`ip-geo`、`region-diagnostics` |
 
 ## 5. 监控指标
 

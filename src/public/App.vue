@@ -75,6 +75,7 @@ import {
   effectiveRule,
   isNodeOnlyTarget,
   isRuleUrl,
+  outputCapabilities,
   createDefaultForm,
   parseSubPath,
   TARGET_OPTIONS,
@@ -312,6 +313,7 @@ const currentThemeTitle = computed(() =>
   t("common.currentTheme", { theme: currentTheme.value.label }),
 );
 
+const caps = computed(() => outputCapabilities(form));
 const remoteConfigValue = computed({
   get: () => effectiveRule(form, defaultRemoteConfig.value),
   set: (value: string | undefined | null) => {
@@ -355,9 +357,13 @@ function targetTagsForValue(value: unknown): RemoteConfigTag[] {
 const advancedActiveCount = computed(() => {
   let count = 0;
   for (const key of ADVANCED_TEXT_FIELDS) {
+    if (key === "devid" && !caps.value.deviceId) continue;
     if (form[key].trim()) count++;
   }
   for (const key of ADVANCED_FLAG_FIELDS) {
+    if (key === "expand" && !caps.value.rules) continue;
+    if (key === "newName" && !caps.value.clash) continue;
+    if ((key === "clashDoh" || key === "surgeDoh" || key === "singboxIpv6") && !caps.value[key]) continue;
     if (form[key] !== DEFAULT_FORM_VALUES[key]) count++;
   }
   return count;
@@ -366,7 +372,8 @@ const isDefaultForm = computed(() => {
   if (form.sourceSubUrl.trim()) return false;
   if (form.targetKey !== DEFAULT_FORM_VALUES.targetKey) return false;
   if (form.remoteConfig) return false;
-  return advancedActiveCount.value === 0;
+  return ADVANCED_TEXT_FIELDS.every((key) => !form[key].trim()) &&
+    ADVANCED_FLAG_FIELDS.every((key) => form[key] === DEFAULT_FORM_VALUES[key]);
 });
 const currentPath = computed(() => buildSubPath(form, effectiveOrigin.value, defaultRemoteConfig.value));
 const longStale = computed(
@@ -433,7 +440,7 @@ const quickImportItems = computed<QuickImportItem[]>(() => {
     key: "clash",
     label: "Clash / Verge",
     href: `clash://install-config?url=${encUrl}&name=${encName}`,
-    matched: form.targetKey === "clash" || form.targetKey === "clashr",
+    matched: caps.value.clash,
   };
   const shadowrocketItem: QuickImportItem = {
     key: "shadowrocket",
@@ -454,6 +461,8 @@ const quickImportItems = computed<QuickImportItem[]>(() => {
     external: true,
     matched: false,
   };
+  if (form.nodeList) return [openItem];
+  if (form.targetKey === "auto") return [clashItem, shadowrocketItem, singboxItem, openItem];
   if (form.targetKey.startsWith("surge")) {
     return [
       {
@@ -462,8 +471,6 @@ const quickImportItems = computed<QuickImportItem[]>(() => {
         href: `surge:///install-config?url=${encUrl}`,
         matched: true,
       },
-      clashItem,
-      shadowrocketItem,
       openItem,
     ];
   }
@@ -475,8 +482,6 @@ const quickImportItems = computed<QuickImportItem[]>(() => {
         href: `loon://import?sub=${encUrl}`,
         matched: true,
       },
-      clashItem,
-      shadowrocketItem,
       openItem,
     ];
   }
@@ -489,12 +494,10 @@ const quickImportItems = computed<QuickImportItem[]>(() => {
         href: `quantumult-x:///add-resource?remote-resource=${encodeURIComponent(resource)}`,
         matched: true,
       },
-      clashItem,
-      shadowrocketItem,
       openItem,
     ];
   }
-  return [clashItem, shadowrocketItem, singboxItem, openItem];
+  return [clashItem, shadowrocketItem, singboxItem, openItem].filter((item) => item.matched || item.external);
 });
 const canReset = computed(
   () =>
@@ -595,7 +598,7 @@ function watchImport(item: QuickImportItem) {
 
 watch(activeImportUrl, clearImportFallback);
 watch([form, activeFeature], cancel, { flush: "sync" });
-watch(remoteConfigValue, () => { delete errors.remoteConfig; });
+watch([remoteConfigValue, () => caps.value.rules], () => { delete errors.remoteConfig; });
 watch(() => [form.targetKey, form.nodeList], () => { delete errors.targetKey; });
 onBeforeUnmount(() => {
   clearImportFallback();
@@ -715,8 +718,14 @@ function previewFormatLabel(format: string): string {
   switch (format) {
     case "clash_yaml":
       return "Clash YAML";
+    case "singbox_json":
+      return "Sing-box JSON";
+    case "sssub":
+      return "SIP008 JSON";
+    case "base64":
     case "base64_uri":
       return t("converter.base64UriList");
+    case "uri":
     case "uri_list":
       return t("converter.plainUriList");
     case "html":
@@ -870,7 +879,7 @@ function ensureValid(): boolean {
     if (next.sourceSubUrl) {
       advancedOpen.value = false;
     }
-    if (next.interval || form.nodeList) advancedOpen.value = true;
+    if (next.interval || (next.targetKey && form.nodeList)) advancedOpen.value = true;
     return false;
   }
   return true;
@@ -1556,7 +1565,6 @@ onMounted(async () => {
                               :key="option.key"
                               :label="option.label"
                               :value="option.key"
-                              :disabled="isNodeOnlyTarget(option.key)"
                             >
                               <span class="pub-target-option">
                                 <span class="pub-target-option__label">{{ option.label }}</span>
@@ -1583,7 +1591,7 @@ onMounted(async () => {
 
                     <div class="pub-field">
                       <div class="pub-label-row">
-                        <label class="pub-label" for="remote-config" @click.prevent>{{ t("common.ruleConfig") }}</label>
+                        <label class="pub-label" :for="caps.rules ? 'remote-config' : undefined" @click.prevent>{{ t("common.ruleConfig") }}</label>
                         <button
                           v-if="canInspectSelectedRemote"
                           type="button"
@@ -1597,7 +1605,11 @@ onMounted(async () => {
                           <span>{{ t("converter.inspectRule") }}</span>
                         </button>
                       </div>
+                      <div v-if="!caps.rules" class="pub-node-only-notice" role="status">
+                        {{ t("converter.nodesOnlyNotice") }}
+                      </div>
                       <div
+                        v-else
                         class="pub-select-host"
                         @click.capture="handleRemoteSelectClick"
                         @pointerdown.capture="handleRemoteSelectPointerDown"
@@ -1669,7 +1681,7 @@ onMounted(async () => {
                           </el-option-group>
                         </el-select>
                       </div>
-                      <el-text v-if="errors.remoteConfig" id="remote-config-error" type="danger" size="small" class="pub-error" role="alert">
+                      <el-text v-if="caps.rules && errors.remoteConfig" id="remote-config-error" type="danger" size="small" class="pub-error" role="alert">
                         {{ errors.remoteConfig }}
                       </el-text>
                     </div>
@@ -1996,13 +2008,14 @@ onMounted(async () => {
                         <div class="pub-quick-import__head">
                           <span class="pub-quick-import__title">
                             <Smartphone class="pub-quick-import__icon" aria-hidden="true" />
-                            <span>{{ t("common.oneClickImport") }}</span>
+                            <span>{{ quickImportItems.length === 1 ? t("converter.manualImport") : t("common.oneClickImport") }}</span>
                           </span>
                           <div class="pub-quick-import__head-right">
                             <span class="pub-quick-import__source" :class="{ 'is-short': Boolean(shortUrl) }">
                               {{ shortUrl ? t("converter.usingShortLink") : t("converter.usingFullUrl") }}
                             </span>
                             <button
+                              v-if="quickImportItems.length > 1"
                               type="button"
                               class="pub-inline-action pub-guide-trigger"
                               aria-haspopup="dialog"
@@ -2029,7 +2042,7 @@ onMounted(async () => {
                         </div>
                         <p class="pub-quick-import__hint">
                           {{
-                            shortUrl
+                            quickImportItems.length === 1 ? t("converter.manualSubscriptionHint") : shortUrl
                               ? t("converter.bothQrCodeOneClickImport")
                               : shortLinkAvailable
                                 ? t("converter.clickLaunchLocalClientConvertShort")
