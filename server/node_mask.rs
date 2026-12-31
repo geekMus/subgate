@@ -3029,22 +3029,19 @@ async fn fetch_mask_source(
         let snapshot = prepared.canonical.ok_or_else(|| MaskedRequestError::upstream("聚合快照不可用"))?;
         return Ok((snapshot.yaml.into_bytes(), prepared.output.userinfo, Some(snapshot.labels)));
     }
-    let (url, pinned) = match source {
-        Some(Source::Remote { url, pinned }) => (url.clone(), *pinned),
-        _ => (Url::parse(&spec.source).map_err(|_| MaskedRequestError::bad_request("订阅链接格式无效"))?, false),
+    let parsed;
+    let url = match source {
+        Some(Source::Remote(url)) => url,
+        _ => {
+            parsed = Url::parse(&spec.source)
+                .map_err(|_| MaskedRequestError::bad_request("订阅链接格式无效"))?;
+            &parsed
+        }
     };
-    let mut req = if pinned {
-        // Only a configured literal IP and a canonical /agg path can reach this branch.
-        crate::net_guard::validate_url_syntax(&url, crate::net_guard::OutboundPolicy::AllowPrivate)
-            .map_err(|err| MaskedRequestError::bad_request(err.message()))?;
-        reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none())
-            .build().map_err(|_| MaskedRequestError::upstream("初始化聚合来源连接失败"))?.get(url)
-    } else {
-        let outbound = &state.outbound;
-        outbound.validate_url(&url).map_err(|err| MaskedRequestError::bad_request(err.message()))?;
-        outbound.check_resolved(&url).await.map_err(|err| MaskedRequestError::bad_request(err.message()))?;
-        outbound.get(&url).map_err(|err| MaskedRequestError::bad_request(err.message()))?
-    };
+    state.outbound.check_resolved(url).await
+        .map_err(|err| MaskedRequestError::bad_request(err.message()))?;
+    let mut req = state.outbound.get(url)
+        .map_err(|err| MaskedRequestError::bad_request(err.message()))?;
     if source.is_some() {
         // Preserve the access class without forwarding the caller's identifying headers.
         req = req.header("user-agent", if browser { "Mozilla/5.0 Subgate" } else { "Subgate" });

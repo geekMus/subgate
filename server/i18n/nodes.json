@@ -71,7 +71,6 @@
   { "zh": "节点脱敏模式缺少可用的 url 订阅来源", "en": "Node masking mode has no usable url subscription source" },
   { "zh": "读取本站聚合订阅失败", "en": "Failed to read the local aggregate subscription" },
   { "zh": "聚合快照不可用", "en": "The aggregate snapshot is unavailable" },
-  { "zh": "初始化聚合来源连接失败", "en": "Failed to initialize the connection to the aggregate source" },
   { "zh": "聚合来源不可用", "en": "The aggregate source is unavailable" },
   { "zh": "原订阅超过最大体积限制", "en": "Original subscription exceeds the maximum size limit" },
   { "zh": "节点脱敏模式尚未配置后端可访问的公开基础地址", "en": "Node masking mode has no public base URL reachable by the backend" },

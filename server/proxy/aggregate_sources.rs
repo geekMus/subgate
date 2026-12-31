@@ -16,7 +16,7 @@ use url::Url;
 #[derive(Clone)]
 pub(crate) enum Source {
     Local { token: String, code: Option<String> },
-    Remote { url: Url, pinned: bool },
+    Remote(Url),
 }
 
 #[derive(Default)]
@@ -141,16 +141,11 @@ impl Sources {
             let local = relative || local_origin(state, settings, request.as_ref(), &url);
             if !local {
                 if direct.is_some() {
-                    // Never rewrite a third-party signed query or grant it a private exception.
-                    let standard = valid_query(&url);
-                    let pinned =
-                        standard && state.config.agg_source_origins.contains(&url.origin());
-                    if standard {
+                    // Never rewrite a third-party signed query.
+                    if valid_query(&url) {
                         url.set_query(Some("target=clash&raw=1"));
                     }
-                    sources
-                        .0
-                        .insert(raw.clone(), Source::Remote { url, pinned });
+                    sources.0.insert(raw.clone(), Source::Remote(url));
                 }
                 continue;
             }
@@ -201,10 +196,7 @@ impl Sources {
     }
 
     pub(super) fn needs_validation(&self, raw: &str) -> bool {
-        !matches!(
-            self.get(raw),
-            Some(Source::Local { .. } | Source::Remote { pinned: true, .. })
-        )
+        !matches!(self.get(raw), Some(Source::Local { .. }))
     }
 
     pub(super) async fn charge(
@@ -220,7 +212,7 @@ impl Sources {
             .values()
             .filter_map(|s| match s {
                 Source::Local { token, code } => Some((token.clone(), code.clone())),
-                Source::Remote { .. } => None,
+                Source::Remote(_) => None,
             })
             .collect();
         if entries.is_empty() {

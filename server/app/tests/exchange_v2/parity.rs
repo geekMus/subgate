@@ -10,6 +10,13 @@ async fn private_frontend(app: &Gateways) -> String {
     public_frontend(app.b.clone()).await
 }
 
+async fn public_only_frontend(mut state: AppState) -> String {
+    Arc::make_mut(&mut state.config).allow_private_outbound = false;
+    state.outbound = crate::net_guard::OutboundClient::new(state.config.outbound_policy(), None)
+        .unwrap();
+    public_frontend(state).await
+}
+
 async fn public_frontend(state: AppState) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -350,29 +357,7 @@ async fn foreign_aggregation_source_uses_b_rules_and_never_charges_b_same_token(
     let other_id = other["id"].as_i64().unwrap();
     let sources = format!("{}/agg/{}?target=singbox", app.public, profile.token);
     let query = aggregate_query(&sources, "/__sg/rules/dyn-receiver.ini");
-    let mut restricted = app.b.clone();
-    restricted.outbound =
-        crate::net_guard::OutboundClient::new(crate::net_guard::OutboundPolicy::PublicOnly, None)
-            .unwrap();
-    let cfg = Arc::make_mut(&mut restricted.config);
-    cfg.allow_private_outbound = false;
-    cfg.agg_source_origins = vec![url::Url::parse(&app.public).unwrap().origin()];
-    let base = public_frontend(restricted).await;
-    for invalid in [
-        format!("{}/private-feed", app.public),
-        format!("{}/d/alias", app.public),
-        format!("{}/agg/abcd?redirect=1", app.public),
-        format!("{}/agg/abcd", app.public_b),
-    ] {
-        assert_rejected(
-            &app,
-            &base,
-            &aggregate_query(&invalid, "/__sg/rules/dyn-receiver.ini"),
-            StatusCode::BAD_REQUEST,
-        )
-        .await;
-    }
-    let request = |action| browser_request(&app, &base, action, &query);
+    let request = |action| browser_request(&app, &app.public_b, action, &query);
     let check = |hits: i64| {
         assert_eq!(profile_row(&app.a, profile.id).access_count, hits);
         assert_eq!(profile_row(&app.b, other_id).access_count, 0);
@@ -387,8 +372,8 @@ async fn foreign_aggregation_source_uses_b_rules_and_never_charges_b_same_token(
     // Preview is not exempt from A's quota. Repeated GETs must not reuse a cached download.
     assert_eq!(ok_json(request("preview")).await["nodeCount"], 2);
     check(1);
-    for (hits, endpoint) in [(2, &base), (3, &app.public_b)] {
-        let response = send(browser_request(&app, endpoint, "get", &query)).await;
+    for hits in 2..=3 {
+        let response = send(request("get")).await;
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(
             response.headers()["subscription-userinfo"],
@@ -437,9 +422,8 @@ async fn foreign_aggregation_source_uses_b_rules_and_never_charges_b_same_token(
 }
 
 #[tokio::test]
-async fn foreign_aggregation_source_pinned_origin_never_follows_redirects() {
+async fn foreign_aggregation_source_obeys_outbound_policy_and_strips_credentials() {
     let app = Gateways::new(Mode::V2("clash"), false).await;
-    let location = app.source.clone();
     let hits = Arc::new(AtomicU64::new(0));
     let requests = hits.clone();
     let origin = serve(Router::new().route(
@@ -448,26 +432,26 @@ async fn foreign_aggregation_source_pinned_origin_never_follows_redirects() {
             assert_eq!(uri.query(), Some("target=clash&raw=1"));
             assert!(!headers.contains_key("cookie") && !headers.contains_key("authorization"));
             requests.fetch_add(1, Ordering::Relaxed);
-            let target = location.clone();
-            async move { axum::response::Redirect::temporary(&target) }
+            async { StatusCode::GONE }
         }),
     ))
     .await;
-    let mut restricted = app.a.clone();
-    restricted.outbound =
-        crate::net_guard::OutboundClient::new(crate::net_guard::OutboundPolicy::PublicOnly, None)
-            .unwrap();
-    Arc::make_mut(&mut restricted.config).agg_source_origins =
-        vec![url::Url::parse(&origin).unwrap().origin()];
-    let base = public_frontend(restricted).await;
+    let base = public_only_frontend(app.a.clone()).await;
+    for path in ["/private-feed", "/d/alias", "/agg/demo?redirect=1", "/agg/demo"] {
+        let query = aggregate_query(&format!("{origin}{path}"), CONFIG);
+        assert_rejected(&app, &base, &query, StatusCode::BAD_REQUEST).await;
+    }
+    assert_eq!(hits.load(Ordering::Relaxed), 0);
+
+    // The same source is reachable only under the fixture's general private-network policy.
     let query = aggregate_query(&format!("{origin}/agg/demo"), CONFIG);
     let res = send(
-        browser_request(&app, &base, "get", &query)
+        browser_request(&app, &app.public, "get", &query)
             .header("cookie", "fixture=only")
             .header("authorization", "fixture-only"),
     )
     .await;
-    assert_eq!(res.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(res.status(), StatusCode::GONE);
     assert_eq!(hits.load(Ordering::Relaxed), 1);
     assert_eq!(app.reads.load(Ordering::Relaxed), 0);
     app.assert_callbacks(0);
@@ -475,12 +459,9 @@ async fn foreign_aggregation_source_pinned_origin_never_follows_redirects() {
 
 #[tokio::test]
 async fn local_aggregation_source_public_only_exempts_own_authority_not_other_ports() {
-    use crate::net_guard::{OutboundClient, OutboundPolicy};
     let app = Gateways::new(Mode::V2("clash"), false).await;
     let profile = aggregate(&app).await;
-    let mut restricted = app.a.clone();
-    restricted.outbound = OutboundClient::new(OutboundPolicy::PublicOnly, None).unwrap();
-    let base = public_frontend(restricted).await;
+    let base = public_only_frontend(app.a.clone()).await;
     let local = format!("{base}/agg/{}", profile.token);
     let other = format!("{}/agg/{}", app.public_b, profile.token);
     for sources in [&other, &format!("{local}|{}", app.source)] {
@@ -536,11 +517,7 @@ async fn local_aggregation_source_failed_conversion_is_not_charged() {
 async fn local_aggregation_source_lan_host_obeys_traffic_and_expiry_visibility() {
     let app = Gateways::new(Mode::V2("clash"), false).await;
     let profile = aggregate(&app).await;
-    let mut restricted = app.a.clone();
-    restricted.outbound =
-        crate::net_guard::OutboundClient::new(crate::net_guard::OutboundPolicy::PublicOnly, None)
-            .unwrap();
-    let base = public_frontend(restricted).await;
+    let base = public_only_frontend(app.a.clone()).await;
     let host = "192.168.1.10:27100";
     let link = format!(
         "http://{host}/agg/{}?target=clash&config=%2F__sg%2Frules%2Funused.ini",

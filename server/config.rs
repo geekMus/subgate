@@ -1,5 +1,4 @@
 use std::env;
-use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 
 use crate::models::{
@@ -37,8 +36,6 @@ pub struct ServerConfig {
     /// Allow subscription/aggregation outbound requests to resolve to
     /// loopback or private networks (metadata and link-local remain blocked).
     pub allow_private_outbound: bool,
-    /// Exact internal origins allowed only for fetching Subgate aggregation links.
-    pub agg_source_origins: Vec<url::Origin>,
     /// Docker Engine endpoint (env: DOCKER_API_URL, then DOCKER_HOST). Supports
     /// unix:///var/run/docker.sock, npipe:////./pipe/docker_engine, tcp://, http(s)://.
     /// Empty means auto-detect /var/run/docker.sock (or /run/docker.sock) on Unix.
@@ -91,33 +88,6 @@ fn parse_i64(key: &str, fallback: i64, min: i64, max: i64) -> i64 {
         .unwrap_or(fallback)
 }
 
-fn parse_agg_source_origins(raw: &str) -> Vec<url::Origin> {
-    raw.split(',').filter_map(|item| {
-        let raw = item.trim();
-        let (scheme, authority) = raw.split_once("://")?;
-        let scheme = scheme.to_ascii_lowercase();
-        let default_port = match scheme.as_str() {
-            "http" => 80,
-            "https" => 443,
-            _ => return None,
-        };
-        // Parse the literal authority before URL normalization can erase paths or expand 127.1.
-        let addr = authority.parse::<SocketAddr>()
-            .or_else(|_| format!("{authority}:{default_port}").parse())
-            .ok()?;
-        if addr.port() == 0 || (addr.ip().is_loopback() && addr.port() == default_port) {
-            return None;
-        }
-        let host = match addr.ip() {
-            IpAddr::V4(ip) if ip.is_private() || ip.is_loopback() => url::Host::Ipv4(ip),
-            IpAddr::V6(ip) if ip.is_unique_local() || ip.is_loopback() => url::Host::Ipv6(ip),
-            _ => return None,
-        };
-        crate::net_guard::validate_internal_url(raw).ok()?;
-        Some(url::Origin::Tuple(scheme, host, addr.port()))
-    }).collect()
-}
-
 impl ServerConfig {
     pub fn outbound_policy(&self) -> crate::net_guard::OutboundPolicy {
         crate::net_guard::OutboundPolicy::from_allow_private(self.allow_private_outbound)
@@ -156,9 +126,6 @@ impl ServerConfig {
             dev_public_url,
             secret_key: env_var("SUBGATE_SECRET_KEY"),
             allow_private_outbound: parse_bool("SSRF_ALLOW_PRIVATE_NETWORKS", false),
-            agg_source_origins: env_var("AGG_SOURCE_ORIGINS")
-                .map(|raw| parse_agg_source_origins(&raw))
-                .unwrap_or_default(),
             docker_api_url: env_var("DOCKER_API_URL")
                 .or_else(|| env_var("DOCKER_HOST"))
                 .unwrap_or_default(),
@@ -250,39 +217,6 @@ impl ServerConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn agg_source_origins_keep_only_exact_internal_origins() {
-        let origins = parse_agg_source_origins(
-            " http://10.0.0.8:27100, invalid, https://172.16.0.2:443, http://192.168.1.1, \
-             https://[fd12::1]:8443, http://127.0.0.1:27100, https://[::1]:8443,",
-        );
-        assert_eq!(origins.len(), 6);
-        for raw in [
-            "http://10.0.0.8:27100", "https://172.16.0.2", "http://192.168.1.1",
-            "https://[fd12::1]:8443", "http://127.0.0.1:27100", "https://[::1]:8443",
-        ] {
-            assert!(origins.contains(&url::Url::parse(raw).unwrap().origin()));
-        }
-        for raw in ["https://10.0.0.8:27100", "http://10.0.0.8:27101", "http://10.0.0.9:27100"] {
-            assert!(!origins.contains(&url::Url::parse(raw).unwrap().origin()));
-        }
-    }
-
-    #[test]
-    fn agg_source_origins_reject_invalid_or_unsafe_entries() {
-        for raw in [
-            "", " , ", "*", "http://10.0.0.*", "http://10.0.0.0/8", "ftp://10.0.0.1",
-            "http://localhost:27100", "http://node.local", "http://8.8.8.8", "http://100.64.0.1",
-            "http://169.254.169.254", "http://[fd00:ec2::254]", "http://[fe80::1]",
-            "http://[::ffff:10.0.0.1]", "http://127.0.0.1", "http://127.0.0.1:80",
-            "https://[::1]", "https://[::1]:443", "http://127.1:27100", "http://10.0.0.1:0",
-            "http://10.0.0.1:65536", "http://user:@10.0.0.1", "http://@10.0.0.1",
-            "http://10.0.0.1/", "http://10.0.0.1/path/..", "http://10.0.0.1?x", "http://10.0.0.1#x",
-        ] {
-            assert!(parse_agg_source_origins(raw).is_empty());
-        }
-    }
 
     #[test]
     fn debug_builds_use_pw_as_dev_admin_password() {
