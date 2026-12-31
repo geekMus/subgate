@@ -66,7 +66,6 @@
   "parseUrl": "解析地址",
   "parsing": "正在解析...",
   "pickSourceRemoteConfigsEnterExternal": "从规则配置中选择规则来源，或填写外部规则地址，解析为结构化草稿；发布前不会影响规则配置",
-  "postProcessingRulesAppliedLiveClash": "转换输出 Clash / Mihomo 时实时生效的后处理策略；默认配置已开箱可用，按需微调后保存即可。",
   "preserveRoutingRecommended": "保留分流（推荐）",
   "presetRuleRestored": "预设规则已恢复",
   "publish": "发布",

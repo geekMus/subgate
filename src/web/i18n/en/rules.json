@@ -66,7 +66,6 @@
   "parseUrl": "Parse URL",
   "parsing": "Parsing...",
   "pickSourceRemoteConfigsEnterExternal": "Pick a source from remote configs or enter an external URL to parse into a draft. Public configs are unaffected until published.",
-  "postProcessingRulesAppliedLiveClash": "Post-processing rules applied live to Clash / Mihomo output. Defaults work out of the box—adjust as needed and save.",
   "preserveRoutingRecommended": "Preserve routing (recommended)",
   "presetRuleRestored": "Preset rule restored",
   "publish": "Publish",

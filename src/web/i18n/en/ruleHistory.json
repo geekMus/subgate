@@ -45,7 +45,6 @@
   "locate": "Locate",
   "locateList": "Locate in list",
   "noChanges": "Selected snapshot matches the current rule with no line differences",
-  "noInlineDynamicExtraRuleCould": "No inline or dynamic extra rule could be matched offline",
   "noIssuesFound": "No issues found",
   "noPreviewAvailable": "No preview available",
   "noProjectRulesFetchedYetChoose": "No project rules fetched yet. Choose “Refresh now” to retry.",
@@ -90,5 +89,6 @@
   "validating": "Validating...",
   "viewDiff": "View diff",
   "viewRevisionRetentionInfo": "View revision retention info",
-  "waitingValidate": "Waiting to validate"
+  "waitingValidate": "Waiting to validate",
+  "noInlineMatch": "No inline rule matched offline"
 }

@@ -66,7 +66,7 @@ const emit = defineEmits<{
   runValidate: [];
   refreshPreview: [];
   locateIssue: [issue: RuleIssue];
-  locateRuleValue: [ruleValue: string];
+  locatePolicy: [];
   locateEntryId: [entryId: string];
   revertDiffItem: [item: RuleDiffItem];
   revertAllDiff: [];
@@ -112,7 +112,6 @@ const totalChanges = computed(
 
 const routeKindLabel = computed(() => {
   const kind = props.preview?.routeTest?.kind;
-  if (kind === "extra") return t("common.dynamicExtras");
   if (kind === "final") return t("admin.fallbackRule");
   return t("common.inlineRules");
 });
@@ -129,6 +128,8 @@ function switchTab(tab: DiagTab) {
 function handleDiffRowClick(item: RuleDiffItem) {
   if (item.revertTarget.type === "entry" && item.kind !== "removed") {
     emit("locateEntryId", item.revertTarget.entryId);
+  } else if (item.revertTarget.type === "profile") {
+    emit("locatePolicy");
   }
 }
 
@@ -219,12 +220,12 @@ function openIniDialog() {
                 {{ preview.routeTest.target }}
               </span>
               <button
-                v-if="preview.routeTest.rule"
+                v-if="preview.routeTest.entryId"
                 type="button"
                 class="sg-locate-btn"
                 :title="t('ruleHistory.locateList')"
                 :aria-label="t('ruleHistory.locateList')"
-                @click="emit('locateRuleValue', preview.routeTest.rule)"
+                @click="emit('locateEntryId', preview.routeTest.entryId)"
               >
                 <LocateFixed class="h-3.5 w-3.5" />
                 <span>{{ t("ruleHistory.locate") }}</span>
@@ -235,7 +236,7 @@ function openIniDialog() {
             </p>
           </template>
           <p v-else class="sg-route-miss-text">
-            {{ t("ruleHistory.noInlineDynamicExtraRuleCould") }}
+            {{ t("ruleHistory.noInlineMatch") }}
           </p>
           <p
             v-if="preview.routeTest.validInput && preview.routeTest.skippedRulesets > 0"
@@ -392,7 +393,7 @@ function openIniDialog() {
                 class="sg-diff-item"
                 :class="[
                   'is-' + item.kind,
-                  { 'is-locatable': item.revertTarget.type === 'entry' && item.kind !== 'removed' },
+                  { 'is-locatable': item.revertTarget.type === 'profile' || (item.revertTarget.type === 'entry' && item.kind !== 'removed') },
                 ]"
                 @click="handleDiffRowClick(item)"
               >

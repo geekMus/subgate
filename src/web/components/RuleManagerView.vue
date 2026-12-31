@@ -40,7 +40,6 @@ import {
   ScanSearch,
   Search,
   Send,
-  Sparkles,
   Trash2,
   Upload,
 } from "lucide-vue-next";
@@ -58,14 +57,17 @@ import {
   cloneData,
   computeRuleDiff,
   createEmptyEntry,
+  expandLegacyEntries,
   insertEntriesBeforeFinal,
+  preserveLegacyEntries,
   renameGroupInSpec,
   type RuleDiffItem,
   type RuleDraftSnapshot,
   type RuleForkPayload,
+  type RuleKindFilter,
 } from "./rule-manager/ruleStudio";
 import RuleDiagnosticsPanel from "./rule-manager/RuleDiagnosticsPanel.vue";
-import RuleDynamicDrawer from "./rule-manager/RuleDynamicDrawer.vue";
+import RuleDynamicPanel from "./rule-manager/RuleDynamicPanel.vue";
 import RuleEntryTable from "./rule-manager/RuleEntryTable.vue";
 import RuleExportDialog from "./rule-manager/RuleExportDialog.vue";
 import RuleGroupSidebar, { type GroupFilterKey } from "./rule-manager/RuleGroupSidebar.vue";
@@ -80,6 +82,7 @@ import EmptyState from "./ui/EmptyState.vue";
 import UiButton from "./ui/UiButton.vue";
 import UiDialog from "./ui/UiDialog.vue";
 import UiPageLoading from "./ui/UiPageLoading.vue";
+import UiScrollArea from "./ui/UiScrollArea.vue";
 import UiSelect from "./ui/UiSelect.vue";
 import UiSwitch from "./ui/UiSwitch.vue";
 
@@ -116,7 +119,13 @@ type MobilePane = "rules" | "groups" | "dynamic" | "diag";
 const view = ref<ViewMode>("library");
 const mobilePane = ref<MobilePane>("rules");
 const diagOpen = ref(true);
-const dynamicDrawerOpen = ref(false);
+const kindFilter = ref<RuleKindFilter>("all");
+const kindTabs = computed(() => [
+  { value: "all", label: t("admin.all") },
+  { value: "inline", label: t("ruleEditor.inline") },
+  { value: "url", label: t("ruleEditor.remoteRuleset") },
+  { value: "ruleset", label: t("rules.localRuleSetTag") },
+] as const);
 const revisionDialogOpen = ref(false);
 const selectedGroupFilter = ref<GroupFilterKey>("__all__");
 const highlightedEntryId = ref("");
@@ -333,15 +342,19 @@ function detailToDraft(detail: DynamicRule | RuleDetail): RuleDraft {
   });
 }
 
+let legacyEntries: ReturnType<typeof expandLegacyEntries> = null;
+
 function draftPayload(): RuleDraftInput {
   const current = draft.value;
-  return {
+  const payload = {
     name: current.name.trim(),
     description: current.description.trim(),
     source: cloneData(current.source),
     spec: cloneData(current.spec),
     profile: cloneData(current.profile),
   };
+  preserveLegacyEntries(payload.spec, payload.profile, legacyEntries);
+  return payload;
 }
 
 const currentRuleId = computed(() => draft.value.id || "");
@@ -397,29 +410,22 @@ const targetOptions = computed(() => {
 });
 
 function applyBaseline() {
+  legacyEntries = expandLegacyEntries(draft.value.spec, draft.value.profile);
   savedSnapshot.value = makeSnapshot(draft.value);
   savedSignature.value = stableSerialize(draft.value);
   workspaceDirty.value = false;
 }
 
-const currentRuleForDiff = computed<DynamicRule>(() => ({
-  id: draft.value.id,
-  name: draft.value.name,
-  description: draft.value.description,
-  status: draft.value.status,
-  source: draft.value.source,
-  spec: draft.value.spec,
-  profile: draft.value.profile,
-  createdAt: draft.value.createdAt,
-  updatedAt: draft.value.updatedAt,
-  publishedAt: draft.value.publishedAt,
-}));
+const currentRuleForDiff = computed<DynamicRule>(() => {
+  const rule = draft.value;
+  return legacyEntries ? { ...rule, ...draftPayload() } : rule;
+});
 
 function setDetail(detail: RuleDetail) {
   draft.value = detailToDraft(detail);
   publicGroups.value = [...(detail.publicGroups ?? [])];
   publicUrl.value = detail.publicUrl ?? "";
-  currentIsPreset.value = Boolean(detail.isPreset || detail.id === PRESET_RULE_ID);
+  currentIsPreset.value = Boolean(detail.isPreset);
   currentPresetModifiedFlag.value = Boolean(detail.presetModified);
   applyBaseline();
 }
@@ -446,12 +452,13 @@ const exportTarget = ref<{
 const exportingRule = ref(false);
 
 async function exportCurrentRule(): Promise<void> {
+  const rule = currentRuleForDiff.value;
   exportTarget.value = {
     ruleId: currentRuleId.value || "",
     name: draft.value.name.trim() || t("inspection.unnamedRule"),
     description: draft.value.description,
-    spec: cloneData(draft.value.spec),
-    profile: cloneData(draft.value.profile),
+    spec: cloneData(rule.spec),
+    profile: cloneData(rule.profile),
   };
   exportDialogOpen.value = true;
 }
@@ -486,8 +493,7 @@ function handleOpenExistingRule(ruleId: string): void {
 function handleRuleImported(detail: RuleDetail): void {
   setDetail(detail);
   readOnlyMode.value = false;
-  selectedGroupFilter.value = "__all__";
-  mobilePane.value = "rules";
+  selectGroup("__all__");
   validation.value = null;
   preview.value = null;
   errorsName.value = "";
@@ -512,9 +518,10 @@ function enterNewDraft(response: RuleParseResponse) {
   };
   publicGroups.value = [];
   publicUrl.value = "";
+  currentIsPreset.value = false;
+  currentPresetModifiedFlag.value = false;
   readOnlyMode.value = false;
-  selectedGroupFilter.value = "__all__";
-  mobilePane.value = "rules";
+  selectGroup("__all__");
   validation.value = response.validation ?? null;
   preview.value = null;
   errorsName.value = "";
@@ -528,8 +535,7 @@ async function openRule(rule: RuleSummary, readOnly = false) {
     const detail = await api.ruleDetail(rule.id);
     setDetail(detail);
     readOnlyMode.value = readOnly;
-    selectedGroupFilter.value = "__all__";
-    mobilePane.value = "rules";
+    selectGroup("__all__");
     validation.value = null;
     preview.value = null;
     errorsName.value = "";
@@ -615,23 +621,29 @@ function revertDiffItem(item: RuleDiffItem) {
       ...draft.value.spec.groups.filter((g) => !baseNames.has(g.name)),
     ];
     draft.value.spec.groups = reordered;
-  } else if (target.type === "extraRules") {
-    draft.value.profile.extraRules = [...base.profile.extraRules];
   } else if (target.type === "profile") {
-    const currentExtra = [...draft.value.profile.extraRules];
-    draft.value.profile = {
-      ...cloneData(base.profile),
-      extraRules: currentExtra,
-    };
+    draft.value.profile = cloneData(base.profile);
   }
   recomputeDirtyNow();
   scheduleValidate(180);
   emit("notify", t("rules.revertedChange"), "ok");
 }
 
-function locateEntryById(entryId: string) {
-  selectedGroupFilter.value = "__all__";
+function selectGroup(key: GroupFilterKey) {
+  selectedGroupFilter.value = key;
+  selectKind("all");
+}
+
+function selectKind(kind: RuleKindFilter) {
+  if (selectedGroupFilter.value === "__final__" && (kind === "url" || kind === "ruleset")) {
+    selectedGroupFilter.value = "__all__";
+  }
+  kindFilter.value = kind;
   mobilePane.value = "rules";
+}
+
+function locateEntryById(entryId: string) {
+  selectGroup("__all__");
   flashHighlight(entryId);
 }
 
@@ -663,8 +675,7 @@ async function handleIncomingFork(payload: RuleForkPayload) {
       const detail = await api.ruleDetail(payload.ruleId);
       setDetail(detail);
       readOnlyMode.value = false;
-      selectedGroupFilter.value = "__all__";
-      mobilePane.value = "rules";
+      selectGroup("__all__");
       view.value = "workspace";
       void runValidate();
       emit("notify", t("rules.ruleOpenedEditing"), "ok");
@@ -791,35 +802,10 @@ function flashHighlight(entryId: string) {
 }
 
 function locateIssue(issue: RuleIssue) {
-  if (issue.field === "profile" || issue.field === "extraRules") {
-    if (issue.field === "extraRules") {
-      selectedGroupFilter.value = "__extra__";
-      mobilePane.value = "rules";
-    } else {
-      dynamicDrawerOpen.value = true;
-    }
-    return;
-  }
-  if (issue.entryId) {
-    selectedGroupFilter.value = "__all__";
-    mobilePane.value = "rules";
-    flashHighlight(issue.entryId);
-  }
-}
-
-function locateRuleValue(ruleValue: string) {
-  const normalized = ruleValue.trim().toLowerCase();
-  const matched = draft.value.spec.entries.find(
-    (entry) => entry.value.trim().toLowerCase() === normalized || normalized.startsWith(entry.value.trim().toLowerCase()),
-  );
-  if (matched) {
-    selectedGroupFilter.value = "__all__";
-    mobilePane.value = "rules";
-    flashHighlight(matched.id);
-  } else {
-    selectedGroupFilter.value = "__extra__";
-    mobilePane.value = "rules";
-  }
+  if (issue.entryId) locateEntryById(issue.entryId);
+  else if (issue.field === "profile") mobilePane.value = "dynamic";
+  else if (issue.field === "groups") mobilePane.value = "groups";
+  else selectGroup("__all__");
 }
 
 const INI_COPY_KEY = "rule-ini";
@@ -909,6 +895,11 @@ function onUpdateEntry(index: number, patch: Partial<RuleEntrySpec>) {
 
 function onBulkInsert(incoming: RuleEntrySpec[]) {
   if (readOnlyMode.value || !incoming.length) return;
+  if (incoming.some((entry) => entry.target !== selectedGroupFilter.value) && selectedGroupFilter.value !== "__all__") {
+    selectGroup("__all__");
+  } else if (incoming.some((entry) => entry.kind !== kindFilter.value)) {
+    selectKind("all");
+  }
   insertEntriesBeforeFinal(draft.value.spec.entries, incoming);
   if (incoming[0]) flashHighlight(incoming[0].id);
   emit("notify", t("rules.insertedCountRules", { count: incoming.length }), "ok");
@@ -942,15 +933,10 @@ function onBatchDelete(ids: string[]) {
   scheduleValidate(180);
 }
 
-function onUpdateExtraRules(rulesList: string[]) {
-  if (readOnlyMode.value) return;
-  draft.value.profile.extraRules = rulesList;
-}
-
 function onCreateGroup(group: RuleGroupSpec) {
   if (readOnlyMode.value) return;
   draft.value.spec.groups.push(group);
-  selectedGroupFilter.value = group.name;
+  selectGroup(group.name);
   emit("notify", t("rules.createdGroupName", { name: group.name }), "ok");
   scheduleValidate(180);
 }
@@ -1154,7 +1140,7 @@ function draftStatsFallback(): RuleStats {
     entryCount: entries.length,
     enabledEntries: enabled.length,
     urlEntries: enabled.filter((entry) => entry.kind === "url").length,
-    inlineEntries: enabled.filter((entry) => entry.kind !== "url").length,
+    inlineEntries: enabled.filter((entry) => entry.kind === "inline").length,
     groupCount: draft.value.spec.groups.length,
     extraRules: draft.value.profile.extraRules.length,
   };
@@ -1342,7 +1328,6 @@ function closeConfirm() {
   confirmAction = null;
 }
 
-const PRESET_RULE_ID = "subgate-default";
 const restoringPreset = ref(false);
 const currentPresetModified = computed(() =>
   Boolean(currentPresetModifiedFlag.value || workspaceDirty.value),
@@ -1396,7 +1381,7 @@ function requestResetCurrent() {
 function requestDeleteRule(rule: RuleSummary) {
   askConfirm(
     t("rules.deleteRule"),
-    rule.isPreset || rule.id === PRESET_RULE_ID
+    rule.isPreset
       ? t("rules.deletingNameAlsoRemovesItsLinked", {
           name: rule.name,
         })
@@ -1815,7 +1800,7 @@ onBeforeUnmount(() => {
                   >
                     {{ ruleStatusLabel(rule.status) }}
                   </el-tag>
-                  <el-tag v-if="rule.isPreset || rule.id === PRESET_RULE_ID" class="st-pill st-pill--accent">
+                  <el-tag v-if="rule.isPreset" class="st-pill st-pill--accent">
                     {{ t("common.preset") }}
                   </el-tag>
                 </div>
@@ -1845,17 +1830,13 @@ onBeforeUnmount(() => {
                   <div class="sg-rule-metrics">
                     <span class="sg-rule-metric">
                       <strong>
-                        {{ rule.stats.enabledEntries }}<template v-if="rule.stats.entryCount > rule.stats.enabledEntries"> / {{ rule.stats.entryCount }}</template>
+                        {{ rule.stats.enabledEntries + rule.stats.extraRules }}<template v-if="rule.stats.entryCount > rule.stats.enabledEntries"> / {{ rule.stats.entryCount + rule.stats.extraRules }}</template>
                       </strong>
                       <span>{{ t("inspection.ruleEntries") }}</span>
                     </span>
                     <span class="sg-rule-metric">
                       <strong>{{ rule.stats.groupCount }}</strong>
                       <span>{{ t("common.policyGroups") }}</span>
-                    </span>
-                    <span v-if="rule.stats.extraRules" class="sg-rule-metric">
-                      <strong>{{ rule.stats.extraRules }}</strong>
-                      <span>{{ t("common.dynamicExtras") }}</span>
                     </span>
                   </div>
                 </div>
@@ -1927,8 +1908,8 @@ onBeforeUnmount(() => {
                       </el-dropdown-item>
                       <el-dropdown-item
                         command="reset"
-                        :disabled="restoringPreset || !(rule.isPreset || rule.id === PRESET_RULE_ID) || !rule.presetModified"
-                        :title="!(rule.isPreset || rule.id === PRESET_RULE_ID) ? t('rules.resetUnavailableNonPreset') : !rule.presetModified ? t('rules.resetUnavailableUnmodified') : t('admin.resetPreset')"
+                        :disabled="restoringPreset || !rule.isPreset || !rule.presetModified"
+                        :title="!rule.isPreset ? t('rules.resetUnavailableNonPreset') : !rule.presetModified ? t('rules.resetUnavailableUnmodified') : t('admin.resetPreset')"
                       >
                         <span class="sg-rule-menu-item">
                           <RotateCcw class="h-3.5 w-3.5" />
@@ -2010,16 +1991,6 @@ onBeforeUnmount(() => {
                 type="button"
                 variant="quiet"
                 size="sm"
-                class="sg-desktop-only-btn"
-                @click="dynamicDrawerOpen = true"
-              >
-                <Sparkles class="h-3.5 w-3.5" />
-                <span>{{ t("inspection.dynamicPolicy") }}</span>
-              </UiButton>
-              <UiButton
-                type="button"
-                variant="quiet"
-                size="sm"
                 :loading="inspectingKey === '__current__'"
                 :disabled="Boolean(inspectingKey) && inspectingKey !== '__current__'"
                 :title="t('common.ruleInspector')"
@@ -2062,7 +2033,7 @@ onBeforeUnmount(() => {
                   <Send class="h-3.5 w-3.5" />
                   <span>{{ t("rules.publish") }}</span>
                 </UiButton>
-                <UiButton v-else type="button" variant="primary" size="sm" @click="openPublicDialog">
+                <UiButton v-else type="button" variant="primary" size="sm" class="sg-head-config" :aria-label="t('common.ruleConfig')" :title="t('common.ruleConfig')" @click="openPublicDialog">
                   <Globe class="h-3.5 w-3.5" />
                   <span>{{ t("common.ruleConfig") }}</span>
                 </UiButton>
@@ -2177,16 +2148,16 @@ onBeforeUnmount(() => {
 
       <!-- Mobile pane switcher -->
       <div class="sg-mobile-tabs" role="tablist">
-        <button type="button" role="tab" :class="{ 'is-active': mobilePane === 'rules' }" @click="mobilePane = 'rules'">
+        <button type="button" role="tab" :aria-selected="mobilePane === 'rules'" :class="{ 'is-active': mobilePane === 'rules' }" @click="mobilePane = 'rules'">
           {{ t("common.rule") }}
         </button>
-        <button type="button" role="tab" :class="{ 'is-active': mobilePane === 'groups' }" @click="mobilePane = 'groups'">
+        <button type="button" role="tab" :aria-selected="mobilePane === 'groups'" :class="{ 'is-active': mobilePane === 'groups' }" @click="mobilePane = 'groups'">
           {{ t("common.policyGroups") }}
         </button>
-        <button type="button" role="tab" :class="{ 'is-active': mobilePane === 'dynamic' }" @click="mobilePane = 'dynamic'">
+        <button type="button" role="tab" :aria-selected="mobilePane === 'dynamic'" :class="{ 'is-active': mobilePane === 'dynamic' }" @click="mobilePane = 'dynamic'">
           {{ t("admin.dynamic") }}
         </button>
-        <button type="button" role="tab" :class="{ 'is-active': mobilePane === 'diag' }" @click="mobilePane = 'diag'">
+        <button type="button" role="tab" :aria-selected="mobilePane === 'diag'" :class="{ 'is-active': mobilePane === 'diag' }" @click="mobilePane = 'diag'">
           {{ t("rules.diagnosticsLabel") }}
         </button>
       </div>
@@ -2198,23 +2169,44 @@ onBeforeUnmount(() => {
           :class="{ 'is-mobile-visible': mobilePane === 'groups' }"
           :groups="draft.spec.groups"
           :entries="draft.spec.entries"
-          :extra-rule-count="draft.profile.extraRules.length"
-          :removed-groups="draft.profile.removedGroups"
           :selected-filter="selectedGroupFilter"
           :disabled="readOnlyMode"
-          @update:selected-filter="(key) => { selectedGroupFilter = key; mobilePane = 'rules'; }"
+          @update:selected-filter="selectGroup"
           @create-group="onCreateGroup"
           @update-group="onUpdateGroup"
           @move-group="onMoveGroup"
           @request-remove-group="requestRemoveGroup"
         />
 
-        <div class="sg-studio-center" :class="{ 'is-mobile-visible': mobilePane === 'rules' }">
+        <div class="sg-studio-center" :class="{ 'is-mobile-visible': mobilePane === 'rules' || mobilePane === 'dynamic' }">
+          <div class="sg-kind-tabs" :class="{ 'is-dynamic': mobilePane === 'dynamic' }" role="tablist" :aria-label="t('ruleEditor.filterRuleType')">
+            <button
+              v-for="tab in kindTabs"
+              :key="tab.value"
+              type="button"
+              role="tab"
+              :aria-selected="mobilePane !== 'dynamic' && kindFilter === tab.value"
+              @click="selectKind(tab.value)"
+            >
+              {{ tab.label }}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              class="sg-kind-dynamic"
+              :aria-selected="mobilePane === 'dynamic'"
+              @click="mobilePane = 'dynamic'"
+            >
+              {{ t("admin.dynamic") }}
+            </button>
+          </div>
           <RuleEntryTable
+            v-show="mobilePane !== 'dynamic'"
+            :key="currentRuleId"
+            :kind-filter="kindFilter"
             :entries="draft.spec.entries"
             :groups="draft.spec.groups"
             :rule-sets="ruleSets"
-            :extra-rules="draft.profile.extraRules"
             :selected-filter="selectedGroupFilter"
             :target-options="targetOptions"
             :issues="issues"
@@ -2229,19 +2221,17 @@ onBeforeUnmount(() => {
             @batch-target="onBatchTarget"
             @batch-enable="onBatchEnable"
             @batch-delete="onBatchDelete"
-            @update-extra-rules="onUpdateExtraRules"
             @focus-consumed="pendingFocusEntryId = ''"
             @validate="scheduleValidate(180)"
           />
-        </div>
-
-        <div class="sg-studio-dynamic-mobile" :class="{ 'is-mobile-visible': mobilePane === 'dynamic' }">
-          <RuleDynamicDrawer
-            :model-value="draft.profile"
-            :groups="draft.spec.groups"
-            :disabled="readOnlyMode"
-            @validate="scheduleValidate(180)"
-          />
+          <UiScrollArea v-if="mobilePane === 'dynamic'" class="sg-policy-scroll">
+            <RuleDynamicPanel
+              :model-value="draft.profile"
+              :groups="draft.spec.groups"
+              :disabled="readOnlyMode"
+              @validate="scheduleValidate(180)"
+            />
+          </UiScrollArea>
         </div>
 
         <RuleDiagnosticsPanel
@@ -2264,7 +2254,7 @@ onBeforeUnmount(() => {
           @run-validate="runValidate"
           @refresh-preview="fetchPreview()"
           @locate-issue="locateIssue"
-          @locate-rule-value="locateRuleValue"
+          @locate-policy="mobilePane = 'dynamic'"
           @locate-entry-id="locateEntryById"
           @revert-diff-item="revertDiffItem"
           @revert-all-diff="revertAllDiff"
@@ -2303,27 +2293,6 @@ onBeforeUnmount(() => {
       @restored="handleRevisionRestored"
       @notify="(msg, tone) => emit('notify', msg, tone)"
     />
-
-    <!-- Dynamic policy dialog -->
-    <UiDialog
-      :open="dynamicDrawerOpen"
-      size="lg"
-      :title="t('inspection.dynamicPolicy')"
-      :description="t('rules.postProcessingRulesAppliedLiveClash')"
-      @update:open="(val) => { if (!val) { dynamicDrawerOpen = false; scheduleValidate(180); } }"
-    >
-      <RuleDynamicDrawer
-        :model-value="draft.profile"
-        :groups="draft.spec.groups"
-        :disabled="readOnlyMode"
-        @validate="scheduleValidate(180)"
-      />
-      <template #footer>
-        <UiButton type="button" variant="primary" size="sm" @click="dynamicDrawerOpen = false">
-          {{ t("admin.completed") }}
-        </UiButton>
-      </template>
-    </UiDialog>
 
     <RuleSourceDialog
       v-model:open="sourceDialogOpen"
@@ -3134,11 +3103,46 @@ onBeforeUnmount(() => {
   min-width: 0;
   min-height: 0;
   height: 100%;
+  overflow: hidden;
+  border: 1px solid var(--st-line);
+  border-radius: var(--st-r-xl);
+  background: var(--st-bg);
 }
 
-.sg-studio-dynamic-mobile {
-  display: none;
-  min-width: 0;
+.sg-kind-tabs {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--st-line);
+}
+
+.sg-kind-tabs button {
+  flex: 1 0 auto;
+  border-radius: var(--st-r-md);
+  padding: 6px 8px;
+  min-height: 32px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--st-ink-2);
+  cursor: pointer;
+}
+
+.sg-kind-tabs button:hover {
+  background: var(--st-bg-soft);
+}
+
+.sg-kind-tabs button[aria-selected="true"] {
+  background: var(--st-brand-soft);
+  color: var(--st-brand-text);
+  font-weight: 600;
+}
+
+.sg-policy-scroll {
+  min-height: 0;
+  flex: 1 1 0%;
+  padding: 12px;
 }
 
 .sg-remove-opt {
@@ -3207,6 +3211,22 @@ onBeforeUnmount(() => {
     display: grid;
   }
 
+  .sg-kind-tabs.is-dynamic,
+  .sg-kind-dynamic {
+    display: none;
+  }
+
+  .sg-kind-tabs button {
+    min-height: 36px;
+    padding-inline: 6px;
+  }
+
+  .sg-policy-scroll {
+    flex: none;
+    overflow: visible;
+    padding: 10px;
+  }
+
   .sg-studio-grid,
   .sg-studio-grid.has-diag {
     flex: none;
@@ -3217,7 +3237,6 @@ onBeforeUnmount(() => {
 
   .sg-studio-sidebar,
   .sg-studio-center,
-  .sg-studio-dynamic-mobile,
   .sg-studio-diag {
     display: none;
     height: auto;
@@ -3226,7 +3245,6 @@ onBeforeUnmount(() => {
 
   .sg-studio-sidebar.is-mobile-visible,
   .sg-studio-center.is-mobile-visible,
-  .sg-studio-dynamic-mobile.is-mobile-visible,
   .sg-studio-diag.is-mobile-visible {
     display: flex;
     flex-direction: column;
@@ -3255,21 +3273,35 @@ onBeforeUnmount(() => {
   }
 
   .sg-head-primary {
+    flex-wrap: wrap;
+    min-width: 0;
     margin-left: auto;
   }
 
   .sg-head-actions :deep(.el-button) {
-    min-height: 34px;
+    min-height: 36px;
   }
 
   .sg-head-actions .sg-rule-more-btn.el-button {
-    width: 34px;
-    min-width: 34px;
-    height: 34px;
-    min-height: 34px;
+    width: 36px;
+    min-width: 36px;
+    height: 36px;
+    min-height: 36px;
   }
 
   .sg-head-sep {
+    display: none;
+  }
+}
+
+@media (max-width: 419px) {
+  .sg-head-config.el-button {
+    width: 36px;
+    min-width: 36px;
+    padding: 0;
+  }
+
+  .sg-head-config svg + span {
     display: none;
   }
 }

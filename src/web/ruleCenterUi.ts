@@ -176,7 +176,7 @@ export function capabilityLabel(id: string): string {
     case "globalProxy":
       return t("inspection.overseasProxy");
     case "extraRules":
-      return t("inspection.dynamicExtraRules");
+      return t("common.inlineRules");
     default:
       return id;
   }
@@ -202,7 +202,7 @@ export function dynamicFeatureLabel(feature: string): string {
     case "selectorPolicy":
       return t("inspection.selectorPolicy");
     case "extraRules":
-      return t("inspection.dynamicExtraRules");
+      return t("common.inlineRules");
     case "aliases":
       return t("inspection.customKeyword");
     default:
@@ -219,7 +219,7 @@ export function evidenceText(item: EvidenceItem): string {
         ? `${t("inspection.selectors")} ${item.label} → ${item.target}`
         : `${t("inspection.selectors")} ${item.label}`;
     case "extra":
-      return `${t("inspection.extraRules")} ${item.label}`;
+      return item.label;
     case "ruleset":
     case "inline":
       return item.target ? `${item.label} → ${item.target}` : item.label;

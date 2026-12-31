@@ -31,7 +31,8 @@ pub const LEGACY_DEFAULT_RULE_DESCRIPTIONS: &[&str] = &[
 pub const MAX_DYNAMIC_RULES: usize = 100;
 pub const MAX_RULE_NAME_CHARS: usize = 200;
 pub const MAX_RULE_DESCRIPTION_CHARS: usize = 240;
-pub const MAX_RULE_ENTRIES: usize = 500;
+// The editor combines up to 500 existing entries and 200 legacy profile lines.
+pub const MAX_RULE_ENTRIES: usize = 500 + MAX_EXTRA_RULES;
 pub const MAX_RULE_GROUPS: usize = 200;
 pub const MAX_RULE_VALUE_CHARS: usize = 2048;
 pub const MAX_INLINE_RULE_CHARS: usize = 512;
@@ -902,6 +903,9 @@ pub fn normalize_dynamic_rule(
     rule.profile = crate::region_policy::normalize_rule_postprocess(std::mem::take(
         &mut rule.profile,
     ))?;
+    if rule.spec.entries.len() + rule.profile.extra_rules.len() > MAX_RULE_ENTRIES {
+        return Err(format!("规则条目不能超过 {MAX_RULE_ENTRIES} 条"));
+    }
     let now = now_ms_u64();
     if rule.created_at == 0 {
         rule.created_at = now;
@@ -1371,7 +1375,11 @@ fn spec_stats(spec: &RuleSpec, profile: &RulePostprocessProfile) -> RuleStats {
         .iter()
         .filter(|entry| entry.enabled && entry.kind.trim().eq_ignore_ascii_case("url"))
         .count();
-    let inline_entries = enabled_entries.saturating_sub(url_entries);
+    let inline_entries = spec
+        .entries
+        .iter()
+        .filter(|entry| entry.enabled && entry.kind.trim().eq_ignore_ascii_case("inline"))
+        .count();
     let extra_rules = profile
         .extra_rules
         .iter()
@@ -1446,7 +1454,7 @@ pub fn validate_spec_with_rule_sets(
 ) -> RuleValidation {
     let mut issues: Vec<RuleIssue> = Vec::new();
     let stats = spec_stats(spec, profile);
-    if spec.entries.len() > MAX_RULE_ENTRIES {
+    if spec.entries.len() + profile.extra_rules.len() > MAX_RULE_ENTRIES {
         issues.push(issue(
             "error",
             "spec.tooManyEntries",

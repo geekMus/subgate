@@ -5,6 +5,9 @@ import type {
   RulePostprocessProfile,
   RuleSpec,
 } from "@shared/types";
+import { isFinalEntry } from "../../ruleGroups";
+
+export type RuleKindFilter = "all" | "inline" | "url" | "ruleset";
 
 export interface RuleDraftSnapshot {
   name: string;
@@ -32,7 +35,6 @@ export type RuleDiffRevertTarget =
   | { type: "entryOrder" }
   | { type: "group"; groupName: string }
   | { type: "groupOrder" }
-  | { type: "extraRules" }
   | { type: "profile" };
 
 export interface RuleDiffItem {
@@ -191,12 +193,6 @@ export function cloneData<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
 }
 
-export function isFinalEntry(entry: Pick<RuleEntrySpec, "value" | "kind">): boolean {
-  if (entry.kind === "url") return false;
-  const trimmed = entry.value.trim().replace(/^\[\]/, "");
-  return /^(FINAL|MATCH)(?:\s|,|$)/i.test(trimmed);
-}
-
 export function createEntryId(prefix = "custom"): string {
   const rand = Math.random().toString(36).slice(2, 7);
   return `${prefix}-${Date.now().toString(36)}-${rand}`;
@@ -232,8 +228,7 @@ export function insertEntriesBeforeFinal(
   entries: RuleEntrySpec[],
   incoming: RuleEntrySpec[],
 ): number {
-  const finalIndex = entries.findIndex((item) => isFinalEntry(item));
-  const at = finalIndex >= 0 ? finalIndex : entries.length;
+  const at = insertIndexBeforeFinal(entries);
   entries.splice(at, 0, ...incoming);
   return at;
 }
@@ -355,32 +350,52 @@ export function parseBulkRuleText(
   return { entries: out, skipped };
 }
 
-export function formatExtraRuleParts(rule: string): { value: string; target: string } {
-  const parts = rule.split(",").map((p) => p.trim());
-  if (parts.length < 3) return { value: rule.trim(), target: "" };
-  const last = parts[parts.length - 1] ?? "";
-  if (last.toLowerCase() === "no-resolve" && parts.length >= 4) {
-    return {
-      target: parts[parts.length - 2] ?? "",
-      value: [...parts.slice(0, parts.length - 2), last].join(","),
-    };
+// Older profiles appended Clash lines just before the first enabled fallback.
+// Present those lines in the same order as ordinary, individually editable entries.
+export function expandLegacyEntries(spec: RuleSpec, profile: RulePostprocessProfile) {
+  const originals = profile.extraRules;
+  if (!originals?.length) return null;
+  const used = new Set(spec.entries.map((entry) => entry.id));
+  const entries: RuleEntrySpec[] = [];
+  for (const raw of originals) {
+    if (!raw.trim()) continue;
+    const parts = raw.split(",").map((part) => part.trim());
+    const [target] = parts.splice(2, 1);
+    let index = entries.length + 1;
+    while (used.has(`legacy-${index}`)) index += 1;
+    const id = `legacy-${index}`;
+    used.add(id);
+    entries.push({
+      id,
+      kind: "inline",
+      enabled: true,
+      value: parts.join(","),
+      target: target ?? "",
+    });
   }
-  return {
-    target: last,
-    value: parts.slice(0, parts.length - 1).join(","),
-  };
+  const at = insertIndexBeforeFinal(spec.entries);
+  spec.entries.splice(at, 0, ...entries);
+  profile.extraRules = [];
+  return { originals, entries: cloneData(entries) };
 }
 
-export function composeExtraRule(value: string, target: string): string {
-  const v = value.trim();
-  const tg = target.trim();
-  if (!v) return "";
-  if (!tg) return v;
-  const parts = v.split(",").map((p) => p.trim()).filter(Boolean);
-  if (parts.length >= 2 && parts[parts.length - 1]?.toLowerCase() === "no-resolve") {
-    return [...parts.slice(0, parts.length - 1), tg, "no-resolve"].join(",");
-  }
-  return `${v},${tg}`;
+function insertIndexBeforeFinal(entries: RuleEntrySpec[]) {
+  const index = entries.findIndex((entry) => entry.enabled && isFinalEntry(entry));
+  return index < 0 ? entries.length : index;
+}
+
+// Saving unrelated changes must not expose unchanged post-processing rules in the public INI.
+export function preserveLegacyEntries(
+  spec: RuleSpec,
+  profile: RulePostprocessProfile,
+  legacy: ReturnType<typeof expandLegacyEntries>,
+) {
+  if (!legacy) return;
+  const end = insertIndexBeforeFinal(spec.entries);
+  const start = end - legacy.entries.length;
+  if (start < 0 || legacy.entries.some((entry, index) => !sameEntry(entry, spec.entries[start + index]!))) return;
+  spec.entries.splice(start, legacy.entries.length);
+  profile.extraRules = [...legacy.originals];
 }
 
 export function suggestTemplateTarget(
@@ -425,6 +440,10 @@ export function formatRegionPreview(
     list.push(fallbackName.trim() || t("ruleEditor.otherNodes"));
   }
   return list;
+}
+
+function sameEntry(a: RuleEntrySpec, b: RuleEntrySpec) {
+  return a.id === b.id && a.kind === b.kind && a.enabled === b.enabled && a.value === b.value && a.target === b.target;
 }
 
 function sameStringArray(a: string[], b: string[]): boolean {
@@ -497,12 +516,7 @@ export function computeRuleDiff(
         detail: `→ ${entry.target}`,
         revertTarget: { type: "entry", entryId: entry.id },
       });
-    } else if (
-      prev.value !== entry.value ||
-      prev.target !== entry.target ||
-      prev.enabled !== entry.enabled ||
-      prev.kind !== entry.kind
-    ) {
+    } else if (!sameEntry(prev, entry)) {
       items.push({
         kind: "modified",
         section: "entry",
@@ -583,21 +597,7 @@ export function computeRuleDiff(
     });
   }
 
-  if (!sameStringArray(base.profile.extraRules, current.profile.extraRules)) {
-    const baseExtra = base.profile.extraRules.length;
-    const currExtra = current.profile.extraRules.length;
-    items.push({
-      kind: "modified",
-      section: "policy",
-      label: t("inspection.dynamicExtraRules"),
-      detail: `${baseExtra} → ${currExtra}`,
-      revertTarget: { type: "extraRules" },
-    });
-  }
-
-  const baseProfileRest = { ...base.profile, extraRules: [] };
-  const currProfileRest = { ...current.profile, extraRules: [] };
-  if (JSON.stringify(baseProfileRest) !== JSON.stringify(currProfileRest)) {
+  if (JSON.stringify(base.profile) !== JSON.stringify(current.profile)) {
     items.push({
       kind: "modified",
       section: "policy",

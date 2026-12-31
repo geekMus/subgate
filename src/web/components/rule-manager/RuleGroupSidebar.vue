@@ -2,17 +2,16 @@
 import { t } from "@shared/i18n";
 import type { RuleEntrySpec, RuleGroupSpec } from "@shared/types";
 import {
-  EyeOff,
   GripVertical,
   Layers,
   ListFilter,
   Pencil,
   Plus,
   Search,
-  Sparkles,
   Trash2,
 } from "lucide-vue-next";
 import { computed, reactive, ref } from "vue";
+import { isFinalEntry } from "../../ruleGroups";
 import { groupMemberLabel } from "../../ruleCenterUi";
 import {
   BUILTIN_GROUP_TARGETS,
@@ -26,14 +25,12 @@ import UiDialog from "../ui/UiDialog.vue";
 import UiScrollArea from "../ui/UiScrollArea.vue";
 import UiSelect from "../ui/UiSelect.vue";
 
-export type GroupFilterKey = "__all__" | "__extra__" | "__final__" | string;
+export type GroupFilterKey = "__all__" | "__final__" | string;
 
 const props = withDefaults(
   defineProps<{
     groups: RuleGroupSpec[];
     entries: RuleEntrySpec[];
-    extraRuleCount: number;
-    removedGroups: string[];
     selectedFilter: GroupFilterKey;
     disabled?: boolean;
   }>(),
@@ -50,14 +47,7 @@ const emit = defineEmits<{
 
 const searchQuery = ref("");
 
-const finalCount = computed(
-  () =>
-    props.entries.filter(
-      (entry) =>
-        entry.kind !== "url" &&
-        /^(FINAL|MATCH)(?:\s|,|$)/i.test(entry.value.trim().replace(/^\[\]/, "")),
-    ).length,
-);
+const finalCount = computed(() => props.entries.filter(isFinalEntry).length);
 
 const groupCounts = computed(() => {
   const counts = new Map<string, number>();
@@ -68,22 +58,6 @@ const groupCounts = computed(() => {
   }
   return counts;
 });
-
-const removedSet = computed(() => new Set(props.removedGroups.map((g) => g.trim())));
-
-function isMarkedRemoved(name: string): boolean {
-  if (removedSet.value.has(name)) return true;
-  return props.removedGroups.some((pattern) => {
-    const p = pattern.trim();
-    if (!p.includes("*")) return false;
-    const escaped = p.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replaceAll("*", ".*");
-    try {
-      return new RegExp(`^${escaped}$`).test(name);
-    } catch {
-      return false;
-    }
-  });
-}
 
 const filteredGroups = computed(() => {
   const q = searchQuery.value.trim().toLowerCase();
@@ -337,17 +311,7 @@ function selectFilter(key: GroupFilterKey) {
       >
         <ListFilter class="h-3.5 w-3.5 shrink-0" />
         <span class="flex-1 truncate text-left">{{ t("ruleEditor.allRules") }}</span>
-        <span class="sg-chip-count">{{ entries.length + extraRuleCount }}</span>
-      </button>
-      <button
-        type="button"
-        class="sg-nav-item"
-        :class="{ 'is-active': selectedFilter === '__extra__' }"
-        @click="selectFilter('__extra__')"
-      >
-        <Sparkles class="h-3.5 w-3.5 shrink-0" />
-        <span class="flex-1 truncate text-left">{{ t("common.dynamicExtras") }}</span>
-        <span class="sg-chip-count">{{ extraRuleCount }}</span>
+        <span class="sg-chip-count">{{ entries.length }}</span>
       </button>
       <button
         v-if="finalCount > 0"
@@ -387,7 +351,6 @@ function selectFilter(key: GroupFilterKey) {
         class="sg-group-card"
         :class="{
           'is-active': selectedFilter === group.name,
-          'is-removed': isMarkedRemoved(group.name),
           'is-drag-ghost': groupDrag.dragFrom.value === visIdx,
         }"
         @click="selectFilter(group.name)"
@@ -406,11 +369,6 @@ function selectFilter(key: GroupFilterKey) {
           <div class="sg-group-card-info">
             <div class="sg-group-card-name-row">
               <span class="sg-group-card-name" :title="group.name">{{ group.name }}</span>
-              <EyeOff
-                v-if="isMarkedRemoved(group.name)"
-                class="h-3.5 w-3.5 shrink-0 sg-removed-icon"
-                :title="t('ruleEditor.markedRemovalDynamicOutput')"
-              />
             </div>
             <div class="sg-group-card-meta">
               <span class="mono">{{ group.kind }}</span>
@@ -700,10 +658,6 @@ function selectFilter(key: GroupFilterKey) {
   background: var(--st-brand-soft);
 }
 
-.sg-group-card.is-removed {
-  opacity: 0.65;
-}
-
 .sg-group-card.is-drag-ghost {
   opacity: 0.34;
   border-style: dashed;
@@ -769,10 +723,6 @@ function selectFilter(key: GroupFilterKey) {
   color: var(--st-ink);
   word-break: break-word;
   line-height: 1.35;
-}
-
-.sg-removed-icon {
-  color: var(--st-warn);
 }
 
 .sg-group-card-meta {

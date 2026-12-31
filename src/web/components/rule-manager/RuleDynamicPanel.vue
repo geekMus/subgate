@@ -4,7 +4,7 @@ import type {
   RuleGroupSpec,
   RulePostprocessProfile,
 } from "@shared/types";
-import { ChevronDown, ChevronUp, Info, Plus, Sparkles, Trash2 } from "lucide-vue-next";
+import { ChevronDown, ChevronUp, Plus, Trash2 } from "lucide-vue-next";
 import { computed, ref } from "vue";
 import { formatRegionPreview } from "./ruleStudio";
 import UiButton from "../ui/UiButton.vue";
@@ -231,51 +231,11 @@ const toleranceValue = computed<string>({
 </script>
 
 <template>
-  <div class="space-y-3">
-    <!-- Top orientation & live status bar -->
-    <div class="sg-dyn-guide">
-      <div class="flex items-start gap-2">
-        <Info class="mt-0.5 h-3.5 w-3.5 shrink-0 text-brand-text" />
-        <div class="min-w-0 flex-1 space-y-1.5">
-          <p class="text-xs leading-relaxed text-ink-2">
-            {{ t("ruleEditor.serverGeoOnly") }}
-          </p>
-          <p class="text-xs leading-relaxed text-ink-2">
-            {{ t("ruleEditor.leaveDefaultsIfUnsureCloseDialog") }}
-          </p>
-          <div class="flex flex-wrap items-center gap-1.5">
-            <span class="sg-status-pill" :class="{ 'is-on': modelValue.preventDnsLeak }">
-              {{ modelValue.preventDnsLeak ? t("ruleEditor.dnsLeakGuard") : t("ruleEditor.dnsLeakGuardOff") }}
-            </span>
-            <span class="sg-status-pill" :class="{ 'is-on': modelValue.autoRenameNodes }">
-              {{ modelValue.autoRenameNodes ? t("ruleEditor.autoRenameOn") : t("ruleEditor.autoRenameOff") }}
-            </span>
-            <span class="sg-status-pill" :class="{ 'is-on': modelValue.removedGroups.length > 0 }">
-              {{ t("ruleEditor.hiddenGroupsCount", { count: modelValue.removedGroups.length }) }}
-            </span>
-            <span class="sg-status-pill" :class="{ 'is-on': configuredSelectorCount > 0 }">
-              {{ t("ruleEditor.advancedSelectorsCount", { count: configuredSelectorCount }) }}
-            </span>
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <!-- 1. Common switches -->
+  <div class="sg-dyn">
     <section class="sg-dyn-card">
-      <div class="flex items-start gap-2.5">
-        <span class="st-head-icon st-head-icon--violet shrink-0">
-          <Sparkles class="h-3.5 w-3.5" />
-        </span>
-        <div>
-          <h4 class="st-settings-block-title">{{ t("ruleEditor.commonSwitches") }}</h4>
-          <p class="st-settings-block-desc">
-            {{ t("ruleEditor.mostSetupsOnlyNeedTheseSwitches") }}
-          </p>
-        </div>
-      </div>
-
-      <div class="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+      <h4 class="st-settings-block-title">{{ t("inspection.dynamicPolicy") }}</h4>
+      <p class="st-settings-block-desc">{{ t("ruleEditor.dynamicPolicyScope") }}</p>
+      <div class="sg-dyn-grid mt-3 gap-2.5">
         <div class="sg-dyn-switch-row">
           <div class="min-w-0">
             <div class="flex items-center gap-1">
@@ -486,11 +446,11 @@ const toleranceValue = computed<string>({
       <div>
         <h4 class="st-settings-block-title">{{ t("ruleEditor.regionGroupNamingPreview") }}</h4>
         <p class="st-settings-block-desc">
-          {{ t("ruleEditor.regionNamesHint") }}
+          {{ t("ruleEditor.serverGeoOnly") }}
         </p>
       </div>
 
-      <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 mt-3">
+      <div class="sg-dyn-grid gap-3 mt-3">
         <div>
           <label class="st-label">{{ t("ruleEditor.regionGroupNamingFormat") }}</label>
           <el-input
@@ -632,7 +592,7 @@ const toleranceValue = computed<string>({
         <ChevronDown v-else class="h-4 w-4 shrink-0 text-ink-3" />
       </button>
       <UiCollapse :open="templateOpen">
-        <div class="grid grid-cols-1 gap-3 pt-3 sm:grid-cols-2">
+        <div class="sg-dyn-grid gap-3 pt-3">
           <div>
             <label class="st-label">{{ t("ruleEditor.testType") }}</label>
             <UiSelect
@@ -674,36 +634,27 @@ const toleranceValue = computed<string>({
 </template>
 
 <style scoped>
-.sg-dyn-guide {
-  border: 1px solid var(--st-brand-line);
-  border-radius: var(--st-r-xl);
-  background: color-mix(in srgb, var(--st-brand-soft) 55%, var(--st-bg));
-  padding: 11px 13px;
+.sg-dyn {
+  container-type: inline-size;
+  overflow-wrap: anywhere;
+  padding: 2px;
 }
 
-.sg-status-pill {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 8px;
-  border-radius: 999px;
-  border: 1px solid var(--st-line);
-  background: var(--st-bg);
-  color: var(--st-ink-3);
-  font-size: 11px;
-  line-height: 1.4;
+.sg-dyn-card + .sg-dyn-card {
+  border-top: 1px solid var(--st-line);
+  margin-top: 16px;
+  padding-top: 16px;
 }
 
-.sg-status-pill.is-on {
-  border-color: var(--st-brand-line);
-  color: var(--st-brand-text);
-  font-weight: 500;
+.sg-dyn-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
 }
 
-.sg-dyn-card {
-  border: 1px solid var(--st-line);
-  border-radius: var(--st-r-xl);
-  background: var(--st-bg);
-  padding: 14px;
+@container (min-width: 560px) {
+  .sg-dyn-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 .sg-preview-chip {
@@ -729,6 +680,8 @@ const toleranceValue = computed<string>({
 }
 
 .sg-toggle-chip {
+  max-width: 100%;
+  white-space: normal;
   display: inline-flex;
   align-items: center;
   min-height: 30px;
@@ -850,5 +803,12 @@ const toleranceValue = computed<string>({
 }
 .sg-help-dot.is-warn {
   background: var(--st-warn);
+}
+
+@media (max-width: 1023px), (pointer: coarse) {
+  .sg-toggle-chip,
+  .sg-collapse-head {
+    min-height: 36px;
+  }
 }
 </style>

@@ -45,7 +45,14 @@ const props = defineProps<{
   report: RuleInspection;
 }>();
 
-const summary = computed(() => props.report.summary);
+const summary = computed(() => {
+  const report = props.report.summary;
+  return {
+    ...report,
+    inlineCount: report.inlineCount + report.extraCount,
+    dynamicFeatures: report.dynamicFeatures.filter((feature) => feature !== "extraRules"),
+  };
+});
 const routing = computed(() => props.report.routing);
 const isInternal = computed(() => props.report.targetKind === "internal");
 
@@ -211,7 +218,6 @@ const analysisNote = computed(() => {
       enabled: value.enabledEntries,
       inline: value.inlineCount,
       rulesets: value.rulesetCount,
-      extra: value.extraCount,
       groups: value.groupCount,
     },
   );
@@ -241,7 +247,6 @@ const entriesSummary = computed(() => {
     enabled: value.enabledEntries,
     rulesets: value.rulesetCount,
     inline: value.inlineCount,
-    extra: value.extraCount,
   });
 });
 
@@ -323,9 +328,8 @@ function entryKindDesc(kind: string): string {
     case "ruleset":
       return t("inspection.rulesets");
     case "inline":
-      return t("common.inlineRules");
     case "extra":
-      return t("common.dynamicExtras");
+      return t("common.inlineRules");
     case "rule":
       return t("common.rule");
     default:
@@ -334,9 +338,8 @@ function entryKindDesc(kind: string): string {
 }
 
 function entryKindBadgeClass(kind: string): string {
-  if (kind === "extra") return "ri-badge--violet";
   if (kind === "ruleset") return "ri-badge--brand";
-  if (kind === "inline") return "ri-badge--teal";
+  if (kind === "inline" || kind === "extra") return "ri-badge--teal";
   return "ri-badge--muted";
 }
 
@@ -428,8 +431,8 @@ function entryTags(tags?: string[]): string[] {
         <div class="ri-metric ri-tone--green">
           <span class="ri-metric-icon" aria-hidden="true"><ListPlus /></span>
           <div class="ri-metric-copy">
-            <span class="ri-metric-label">{{ t("inspection.dynamicExtraRules") }}</span>
-            <strong class="ri-metric-value">{{ summary.extraCount }}</strong>
+            <span class="ri-metric-label">{{ t("common.inlineRules") }}</span>
+            <strong class="ri-metric-value">{{ summary.inlineCount }}</strong>
           </div>
         </div>
       </div>

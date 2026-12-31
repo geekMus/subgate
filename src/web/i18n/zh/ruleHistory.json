@@ -45,7 +45,6 @@
   "locate": "定位",
   "locateList": "在列表中定位",
   "noChanges": "所选快照与当前规则内容一致，无行级差异",
-  "noInlineDynamicExtraRuleCould": "未匹配到可离线验证的内联规则或动态追加规则",
   "noIssuesFound": "没有发现需要处理的问题",
   "noPreviewAvailable": "暂无预览内容",
   "noProjectRulesFetchedYetChoose": "尚未拉取到项目规则，点击「立即刷新」重试。",
@@ -90,5 +89,6 @@
   "validating": "正在校验...",
   "viewDiff": "查看差异",
   "viewRevisionRetentionInfo": "查看版本保留说明",
-  "waitingValidate": "等待校验"
+  "waitingValidate": "等待校验",
+  "noInlineMatch": "未匹配到可离线验证的内联规则"
 }

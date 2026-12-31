@@ -32,7 +32,8 @@ function groupReference(member: string): string | null {
   return name || null;
 }
 
-function isFinalEntry(entry: RuleEntrySpec): boolean {
+export function isFinalEntry(entry: Pick<RuleEntrySpec, "value" | "kind">): boolean {
+  if (entry.kind !== "inline") return false;
   const value = entry.value.trim().replace(/^\[\]/, "");
   return /^(FINAL|MATCH)(?:\s|,|$)/i.test(value);
 }
