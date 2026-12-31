@@ -475,6 +475,12 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body),
     }),
+  importRuleFile: (file: File) =>
+    request<RuleDetail>(`/api/admin/rules/import?filename=${encodeURIComponent(file.name)}`, {
+      method: "POST",
+      headers: { "content-type": "application/octet-stream" },
+      body: file,
+    }),
   importRule: (payload: Record<string, unknown>) =>
     request<import("@shared/types").RuleDetail>("/api/admin/rules/import", {
       method: "POST",

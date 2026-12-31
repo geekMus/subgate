@@ -270,7 +270,6 @@ function runAction(command: LibraryAction, item: LibraryItem) {
     />
     <RuleSetDialogs
       ref="setDialogs"
-      :public-base-url="publicBaseUrl"
       @changed="emit('refresh')"
       @notify="(msg, tone) => emit('notify', msg, tone)"
     />

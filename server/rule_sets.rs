@@ -598,22 +598,6 @@ struct ParsedImportPayload {
     meta_description: Option<String>,
 }
 
-fn strip_known_rule_set_ext(raw: &str) -> &str {
-    for ext in [".list", ".txt", ".yaml", ".yml", ".json"] {
-        if let Some(stem) = raw.strip_suffix(ext)
-            && !stem.is_empty()
-        {
-            return stem;
-        }
-        if raw.len() > ext.len()
-            && raw[raw.len() - ext.len()..].eq_ignore_ascii_case(ext)
-        {
-            return &raw[..raw.len() - ext.len()];
-        }
-    }
-    raw
-}
-
 fn derive_name_from_source(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -632,7 +616,7 @@ fn derive_name_from_source(raw: &str) -> String {
             .unwrap_or(trimmed)
             .to_string()
     };
-    let stem = strip_known_rule_set_ext(last_segment.trim())
+    let stem = crate::rule_center::rule_file_stem(last_segment.trim(), &["list", "txt", "yaml", "yml", "json"])
         .trim()
         .replace(['_', '-'], " ");
     let collapsed = stem.split_whitespace().collect::<Vec<_>>().join(" ");

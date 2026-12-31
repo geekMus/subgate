@@ -4508,16 +4508,17 @@ fn standalone_provider_name(raw_stem: &str, used_lower: &mut HashSet<String>) ->
     candidate
 }
 
+pub(crate) fn rule_file_stem<'a>(name: &'a str, extensions: &[&str]) -> &'a str {
+    match name.rsplit_once('.') {
+        Some((stem, suffix)) if extensions.iter().any(|ext| suffix.eq_ignore_ascii_case(ext)) => stem,
+        _ => name,
+    }
+}
+
 fn url_provider_stem(raw_url: &str) -> &str {
     let without_query = raw_url.split(['?', '#']).next().unwrap_or(raw_url);
     let leaf = without_query.rsplit('/').next().unwrap_or("");
-    if leaf.len() >= 5 && leaf[leaf.len() - 5..].eq_ignore_ascii_case(".list") {
-        &leaf[..leaf.len() - 5]
-    } else if leaf.len() >= 4 && leaf[leaf.len() - 4..].eq_ignore_ascii_case(".txt") {
-        &leaf[..leaf.len() - 4]
-    } else {
-        leaf
-    }
+    rule_file_stem(leaf, &["list", "txt"])
 }
 
 fn collect_omitted_dynamic_policies(
@@ -5269,13 +5270,7 @@ fn derive_rule_name_from_url(raw_url: &str) -> String {
         .unwrap_or(trimmed)
         .trim_end_matches('/');
     let segment = without_query.rsplit('/').next().unwrap_or("").trim();
-    let stem = segment
-        .strip_suffix(".ini")
-        .or_else(|| segment.strip_suffix(".INI"))
-        .or_else(|| segment.strip_suffix(".json"))
-        .or_else(|| segment.strip_suffix(".JSON"))
-        .unwrap_or(segment)
-        .trim();
+    let stem = rule_file_stem(segment, &["ini", "json"]).trim();
     if stem.is_empty() {
         "导入规则".into()
     } else {
@@ -5291,34 +5286,48 @@ fn parse_ini_import_payload(
     if let Some((item, channel, _)) = crate::project_rules::match_public_url(settings, raw_url) {
         return preset_payload(item, channel, text);
     }
+    imported_ini(text, raw_url, RuleSourceInfo {
+        kind: "remote".into(),
+        group: "远程规则".into(),
+        url: raw_url.trim().to_string(),
+        ..Default::default()
+    })
+}
+
+fn imported_ini(
+    text: &str,
+    name_hint: &str,
+    mut source: RuleSourceInfo,
+) -> Result<RuleExportPayload, (StatusCode, String)> {
     let spec = parse_ini_content(text)
         .and_then(normalize_rule_spec)
         .map_err(|m| (StatusCode::BAD_REQUEST, m))?;
-    let name = normalize_rule_name(&derive_rule_name_from_url(raw_url))
+    let name = normalize_rule_name(&derive_rule_name_from_url(name_hint))
         .map_err(|m| (StatusCode::BAD_REQUEST, m))?;
+    source.label.clone_from(&name);
     Ok(RuleExportPayload {
         format: RULE_EXPORT_FORMAT.into(),
         version: RULE_EXPORT_VERSION,
         exported_at: now_ms_u64(),
         id: String::new(),
-        name: name.clone(),
+        name,
         description: String::new(),
         tags: Vec::new(),
-        source: normalize_source(RuleSourceInfo {
-            kind: "remote".into(),
-            label: name,
-            group: "远程规则".into(),
-            url: raw_url.trim().to_string(),
-            builtin_id: None,
-        }),
+        source: normalize_source(source),
         spec,
         profile: RulePostprocessProfile::default(),
     })
 }
 
+#[derive(Deserialize)]
+pub struct RuleImportQuery {
+    filename: Option<String>,
+}
+
 pub async fn import_rule_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
+    Query(query): Query<RuleImportQuery>,
     body: Bytes,
 ) -> Response {
     if let Some(response) = crate::admin::require_auth(&headers, &state) {
@@ -5326,6 +5335,26 @@ pub async fn import_rule_handler(
     }
     if body.len() > MAX_RULE_IMPORT_BYTES {
         return err_response(StatusCode::PAYLOAD_TOO_LARGE, "导入规则文件不能超过 2 MB");
+    }
+    // Local files use the original bytes so JSON escaping cannot push a valid
+    // upload past the 2 MiB limit. A file is data, never an import command.
+    if let Some(filename) = query.filename {
+        let Ok(text) = std::str::from_utf8(&body) else {
+            return err_response(StatusCode::BAD_REQUEST, "请选择 UTF-8 编码的规则文件");
+        };
+        let text = text.trim_start_matches('\u{feff}');
+        let parsed = if text.trim_start().starts_with('{') || filename.to_ascii_lowercase().ends_with(".json") {
+            parse_rule_import_payload(text.as_bytes())
+        } else {
+            imported_ini(text, &filename, RuleSourceInfo {
+                kind: "manual".into(),
+                ..Default::default()
+            })
+        };
+        return match parsed {
+            Ok(payload) => finish_import(&state, &headers, payload, None),
+            Err((status, message)) => err_response(status, &message),
+        };
     }
     let raw_value: serde_json::Value = match serde_json::from_slice(&body) {
         Ok(value) => value,
@@ -5355,13 +5384,14 @@ pub async fn import_rule_handler(
             Ok(text) => text,
             Err(message) => return err_response(StatusCode::BAD_REQUEST, &message),
         };
+        let fetched = fetched.trim_start_matches('\u{feff}');
         if fetched.trim_start().starts_with('{') {
             match parse_rule_import_payload(fetched.as_bytes()) {
                 Ok(parsed) => (parsed, None),
                 Err((status, message)) => return err_response(status, &message),
             }
         } else {
-            match parse_ini_import_payload(url, &fetched, &settings_snap) {
+            match parse_ini_import_payload(url, fetched, &settings_snap) {
                 Ok(parsed) => (parsed, None),
                 Err((status, message)) => return err_response(status, &message),
             }

@@ -183,7 +183,7 @@
   "presetColors": "Preset colors",
   "processing": "Processing",
   "processingProgress": "Processing...",
-  "projectPresets": "Project Presets",
+  "projectPresets": "Presets",
   "protocol": "Protocol",
   "publicBaseUrl": "Public Base URL",
   "publicPageDisabledPublicCreationApi": "Public page is disabled: the public creation API returns 404, while existing short links remain accessible",

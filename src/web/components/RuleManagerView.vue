@@ -418,11 +418,8 @@ async function exportRuleBySummary(rule: RuleSummary): Promise<void> {
   }
 }
 
-function handleOpenExistingRule(ruleId: string): void {
-  const target = rules.value.find((item) => item.id === ruleId);
-  if (target) {
-    void openRule(target, false);
-  }
+function handleOpenExistingRule(id: string) {
+  void openRule({ id });
 }
 
 function handleRuleImported(detail: RuleDetail): void {
@@ -465,7 +462,7 @@ function enterNewDraft(response: RuleParseResponse) {
   void runValidate();
 }
 
-async function openRule(rule: RuleSummary, readOnly = false) {
+async function openRule(rule: Pick<RuleSummary, "id">, readOnly = false) {
   try {
     const detail = await api.ruleDetail(rule.id);
     setDetail(detail);
@@ -1412,7 +1409,14 @@ function handleWorkspaceCommand(command: string | number | object) {
       void exportCurrentRule();
       break;
     case "import":
-      importDialogOpen.value = true;
+      recomputeDirtyNow();
+      if (workspaceDirty.value) {
+        askConfirm(t("rules.discardChanges"), t("rules.importLeaveWarning"), t("rules.discardChanges"), () => {
+          importDialogOpen.value = true;
+        });
+      } else {
+        importDialogOpen.value = true;
+      }
       break;
     case "reset":
       requestResetCurrent();
@@ -1452,6 +1456,7 @@ watch(
 function onKeydown(event: KeyboardEvent) {
   if (view.value !== "workspace" || !workspaceDirty.value) return;
   if (
+    importDialogOpen.value ||
     publishDialogOpen.value ||
     publicDialogOpen.value ||
     shareTarget.value ||

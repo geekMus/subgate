@@ -1,476 +1,392 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
-import { FileJson, FileUp, Link2, Sparkles, Upload } from "lucide-vue-next";
 import { t } from "@shared/i18n";
-import type { ProjectRulesReport, RuleDetail, RuleSummary } from "@shared/types";
-import {
-  buildMergedPresetCards,
-  findExistingPresetRule,
-  type MergedPresetCard,
-} from "./presetMatch";
-import ProjectPresetImportList from "./ProjectPresetImportList.vue";
-import { api, ApiError } from "../../api";
-import { copyToClipboard } from "../../clipboard";
+import type { RuleDetail, RuleSetImportInput, RuleSetImportResponse, RuleSummary } from "@shared/types";
+import { FileCheck2, FileUp, Link2, Package, Upload } from "lucide-vue-next";
+import { computed, ref, useId, useTemplateRef, watch } from "vue";
+import { api } from "../../api";
 import UiButton from "../ui/UiButton.vue";
+import UiCheckbox from "../ui/UiCheckbox.vue";
 import UiDialog from "../ui/UiDialog.vue";
+import UiSelect from "../ui/UiSelect.vue";
+import ProjectPresetImportList from "./ProjectPresetImportList.vue";
+import { buildMergedPresetCards, findExistingPresetRule, type PresetChannel, type PresetReport } from "./presetMatch";
+import { ruleSetBehaviors } from "./ruleLibrary";
 
-const MAX_IMPORT_BYTES = 2 * 1024 * 1024;
-
-const props = withDefaults(
-  defineProps<{
-    open: boolean;
-    existingRules?: readonly Pick<RuleSummary, "id" | "source">[];
-  }>(),
-  { existingRules: () => [] },
-);
-
+type ImportTab = "preset" | "url" | "file";
+const props = withDefaults(defineProps<{
+  open: boolean;
+  ruleSet?: boolean;
+  existingRules?: readonly Pick<RuleSummary, "id" | "source">[];
+}>(), { existingRules: () => [] });
 const emit = defineEmits<{
   "update:open": [value: boolean];
   imported: [detail: RuleDetail];
-  openExisting: [ruleId: string];
-  notify: [message: string, kind?: "ok" | "err"];
+  setImported: [result: RuleSetImportResponse];
+  openExisting: [id: string];
+  notify: [msg: string, tone?: "ok" | "err"];
 }>();
 
-type ImportTab = "preset" | "url" | "file";
-
+const tabs = computed(() => [
+  { id: "preset", label: t("admin.projectPresets"), icon: Package },
+  { id: "url", label: t("ruleHistory.remoteUrl"), icon: Link2 },
+  { id: "file", label: t("ruleHistory.localFile"), icon: FileUp },
+] as const);
 const activeTab = ref<ImportTab>("preset");
-const presetReport = ref<ProjectRulesReport | null>(null);
-const presetLoading = ref(false);
-const presetRefreshing = ref(false);
-const busyAction = ref<string | null>(null);
-const importUrl = ref("");
-const urlImporting = ref(false);
-const fileImporting = ref(false);
-const dragActive = ref(false);
-const errorMessage = ref("");
-const fileInputRef = ref<HTMLInputElement | null>(null);
+const report = ref<PresetReport | null>(null);
+const loading = ref(false);
+const busyKey = ref("");
+const error = ref("");
+const catalogError = ref("");
+const url = ref("");
+const urlId = useId();
+const name = ref("");
+const nameId = useId();
+const behavior = ref("auto");
+const skipInvalid = ref(false);
+const fileInput = useTemplateRef("fileInput");
+const file = ref<File | null>(null);
+const dragging = ref(false);
+const accepted = computed(() => props.ruleSet ? ".list,.txt,.yaml,.yml,.json" : ".ini,.json");
+const formats = computed(() => props.ruleSet ? t("rules.setImportFormats") : t("rules.ruleImportFormats"));
+const behaviorOptions = computed(() => [
+  { value: "auto", label: t("admin.autoDetect") },
+  ...ruleSetBehaviors(),
+]);
+const presetCards = computed(() => buildMergedPresetCards(
+  report.value,
+  (id, channel, sourceUrl) => findExistingPresetRule(props.existingRules, id, channel, sourceUrl)?.id ?? null,
+  true,
+));
 
-const presetCards = computed<MergedPresetCard[]>(() =>
-  buildMergedPresetCards(
-    presetReport.value,
-    (id, channel, publicUrl) =>
-      findExistingPresetRule(props.existingRules, id, channel, publicUrl)?.id ?? null,
-  ),
-);
-
-async function loadPresets(): Promise<void> {
-  presetLoading.value = true;
-  errorMessage.value = "";
+let requestId = 0;
+async function loadPresets(refresh = false) {
+  const request = ++requestId;
+  loading.value = true;
+  catalogError.value = "";
+  error.value = "";
   try {
-    presetReport.value = await api.projectRules();
+    const fetchReport = props.ruleSet
+      ? (refresh ? api.refreshRuleSetPresets : api.ruleSetPresets)
+      : (refresh ? api.refreshProjectRules : api.projectRules);
+    const result = await fetchReport();
+    if (request === requestId) report.value = result;
   } catch (err) {
-    errorMessage.value = err instanceof ApiError ? err.message : String(err);
+    if (request === requestId) catalogError.value = err instanceof Error ? err.message : t("common.unknownError");
   } finally {
-    presetLoading.value = false;
+    if (request === requestId) loading.value = false;
   }
 }
 
-async function refreshPresets(): Promise<void> {
-  presetRefreshing.value = true;
-  errorMessage.value = "";
-  try {
-    const next = await api.refreshProjectRules();
-    presetReport.value = presetReport.value ? { ...presetReport.value, ...next } : next;
-    emit("notify", t("ruleHistory.projectRulesRefreshed"), "ok");
-  } catch (err) {
-    errorMessage.value = err instanceof ApiError ? err.message : String(err);
-  } finally {
-    presetRefreshing.value = false;
+watch(() => props.open, (open) => {
+  if (!open) {
+    requestId++;
+    return;
   }
+  activeTab.value = "preset";
+  report.value = null;
+  url.value = "";
+  name.value = "";
+  behavior.value = "auto";
+  file.value = null;
+  skipInvalid.value = false;
+  dragging.value = false;
+  void loadPresets();
+}, { immediate: true });
+
+function selectTab(tab: ImportTab) {
+  activeTab.value = tab;
+  error.value = "";
+  dragging.value = false;
 }
 
-watch(
-  () => props.open,
-  (open) => {
-    if (!open) return;
-    errorMessage.value = "";
-    dragActive.value = false;
-    if (!presetLoading.value) {
-      void loadPresets();
-    }
-  },
-);
+function selectFile(input?: File) {
+  dragging.value = false;
+  if (!input || busyKey.value) return;
+  error.value = "";
+  file.value = null;
+  if (input.size > (props.ruleSet ? 1 : 2) * 1024 * 1024) {
+    error.value = props.ruleSet ? t("rules.ruleSetFileTooLarge") : t("ruleHistory.importedRuleFileCannotExceed2");
+    return;
+  }
+  file.value = input;
+}
 
-function closeDialog(): void {
+function chooseFile(event: Event) {
+  const input = event.target as HTMLInputElement;
+  selectFile(input.files?.[0]);
+  input.value = "";
+}
+
+function openExisting(id: string) {
   emit("update:open", false);
+  emit("openExisting", id);
 }
 
-function openExistingRule(ruleId: string): void {
-  emit("openExisting", ruleId);
-  closeDialog();
-}
-
-async function importPreset(payload: { card: MergedPresetCard; channel: "stable" | "test" }): Promise<void> {
-  const { card, channel } = payload;
-  const key = `${card.id}:${channel}`;
-  busyAction.value = key;
-  errorMessage.value = "";
+async function submit(presetId?: string, channel?: PresetChannel) {
+  if (busyKey.value) return;
+  const kind = activeTab.value;
+  const selectedFile = file.value;
+  const address = url.value.trim();
+  if (kind === "file" && !selectedFile) return;
+  if (kind === "url" && !address) return;
+  if (kind === "preset" && !presetId) return;
+  busyKey.value = presetId || kind;
+  error.value = "";
   try {
-    const detail = await api.importRule({ presetId: card.id, channel });
-    emit("imported", detail);
-    closeDialog();
-  } catch (err) {
-    errorMessage.value = err instanceof ApiError ? err.message : String(err);
-  } finally {
-    busyAction.value = null;
-  }
-}
-
-async function copyPresetLink(payload: { id: string; channel: "stable" | "test"; url: string }): Promise<void> {
-  if (!payload.url) return;
-  try {
-    await copyToClipboard(payload.url);
-    emit("notify", t("ruleHistory.ruleLinkCopied"), "ok");
-  } catch {
-    emit("notify", t("common.copyFailed"), "err");
-  }
-}
-
-async function submitUrlImport(): Promise<void> {
-  const trimmed = importUrl.value.trim();
-  if (!trimmed) {
-    errorMessage.value = t("ruleHistory.enterRuleImportUrl");
-    return;
-  }
-  urlImporting.value = true;
-  errorMessage.value = "";
-  try {
-    const detail = await api.importRule({ url: trimmed });
-    importUrl.value = "";
-    emit("imported", detail);
-    closeDialog();
-  } catch (err) {
-    errorMessage.value = err instanceof ApiError ? err.message : String(err);
-  } finally {
-    urlImporting.value = false;
-  }
-}
-
-async function processFile(file: File | null | undefined): Promise<void> {
-  if (!file) return;
-  if (file.size > MAX_IMPORT_BYTES) {
-    errorMessage.value = t("ruleHistory.importedRuleFileCannotExceed2");
-    return;
-  }
-  fileImporting.value = true;
-  errorMessage.value = "";
-  try {
-    const text = await file.text();
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(text);
-    } catch {
-      errorMessage.value = t("admin.fileContentNotValidJson");
-      return;
+    if (props.ruleSet) {
+      const payload: RuleSetImportInput = { kind };
+      if (kind === "preset") {
+        payload.presetId = presetId;
+        payload.channel = channel;
+      } else {
+        payload.name = name.value.trim() || undefined;
+        payload.behavior = behavior.value;
+        payload.skipInvalid = skipInvalid.value;
+        if (kind === "file" && selectedFile) {
+          payload.filename = selectedFile.name;
+          payload.content = await selectedFile.text();
+        } else {
+          payload.url = address;
+        }
+      }
+      emit("setImported", await api.importRuleSet(payload));
+    } else {
+      const detail = kind === "file" && selectedFile
+        ? await api.importRuleFile(selectedFile)
+        : await api.importRule(kind === "preset" ? { presetId, channel } : { url: address });
+      emit("imported", detail);
     }
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      errorMessage.value = t("ruleHistory.importedRuleMustJsonObject");
-      return;
-    }
-    const detail = await api.importRule(parsed as Record<string, unknown>);
-    emit("imported", detail);
-    closeDialog();
+    emit("update:open", false);
   } catch (err) {
-    errorMessage.value = err instanceof ApiError ? err.message : String(err);
+    error.value = err instanceof Error ? err.message : t("common.unknownError");
   } finally {
-    fileImporting.value = false;
-    if (fileInputRef.value) fileInputRef.value.value = "";
+    busyKey.value = "";
   }
-}
-
-function onFileChange(event: Event): void {
-  const input = event.target as HTMLInputElement | null;
-  void processFile(input?.files?.[0]);
-}
-
-function onDropFile(event: DragEvent): void {
-  dragActive.value = false;
-  void processFile(event.dataTransfer?.files?.[0]);
 }
 </script>
 
 <template>
   <UiDialog
     :open="open"
-    size="lg"
-    :title="t('admin.importRule')"
-    :description="t('ruleHistory.importProjectPresetsRemoteUrlLocal')"
-    @update:open="(val) => !val && closeDialog()"
+    size="md"
+    dialog-class="sg-import-dialog"
+    :title="ruleSet ? t('rules.importRuleSet') : t('rules.importRouting')"
+    @update:open="(value) => !value && !busyKey && emit('update:open', false)"
   >
     <template #icon>
-      <span class="st-head-icon st-head-icon--blue" aria-hidden="true">
-        <Upload class="h-4 w-4" />
-      </span>
+      <span class="st-head-icon st-head-icon--blue" aria-hidden="true"><Upload class="h-4 w-4" /></span>
     </template>
-    <div class="sg-imp">
-      <div class="sg-imp-tabs" role="tablist" :aria-label="t('admin.importMethod')">
-        <button
-          type="button"
-          role="tab"
-          class="sg-imp-tab"
-          :class="{ 'is-active': activeTab === 'preset' }"
-          :aria-selected="activeTab === 'preset'"
-          @click="activeTab = 'preset'; errorMessage = ''"
-        >
-          <Sparkles class="h-3.5 w-3.5" aria-hidden="true" />
-          <span>{{ t("admin.projectPresets") }}</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          class="sg-imp-tab"
-          :class="{ 'is-active': activeTab === 'url' }"
-          :aria-selected="activeTab === 'url'"
-          @click="activeTab = 'url'; errorMessage = ''"
-        >
-          <Link2 class="h-3.5 w-3.5" aria-hidden="true" />
-          <span>{{ t("ruleHistory.remoteUrl") }}</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          class="sg-imp-tab"
-          :class="{ 'is-active': activeTab === 'file' }"
-          :aria-selected="activeTab === 'file'"
-          @click="activeTab = 'file'; errorMessage = ''"
-        >
-          <FileUp class="h-3.5 w-3.5" aria-hidden="true" />
-          <span>{{ t("ruleHistory.localFile") }}</span>
-        </button>
-      </div>
-
-      <div v-if="activeTab === 'preset'" class="sg-imp-panel" role="tabpanel">
-        <ProjectPresetImportList
-          :report="presetReport"
-          :loading="presetLoading"
-          :refreshing="presetRefreshing"
-          :cards="presetCards"
-          :busy-action="busyAction"
-          allow-open-existing
-          @refresh="refreshPresets"
-          @import="importPreset"
-          @open-existing="openExistingRule"
-          @copy-link="copyPresetLink"
-        />
-      </div>
-
-      <div v-else-if="activeTab === 'url'" class="sg-imp-panel" role="tabpanel">
-        <div class="sg-imp-panel-card">
-          <label class="st-label !m-0" for="sg-rule-import-url">{{ t("ruleHistory.ruleJsonUrl") }}</label>
-          <el-input
-            id="sg-rule-import-url"
-            v-model="importUrl"
-            class="mono sg-imp-url-input"
-            spellcheck="false"
-            clearable
-            placeholder="https://raw.githubusercontent.com/geekMus/subgate/main/rules/presets/subgate-online-full-cf.ini"
-            :aria-label="t('ruleHistory.ruleJsonUrl')"
-            @keyup.enter="submitUrlImport"
-          >
-            <template #prefix>
-              <Link2 class="h-3.5 w-3.5" aria-hidden="true" />
-            </template>
-          </el-input>
-          <p class="sg-imp-subhint">
-            {{ t("ruleHistory.supportsJsonRuleFilesGeneratedExport") }}
-          </p>
-        </div>
-      </div>
-
-      <div v-else class="sg-imp-panel" role="tabpanel">
-        <div
-          class="sg-imp-dropzone"
-          :class="{ 'is-drag': dragActive }"
-          @dragenter.prevent="dragActive = true"
-          @dragover.prevent="dragActive = true"
-          @dragleave.prevent="dragActive = false"
-          @drop.prevent="onDropFile"
-          @click="fileInputRef?.click()"
-        >
-          <input
-            ref="fileInputRef"
-            type="file"
-            accept=".json,application/json"
-            class="sr-only"
-            @change="onFileChange"
-          />
-          <span class="sg-imp-drop-icon-box" aria-hidden="true">
-            <FileJson class="h-5 w-5" />
-          </span>
-          <p class="sg-imp-drop-title">
-            {{ fileImporting ? t("ruleHistory.importing") : t("ruleHistory.dragJsonFileHereClickSelect") }}
-          </p>
-          <p class="sg-imp-subhint">{{ t("ruleHistory.onlyJsonRuleFilesGeneratedExport") }}</p>
-          <span class="sg-imp-drop-action">
-            <Upload class="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{{ t("admin.chooseJsonFile") }}</span>
-          </span>
-        </div>
-      </div>
-
-      <p v-if="errorMessage" class="sg-imp-error" role="alert">{{ errorMessage }}</p>
-    </div>
-
-    <template #footer>
-      <UiButton type="button" variant="quiet" size="sm" @click="closeDialog">{{ t("common.close") }}</UiButton>
-      <UiButton
-        v-if="activeTab === 'url'"
+    <div class="sg-imp-tabs" role="tablist" :aria-label="t('admin.importMethod')">
+      <button
+        v-for="tab in tabs"
+        :key="tab.id"
         type="button"
-        variant="primary"
-        size="sm"
-        :loading="urlImporting"
-        :disabled="!importUrl.trim()"
-        @click="submitUrlImport"
+        role="tab"
+        class="sg-imp-tab"
+        :aria-selected="activeTab === tab.id"
+        :disabled="Boolean(busyKey)"
+        @click="selectTab(tab.id)"
       >
-        {{ t("ruleHistory.importNewDraft") }}
-      </UiButton>
+        <component :is="tab.icon" class="h-4 w-4" aria-hidden="true" />{{ tab.label }}
+      </button>
+    </div>
+    <div class="sg-imp-panel" role="tabpanel">
+      <ProjectPresetImportList
+        v-show="activeTab === 'preset'"
+        :report="report"
+        :cards="presetCards"
+        :loading="loading"
+        :busy-key="busyKey"
+        @refresh="loadPresets(true)"
+        @select="error = ''"
+        @import="submit"
+        @open-existing="openExisting"
+        @copy-error="emit('notify', t('common.copyFailed'), 'err')"
+      />
+      <template v-if="activeTab !== 'preset'">
+        <div v-if="activeTab === 'url'">
+          <label :for="urlId" class="st-label">{{ t("ruleHistory.remoteUrl") }}</label>
+          <el-input
+            :id="urlId"
+            v-model="url"
+            class="mono"
+            clearable
+            spellcheck="false"
+            inputmode="url"
+            :placeholder="ruleSet ? 'https://example.org/rulesets/games.list' : 'https://example.org/rules/streaming.ini'"
+            :disabled="Boolean(busyKey)"
+            @input="error = ''"
+            @keydown.enter.prevent="submit()"
+          />
+          <p class="st-hint mt-1.5">{{ formats }}</p>
+        </div>
+        <div v-else>
+          <input ref="fileInput" type="file" hidden :accept="accepted" @change="chooseFile" />
+          <button
+            type="button"
+            class="sg-imp-drop"
+            :class="{ 'is-active': dragging, 'has-file': file }"
+            :disabled="Boolean(busyKey)"
+            @dragover.prevent="dragging = true"
+            @dragleave="dragging = false"
+            @drop.prevent="selectFile($event.dataTransfer?.files[0])"
+            @click="fileInput?.click()"
+          >
+            <FileCheck2 v-if="file" class="h-6 w-6" />
+            <FileUp v-else class="h-6 w-6" />
+            <strong>{{ file?.name || t("rules.chooseImportFile") }}</strong>
+            <span v-if="file">{{ Math.ceil(file.size / 1024) }} KB · {{ t("rules.chooseAnotherFile") }}</span>
+            <span v-else>{{ formats }}</span>
+          </button>
+        </div>
+        <div v-if="ruleSet" class="sg-imp-options">
+          <div>
+            <label class="st-label" :for="nameId">{{ t("remoteConfig.name") }}</label>
+            <el-input
+              :id="nameId"
+              v-model="name"
+              maxlength="120"
+              :disabled="Boolean(busyKey)"
+              :placeholder="t('rules.automaticName')"
+            />
+          </div>
+          <div>
+            <label class="st-label">{{ t("rules.ruleSetBehavior") }}</label>
+            <UiSelect
+              v-model="behavior"
+              :options="behaviorOptions"
+              :disabled="Boolean(busyKey)"
+              :aria-label="t('rules.ruleSetBehavior')"
+            />
+          </div>
+          <UiCheckbox v-model="skipInvalid" :label="t('rules.ruleSetSkipInvalid')" :disabled="Boolean(busyKey)" />
+        </div>
+      </template>
+      <p v-if="activeTab === 'preset' && catalogError" class="sg-imp-error" role="alert">{{ catalogError }}</p>
+      <p v-if="error" class="sg-imp-error" role="alert">{{ error }}</p>
+    </div>
+    <template v-if="activeTab !== 'preset'" #footer>
+      <UiButton :disabled="Boolean(busyKey)" @click="emit('update:open', false)">{{ t("common.cancel") }}</UiButton>
+      <UiButton
+        variant="primary"
+        :loading="Boolean(busyKey)"
+        :disabled="activeTab === 'url' ? !url.trim() : !file"
+        @click="submit()"
+      >{{ t("ruleHistory.import") }}</UiButton>
     </template>
   </UiDialog>
 </template>
 
 <style scoped>
-.sg-imp {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  height: auto;
-  min-height: 0;
-  overflow: visible;
-}
 .sg-imp-tabs {
-  flex: none;
-  display: flex;
-  gap: 6px;
-  padding: 5px;
-  border-radius: 12px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 3px;
+  padding: 4px;
+  border-radius: var(--st-r-lg);
   background: var(--st-bg-soft);
   border: 1px solid var(--st-line);
 }
 .sg-imp-tab {
-  flex: 1;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
-  min-height: 38px;
-  padding: 0 12px;
-  border: 1px solid transparent;
-  border-radius: 9px;
-  background: transparent;
-  color: var(--st-ink-3);
+  min-height: 36px;
+  color: var(--st-ink-2);
+  border-radius: var(--st-r-md);
   font-size: 13px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+  font-weight: 550;
 }
-.sg-imp-tab:hover {
-  color: var(--st-ink);
-}
-.sg-imp-tab.is-active {
-  background: var(--st-bg);
+.sg-imp-tab[aria-selected="true"] {
   color: var(--st-brand-text);
-  border-color: var(--st-brand-line);
-  font-weight: 600;
+  background: var(--st-bg);
   box-shadow: var(--st-shadow-1);
 }
 .sg-imp-panel {
-  display: flex;
-  flex: none;
-  flex-direction: column;
-  gap: 10px;
-  min-height: 0;
-  overflow: visible;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  padding-top: 16px;
 }
-.sg-imp-panel-card {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 16px;
-  border: 1px solid var(--st-line);
-  border-radius: 14px;
-  background:
-    radial-gradient(240px 100px at 96% 0%, color-mix(in srgb, var(--st-brand) 9%, transparent), transparent 72%),
-    var(--st-bg);
-  box-shadow: var(--st-shadow-1);
-}
-.sg-imp-url-input :deep(.el-input__wrapper) {
-  min-height: 40px;
-  border-radius: 10px;
-}
-.sg-imp-subhint {
-  margin: 0;
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--st-ink-3);
-}
-.sg-imp-dropzone {
+.sg-imp-drop {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  min-height: 196px;
-  padding: 28px 18px;
-  border: 1.5px dashed var(--st-line-2);
-  border-radius: 14px;
-  background:
-    radial-gradient(color-mix(in srgb, var(--st-brand) 14%, transparent) 1px, transparent 1px),
-    var(--st-bg-soft);
-  background-size: 16px 16px;
-  text-align: center;
-  cursor: pointer;
-  box-shadow: var(--st-shadow-1);
-  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
-}
-.sg-imp-dropzone:hover,
-.sg-imp-dropzone.is-drag {
-  border-color: var(--st-brand);
-  background-color: var(--st-brand-soft);
-}
-.sg-imp-drop-icon-box {
-  display: inline-grid;
-  place-items: center;
-  width: 48px;
-  height: 48px;
-  border: 1px solid var(--st-brand-line);
-  border-radius: 14px;
-  background: var(--st-bg);
-  color: var(--st-brand-text);
-  box-shadow: var(--st-shadow-1);
-}
-.sg-imp-drop-action {
-  display: inline-flex;
-  align-items: center;
   gap: 6px;
-  height: 34px;
-  margin-top: 4px;
-  padding: 0 14px;
-  border: 1px solid var(--st-brand-line);
-  border-radius: 9px;
-  background: color-mix(in srgb, var(--st-bg) 82%, var(--st-brand-soft));
-  color: var(--st-brand-text);
+  width: 100%;
+  min-height: 146px;
+  padding: 18px 12px;
+  border: 1px dashed var(--st-line-2);
+  border-radius: var(--st-r-lg);
+  background: var(--st-bg-soft);
   font-size: 12px;
-  font-weight: 600;
+  line-height: 1.6;
+  color: var(--st-ink-3);
+  overflow-wrap: anywhere;
 }
-.sg-imp-drop-title {
-  margin: 0;
-  font-size: 13.5px;
+.sg-imp-drop > * {
+  pointer-events: none;
+}
+.sg-imp-drop strong {
+  font-size: 14px;
   font-weight: 600;
   color: var(--st-ink);
+  max-width: 100%;
+}
+.sg-imp-drop svg {
+  color: var(--st-brand-text);
+}
+.sg-imp-drop.is-active,
+.sg-imp-drop:hover,
+.sg-imp-drop.has-file {
+  background: var(--st-brand-soft);
+  border-color: var(--st-brand);
+}
+.sg-imp-options {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: 10px 12px;
+}
+.sg-imp-options :deep(.el-checkbox) {
+  grid-column: 1 / -1;
+  height: auto;
+  min-height: 36px;
+  white-space: normal;
 }
 .sg-imp-error {
-  flex: none;
-  margin: 0;
-  padding: 8px 10px;
-  border-radius: 8px;
-  background: var(--st-danger-soft, rgba(220, 38, 38, 0.08));
-  color: var(--st-danger, #dc2626);
-  font-size: 12.5px;
-  line-height: 1.45;
+  color: var(--st-danger);
+  font-size: 13px;
+  overflow-wrap: anywhere;
 }
-@media (max-width: 639px) {
-  .sg-imp-tabs {
-    flex-direction: column;
+@media (max-width: 519px) {
+  .sg-imp-options {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .sg-imp-tab {
+    font-size: 12.5px;
+  }
+  .sg-imp-tab svg {
+    display: none;
+  }
+  .sg-imp-panel {
+    padding-top: 12px;
+    gap: 12px;
+  }
+  .sg-imp-drop {
+    min-height: 108px;
+    padding: 12px;
+  }
+}
+@media (max-height: 620px) {
+  .sg-imp-drop {
+    min-height: 80px;
+    gap: 3px;
+    padding: 8px 10px;
+  }
+  .sg-imp-drop svg {
+    display: none;
   }
 }
 </style>

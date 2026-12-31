@@ -3,6 +3,7 @@ import { t } from "@shared/i18n";
 import type {
   RuleSetBehavior,
   RuleSetDetail,
+  RuleSetImportResponse,
   RuleSetSummary,
   RuleSetValidation,
 } from "@shared/types";
@@ -15,9 +16,7 @@ import UiPageLoading from "../ui/UiPageLoading.vue";
 import UiSelect from "../ui/UiSelect.vue";
 import { ruleSetBehaviorLabel, ruleSetBehaviors } from "./ruleLibrary";
 import RuleSetCodeEditor from "./RuleSetCodeEditor.vue";
-import RuleSetImportDialog from "./RuleSetImportDialog.vue";
-
-defineProps<{ publicBaseUrl: string }>();
+import RuleImportDialog from "./RuleImportDialog.vue";
 
 const emit = defineEmits<{
   changed: [];
@@ -33,27 +32,15 @@ function openImport() {
   importOpen.value = true;
 }
 
-function onImported(
-  detail: RuleSetDetail,
-  info: { behavior: string; skipped: number; overwritten: boolean },
-) {
-  const bLabel = ruleSetBehaviorLabel(info.behavior);
-  if (info.overwritten) {
-    emit("notify", t("rules.ruleSetPresetReset", { name: detail.name }), "ok");
-  } else if (info.skipped > 0) {
-    emit(
-      "notify",
-      t("rules.ruleSetImportedWithSkipped", {
-        name: detail.name,
-        behavior: bLabel,
-        count: info.skipped,
-      }),
-      "ok",
-    );
-  } else {
-    emit("notify", t("rules.ruleSetImported", { name: detail.name, behavior: bLabel }), "ok");
-  }
+function onImported({ ruleSet, detectedBehavior, skippedCount }: RuleSetImportResponse) {
+  const params = { name: ruleSet.name, behavior: ruleSetBehaviorLabel(detectedBehavior) };
+  const message = skippedCount > 0
+    ? t("rules.ruleSetImportedWithSkipped", { ...params, count: skippedCount })
+    : t("rules.ruleSetImported", params);
+  emit("notify", message, "ok");
   emit("changed");
+  startEditor(ruleSet.id);
+  applyDetail(ruleSet);
 }
 
 // Editor dialog state
@@ -110,24 +97,27 @@ function openCreate() {
   startEditor();
 }
 
+function applyDetail(detail: RuleSetDetail) {
+  form.name = detail.name;
+  form.description = detail.description;
+  form.behavior = detail.behavior === "domain" || detail.behavior === "ipcidr"
+    ? detail.behavior
+    : "classical";
+  form.content = detail.content;
+  loadingDetail.value = false;
+}
+
 async function openEditById(id: string) {
   startEditor(id);
   const request = editorRequest;
   try {
     const detail = await api.ruleSet(id);
     if (request !== editorRequest || !editorOpen.value) return;
-    form.name = detail.name;
-    form.description = detail.description;
-    form.behavior = detail.behavior === "domain" || detail.behavior === "ipcidr"
-      ? detail.behavior
-      : "classical";
-    form.content = detail.content;
+    applyDetail(detail);
   } catch (err) {
     if (request !== editorRequest || !editorOpen.value) return;
     editorOpen.value = false;
     emit("notify", err instanceof Error ? err.message : t("common.unknownError"), "err");
-  } finally {
-    if (request === editorRequest) loadingDetail.value = false;
   }
 }
 
@@ -367,11 +357,10 @@ defineExpose({ openCreate, openImport, openEditById, requestReset, requestDelete
     </template>
   </UiDialog>
 
-  <RuleSetImportDialog
-    :open="importOpen"
-    :public-base-url="publicBaseUrl"
-    @update:open="(val) => (importOpen = val)"
-    @imported="onImported"
+  <RuleImportDialog
+    v-model:open="importOpen"
+    rule-set
+    @set-imported="onImported"
     @open-existing="openEditById"
     @notify="(msg, tone) => emit('notify', msg, tone)"
   />

@@ -1,4 +1,5 @@
 [
+  { "zh": "请选择 UTF-8 编码的规则文件", "en": "Choose a UTF-8 encoded rule file." },
   { "zh": "请先发布分流规则再开启分享", "en": "Publish this routing rule before sharing it." },
   { "zh": "请先公开分流规则引用的所有规则集", "en": "Share all referenced rule sets before sharing this routing rule." },
   { "zh": "国内游戏与 CDN 直连", "en": "Direct routing for Chinese games and CDNs" },
