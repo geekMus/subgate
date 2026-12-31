@@ -2130,20 +2130,20 @@ pub fn normalize_rule_postprocess(
             continue;
         }
         if rule.chars().count() > 512 {
-            return Err("追加规则不能超过 512 个字符".into());
+            return Err("旧版内联规则不能超过 512 个字符".into());
         }
         if rule.chars().any(char::is_control) {
-            return Err("追加规则不能包含控制字符".into());
+            return Err("旧版内联规则不能包含控制字符".into());
         }
         let parts: Vec<&str> = rule.split(',').map(str::trim).collect();
         if parts.len() < 2 || parts.iter().any(|part| part.is_empty()) {
-            return Err(format!("追加规则格式无效：{rule}"));
+            return Err(format!("旧版内联规则格式无效：{rule}"));
         }
         if extra_rules.iter().any(|existing| existing == &rule) {
             continue;
         }
         if extra_rules.len() >= 200 {
-            return Err("追加规则不能超过 200 条".into());
+            return Err("旧版内联规则不能超过 200 条".into());
         }
         extra_rules.push(rule);
     }

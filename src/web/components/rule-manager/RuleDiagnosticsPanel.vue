@@ -108,6 +108,14 @@ function handlePresetSelect(item: Record<string, unknown>) {
 const issues = computed(() => props.validation?.issues ?? []);
 const errorCount = computed(() => issues.value.filter((i) => i.severity === "error").length);
 const warningCount = computed(() => issues.value.filter((i) => i.severity === "warning").length);
+const validationTitle = computed(() => {
+  if (props.validating) return t("ruleHistory.validating");
+  if (props.validationError) return t("shell.checkFailed");
+  if (!props.validation) return t("ruleHistory.waitingValidate");
+  return props.validation.ok
+    ? t("admin.verificationPassed")
+    : t("ruleHistory.errorsErrorsWarningsWarnings", { errors: errorCount.value, warnings: warningCount.value });
+});
 const totalChanges = computed(
   () => props.diff.addedCount + props.diff.removedCount + props.diff.modifiedCount,
 );
@@ -134,6 +142,10 @@ function handleDiffRowClick(item: RuleDiffItem) {
 const iniCode = computed(() => props.preview?.renderedIni ?? "");
 const iniLineCount = computed(() => (iniCode.value ? iniCode.value.split(/\r?\n/).length : 0));
 
+const iniEmptyText = computed(() => props.previewLoading
+  ? t("ruleHistory.generatingPreview")
+  : props.validationError || t("ruleHistory.noPreviewAvailable"),
+);
 const iniDialogOpen = ref(false);
 const iniDialogDescription = computed(() =>
   iniLineCount.value
@@ -296,23 +308,13 @@ function openIniDialog() {
             class="sg-val-banner"
             :class="{
               'is-ok': Boolean(validation?.ok),
-              'is-err': Boolean(validation && !validation.ok),
+              'is-err': Boolean(validationError || (validation && !validation.ok)),
             }"
           >
             <CheckCircle2 v-if="validation?.ok" class="h-4 w-4 shrink-0 sg-val-icon" />
             <CircleAlert v-else class="h-4 w-4 shrink-0 sg-val-icon" />
             <div class="min-w-0 flex-1">
-              <p class="sg-val-title">
-                {{
-                  validating
-                    ? t("ruleHistory.validating")
-                    : validation
-                      ? validation.ok
-                        ? t("admin.verificationPassed")
-                        : t("ruleHistory.errorsErrorsWarningsWarnings", { errors: errorCount, warnings: warningCount })
-                      : t("ruleHistory.waitingValidate")
-                }}
-              </p>
+              <p class="sg-val-title">{{ validationTitle }}</p>
             </div>
             <button
               type="button"
@@ -417,7 +419,8 @@ function openIniDialog() {
             language="ini"
             :title="t('ruleHistory.rulePreview')"
             lang-badge="ini"
-            :empty-text="previewLoading ? t('ruleHistory.generatingPreview') : t('ruleHistory.noPreviewAvailable')"
+            :empty-text="iniEmptyText"
+            :tone="validationError ? 'error' : 'default'"
             height-mode="capped"
             max-height="clamp(280px, 56dvh, 640px)"
             external-copy
@@ -474,7 +477,8 @@ function openIniDialog() {
         language="ini"
         :title="t('ruleHistory.rulePreview')"
         lang-badge="ini"
-        :empty-text="previewLoading ? t('ruleHistory.generatingPreview') : t('ruleHistory.noPreviewAvailable')"
+        :empty-text="iniEmptyText"
+        :tone="validationError ? 'error' : 'default'"
         height-mode="fill"
         external-copy
         :copied="iniCopied"

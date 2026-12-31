@@ -175,6 +175,18 @@ custom_proxy_group=🐟 漏网之鱼`select`[]🚀 节点选择`[]DIRECT
     .unwrap();
     assert_eq!(validation["ok"], true, "{validation}");
 
+    let mut too_long = spec.clone();
+    too_long["entries"][0]["value"] = json!("x".repeat(crate::rule_center::MAX_RULE_VALUE_CHARS + 1));
+    let invalid = auth(
+        client
+            .post(format!("{admin_base}/api/admin/rules/preview"))
+            .json(&json!({ "spec": too_long, "profile": profile.clone() })),
+    )
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+
     let preview: serde_json::Value = auth(
         client
             .post(format!("{admin_base}/api/admin/rules/preview"))

@@ -4066,8 +4066,12 @@ pub async fn preview_rule_handler(
     } else {
         body.profile
     };
-    let spec = normalize_rule_spec(body.spec).unwrap_or_default();
-    let profile = crate::region_policy::normalize_rule_postprocess(profile).unwrap_or_default();
+    let spec = match normalize_rule_spec(body.spec) {
+        Ok(spec) => spec,
+        Err(message) => return err_response(StatusCode::BAD_REQUEST, &message),
+    };
+    // The INI only needs the static spec. Keep invalid policies available for diagnostics.
+    let profile = crate::region_policy::normalize_rule_postprocess(profile.clone()).unwrap_or(profile);
     let mut preview = build_preview(&spec, &profile, body.route_test.as_deref());
     preview.validation = validation_with_name_and_sets(
         &spec,

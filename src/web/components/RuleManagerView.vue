@@ -695,7 +695,10 @@ async function runValidate(name = draft.value.name): Promise<RuleValidation | nu
     validation.value = result;
     return result;
   } catch (err) {
-    if (seq === checkSequence) validationError.value = err instanceof Error ? err.message : t("common.unknownError");
+    if (seq === checkSequence) {
+      validation.value = null;
+      validationError.value = err instanceof Error ? err.message : t("common.unknownError");
+    }
     return null;
   } finally {
     if (seq === checkSequence) validating.value = false;
@@ -746,7 +749,9 @@ async function loadPreview(seq: number): Promise<boolean> {
   } catch (err) {
     if (seq === checkSequence) {
       preview.value = null;
-      emit("notify", err instanceof Error ? err.message : t("common.unknownError"), "err");
+      validation.value = null;
+      validationError.value = err instanceof Error ? err.message : t("common.unknownError");
+      if (!diagnostics.value?.iniActive) emit("notify", validationError.value, "err");
     }
     return false;
   } finally {
