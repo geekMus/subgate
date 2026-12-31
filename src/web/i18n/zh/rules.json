@@ -178,8 +178,6 @@
   "ruleSetLoadingPresets": "正在读取预设规则集…",
   "ruleSetAccessUrl": "访问地址",
   "ruleSetPrivateHint": "仅内部引用，开启「对外公开访问」后可生成外部订阅地址",
-  "ruleSetEditorExpand": "展开高度",
-  "ruleSetEditorCollapse": "收起高度",
   "ruleSetEditorLines": "{total} 行 · {rules} 条有效规则",
   "ruleSetEditorLargeHint": "规则超过 2500 行，已切换纯文本编辑以保持流畅",
   "ruleSetEditorCursor": "行 {line}，列 {col}",

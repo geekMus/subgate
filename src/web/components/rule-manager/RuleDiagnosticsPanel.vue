@@ -13,7 +13,6 @@ import {
   GitCompare,
   LocateFixed,
   Maximize2,
-  Minimize2,
   RefreshCw,
   RotateCcw,
   ScanSearch,
@@ -137,7 +136,6 @@ const iniCode = computed(() => props.preview?.renderedIni ?? "");
 const iniLineCount = computed(() => (iniCode.value ? iniCode.value.split(/\r?\n/).length : 0));
 
 const iniDialogOpen = ref(false);
-const iniFullscreen = ref(false);
 const iniDialogDescription = computed(() =>
   iniLineCount.value
     ? t("ruleHistory.countLinesFullRenderedOutput", { count: iniLineCount.value })
@@ -146,7 +144,6 @@ const iniDialogDescription = computed(() =>
 
 function openIniDialog() {
   if (!iniLineCount.value) return;
-  iniFullscreen.value = false;
   iniDialogOpen.value = true;
 }
 </script>
@@ -478,25 +475,14 @@ function openIniDialog() {
     :open="iniDialogOpen"
     size="xl"
     fill-height
-    :fullscreen="iniFullscreen"
+    fullscreenable
+    dialog-class="sg-ini-dialog"
     :title="t('ruleHistory.rulePreview')"
     :description="iniDialogDescription"
     @update:open="iniDialogOpen = $event"
   >
     <template #icon>
       <FileCode2 class="h-4 w-4 text-brand-text" aria-hidden="true" />
-    </template>
-    <template #header-actions>
-      <el-button
-        class="sg-ini-expand-btn"
-        :title="iniFullscreen ? t('ruleHistory.restoreWindow') : t('ruleHistory.fullScreen')"
-        :aria-label="iniFullscreen ? t('ruleHistory.restoreWindow') : t('ruleHistory.fullScreen')"
-        @click="iniFullscreen = !iniFullscreen"
-      >
-        <Minimize2 v-if="iniFullscreen" class="h-4 w-4" />
-        <Maximize2 v-else class="h-4 w-4" />
-        <span>{{ iniFullscreen ? t("ruleHistory.restoreWindow") : t("ruleHistory.fullScreen") }}</span>
-      </el-button>
     </template>
     <CodeViewer
       :code="iniCode"
@@ -523,6 +509,18 @@ function openIniDialog() {
 </template>
 
 <style scoped>
+@media (max-width: 639px), (max-height: 579px) {
+  :global(.sg-ini-dialog.el-dialog:not(.is-fullscreen)) {
+    height: 90dvh;
+  }
+
+  :global(.sg-ini-dialog .st-dialog-body) {
+    display: flex;
+    flex-direction: column;
+    scrollbar-gutter: auto;
+  }
+}
+
 .sg-diag-panel {
   display: flex;
   flex-direction: column;
@@ -1137,24 +1135,6 @@ function openIniDialog() {
   flex-wrap: wrap;
   gap: 4px;
   min-width: 0;
-}
-
-.sg-ini-expand-btn.el-button {
-  width: auto;
-  height: 34px;
-  margin: 0;
-  padding: 0 10px;
-  gap: 5px;
-  border: 1px solid transparent;
-  border-radius: 9px;
-  color: var(--st-ink-2);
-  font-size: 12px;
-}
-
-.sg-ini-expand-btn.el-button:hover {
-  border-color: var(--st-line);
-  background: var(--st-bg-soft);
-  color: var(--st-brand-text);
 }
 
 @media (max-width: 639px) {

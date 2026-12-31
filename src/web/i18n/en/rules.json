@@ -178,8 +178,6 @@
   "ruleSetLoadingPresets": "Loading preset rule sets…",
   "ruleSetAccessUrl": "Access URL",
   "ruleSetPrivateHint": "Internal only. Enable \"Expose publicly\" to generate an external subscription URL.",
-  "ruleSetEditorExpand": "Expand",
-  "ruleSetEditorCollapse": "Collapse",
   "ruleSetEditorLines": "{total} lines · {rules} rules",
   "ruleSetEditorLargeHint": "Over 2,500 lines — switched to plain text editing for smooth performance",
   "ruleSetEditorCursor": "Ln {line}, Col {col}",

@@ -20,7 +20,7 @@ import {
   Trash2,
   Upload,
 } from "lucide-vue-next";
-import { computed, nextTick, reactive, ref } from "vue";
+import { computed, nextTick, reactive, ref, useTemplateRef } from "vue";
 import { api, ApiError } from "../../api";
 import { copyToClipboard } from "../../clipboard";
 import { useCopyFeedback } from "../../composables/useCopyFeedback";
@@ -146,6 +146,7 @@ function onImported(
 }
 
 // Editor dialog state
+const editorDialog = useTemplateRef("editorDialog");
 const editorOpen = ref(false);
 const editingId = ref("");
 const saving = ref(false);
@@ -309,6 +310,7 @@ async function saveRuleSet() {
   if (saving.value) return;
   formError.value = "";
   if (!form.name.trim()) {
+    editorDialog.value?.restore();
     formError.value = t("rules.ruleSetNameRequired");
     return;
   }
@@ -593,8 +595,10 @@ defineExpose({ openCreate, openImport });
     </div>
 
     <UiDialog
+      ref="editorDialog"
       :open="editorOpen"
       size="xl"
+      fullscreenable
       fill-height
       dialog-class="sg-rs-editor-dialog"
       :title="editingId ? t('rules.editRuleSet') : t('rules.newRuleSet')"
@@ -603,7 +607,7 @@ defineExpose({ openCreate, openImport });
     >
       <UiPageLoading v-if="loadingDetail" :label="t('rules.loadingRuleSets')" />
       <div v-else class="sg-rs-editor-shell">
-        <div class="grid flex-none grid-cols-1 gap-2.5 sm:grid-cols-[minmax(0,4fr)_minmax(0,2fr)_minmax(0,5fr)]">
+        <div class="sg-rs-editor-meta grid flex-none grid-cols-1 gap-2.5 sm:grid-cols-[minmax(0,4fr)_minmax(0,2fr)_minmax(0,5fr)]">
           <div>
             <label class="st-label st-label--required">{{ t("remoteConfig.name") }}</label>
             <el-input v-model="form.name" maxlength="120" :placeholder="t('rules.ruleSetNamePlaceholder')" />
@@ -618,7 +622,7 @@ defineExpose({ openCreate, openImport });
           </div>
         </div>
 
-        <div class="sg-rs-id-card flex-none">
+        <div class="sg-rs-editor-meta sg-rs-id-card flex-none">
           <div class="sg-rs-id-card__head">
             <div class="flex min-w-0 flex-wrap items-center gap-2">
               <span class="st-head-icon st-head-icon--violet sg-rs-id-icon" aria-hidden="true">
@@ -714,7 +718,7 @@ defineExpose({ openCreate, openImport });
             @validate="runValidate"
             @copy-error="emit('notify', t('common.copyFailed'), 'err')"
           />
-          <p class="st-hint mt-1 flex-none">{{ t("rules.ruleSetContentHint") }}</p>
+          <p class="sg-rs-editor-meta st-hint mt-1 flex-none">{{ t("rules.ruleSetContentHint") }}</p>
         </div>
 
         <div v-if="validation" ref="validationBoxRef" class="sg-rs-validation flex-none" :class="validation.ok ? 'is-ok' : 'is-err'">
@@ -982,22 +986,23 @@ defineExpose({ openCreate, openImport });
 }
 
 @media (min-width: 640px) and (min-height: 580px) {
-  :global(.sg-rs-editor-dialog.el-dialog) {
+  :global(.sg-rs-editor-dialog.el-dialog:not(.is-fullscreen)) {
     width: min(1000px, calc(100vw - 48px)) !important;
     height: min(90dvh, 840px) !important;
     max-height: min(90dvh, 840px) !important;
   }
 
-  :global(.sg-rs-editor-dialog .st-dialog-body) {
+  :global(.sg-rs-editor-dialog.el-dialog:not(.is-fullscreen) .st-dialog-body.st-dialog-body--fill) {
     display: flex;
     flex-direction: column;
     padding: 14px 20px;
+    overflow-y: auto;
     scrollbar-gutter: auto;
   }
 
   .sg-rs-editor-shell {
     flex: 1 1 auto;
-    min-height: 0;
+    min-height: min-content;
   }
 
   .sg-rs-editor-grow {
@@ -1012,6 +1017,9 @@ defineExpose({ openCreate, openImport });
 }
 
 .sg-rs-validation {
+  max-height: min(25dvh, 200px);
+  overflow-y: auto;
+  overflow-wrap: anywhere;
   padding: 10px 12px;
   border-radius: 10px;
   border: 1px solid var(--st-line);
@@ -1082,5 +1090,20 @@ defineExpose({ openCreate, openImport });
   .sg-rs-item__foot {
     padding: 8px 12px;
   }
+}
+</style>
+
+<style>
+.sg-rs-editor-dialog.is-fullscreen .sg-rs-editor-meta {
+  display: none;
+}
+
+.sg-rs-editor-dialog.is-fullscreen .sg-rs-editor-shell,
+.sg-rs-editor-dialog.is-fullscreen .sg-rs-editor-grow,
+.sg-rs-editor-dialog.is-fullscreen .sg-ce,
+.sg-rs-editor-dialog.is-fullscreen .sg-ce-body {
+  flex: 1 1 0;
+  min-height: 0;
+  height: auto;
 }
 </style>

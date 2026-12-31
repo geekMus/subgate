@@ -5,8 +5,6 @@ import {
   Check,
   Copy,
   FileCode2,
-  Maximize2,
-  Minimize2,
   ShieldCheck,
   Sparkles,
 } from "lucide-vue-next";
@@ -50,7 +48,6 @@ const emit = defineEmits<{
 const textareaEl = ref<HTMLTextAreaElement | null>(null);
 const backdropEl = ref<HTMLElement | null>(null);
 const gutterEl = ref<HTMLElement | null>(null);
-const expanded = ref(false);
 const activeLine = ref(1);
 const activeCol = ref(1);
 const { isCopied, markCopied } = useCopyFeedback();
@@ -220,7 +217,7 @@ defineExpose({ scrollToLine });
 <template>
   <div
     class="sg-ce"
-    :class="{ 'is-expanded': expanded, 'is-plain': isLargeFile, 'is-fill': fillHeight }"
+    :class="{ 'is-plain': isLargeFile, 'is-fill': fillHeight }"
     :style="{ '--sg-ce-gutter-ch': `${gutterDigits + 2}ch` }"
   >
     <div class="sg-ce-head">
@@ -263,18 +260,6 @@ defineExpose({ scrollToLine });
           <Check v-if="isCopied('ruleset-editor')" class="h-3 w-3" aria-hidden="true" />
           <Copy v-else class="h-3 w-3" aria-hidden="true" />
           <span>{{ isCopied("ruleset-editor") ? t("common.copied") : t("common.copy") }}</span>
-        </button>
-        <button
-          type="button"
-          class="sg-ce-btn"
-          :class="{ 'is-on': expanded }"
-          :aria-pressed="expanded"
-          :title="expanded ? t('rules.ruleSetEditorCollapse') : t('rules.ruleSetEditorExpand')"
-          :aria-label="expanded ? t('rules.ruleSetEditorCollapse') : t('rules.ruleSetEditorExpand')"
-          @click="expanded = !expanded"
-        >
-          <Minimize2 v-if="expanded" class="h-3 w-3" aria-hidden="true" />
-          <Maximize2 v-else class="h-3 w-3" aria-hidden="true" />
         </button>
       </span>
     </div>
@@ -451,17 +436,11 @@ defineExpose({ scrollToLine });
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .sg-ce-btn:hover:not(:disabled):not(.is-on):not(.is-copied) {
+  .sg-ce-btn:hover:not(:disabled):not(.is-copied) {
     border-color: var(--st-line-2);
     background: color-mix(in srgb, var(--st-ink) 6%, var(--st-bg));
     color: var(--st-ink);
   }
-}
-
-.sg-ce-btn.is-on {
-  border-color: var(--st-brand);
-  background: var(--st-brand);
-  color: var(--st-brand-ink);
 }
 
 .sg-ce-btn.is-copied,
@@ -492,10 +471,6 @@ defineExpose({ scrollToLine });
   min-height: 200px;
   overflow: hidden;
   background: color-mix(in srgb, var(--st-bg-soft) 36%, var(--st-bg));
-}
-
-.sg-ce.is-expanded .sg-ce-body {
-  height: 440px;
 }
 
 @media (min-width: 640px) and (min-height: 580px) {
@@ -682,12 +657,8 @@ defineExpose({ scrollToLine });
     height: 250px;
   }
 
-  .sg-ce.is-expanded .sg-ce-body {
-    height: 360px;
-  }
-
   .sg-ce-btn {
-    min-height: 30px;
+    min-height: 36px;
     padding: 0 9px;
   }
 
