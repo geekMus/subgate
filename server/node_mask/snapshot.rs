@@ -309,7 +309,7 @@ mod tests {
             .node_mask
             .status_json_for_state(&state, &state.get_settings());
         assert_eq!(status.as_object().unwrap().len(), 4);
-        assert_eq!(status["enabled"], false);
+        assert_eq!(status["enabled"], true);
         assert_eq!(status["active"], json!([]));
         assert_eq!(status["recent"], json!([]));
         assert_eq!(status["stats"]["tokensCreated"], 0);

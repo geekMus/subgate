@@ -271,6 +271,7 @@ async fn public_service_switches_return_404_for_disabled_entrypoints() {
     cfg.dev_public_url = None;
     cfg.dev_frontend_url = None;
     cfg.default_settings = RuntimeSettings {
+        node_mask_enabled: false, // This mock only implements ordinary /sub forwarding.
         rate_limit_enabled: false,
         geo_mode: "off".into(),
         ..RuntimeSettings::default()

@@ -341,6 +341,7 @@ rules:
             state.db.save_ip_geo(ip, &info, crate::db::now_ms()).unwrap();
         }
         let mut settings = (*state.get_settings()).clone();
+        settings.node_mask_enabled = false; // Verify the forwarded mirror config URL.
         settings.geo_mode = "local".into();
         settings.region_policy_geo_fallback = true;
         state.set_settings(settings);
@@ -450,6 +451,7 @@ rules:
         .into_owned();
     let mut settings = (*state.get_settings()).clone();
     settings.geo_mode = "local".into();
+    settings.node_mask_enabled = false; // Apply GeoIP policy to the mock converter's document.
     settings.geo_local_db_path = db_path;
     settings.region_policy_geo_fallback = true;
     settings.rule_postprocess.region_aliases = vec![crate::region_policy::RegionAliasRule {

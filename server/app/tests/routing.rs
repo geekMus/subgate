@@ -63,6 +63,7 @@ async fn multi_backend_failover_cache_admin_apis() {
     cfg.secret_key = Some("test-master-key".into());
     cfg.dev_frontend_url = None;
     cfg.default_settings = RuntimeSettings {
+        node_mask_enabled: false, // Exercise ordinary upstream retries and caching.
         rate_limit_enabled: false,
         ..RuntimeSettings::default()
     };
@@ -339,6 +340,7 @@ async fn routing_endpoints_removed_and_subconverter_backend_flow() {
     cfg.db_path = ":memory:".into();
     cfg.dev_frontend_url = None;
     cfg.default_settings.rate_limit_enabled = false;
+    cfg.default_settings.node_mask_enabled = false; // Ordinary converter adapter.
     let state = AppState::new(cfg).unwrap();
     let (public_base, admin_base) = spawn_dual(state).await;
     let client = Client::new();
@@ -513,6 +515,7 @@ async fn subgate_can_chain_as_backend_with_bounded_cycle_guard() {
         cfg.dev_frontend_url = None;
         cfg.dev_public_url = None;
         cfg.default_settings.rate_limit_enabled = false;
+        cfg.default_settings.node_mask_enabled = false; // Test the /sub forwarding depth guard.
         cfg.default_settings.geo_mode = "off".into();
         cfg.default_settings.short_link_enabled = true;
         cfg.default_settings.short_link_create_per_minute = 20;

@@ -64,7 +64,7 @@ export const DEFAULT_SETTINGS: RuntimeSettings = {
   publicAggregationEnabled: true,
   remoteConfigs: [],
   remoteConfigTagPalette: [...DEFAULT_REMOTE_CONFIG_TAG_PALETTE],
-  nodeMaskEnabled: false,
+  nodeMaskEnabled: true,
   aggDefaultRefreshMinutes: 360,
   proxyMode: "direct",
   proxyUrl: "",

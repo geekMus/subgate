@@ -73,7 +73,7 @@
 | | `REMOTE_CONFIG_PRESET_RAW_BASE` | 仓库 RAW 基址 | 公开服务配置预设（`cm-acl-rule-configs.json`）的仓库 RAW 基址覆盖 |
 | | `BUILTIN_RULES_ENABLED` / `BUILTIN_FETCH_MODE` | `true` / `auto` | 内置规则开关与拉取模式（`auto`/`self_hosted`/`mirror`） |
 | 其它 | `PUBLIC_BASE_URL` / `VERSION_PROVIDER` | 空 | 对外展示/分享基址与页脚版权名 |
-| | `NODE_MASK_ENABLED` | `false` | 节点脱敏初始开关；开启后普通转换也要求保护，不能转给传统第三方转换器 |
+| | `NODE_MASK_ENABLED` | `true` | 未保存此项时默认开启；后台已保存的开关优先。普通第三方转换器需要显式关闭脱敏，可能收到原始订阅地址；原生转换始终脱敏 |
 | | `NODE_MASK_INTERNAL_BASE_URL` | 空 | 私有回读全局基址；后端 `callbackBase` 优先，两者均空则自动选择。`PUBLIC_BASE_URL` 不参与回读 |
 | | `SSRF_ALLOW_PRIVATE_NETWORKS` / `SUBGATE_ALLOW_FAKE_IP` | `false` / `true` | 允许服务端抓取回环/私网（元数据与链路本地始终禁止）；是否允许域名解析出 Fake-IP |
 | | `DOCKER_API_URL` / `DOCKER_HOST` / `DOCKER_NETWORK` | 空 | Docker 端点与容器网络（已挂载 socket 时优先；`docker-socket-proxy` 仅走内网，勿在 URL 中嵌入明文凭据） |

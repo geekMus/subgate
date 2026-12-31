@@ -40,6 +40,7 @@ async fn public_short_link_flow_admin_management_and_logs() {
     cfg.db_path = ":memory:".into();
     cfg.dev_frontend_url = None;
     cfg.default_settings.rate_limit_enabled = false;
+    cfg.default_settings.node_mask_enabled = false; // This fixture returns a plain forwarding response.
     cfg.default_settings.sub_id_rate_limit_enabled = false;
     cfg.default_settings.short_link_enabled = true;
     cfg.default_settings.short_link_default_ttl_days = 90;

@@ -16,6 +16,7 @@ import {
 } from "lucide-vue-next";
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { api } from "../api";
+import { DEFAULT_SETTINGS } from "../settingsDefaults";
 import { formatBytes, formatTime } from "../format";
 import NodeMaskDetailPanel from "./NodeMaskDetailPanel.vue";
 import UiButton from "./ui/UiButton.vue";
@@ -53,7 +54,7 @@ const detailOpen = shallowRef(false);
 const taskDetails = ref<Record<number, NodeMaskTask>>({});
 const detailLoading = ref<Record<number, boolean>>({});
 const detailError = ref<Record<number, string>>({});
-const enabled = shallowRef(false);
+const enabled = shallowRef(DEFAULT_SETTINGS.nodeMaskEnabled);
 let pollTimer: ReturnType<typeof setTimeout> | null = null;
 let pollDisposed = false;
 const ACTIVE_POLL_MS = 1500;

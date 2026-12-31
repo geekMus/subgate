@@ -337,3 +337,35 @@ async fn log_batch_writer_commits_concurrent_burst() {
         .unwrap();
     assert_eq!(page.total, 50);
 }
+
+#[tokio::test]
+async fn node_mask_defaults_on_and_saved_choice_wins_over_startup_settings() {
+    let defaults = RuntimeSettings::default();
+    assert!(defaults.node_mask_enabled);
+    let partial: RuntimeSettings = serde_json::from_value(json!({})).unwrap();
+    assert!(partial.node_mask_enabled);
+    let (state, _, admin_base, client) = test_admin_state().await;
+    let auth = |req: reqwest::RequestBuilder| req.bearer_auth("test-admin-secret");
+    let endpoint = format!("{admin_base}/api/admin/settings");
+    let mut settings: serde_json::Value = auth(client.get(&endpoint))
+        .send().await.unwrap().error_for_status().unwrap()
+        .json().await.unwrap();
+    let initial = !matches!(
+        std::env::var("NODE_MASK_ENABLED").unwrap_or_default().trim().to_ascii_lowercase().as_str(),
+        "0" | "false" | "off" | "no"
+    );
+    assert_eq!(settings["nodeMaskEnabled"], initial);
+    for enabled in [false, true] {
+        settings["nodeMaskEnabled"] = json!(enabled);
+        let saved: serde_json::Value = auth(client.put(&endpoint)).json(&settings)
+            .send().await.unwrap().error_for_status().unwrap()
+            .json().await.unwrap();
+        assert_eq!(saved["nodeMaskEnabled"], enabled);
+        let status: serde_json::Value = auth(client.get(format!("{admin_base}/api/admin/node-mask/status")))
+            .send().await.unwrap().error_for_status().unwrap()
+            .json().await.unwrap();
+        assert_eq!(status["enabled"], enabled);
+        let on_restart = RuntimeSettings { node_mask_enabled: !enabled, ..Default::default() };
+        assert_eq!(state.db.load_settings(&on_restart).node_mask_enabled, enabled);
+    }
+}

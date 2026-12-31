@@ -29,7 +29,7 @@ services:
       EXCHANGE_PORT: ${EXCHANGE_PORT:-27104}
       # A 启动时可选读取的公开默认节点文件（容器内路径，≤ 1 MiB），禁止放私人节点。
       EXCHANGE_INSERT_FILE: ${EXCHANGE_INSERT_FILE:-}
-      NODE_MASK_ENABLED: ${NODE_MASK_ENABLED:-false}
+      NODE_MASK_ENABLED: ${NODE_MASK_ENABLED:-true}
       NODE_MASK_INTERNAL_BASE_URL: ${NODE_MASK_INTERNAL_BASE_URL:-}
       # 对外展示与分享地址，不参与私有回读。
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-}

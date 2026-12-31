@@ -2,7 +2,7 @@ use std::env;
 use std::path::PathBuf;
 
 use crate::models::{
-    DEFAULT_AGG_REFRESH_MINUTES, DEFAULT_TRUSTED_PROXIES, RuntimeSettings,
+    DEFAULT_AGG_REFRESH_MINUTES, DEFAULT_NODE_MASK_ENABLED, DEFAULT_TRUSTED_PROXIES, RuntimeSettings,
     default_remote_config_tag_palette, default_remote_configs,
 };
 
@@ -204,7 +204,7 @@ impl ServerConfig {
                 public_aggregation_enabled: true,
                 remote_configs: default_remote_configs(),
                 remote_config_tag_palette: default_remote_config_tag_palette(),
-                node_mask_enabled: parse_bool("NODE_MASK_ENABLED", false),
+                node_mask_enabled: parse_bool("NODE_MASK_ENABLED", DEFAULT_NODE_MASK_ENABLED),
                 agg_default_refresh_minutes: DEFAULT_AGG_REFRESH_MINUTES,
                 proxy_mode: crate::net_proxy::PROXY_MODE_DIRECT.into(),
                 proxy_url: String::new(),

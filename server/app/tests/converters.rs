@@ -20,6 +20,10 @@ async fn managed_docker_converters_update_rollback_autoupdate_and_suggestions() 
     let docker_base = format!("http://{docker_addr}");
 
     let (state, public_base, admin_base, client) = test_admin_state().await;
+    // The mock container serves marker text via ordinary forwarding, not anonymous lists.
+    let mut settings = (*state.get_settings()).clone();
+    settings.node_mask_enabled = false;
+    state.set_settings(settings);
     let auth = |req: reqwest::RequestBuilder| req.bearer_auth("test-admin-secret");
 
     // Converter settings save + connectivity test.
@@ -482,6 +486,10 @@ async fn bind_deployed_converter_reuses_runtime() {
     });
     let docker_base = format!("http://{docker_addr}");
     let (state, public_base, admin_base, client) = test_admin_state().await;
+    // The mock container serves marker text via ordinary forwarding, not anonymous lists.
+    let mut settings = (*state.get_settings()).clone();
+    settings.node_mask_enabled = false;
+    state.set_settings(settings);
     let auth = |req: reqwest::RequestBuilder| req.bearer_auth("test-admin-secret");
     let saved = auth(client.put(format!("{admin_base}/api/admin/converters/settings")))
         .json(&json!({ "dockerApiUrl": docker_base, "dockerNetwork": "bridge" }))

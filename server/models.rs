@@ -672,6 +672,7 @@ pub fn normalize_remote_configs_with_rules(
     Ok(items)
 }
 
+pub const DEFAULT_NODE_MASK_ENABLED: bool = true;
 pub const DEFAULT_AGG_REFRESH_MINUTES: i64 = 360;
 pub const MIN_AGG_REFRESH_MINUTES: i64 = 1;
 pub const MAX_AGG_REFRESH_MINUTES: i64 = 525_600;
@@ -800,7 +801,7 @@ impl Default for RuntimeSettings {
             public_aggregation_enabled: true,
             remote_configs: default_remote_configs(),
             remote_config_tag_palette: default_remote_config_tag_palette(),
-            node_mask_enabled: false,
+            node_mask_enabled: DEFAULT_NODE_MASK_ENABLED,
             agg_default_refresh_minutes: DEFAULT_AGG_REFRESH_MINUTES,
             proxy_mode: crate::net_proxy::PROXY_MODE_DIRECT.into(),
             proxy_url: String::new(),
