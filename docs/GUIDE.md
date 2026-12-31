@@ -76,6 +76,7 @@
 | | `NODE_MASK_ENABLED` | `true` | 未保存此项时默认开启；后台已保存的开关优先。普通第三方转换器需要显式关闭脱敏，可能收到原始订阅地址；原生转换始终脱敏 |
 | | `NODE_MASK_INTERNAL_BASE_URL` | 空 | 私有回读全局基址；后端 `callbackBase` 优先，两者均空则自动选择。`PUBLIC_BASE_URL` 不参与回读 |
 | | `SSRF_ALLOW_PRIVATE_NETWORKS` / `SUBGATE_ALLOW_FAKE_IP` | `false` / `true` | 允许服务端抓取回环/私网（元数据与链路本地始终禁止）；是否允许域名解析出 Fake-IP |
+| | `AGG_SOURCE_ORIGINS` | 空 | 仅在 B 授权内网 A 的聚合直链。逗号分隔的 HTTP(S) 来源，如 `http://192.168.1.10:27100,https://[fd12::1]:8443`。仅 RFC1918 / ULA 或指定非默认端口的回环 IP；不含路径、末尾 `/`、凭证、查询、片段，不接受域名、网段或通配符。无效项忽略。 |
 | | `DOCKER_API_URL` / `DOCKER_HOST` / `DOCKER_NETWORK` | 空 | Docker 端点与容器网络（已挂载 socket 时优先；`docker-socket-proxy` 仅走内网，勿在 URL 中嵌入明文凭据） |
 | | `CONVERTER_AUTO_UPDATE_CHECK_SEC` | `60` | 托管转换器自动更新检查间隔（秒） |
 
@@ -97,6 +98,7 @@
 - **OpenClash / Mihomo 代理提供者**：更新整份订阅后，可在支持 `Inline` 的面板查看与最终节点列表一致的集合。聚合使用公开分组名，普通订阅使用 `filename` 或 `Subgate`。若下载器使用通用 UA，请显式使用 `target=mihomo`。集合不含上游订阅地址，不能单独远程更新；流量、到期时间仍由订阅响应头提供，不保证在仅展示 HTTP 提供者的面板中显示。
 - **聚合导出**：默认按客户端和分组规则处理。无规则可直接输出 Clash/Mihomo、Sing-box、Base64 或 URI；仅节点用 `?target=base64&raw=1` 或 `?target=uri&raw=1`。单协议节点可选 `ss`、`sssub`、`ssr`、`ssd`、`trojan`、`v2ray`。扩展客户端如 `?target=surge&ver=5` 可不选规则，但仍需转换服务。`/agg` 由后端在访问时复核，不把聚合链接提交到 `/sub` 预检。
 - **访问上限**：短链与聚合分组可设置最大访问次数（留空不限）；达到上限返回 410，停用或过期优先返回 404。
+- **公开页把聚合分组作为来源**：本站直链及直达分组的本站短链不经网络，预检和预览不计次；跨站请用 A 的聚合直链，B 必须能访问 A。预检不拉取，远端预览和下载会消耗 A 的配额。详见[公开页预检与聚合](EXCHANGE.md#公开页预检与聚合)。
 - **系统自检**：安全与维护页可一键检查数据库/密钥、存储、后端池、托管转换器、出站、聚合、短链、规则与公网端点；不可用项自动跳过，不输出 URL、token 或密钥。
 - **数据加密**：订阅地址（含订阅源抓取日志）与上游后端 Token 通过 `db.key`（AES-256-GCM）加密落库；已登录管理端直接显示完整明文。
 - **内存缓存**：仅缓存成功结果，支持并发请求合并与全池失败旧缓存回退；响应头带 `x-subgate-cache` 与 `x-subgate-attempts`。

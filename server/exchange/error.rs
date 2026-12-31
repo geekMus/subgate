@@ -60,6 +60,8 @@ impl Failure {
             ),
             403 => ("forbidden", "Access denied."),
             404 => ("not_found", "Service is not available."),
+            410 => ("gone", "The link has reached its access limit."),
+            500 => ("internal_error", "Internal server error."),
             413 => (
                 "payload_too_large",
                 "Conversion payload exceeds the service limit.",

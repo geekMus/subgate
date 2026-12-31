@@ -19,6 +19,7 @@ pub struct Job<'a> {
     pub target: &'a str,
     pub query: &'a str,
     pub headers: &'a HeaderMap,
+    pub sources: Option<&'a crate::proxy::aggregate_sources::Sources>,
     pub aggregate: Option<&'a [u8]>,
     pub canonical: Option<&'a crate::aggregation::ConversionSnapshot>,
     pub short_code: Option<&'a str>,
@@ -126,6 +127,8 @@ pub(super) async fn probe_private(state: &AppState, b: &Backend) -> Result<(), F
 pub(super) fn convert_error(e: node_mask::MaskedRequestError) -> Failure {
     match e.status {
         400 => Failure::INVALID,
+        404 => Failure::new(404, "not_found", false),
+        410 => Failure::new(410, "gone", false),
         413 => Failure::LARGE,
         503 => Failure::BUSY,
         _ => Failure::new(502, "mask_prepare_failed", true),
@@ -305,6 +308,7 @@ mod tests {
             query: "target=clash&new_name=true",
             headers: &headers,
             aggregate: Some(raw),
+            sources: None,
             canonical: None,
             short_code: None,
             ini: Some(

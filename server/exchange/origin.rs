@@ -32,6 +32,7 @@ pub(super) fn insert_nodes() -> Option<String> {
 #[derive(Default)]
 pub(super) struct Origin {
     mask: Option<MaskedRequest>,
+    source_failure: Option<Failure>,
     wire: Option<v2::Submission>,
     rule: Option<local::LocalRule>,
 }
@@ -42,6 +43,9 @@ impl Origin {
         job: &Job<'_>,
         peer: Option<(&Backend, Route, Duration, std::time::Instant)>,
     ) -> Result<CachedResponse, Failure> {
+        if let Some(error) = self.source_failure {
+            return Err(error);
+        }
         if self.mask.is_none() {
             if self.rule.is_none() {
                 let ini = if let Some(raw) = job.external() {
@@ -61,15 +65,22 @@ impl Origin {
                     .finish();
                 query = format!("{prefix}&{query}");
             }
-            let mask = node_mask::prepare_v2_snapshot(
+            let mask = node_mask::prepare_snapshot_with_sources(
                 state,
                 &query,
                 job.headers,
                 job.short_code,
                 job.canonical.map(|s| s.yaml.as_bytes()).or(job.aggregate),
+                job.sources,
             )
             .await
-            .map_err(super::transport::convert_error)?;
+            .map_err(super::transport::convert_error)
+            .inspect_err(|error| {
+                // Retrying an executor must not fetch a metered source again.
+                if job.sources.is_some_and(|s| !s.is_empty()) {
+                    self.source_failure = Some(*error);
+                }
+            })?;
             mask.mark_dispatching();
             self.mask = Some(mask);
         }

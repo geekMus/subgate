@@ -127,6 +127,8 @@ struct Gateways {
     b: AppState,
     target: &'static str,
     public: String,
+    public_b: String,
+    admin_b: String,
     admin: String,
     http: Client,
     source: String,
@@ -157,7 +159,7 @@ impl Gateways {
             .json(&json!({"callbackBase":private})),
         )
         .await;
-        let (remote, tls) = https::start(public_b, mode, seen.clone()).await;
+        let (remote, tls) = https::start(public_b.clone(), mode, seen.clone()).await;
         let mut cfg = ServerConfig::from_env();
         cfg.host = "127.0.0.1".into();
         cfg.port = 0;
@@ -230,7 +232,15 @@ impl Gateways {
             axum_get(move || {
                 counter.fetch_add(1, Ordering::Relaxed);
                 let data = body.clone();
-                async move { data }
+                async move {
+                    (
+                        [(
+                            "subscription-userinfo",
+                            "upload=10; download=20; total=100; expire=1893456000",
+                        )],
+                        data,
+                    )
+                }
             }),
         ))
         .await;
@@ -239,6 +249,8 @@ impl Gateways {
             b,
             target,
             public,
+            public_b,
+            admin_b,
             admin,
             http,
             source: format!("{feed}/private-feed"),

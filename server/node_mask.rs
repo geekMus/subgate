@@ -16,14 +16,17 @@ use crate::app::AppState;
 use crate::cache::CachedResponse;
 use crate::db::now_ms;
 use crate::models::RuntimeSettings;
-use crate::net_guard::OutboundClient;
+use crate::proxy::aggregate_sources::{Source, Sources};
 use crate::parser::decode_base64_loose;
 use crate::proxy::upstream_user_agent;
 
 mod snapshot;
 mod v2;
 pub use snapshot::validate_v2_body;
-pub use v2::{prepare_v2_snapshot, validate_v2_options};
+#[cfg(test)]
+pub use v2::prepare_v2_snapshot;
+pub(crate) use v2::prepare_snapshot_with_sources;
+pub use v2::validate_v2_options;
 
 pub const MASK_SUPPORTED_PATH: &str = "/sub";
 const MASK_UNSUPPORTED_PATHS: &[&str] = &["/sub2clashr", "/surge2clash", "/convert"];
@@ -2937,12 +2940,12 @@ impl Drop for MaskedRequest {
 }
 
 #[derive(Clone)]
-struct SourceSpec {
+pub(crate) struct SourceSpec {
     tag_prefix: String,
-    source: String,
+    pub(crate) source: String,
 }
 
-fn parse_url_sources(query_raw: &str) -> Result<Vec<SourceSpec>, MaskedRequestError> {
+pub(crate) fn parse_url_sources(query_raw: &str) -> Result<Vec<SourceSpec>, MaskedRequestError> {
     let mut specs = Vec::new();
     for (key, value) in url::form_urlencoded::parse(query_raw.as_bytes()) {
         if !key.eq_ignore_ascii_case("url") {
@@ -2988,17 +2991,19 @@ impl Drop for PrepareTaskGuard {
     }
 }
 
-type MaskSourceFetch = Result<(Vec<u8>, Option<String>), MaskedRequestError>;
+type MaskSourceFetch = Result<(Vec<u8>, Option<String>, Option<Vec<String>>), MaskedRequestError>;
 
 async fn fetch_mask_source(
+    state: &AppState,
     idx: usize,
     spec: &SourceSpec,
     user_agent: Option<axum::http::HeaderValue>,
     forward_depth: u32,
-    outbound: OutboundClient,
+    source: Option<&Source>,
+    browser: bool,
 ) -> MaskSourceFetch {
     if crate::net_guard::is_direct_link_scheme(&spec.source) {
-        return Ok((spec.source.as_bytes().to_vec(), None));
+        return Ok((spec.source.as_bytes().to_vec(), None, None));
     }
     if spec
         .source
@@ -3007,21 +3012,43 @@ async fn fetch_mask_source(
         .is_some_and(|head| head.eq_ignore_ascii_case(b"data:"))
     {
         let decoded = decode_data_uri(&spec.source).map_err(MaskedRequestError::bad_request)?;
-        return Ok((decoded, None));
+        return Ok((decoded, None, None));
     }
-    let url =
-        Url::parse(&spec.source).map_err(|_| MaskedRequestError::bad_request("订阅链接格式无效"))?;
-    outbound
-        .validate_url(&url)
-        .map_err(|err| MaskedRequestError::bad_request(err.message()))?;
-    outbound
-        .check_resolved(&url)
-        .await
-        .map_err(|err| MaskedRequestError::bad_request(err.message()))?;
-    let mut req = outbound
-        .get(&url)
-        .map_err(|err| MaskedRequestError::bad_request(err.message()))?;
-    if let Some(ua) = user_agent {
+    if let Some(Source::Local { token, .. }) = source {
+        let db = state.db.clone();
+        let token = token.clone();
+        let settings = state.get_settings();
+        let prepared = tokio::task::spawn_blocking(move || {
+            crate::aggregation::prepare_profile_for_conversion(
+                &db, &token, settings.agg_default_refresh_minutes, &settings.default_subscription_name,
+            )
+        }).await;
+        let Ok(Ok(Some(prepared))) = prepared else {
+            return Err(MaskedRequestError::upstream("读取本站聚合订阅失败"));
+        };
+        let snapshot = prepared.canonical.ok_or_else(|| MaskedRequestError::upstream("聚合快照不可用"))?;
+        return Ok((snapshot.yaml.into_bytes(), prepared.output.userinfo, Some(snapshot.labels)));
+    }
+    let (url, pinned) = match source {
+        Some(Source::Remote { url, pinned }) => (url.clone(), *pinned),
+        _ => (Url::parse(&spec.source).map_err(|_| MaskedRequestError::bad_request("订阅链接格式无效"))?, false),
+    };
+    let mut req = if pinned {
+        // Only a configured literal IP and a canonical /agg path can reach this branch.
+        crate::net_guard::validate_url_syntax(&url, crate::net_guard::OutboundPolicy::AllowPrivate)
+            .map_err(|err| MaskedRequestError::bad_request(err.message()))?;
+        reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none())
+            .build().map_err(|_| MaskedRequestError::upstream("初始化聚合来源连接失败"))?.get(url)
+    } else {
+        let outbound = &state.outbound;
+        outbound.validate_url(&url).map_err(|err| MaskedRequestError::bad_request(err.message()))?;
+        outbound.check_resolved(&url).await.map_err(|err| MaskedRequestError::bad_request(err.message()))?;
+        outbound.get(&url).map_err(|err| MaskedRequestError::bad_request(err.message()))?
+    };
+    if source.is_some() {
+        // Preserve the access class without forwarding the caller's identifying headers.
+        req = req.header("user-agent", if browser { "Mozilla/5.0 Subgate" } else { "Subgate" });
+    } else if let Some(ua) = user_agent {
         req = req.header("user-agent", ua);
     }
     req = req
@@ -3036,6 +3063,9 @@ async fn fetch_mask_source(
         .await
         .map_err(|_| MaskedRequestError::upstream(format!("拉取原订阅失败（来源 {}）", idx + 1)))?;
     if !resp.status().is_success() {
+        if source.is_some() && matches!(resp.status().as_u16(), 404 | 410) {
+            return Err(MaskedRequestError { status: resp.status().as_u16(), message: "聚合来源不可用".into() });
+        }
         return Err(MaskedRequestError::upstream(format!(
             "原订阅返回异常状态（来源 {}）",
             idx + 1
@@ -3063,7 +3093,7 @@ async fn fetch_mask_source(
                 MaskedRequestError::upstream(format!("读取原订阅失败（来源 {}）", idx + 1))
             }
         })?;
-    Ok((bytes, userinfo))
+    Ok((bytes, userinfo, None))
 }
 
 async fn prepare_sources(
@@ -3073,6 +3103,7 @@ async fn prepare_sources(
     short_code: Option<&str>,
     aggregate: Option<&[u8]>,
     options: v2::Options,
+    sources: Option<&Sources>,
 ) -> Result<MaskedRequest, MaskedRequestError> {
     validate_options(query_raw, aggregate.is_some()).map_err(MaskedRequestError::bad_request)?;
     let specs = if aggregate.is_some() {
@@ -3098,14 +3129,15 @@ async fn prepare_sources(
 
     let user_agent = upstream_user_agent(headers);
     let forward_depth = crate::short_links::request_forward_depth(headers).saturating_add(1);
-    let outbound = state.outbound.clone();
+    let browser = crate::proxy::is_browser_request(headers);
+    let resolve = |spec: &SourceSpec| sources.and_then(|s| s.get(&spec.source));
     let fetched: Vec<MaskSourceFetch> = if let Some(body) = aggregate {
-        vec![Ok((body.to_vec(), None))]
+        vec![Ok((body.to_vec(), None, None))]
     } else if specs.len() <= 1 {
         let mut results = Vec::with_capacity(specs.len());
         for (idx, spec) in specs.iter().enumerate() {
             results.push(
-                fetch_mask_source(idx, spec, user_agent.clone(), forward_depth, outbound.clone())
+                fetch_mask_source(state, idx, spec, user_agent.clone(), forward_depth, resolve(spec), browser)
                     .await,
             );
         }
@@ -3113,11 +3145,12 @@ async fn prepare_sources(
     } else {
         let mut set = tokio::task::JoinSet::new();
         for (idx, spec) in specs.iter().enumerate() {
+            let state = state.clone();
+            let source = resolve(spec).cloned();
             let spec = spec.clone();
             let ua = user_agent.clone();
-            let outbound = outbound.clone();
             set.spawn(async move {
-                (idx, fetch_mask_source(idx, &spec, ua, forward_depth, outbound).await)
+                (idx, fetch_mask_source(&state, idx, &spec, ua, forward_depth, source.as_ref(), browser).await)
             });
         }
         let mut slots: Vec<Option<MaskSourceFetch>> =
@@ -3143,7 +3176,7 @@ async fn prepare_sources(
     let mut first_userinfo: Option<String> = None;
     let mut total_input = 0usize;
     for (idx, result) in fetched.into_iter().enumerate() {
-        let (content, userinfo) = match result {
+        let (content, userinfo, labels) = match result {
             Ok(value) => value,
             Err(err) => {
                 let _ = service.tracker.finish_failure(task_id, &err.message);
@@ -3157,7 +3190,7 @@ async fn prepare_sources(
             .tracker
             .stage(task_id, "sanitize", "解析并脱敏节点", 45, Some(format!("正在处理来源 {}", idx + 1)));
         total_input = total_input.saturating_add(content.len());
-        let mut nodes = options.parse_source(&content, total_input, &mut sanitizer).map_err(|msg| {
+        let mut nodes = options.parse_source(&content, labels, total_input, &mut sanitizer).map_err(|msg| {
             let _ = service.tracker.finish_failure(task_id, &msg);
             MaskedRequestError::bad_request(msg)
         })?;

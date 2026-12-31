@@ -36,6 +36,7 @@ impl Options {
     pub(in crate::node_mask) fn parse_source(
         &self,
         content: &[u8],
+        labels: Option<Vec<String>>,
         total: usize,
         ctx: &mut Sanitizer,
     ) -> Result<Vec<YamlValue>, String> {
@@ -77,17 +78,32 @@ impl Options {
         if nodes.len() > MAX_NODES - ctx.node_count {
             return Err(TOO_LARGE.into());
         }
-        if self.fdn {
-            nodes.retain(|n| {
-                n["type"]
+        let keep = |n: &YamlValue| {
+            !self.fdn
+                || n["type"]
                     .as_str()
                     .is_some_and(|s| known(&s.to_ascii_lowercase()))
-            });
+        };
+        // Filter private labels in lockstep and attach them only after sanitizing the nodes.
+        let mut labels = labels;
+        if let Some(labels) = &mut labels {
+            if labels.len() != nodes.len() {
+                return Err(INVALID_NODE.into());
+            }
+            let mut iter = nodes.iter();
+            labels.retain(|_| iter.next().is_some_and(keep));
         }
+        nodes.retain(keep);
         for node in &mut nodes {
             normalize(node).ok_or(INVALID_NODE)?;
         }
-        sanitize_clash_nodes(nodes, ctx)
+        let mut nodes = sanitize_clash_nodes(nodes, ctx)?;
+        if let Some(labels) = labels {
+            for (node, label) in nodes.iter_mut().zip(labels) {
+                node["group"] = label.into();
+            }
+        }
+        Ok(nodes)
     }
 }
 
