@@ -100,6 +100,8 @@ A 按请求选择本地已发布规则，或下载受保护的公网 HTTPS `conf
 
 生成内联代理集合时，网关会从 `proxies` 与 `payload` 同步省略节点顶层值为 `null` 的可选字段，例如 `flow: null`。Mihomo 会拒绝此类空值并报告 `filed payload[索引][字段] invalid`。有效的 `flow`、空字符串、`false` 和数字 `0` 会原样保留。
 
+输出混合订阅、节点链接或 Sing-box 出站时，`flow`、`servername` 和 `sni` 的 `null` 或空字符串按未填写处理。显式填写的服务器名称和必填字段仍按目标格式校验。
+
 原生转换、受保护的私有转换以及无规则聚合直出，在 `target=mihomo` 或 Clash 输出识别到 OpenClash、Mihomo、Clash.Meta、Clash Verge、FlClash、Clash Party、Clash Nyanpasu、ClashX Meta、Sparkle 客户端时，在本地最终 YAML 中生成一份 `type: inline` 的 `proxy-providers`。只镜像筛选、重命名和策略处理后的 `proxies`，不改写策略组成员，不把上游提供者的地址、请求头或内部来源标签复制给客户端。名称与公开节点或组重名时追加下划线。匿名交换快照不含提供者。
 
 在上述客户端且未显式开启 `expand=true`、`list=true`、`new_name=false` 时（聚合直链可传 `?expand=true` 覆盖），本地规则编译器会将白名单远程规则集生成为 `type: http`、`behavior: classical`、`format: text` 的 `rule-providers` 与 `RULE-SET,<名称>,<策略组>`，避免将所有远程规则平铺为上万条内联规则；引用自建规则集（`ruleset:<id>`）时，若开启公开且已配置 `PUBLIC_BASE_URL`，则输出 `type: http`（指向 `/rulesets/<id>.list`），否则输出离线 `type: inline` 提供者。若同时开启防 DNS 泄露，后处理会自动为非 `domain` 行为的 `RULE-SET` 补齐 `,no-resolve`，并在 `GEOIP,CN` 前自动注入 MetaCubeX `geosite-cn`（`behavior: domain`、`format: mrs`）以补齐现代国内域名直连覆盖。

@@ -362,6 +362,12 @@ pub(crate) fn outbound(proxy: &Value) -> Option<Value> {
 // Share links use the same validated fields as outbounds, plus URI-only extensions.
 fn normalize(proxy: &Value, share: bool) -> Option<Value> {
     let mut f = Fields(proxy.as_object()?.clone());
+    // Some Clash feeds emit unset flow and SNI hints on every node, even without TLS.
+    for key in ["flow", "servername", "sni"] {
+        if f.0.get(key).is_some_and(|v| v.is_null() || v == "") {
+            f.take(key);
+        }
+    }
     let name = f.text("name")?;
     let kind = f.text("type")?.to_ascii_lowercase();
     let kind = match kind.as_str() {
