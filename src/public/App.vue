@@ -363,8 +363,7 @@ const advancedActiveCount = computed(() => {
   }
   for (const key of ADVANCED_FLAG_FIELDS) {
     if (key === "expand" && !caps.value.rules) continue;
-    if (key === "newName" && !caps.value.clash) continue;
-    if ((key === "clashDoh" || key === "surgeDoh" || key === "singboxIpv6") && !caps.value[key]) continue;
+    if ((key === "newName" || key === "clashDoh" || key === "surgeDoh" || key === "singboxIpv6") && !caps.value[key]) continue;
     if (form[key] !== DEFAULT_FORM_VALUES[key]) count++;
   }
   return count;

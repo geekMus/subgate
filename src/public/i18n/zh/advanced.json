@@ -57,6 +57,6 @@
   "unsupportedNodesHint": "Surge 转换时剔除不支持的协议节点",
   "updateInterval": "更新间隔",
   "updateIntervalDays": "更新间隔（天）",
-  "useNewClashFieldNamesProxies": "使用新版 Clash 字段名（proxies、proxy-groups、rules）。Mihomo、Clash Verge Rev、Stash 等新客户端保持开启，旧客户端不兼容时再关闭。",
+  "useNewClashFieldNamesProxies": "使用新版 Clash 字段名（proxies、proxy-groups、rules）。自动判断客户端时，此选项仅对 Clash 系列输出生效。旧客户端不兼容时可关闭。",
   "vlessNodesUdpGamingVoice": "VLESS 节点 UDP 游戏 / 语音"
 }

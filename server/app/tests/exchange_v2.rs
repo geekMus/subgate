@@ -640,9 +640,11 @@ async fn auto_node_clients_skip_rules_without_changing_the_shared_link() {
         // Only the Clash client of the shared link should submit a conversion.
         let mode = Mode::V2(if target == "mixed" { "clash" } else { target });
         let app = Gateways::new(mode, true).await;
-        let query =
+        let mut query =
             app.query(true)
                 .replacen(&format!("target={}", mode.target()), "target=auto", 1);
+        // The portal includes the Clash field preference even before it knows the client.
+        query.push_str("&new_name=true");
         let post = |endpoint: &str, query: &str| {
             app.http
                 .post(format!("{}/api/public/{endpoint}", app.public))

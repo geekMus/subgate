@@ -305,7 +305,7 @@ const emit = defineEmits<{ patch: [changes: Partial<ConverterForm>] }>();
                 />
               </div>
               <div class="pub-option">
-                <el-checkbox :disabled="!caps.clash" :model-value="caps.clash && form.newName" @update:model-value="emit('patch', { newName: Boolean($event) })" class="pub-check">{{ t("advanced.newClashFieldNames") }}</el-checkbox>
+                <el-checkbox :disabled="!caps.newName" :model-value="caps.newName && form.newName" @update:model-value="emit('patch', { newName: Boolean($event) })" class="pub-check">{{ t("advanced.newClashFieldNames") }}</el-checkbox>
                 <PubHelp
                   :title="t('advanced.newClashFieldNames')"
                   :desc="t('advanced.useNewClashFieldNamesProxies')"
