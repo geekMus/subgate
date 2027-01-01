@@ -547,7 +547,7 @@ async fn dynamic_rule_for_unsupported_target_fails_before_source_or_backend_io()
             Router::new().route("/sub", axum_get(|| async { LOCAL_NODE })),
         )
         .await;
-    let config = crate::rule_center::dynamic_rule_route_path(crate::rule_center::DEFAULT_RULE_ID);
+    let config = crate::rule_center::dynamic_rule_route_path(crate::rule_center::default_rule_id());
     for (target, reason) in [
         ("unknown", "target_unsupported"),
         ("ss", "rule_not_representable"),

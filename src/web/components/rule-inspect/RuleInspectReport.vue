@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { t } from "@shared/i18n";
+import { isEnglish, t } from "@shared/i18n";
 import type { RegionSplit, RuleInspection } from "@shared/types";
 import {
   Apple,
@@ -33,10 +33,14 @@ import {
   dynamicFeatureLabel,
   evidenceText,
   formatLabel,
+  groupKindLabel,
   groupMemberLabel,
   roleLabel,
   ruleStatusLabel,
+  ruleTargetLabel,
 } from "../../ruleCenterUi";
+import RuleGroupHelp from "../rule-manager/RuleGroupHelp.vue";
+import RuleGroupType from "../rule-manager/RuleGroupType.vue";
 import UiCollapse from "../ui/UiCollapse.vue";
 import { tokenizeRuleLine } from "../ui/logCodeHighlight";
 import "./rule-inspect.css";
@@ -45,7 +49,14 @@ const props = defineProps<{
   report: RuleInspection;
 }>();
 
-const summary = computed(() => props.report.summary);
+const summary = computed(() => {
+  const report = props.report.summary;
+  return {
+    ...report,
+    inlineCount: report.inlineCount + report.extraCount,
+    dynamicFeatures: report.dynamicFeatures.filter((feature) => feature !== "extraRules"),
+  };
+});
 const routing = computed(() => props.report.routing);
 const isInternal = computed(() => props.report.targetKind === "internal");
 
@@ -63,7 +74,7 @@ const formatLine = computed(() => {
 const capabilitiesSummaryText = computed(() => {
   const list = props.report.capabilities ?? [];
   if (!list.length) return t("inspection.noCommonFunctionalFeaturesDetected");
-  const items = list.map((item) => `${capabilityLabel(item.id)} × ${item.count}`).join("、");
+  const items = list.map((item) => `${capabilityLabel(item.id)} × ${item.count}`).join(isEnglish.value ? ", " : "、");
   return t("inspection.detectedCountFeatureCategoriesItems", { count: list.length, items });
 });
 
@@ -82,12 +93,16 @@ const trafficSummary = computed(() => {
   );
 });
 
+function targetDetail(target: string, role: string) {
+  return ruleTargetLabel(target) === target ? roleLabel(role) : target;
+}
+
 const finalRuleSummary = computed(() => {
   const value = routing.value;
   if (!value || !value.finalTarget) return "";
   return t("inspection.defaultFallbackRulePointsTargetRole", {
-    target: value.finalTarget,
-    role: roleLabel(value.finalRole),
+    target: ruleTargetLabel(value.finalTarget),
+    role: targetDetail(value.finalTarget, value.finalRole),
   });
 });
 
@@ -151,7 +166,8 @@ const regionSummary = computed(() => {
   if (!splits.length) {
     return t("inspection.noRegionBasedPolicyGroupsRules");
   }
-  const names = splits.map((split) => `${split.flag} ${split.nameZh}`).join("、");
+  const names = splits.map((split) => [split.flag, isEnglish.value ? split.nameEn : split.nameZh].join(" "))
+    .join(isEnglish.value ? ", " : "、");
   return t("inspection.detectedCountRegionRelatedPoliciesRegions", { count: splits.length, regions: names });
 });
 
@@ -211,26 +227,16 @@ const analysisNote = computed(() => {
       enabled: value.enabledEntries,
       inline: value.inlineCount,
       rulesets: value.rulesetCount,
-      extra: value.extraCount,
       groups: value.groupCount,
     },
   );
 });
 
 const dynamicFeatureNote = computed(() => {
-  if (isInternal.value) {
-    if (!summary.value.dynamicFeatures.length) {
-      return t("inspection.subgateManagedRuleNoExtraGateway");
-    }
-    const features = summary.value.dynamicFeatures
-      .map((feature) => dynamicFeatureLabel(feature))
-      .join("、");
-    return t(
-      "inspection.subgateManagedRuleDuringConversionSubgate",
-      { features },
-    );
-  }
-  return t("inspection.staticRuleAnalysisBasedActualRule");
+  if (!isInternal.value) return t("inspection.staticRuleAnalysisBasedActualRule");
+  return summary.value.dynamicFeatures.length
+    ? t("inspection.subgateManagedRuleDuringConversionSubgate")
+    : t("inspection.subgateManagedRuleNoExtraGateway");
 });
 
 const entriesSummary = computed(() => {
@@ -241,7 +247,6 @@ const entriesSummary = computed(() => {
     enabled: value.enabledEntries,
     rulesets: value.rulesetCount,
     inline: value.inlineCount,
-    extra: value.extraCount,
   });
 });
 
@@ -303,6 +308,9 @@ const filteredEntries = computed(() => {
   return entries.filter((entry) =>
     [
       entry.target,
+      ruleTargetLabel(entry.target),
+      roleLabel(entry.role),
+      entryKindDesc(entry.kind),
       entry.value,
       entry.ruleType,
       entry.sourceLabel,
@@ -323,9 +331,8 @@ function entryKindDesc(kind: string): string {
     case "ruleset":
       return t("inspection.rulesets");
     case "inline":
-      return t("common.inlineRules");
     case "extra":
-      return t("common.dynamicExtras");
+      return t("common.inlineRules");
     case "rule":
       return t("common.rule");
     default:
@@ -334,9 +341,8 @@ function entryKindDesc(kind: string): string {
 }
 
 function entryKindBadgeClass(kind: string): string {
-  if (kind === "extra") return "ri-badge--violet";
   if (kind === "ruleset") return "ri-badge--brand";
-  if (kind === "inline") return "ri-badge--teal";
+  if (kind === "inline" || kind === "extra") return "ri-badge--teal";
   return "ri-badge--muted";
 }
 
@@ -375,9 +381,9 @@ function entryTags(tags?: string[]): string[] {
           <div class="ri-conclusion">
             <span class="ri-conclusion-label">{{ t("inspection.defaultFallback") }}</span>
             <strong class="ri-conclusion-value">
-              {{ report.routing.finalTarget || t("inspection.notSet") }}
+              {{ ruleTargetLabel(report.routing.finalTarget) || t("inspection.notSet") }}
               <template v-if="report.routing.finalTarget">
-                · {{ roleLabel(report.routing.finalRole) }}
+                · {{ targetDetail(report.routing.finalTarget, report.routing.finalRole) }}
               </template>
             </strong>
           </div>
@@ -420,23 +426,23 @@ function entryTags(tags?: string[]): string[] {
           <div class="ri-metric-copy">
             <span class="ri-metric-label">{{ t("inspection.defaultFallback") }}</span>
             <strong class="ri-metric-value" :title="report.routing.finalTarget || t('inspection.notSet')">
-              {{ report.routing.finalTarget || t("inspection.notSet") }}
+              {{ ruleTargetLabel(report.routing.finalTarget) || t("inspection.notSet") }}
             </strong>
-            <span class="ri-metric-sub">{{ roleLabel(report.routing.finalRole) }}</span>
+            <span class="ri-metric-sub">{{ targetDetail(report.routing.finalTarget, report.routing.finalRole) }}</span>
           </div>
         </div>
         <div class="ri-metric ri-tone--green">
           <span class="ri-metric-icon" aria-hidden="true"><ListPlus /></span>
           <div class="ri-metric-copy">
-            <span class="ri-metric-label">{{ t("inspection.dynamicExtraRules") }}</span>
-            <strong class="ri-metric-value">{{ summary.extraCount }}</strong>
+            <span class="ri-metric-label">{{ t("common.inlineRules") }}</span>
+            <strong class="ri-metric-value">{{ summary.inlineCount }}</strong>
           </div>
         </div>
       </div>
 
       <div class="ri-insight">
         <div v-if="summary.dynamicFeatures.length" class="ri-insight-row">
-          <span class="ri-insight-label">{{ t("inspection.runtimeDynamicCapabilities") }}：</span>
+          <span class="ri-insight-label">{{ t("inspection.runtimeDynamicCapabilities") }}</span>
           <span
             v-for="feature in summary.dynamicFeatures"
             :key="feature"
@@ -515,7 +521,7 @@ function entryTags(tags?: string[]): string[] {
             class="ri-evidence-groups"
           >
             <div v-if="report.routing.chinaDirect.length" class="ri-evidence-group">
-              <span class="ri-evidence-label">{{ t("inspection.directEvidence") }}：</span>
+              <span class="ri-evidence-label">{{ t("inspection.directEvidence") }}</span>
               <span
                 v-for="(ev, idx) in report.routing.chinaDirect"
                 :key="'direct-' + idx"
@@ -525,7 +531,7 @@ function entryTags(tags?: string[]): string[] {
               </span>
             </div>
             <div v-if="report.routing.chinaProxy.length" class="ri-evidence-group">
-              <span class="ri-evidence-label">{{ t("inspection.proxyEvidence") }}：</span>
+              <span class="ri-evidence-label">{{ t("inspection.proxyEvidence") }}</span>
               <span
                 v-for="(ev, idx) in report.routing.chinaProxy"
                 :key="'proxy-' + idx"
@@ -551,8 +557,8 @@ function entryTags(tags?: string[]): string[] {
               :key="target.target"
               class="ri-chip"
             >
-              {{ target.target }} · {{ roleLabel(target.role) }} · {{ t("common.itemCount", { count: target.count }) }}
-              <template v-if="target.groupKind"> · {{ target.groupKind }}</template>
+              {{ ruleTargetLabel(target.target) }} · {{ targetDetail(target.target, target.role) }} · {{ t("common.itemCount", { count: target.count }) }}
+              <template v-if="target.groupKind"> · {{ groupKindLabel(target.groupKind) }}</template>
             </span>
           </div>
         </div>
@@ -577,8 +583,8 @@ function entryTags(tags?: string[]): string[] {
             >
               <div class="ri-region-head">
                 <strong class="ri-region-name">
-                  {{ split.flag }} {{ split.nameZh }}
-                  <span class="ri-region-en">{{ split.nameEn }}</span>
+                  {{ split.flag }} {{ isEnglish ? split.nameEn : split.nameZh }}
+                  <span class="ri-region-en">{{ split.iso2 }}</span>
                 </strong>
                 <span class="ri-badge" :class="regionKindTone(split.kind)">
                   {{ regionKindLabel(split.kind) }}
@@ -586,11 +592,11 @@ function entryTags(tags?: string[]): string[] {
               </div>
               <p class="ri-region-desc">{{ regionKindDescription(split) }}</p>
               <div v-if="split.targets.length" class="ri-region-meta">
-                <span class="ri-meta-label">{{ t("common.target") }}：</span>
-                <span v-for="target in split.targets" :key="target" class="ri-chip">{{ target }}</span>
+                <span class="ri-meta-label">{{ t("common.target") }}</span>
+                <span v-for="target in split.targets" :key="target" class="ri-chip">{{ ruleTargetLabel(target) }}</span>
               </div>
               <div v-if="split.selectors.length" class="ri-region-meta">
-                <span class="ri-meta-label">{{ t("inspection.selectors") }}：</span>
+                <span class="ri-meta-label">{{ t("inspection.selectors") }}</span>
                 <span v-for="selector in split.selectors" :key="selector" class="ri-chip">
                   {{ selector }}
                 </span>
@@ -666,8 +672,8 @@ function entryTags(tags?: string[]): string[] {
                 <span class="ri-badge" :class="entryKindBadgeClass(entry.kind)">
                   {{ entryKindDesc(entry.kind) }}
                 </span>
-                <span class="ri-chip">{{ entry.target || t("inspection.none") }}</span>
-                <span class="ri-chip">{{ roleLabel(entry.role) }}</span>
+                <span class="ri-chip">{{ ruleTargetLabel(entry.target) || t("inspection.none") }}</span>
+                <span class="ri-chip">{{ targetDetail(entry.target, entry.role) }}</span>
                 <span v-if="!entry.enabled" class="ri-badge ri-badge--muted">
                   {{ t("common.disabled") }}
                 </span>
@@ -702,7 +708,10 @@ function entryTags(tags?: string[]): string[] {
         <div class="ri-panel-title-wrap">
           <span class="ri-section-icon ri-tone--green" aria-hidden="true"><Network /></span>
           <div>
-            <h3 id="ri-report-groups-title" class="ri-panel-title">{{ t("common.policyGroups") }}</h3>
+            <div class="ri-group-heading">
+              <h3 id="ri-report-groups-title" class="ri-panel-title">{{ t("common.policyGroups") }}</h3>
+              <RuleGroupHelp :include-relay="report.groups.some(group => group.kind === 'relay')" />
+            </div>
             <p class="ri-panel-desc">{{ groupsSummary }}</p>
           </div>
         </div>
@@ -724,14 +733,15 @@ function entryTags(tags?: string[]): string[] {
           <div v-for="group in report.groups" :key="group.name" class="ri-group-card">
             <div class="ri-group-head">
               <strong class="ri-group-name">{{ group.name }}</strong>
-              <span class="ri-badge ri-badge--muted">{{ group.kind }}</span>
+              <RuleGroupType :kind="group.kind" />
               <span class="ri-badge">{{ roleLabel(group.role) }}</span>
             </div>
             <div v-if="group.members.length" class="ri-group-members">
               <span
                 v-for="(member, idx) in group.members.slice(0, 6)"
                 :key="idx"
-                class="ri-chip ri-chip--mono"
+                class="ri-chip"
+                :title="member"
               >
                 {{ groupMemberLabel(member) }}
               </span>

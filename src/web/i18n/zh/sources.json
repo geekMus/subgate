@@ -1,4 +1,8 @@
 {
+  "mixedSubscription": "混合订阅",
+  "refreshPaused": "已暂停更新",
+  "userAgentHelp": "拉取订阅时通过 User-Agent 告诉订阅源使用的是哪个客户端。部分订阅源会据此返回不同格式的节点。",
+  "nodeLinks": "节点链接",
   "activeNodes": "可用节点",
   "addBatchImportUpstreamUrlsInspect": "添加或批量导入上游订阅链接，即可查看节点并在聚合分组中组合。",
   "addSource": "添加订阅源",
@@ -41,7 +45,7 @@
   "failingSources": "异常源",
   "failuresOnly": "只看失败",
   "fetchFailed": "抓取失败",
-  "fetchHint": "支持 http/https；保存后不阻塞弹窗，在列表后台抓取。",
+  "fetchHint": "支持 HTTP 和 HTTPS。保存后在后台拉取订阅。",
   "fetchLogs": "抓取日志",
   "fetchLogsName": "抓取日志 · {name}",
   "fetchSucceeded": "抓取成功",
@@ -79,7 +83,7 @@
   "okOkFailedFailed": "成功 {ok} · 失败 {failed}",
   "onePerLineSupportsName": "每行一条链接，支持「名称 | 链接」或「名称 链接」格式",
   "parseFailed": "解析失败",
-  "pauseHint": "暂停后自动刷新与手动刷新都会跳过，仍参与聚合输出。",
+  "pauseHint": "暂停期间跳过自动和手动刷新，已有节点仍参与聚合。",
   "pauseUpdates": "暂停更新",
   "policyBlocked": "策略拦截",
   "priceWebsiteEtcOptional": "价格、官网等（可选）",
@@ -96,7 +100,7 @@
   "searchNameDomainNote": "搜索名称、域名或备注",
   "searchSources": "搜索订阅源",
   "setGlobalDefaultAutoRefreshInterval": "设置全局默认自动刷新间隔",
-  "sharedUserAgentOptional": "统一 User-Agent（可选）",
+  "sharedUserAgentOptional": "统一客户端标识（可选）",
   "showsUp200FetchRetryRecords": "展示最近 7 天内最多 200 条订阅抓取与重试记录。",
   "sourceName": "订阅源名称",
   "sourceNameAddedFetchingBackground": "订阅源「{name}」已添加，正在后台抓取",
@@ -118,6 +122,6 @@
   "updatesPaused": "暂停更新中，自动刷新与手动刷新都会跳过",
   "urlCopied": "已复制地址",
   "usedCountGroup": "被 {count} 个分组引用",
-  "userAgentOptional": "User-Agent（可选）",
+  "userAgentOptional": "客户端标识（可选）",
   "viewFetchLogs": "查看抓取日志"
 }

@@ -33,6 +33,7 @@ mod region_policy;
 mod regions;
 mod release_notes;
 mod rule_center;
+mod rule_sets;
 mod secure_store;
 mod self_check;
 mod self_update;

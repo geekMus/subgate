@@ -2,7 +2,7 @@
   "activeIps": "活跃 IP",
   "addClientIpBlacklist": "将该客户端 IP 加入黑名单",
   "addDomainBlacklist": "将该域名加入黑名单",
-  "backendErrorsErrorsFailoversFailovers": "后端异常 {errors} 次 · 自动切换 {failovers} 次",
+  "backendErrorsErrorsFailoversFailovers": "后端异常 {errors} 次 · 故障转移 {failovers} 次",
   "blacklistBlockedRateLimitedLimited": "黑名单 {blocked} · 限流 {limited}",
   "blocked": "已拦截",
   "clientsUsePublic": "客户端使用公网地址的",

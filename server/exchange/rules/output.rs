@@ -201,6 +201,7 @@ pub(super) fn render_rules(
         let (target, text) = match entry {
             Entry::Inline { target, rule } => (target, rule),
             Entry::List { target, index } => (target, &rules.lists[*index]),
+            Entry::LocalSet { .. } => return Err(unsupported()),
         };
         if !targets.contains(target.as_str()) {
             return Err(unsupported());

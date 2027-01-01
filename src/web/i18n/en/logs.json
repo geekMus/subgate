@@ -1,4 +1,6 @@
 {
+  "targetFilterHelp": "Filter by the target parameter in the conversion URL. The help icon next to Target Format in the request details shows the exact value.",
+  "targetValueHelp": "The target parameter for this request is “{value}”. Enter this value to filter logs by format.",
   "accessedViaShortLink": "Accessed via short link",
   "addClientIpBlacklist": "Add client IP to the blacklist",
   "addIpBlacklist": "Add this IP to the blacklist",
@@ -37,8 +39,8 @@
   "errorMessage": "Error Message",
   "failedLoadLogsReason": "Failed to load logs: {reason}",
   "failedReadResponse": "Failed to read response",
-  "failoverCount": "Failover ×{count}",
-  "failoverTriedCountBackend": "Failover: tried {count} backend|Failover: tried {count} backends",
+  "failoverCount": "Failover · {count} attempt|Failover · {count} attempts",
+  "failoverTriedCountBackend": "The gateway tried another available backend after the first attempt failed. The {count} attempts include the initial request.",
   "filterBackend": "Filter by backend",
   "filterResult": "Filter by result",
   "filtersChangedClickFilterApply": "Filters changed. Click Filter to apply.",

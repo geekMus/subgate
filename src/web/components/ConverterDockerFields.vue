@@ -3,8 +3,9 @@ import { t } from "@shared/i18n";
 import { FolderOpen, Globe, Network, Plus, RefreshCw, Trash2 } from "lucide-vue-next";
 import { computed } from "vue";
 import type { DockerNetworkDetail } from "@shared/types";
-import type { DockerFormErrors, DockerFormState } from "../converterDockerForm";
+import { restartPolicies, restartPolicyOption, type DockerFormErrors, type DockerFormState } from "../converterDockerForm";
 import UiButton from "./ui/UiButton.vue";
+import UiHelpTip from "./ui/UiHelpTip.vue";
 import UiCheckbox from "./ui/UiCheckbox.vue";
 import UiSelect from "./ui/UiSelect.vue";
 import UiTextarea from "./ui/UiTextarea.vue";
@@ -51,19 +52,13 @@ const networkOptions = computed(() => {
   return options;
 });
 
-const restartOptions = computed(() => [
-  { value: "", label: t("docker.unspecifiedDockerDefault") },
-  { value: "no", label: "no" },
-  { value: "on-failure", label: "on-failure" },
-  { value: "always", label: "always" },
-  { value: "unless-stopped", label: "unless-stopped" },
-]);
-
 const protocolOptions = computed(() => [
   { value: "", label: t("docker.unspecified") },
-  { value: "tcp", label: "tcp" },
-  { value: "udp", label: "udp" },
+  { value: "tcp", label: "TCP" },
+  { value: "udp", label: "UDP" },
 ]);
+
+const selectedRestartPolicy = computed(() => restartPolicyOption(props.form.restartPolicy));
 
 const selectedNetworkDetail = computed(() => {
   const name = props.form.network || props.defaultNetwork;
@@ -116,13 +111,19 @@ function addPort() {
         </div>
       </header>
       <div class="st-form-section-body">
-        <div class="grid grid-cols-1 gap-4 sm:grid-cols-3">
+        <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
           <div>
             <div class="st-docker-field-head">
               <label class="st-label">{{ t("docker.dockerNetwork") }}</label>
-              <el-button link class="st-link-btn" :disabled="loading" @click="emit('refresh')">
-                <RefreshCw class="h-3 w-3" :class="{ 'animate-spin': loading }" />
-                {{ t("docker.refreshNetworkList") }}
+              <el-button
+                link
+                class="st-link-btn"
+                :disabled="loading"
+                :aria-label="t('docker.refreshNetworkList')"
+                @click="emit('refresh')"
+              >
+                <RefreshCw class="mr-1 h-3 w-3" :class="{ 'animate-spin': loading }" />
+                {{ t("admin.refresh") }}
               </el-button>
             </div>
             <UiSelect
@@ -152,20 +153,21 @@ function addPort() {
             <p v-if="errors.ipAddress" class="st-field-error" role="alert">{{ errors.ipAddress }}</p>
             <p v-else class="st-hint">{{ ipHint }}</p>
           </div>
-          <div>
+          <div class="min-w-0 sm:col-span-2 lg:col-span-1">
             <div class="st-docker-field-head">
               <label class="st-label">{{ t("docker.restartPolicy") }}</label>
             </div>
             <UiSelect
-              :model-value="form.restartPolicy"
-              :options="restartOptions"
+              :model-value="selectedRestartPolicy?.value ?? ''"
+              :options="restartPolicies"
+              :placeholder="t('docker.invalidRestartPolicy')"
               :aria-label="t('docker.restartPolicy')"
               :class="{ 'st-field-invalid': Boolean(errors.restartPolicy) }"
               :aria-invalid="Boolean(errors.restartPolicy)"
               @update:model-value="form.restartPolicy = $event"
             />
             <p v-if="errors.restartPolicy" class="st-field-error" role="alert">{{ errors.restartPolicy }}</p>
-            <p v-else class="st-hint">{{ t("docker.leaveBlankDockerDefault") }}</p>
+            <p v-else-if="selectedRestartPolicy" class="st-hint">{{ selectedRestartPolicy.hint }}</p>
           </div>
         </div>
 
@@ -272,7 +274,10 @@ function addPort() {
       <header class="st-form-section-head">
         <span class="st-form-section-icon"><Plus class="h-3.5 w-3.5" /></span>
         <div class="st-form-section-copy">
-          <h3 class="st-form-section-title">{{ t("docker.exposedMappedPorts") }}</h3>
+          <div class="flex items-center gap-1">
+            <h3 class="st-form-section-title">{{ t("docker.exposedMappedPorts") }}</h3>
+            <UiHelpTip :title="t('docker.exposedMappedPorts')" :text="t('docker.portMappingHelp')" example="127.0.0.1:25510 → 25500/TCP" />
+          </div>
           <p class="st-form-section-desc">{{ t("docker.setHostIpPortPublishMapping") }}</p>
         </div>
       </header>
@@ -388,7 +393,10 @@ function addPort() {
       <div class="st-form-section-body">
         <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div class="min-w-0">
-            <label class="st-label">{{ t("docker.dnsServers") }}</label>
+            <div class="st-label st-label--help">
+              {{ t("docker.dnsServers") }}
+              <UiHelpTip :title="t('docker.dnsServers')" :text="t('docker.dnsHelp')" />
+            </div>
             <UiTextarea
               v-model="form.dnsText"
               :placeholder="t('admin.ipPlaceholder')"
@@ -400,7 +408,10 @@ function addPort() {
             <p v-else class="st-hint">{{ t("docker.oneIpv4Ipv6AddressPerLine") }}</p>
           </div>
           <div class="min-w-0">
-            <label class="st-label">{{ t("docker.extraHosts") }}</label>
+            <div class="st-label st-label--help">
+              {{ t("docker.extraHosts") }}
+              <UiHelpTip :title="t('docker.extraHosts')" :text="t('docker.hostsHelp')" example="api.example.test=192.0.2.10" />
+            </div>
             <UiTextarea
               v-model="form.extraHostsText"
               :placeholder="t('docker.hostsPlaceholder')"
@@ -433,5 +444,10 @@ function addPort() {
 }
 .st-docker-field-head .st-label {
   margin-bottom: 0;
+}
+@media (max-width: 359px) {
+  .st-docker-fields :deep(.el-select__placeholder) {
+    font-size: 14px;
+  }
 }
 </style>

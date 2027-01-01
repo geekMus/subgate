@@ -44,7 +44,7 @@
   "reserved": "保留地址",
   "routedThroughProxy": "统一走代理",
   "sourceSourceMsMs": "来源 {source} · {ms} 毫秒",
-  "supportsDomainsIncludingSubdomainsIpsCidr": "支持域名（含子域）、IP 与 CIDR，多个条目用逗号或换行分隔；回环、内网网段与 Docker 内部主机始终直连，无需重复填写。",
+  "supportsDomainsIncludingSubdomainsIpsCidr": "可填域名（含子域名）、IP 或 IP 网段，用逗号或换行分隔。回环地址、内网和 Docker 内部主机始终直连。",
   "systemProxy": "系统代理",
   "systemProxyReadsHttpProxyHttps": "系统代理读取 HTTP_PROXY / HTTPS_PROXY / ALL_PROXY / NO_PROXY；直连忽略所有代理；本机回环、内网地址与 Docker 内部通信始终直连。",
   "unknownAddress": "未知地址",

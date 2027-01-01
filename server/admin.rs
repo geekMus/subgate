@@ -1842,6 +1842,7 @@ pub async fn save_settings(
     if let Some(r) = require_auth(&headers, &state) {
         return r;
     }
+    let _guard = crate::project_rules::lock_settings();
     if let Some(raw_rev) = headers
         .get("x-settings-revision")
         .and_then(|v| v.to_str().ok())

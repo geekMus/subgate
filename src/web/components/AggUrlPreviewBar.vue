@@ -5,6 +5,7 @@ import { Check, Copy } from "lucide-vue-next";
 withDefaults(
   defineProps<{
     url?: string;
+    label?: string;
     copied?: boolean;
     disabled?: boolean;
     singleLine?: boolean;
@@ -14,6 +15,7 @@ withDefaults(
   }>(),
   {
     url: "",
+    label: "",
     copied: false,
     disabled: false,
     singleLine: false,
@@ -34,12 +36,16 @@ const emit = defineEmits<{
     :class="{
       'is-single-line': singleLine,
       'is-surface-base': surface === 'base',
+      'has-actions': Boolean($slots.actions),
     }"
   >
-    <span class="st-agg-url-bar__label">{{ t("sources.subUrl") }}</span>
+    <span class="st-agg-url-bar__label">{{ label || t("sources.subUrl") }}</span>
     <code class="mono st-agg-url-bar__url" :title="url || undefined">
       <slot name="url">{{ url || emptyText }}</slot>
     </code>
+    <span v-if="$slots.actions" class="st-agg-url-bar__actions">
+      <slot name="actions" />
+    </span>
     <button
       v-if="url || !hideCopyWhenEmpty"
       type="button"
@@ -96,6 +102,11 @@ const emit = defineEmits<{
   white-space: nowrap;
   overflow-wrap: normal;
 }
+.st-agg-url-bar__actions {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+}
 .st-agg-url-bar__copy {
   display: inline-flex;
   flex: none;
@@ -138,22 +149,36 @@ const emit = defineEmits<{
     min-height: 34px;
     padding: 0 10px;
   }
-  .st-agg-url-bar:not(.is-single-line) {
+  .st-agg-url-bar:not(.is-single-line),
+  .st-agg-url-bar.has-actions {
     flex-wrap: wrap;
     gap: 6px 8px;
     padding: 8px 9px;
   }
-  .st-agg-url-bar:not(.is-single-line) .st-agg-url-bar__label {
+  .st-agg-url-bar:not(.is-single-line) .st-agg-url-bar__label,
+  .st-agg-url-bar.has-actions .st-agg-url-bar__label {
     order: 1;
   }
-  .st-agg-url-bar:not(.is-single-line) .st-agg-url-bar__copy {
+  .st-agg-url-bar.has-actions .st-agg-url-bar__actions {
     order: 2;
     margin-left: auto;
   }
-  .st-agg-url-bar:not(.is-single-line) .st-agg-url-bar__url {
+  .st-agg-url-bar:not(.is-single-line) .st-agg-url-bar__copy,
+  .st-agg-url-bar.has-actions .st-agg-url-bar__copy {
     order: 3;
+  }
+  .st-agg-url-bar:not(.is-single-line):not(.has-actions) .st-agg-url-bar__copy {
+    margin-left: auto;
+  }
+  .st-agg-url-bar:not(.is-single-line) .st-agg-url-bar__url,
+  .st-agg-url-bar.has-actions .st-agg-url-bar__url {
+    order: 4;
     flex: 1 0 100%;
     width: 100%;
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    overflow-wrap: anywhere;
   }
 }
 </style>

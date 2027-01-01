@@ -2,7 +2,7 @@
 import { t } from "@shared/i18n";
 import { CircleHelp, Pin, X } from "lucide-vue-next";
 import { computed } from "vue";
-import { HELP_POPPER_OPTIONS, useHelpTip } from "../../helpTipState";
+import { HELP_POPPER_OPTIONS, HELP_VIEWPORT_MARGIN, useHelpTip } from "../../helpTipState";
 import { POPUP_OFFSET } from "../../popupOffset";
 
 type Placement =
@@ -25,6 +25,7 @@ const props = withDefaults(
     title?: string;
     /** 气泡纯文本说明；更复杂的结构可用默认插槽。 */
     text?: string;
+    example?: string;
     /** 触发按钮的无障碍标签。 */
     label?: string;
     /** 气泡宽度（px），移动端受限于视口宽度并保留左右安全留白。 */
@@ -34,6 +35,7 @@ const props = withDefaults(
   {
     title: "",
     text: "",
+    example: "",
     label: "",
     width: 296,
     placement: "top",
@@ -46,7 +48,7 @@ const {
   pinned,
   open,
   onTriggerPointerDown,
-  onTriggerPointerEnter,
+  onTriggerPointerMove,
   onTriggerPointerLeave,
   onPopperPointerEnter,
   onPopperPointerLeave,
@@ -54,9 +56,28 @@ const {
   closeAll,
 } = useHelpTip();
 
-const buttonTitle = computed(() =>
-  pinned.value ? t("common.pinnedTooltipClickUnpin") : props.label || t("admin.hoverPreviewClickPin"),
-);
+const accessibleLabel = computed(() => props.label || (props.title
+  ? t("common.helpFor", { title: props.title })
+  : t("common.viewHelp")));
+// Native fullscreen only renders descendants of the fullscreen element.
+const popperHost = computed(() => open.value && document.fullscreenElement instanceof HTMLElement
+  ? document.fullscreenElement
+  : undefined);
+
+// Leave the trigger reachable even if a long explanation needs to scroll.
+const layout = computed<{ placement: Placement; maxHeight?: string }>(() => {
+  const trigger = triggerRef.value;
+  if (!open.value || !(trigger instanceof Element)) return { placement: props.placement };
+  const rect = trigger.getBoundingClientRect();
+  const verticalSpace = Math.max(rect.top, window.innerHeight - rect.bottom);
+  const margin = HELP_VIEWPORT_MARGIN + POPUP_OFFSET;
+  const horizontalSpace = Math.max(rect.left, window.innerWidth - rect.right);
+  if (props.placement === "top" && verticalSpace < 360 && horizontalSpace >= props.width + margin) {
+    return { placement: rect.left > window.innerWidth - rect.right ? "left" : "right" };
+  }
+  if (props.placement.startsWith("left") || props.placement.startsWith("right")) return { placement: props.placement };
+  return { placement: props.placement, maxHeight: Math.floor(verticalSpace - margin) + "px" };
+});
 
 // 提示行常驻：固定前后保持同一行高度，避免卡片内容随状态上下跳动。
 const hintText = computed(() =>
@@ -67,7 +88,8 @@ const hintText = computed(() =>
 <template>
   <el-popover
     :visible="open"
-    :placement="placement"
+    :placement="layout.placement"
+    :append-to="popperHost"
     :width="width"
     :show-arrow="false"
     :offset="POPUP_OFFSET"
@@ -81,22 +103,23 @@ const hintText = computed(() =>
         type="button"
         class="st-help-tip-btn"
         :class="{ 'is-open': open, 'is-pinned': pinned }"
-        :aria-label="label || t('admin.viewHelp')"
+        :aria-label="accessibleLabel"
         :aria-expanded="open"
         :aria-pressed="pinned"
-        :title="buttonTitle"
+        :title="pinned ? t('common.pinnedTooltipClickUnpin') : accessibleLabel"
         @pointerdown="onTriggerPointerDown"
-        @pointerenter="onTriggerPointerEnter"
+        @pointermove="onTriggerPointerMove"
         @pointerleave="onTriggerPointerLeave"
         @click.stop="onTriggerClick"
       >
-        <CircleHelp class="h-3.5 w-3.5" aria-hidden="true" />
+        <CircleHelp :size="14" aria-hidden="true" />
       </button>
     </template>
 
     <div
       ref="popperBodyRef"
       class="st-help-pop"
+      :style="{ '--help-height': layout.maxHeight }"
       :class="{ 'is-pinned': pinned }"
       @pointerenter="onPopperPointerEnter"
       @pointerleave="onPopperPointerLeave"
@@ -104,12 +127,12 @@ const hintText = computed(() =>
     >
       <header v-if="title || pinned" class="st-help-pop-head">
         <div class="st-help-pop-title">
-          <CircleHelp class="h-3.5 w-3.5 shrink-0 text-brand-text" aria-hidden="true" />
-          <span>{{ title || label || t("admin.help") }}</span>
+          <CircleHelp :size="14" aria-hidden="true" />
+          <span>{{ title || accessibleLabel }}</span>
         </div>
         <div v-if="pinned" class="st-help-pop-pin-bar">
           <span class="st-help-pin-badge">
-            <Pin class="h-2.5 w-2.5" aria-hidden="true" />
+            <Pin :size="10" aria-hidden="true" />
             {{ t("common.pinned") }}
           </span>
           <button
@@ -118,13 +141,16 @@ const hintText = computed(() =>
             :aria-label="t('common.closeInfo')"
             @click.stop="closeAll"
           >
-            <X class="h-3 w-3" aria-hidden="true" />
+            <X :size="12" aria-hidden="true" />
           </button>
         </div>
       </header>
       <div class="st-help-pop-body">
         <p v-if="text" class="st-help-pop-text">{{ text }}</p>
         <slot />
+        <p v-if="example" class="st-help-pop-example">
+          <span>{{ t("common.example") }}</span><code>{{ example }}</code>
+        </p>
       </div>
       <p class="st-help-pop-hint">{{ hintText }}</p>
     </div>
@@ -176,6 +202,8 @@ const hintText = computed(() =>
 .st-help-pop {
   display: flex;
   flex-direction: column;
+  max-height: calc(var(--help-height, 100dvh - 32px) - 2 * var(--help-inset));
+  overflow-wrap: anywhere;
   gap: 8px;
   font-size: 12px;
   line-height: 1.55;
@@ -186,7 +214,7 @@ const hintText = computed(() =>
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  /* 与固定态（关闭按钮 20px + 内边距）对齐，避免固定前后标题行高度变化 */
+  flex-shrink: 0;
   min-height: 28px;
   padding-bottom: 7px;
   border-bottom: 1px solid var(--st-line);
@@ -199,6 +227,10 @@ const hintText = computed(() =>
   font-size: 12px;
   font-weight: 600;
   color: var(--st-ink);
+}
+.st-help-pop-title svg {
+  flex-shrink: 0;
+  color: var(--st-brand-text);
 }
 .st-help-pop-pin-bar {
   display: inline-flex;
@@ -240,9 +272,27 @@ const hintText = computed(() =>
   display: flex;
   flex-direction: column;
   gap: 7px;
+  min-height: 0;
+  overflow-y: auto;
 }
 .st-help-pop-text {
   margin: 0;
+}
+.st-help-pop-example {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 3px 8px;
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: var(--st-brand-soft);
+  color: var(--st-brand-text);
+  font-size: 11px;
+}
+.st-help-pop-example code {
+  white-space: pre-wrap;
+  font-size: 11.5px;
 }
 .st-help-pop-hint {
   margin: 0;
@@ -251,12 +301,39 @@ const hintText = computed(() =>
   font-size: 10.5px;
   color: var(--st-ink-3);
 }
+@media (pointer: coarse), (max-width: 639px) {
+  .st-help-tip-btn,
+  .st-help-close-btn {
+    width: 34px;
+    height: 34px;
+  }
+  button.st-help-tip-btn {
+    border: 6px solid transparent;
+    background-clip: padding-box;
+    box-shadow: none;
+  }
+  .st-help-tip-btn:focus-visible { outline: 2px solid var(--st-brand); outline-offset: -5px; }
+  .st-help-pop-head { min-height: 42px; }
+}
 </style>
 
 <style>
+.st-label.st-label--help {
+  display: flex;
+  align-items: center;
+}
+.st-label--help > .st-help-tip-btn {
+  margin: -3px 0 -3px 5px;
+}
+@media (pointer: coarse), (max-width: 639px) {
+  .st-label--help > .st-help-tip-btn {
+    margin-block: -9px -5px;
+  }
+}
 .el-popover.el-popper.st-help-popper {
   max-width: min(312px, calc(100vw - 32px));
-  padding: 11px 13px;
+  --help-inset: 12px;
+  padding: calc(var(--help-inset) - 1px) 13px;
   border-radius: 12px;
   border: 1px solid color-mix(in srgb, var(--st-brand) 22%, var(--st-line));
   background: linear-gradient(

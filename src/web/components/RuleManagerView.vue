@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { localeTag, t } from "@shared/i18n";
+import { t } from "@shared/i18n";
 import { stableSerialize } from "../composables/useDraft";
 import type {
   DynamicRule,
@@ -12,71 +12,82 @@ import type {
   RuleParseResponse,
   RulePostprocessProfile,
   RulePreview,
-  RuleSourceInfo,
+  RuleSetSummary,
   RuleSpec,
-  RuleStats,
   RuleSummary,
   RuleValidation,
 } from "@shared/types";
 import {
+  Activity,
   ArrowLeft,
-  CircleAlert,
-  Clock,
+  Braces,
   Download,
   Eye,
   FileText,
   Globe,
   History,
+  Layers,
+  ListOrdered,
   Lock,
   MoreHorizontal,
+  Network,
   PanelRightClose,
   PanelRightOpen,
   Pencil,
-  Plus,
-  RefreshCw,
   RotateCcw,
   Save,
   ScanSearch,
-  Search,
   Send,
-  Sparkles,
+  Share2,
   Trash2,
   Upload,
+  Waypoints,
+  Zap,
 } from "lucide-vue-next";
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from "vue";
 import RuleSourceDialog from "./rule-manager/RuleSourceDialog.vue";
 import { api } from "../api";
 import { copyToClipboard } from "../clipboard";
 import { useCopyFeedback } from "../composables/useCopyFeedback";
-import { formatFullTime, formatTime } from "../format";
 import { POPUP_OFFSET } from "../popupOffset";
-import { planGroupRemoval, type GroupRemovalStrategy } from "../ruleGroups";
-import { ruleStatusLabel } from "../ruleCenterUi";
+import { isFinalEntry, planGroupRemoval, type GroupRemovalStrategy } from "../ruleGroups";
+import { ruleStatusLabel, ruleTargetLabel } from "../ruleCenterUi";
 import {
   BUILTIN_GROUP_TARGETS,
   cloneData,
   computeRuleDiff,
-  createEmptyEntry,
+  editorRuleSets,
+  expandLegacyEntries,
   insertEntriesBeforeFinal,
+  matchesRuleGroup,
+  matchesRuleKind,
+  preserveLegacyEntries,
+  previewIni,
   renameGroupInSpec,
   type RuleDiffItem,
   type RuleDraftSnapshot,
   type RuleForkPayload,
+  type RuleKindFilter,
 } from "./rule-manager/ruleStudio";
 import RuleDiagnosticsPanel from "./rule-manager/RuleDiagnosticsPanel.vue";
-import RuleDynamicDrawer from "./rule-manager/RuleDynamicDrawer.vue";
+import RuleDynamicPanel from "./rule-manager/RuleDynamicPanel.vue";
 import RuleEntryTable from "./rule-manager/RuleEntryTable.vue";
+import RuleExportDialog from "./rule-manager/RuleExportDialog.vue";
 import RuleGroupSidebar, { type GroupFilterKey } from "./rule-manager/RuleGroupSidebar.vue";
 import RuleImportDialog from "./rule-manager/RuleImportDialog.vue";
 import RuleRevisionDialog from "./rule-manager/RuleRevisionDialog.vue";
+import RuleRoutingDialog from "./rule-manager/RuleRoutingDialog.vue";
+import RuleTabs from "./rule-manager/RuleTabs.vue";
+import RuleLibrary from "./rule-manager/RuleLibrary.vue";
+import RuleShareDialog from "./rule-manager/RuleShareDialog.vue";
+import { isRoutingRule, type LibraryAction, type LibraryItem } from "./rule-manager/ruleLibrary";
 import RuleInspectReportDialog from "./rule-inspect/RuleInspectReportDialog.vue";
 import ConfirmDialog from "./ui/ConfirmDialog.vue";
 import UiConfirmPopover from "./ui/UiConfirmPopover.vue";
 import DraftSaveBar from "./ui/DraftSaveBar.vue";
-import EmptyState from "./ui/EmptyState.vue";
 import UiButton from "./ui/UiButton.vue";
 import UiDialog from "./ui/UiDialog.vue";
-import UiPageLoading from "./ui/UiPageLoading.vue";
+import UiScrollArea from "./ui/UiScrollArea.vue";
 import UiSelect from "./ui/UiSelect.vue";
 import UiSwitch from "./ui/UiSwitch.vue";
 
@@ -94,28 +105,26 @@ const emit = defineEmits<{
   forkConsumed: [];
 }>();
 
-interface RuleDraft {
-  id: string;
-  name: string;
-  description: string;
-  status: string;
-  source: RuleSourceInfo;
-  spec: RuleSpec;
-  profile: RulePostprocessProfile;
-  createdAt: number;
-  updatedAt: number;
-  publishedAt?: number | null;
-}
-
 type ViewMode = "library" | "workspace";
 type MobilePane = "rules" | "groups" | "dynamic" | "diag";
 
 const view = ref<ViewMode>("library");
 const mobilePane = ref<MobilePane>("rules");
-const diagOpen = ref(true);
-const dynamicDrawerOpen = ref(false);
+const diagOpen = ref(false);
+const kindFilter = ref<RuleKindFilter>("all");
+const mobileTabs = computed(() => [
+  { value: "rules", label: t("rules.mobileRules"), icon: ListOrdered },
+  { value: "groups", label: t("rules.mobileGroups"), icon: Network },
+  { value: "dynamic", label: t("admin.dynamic"), icon: Zap },
+  { value: "diag", label: t("rules.diagnosticsLabel"), icon: Activity },
+] as const);
 const revisionDialogOpen = ref(false);
+const routingMapRule = shallowRef<RuleSummary | DynamicRule>();
 const selectedGroupFilter = ref<GroupFilterKey>("__all__");
+const groupFilterLabel = computed(() => {
+  if (selectedGroupFilter.value === "__all__") return "";
+  return selectedGroupFilter.value === "__final__" ? t("admin.fallbackRule") : selectedGroupFilter.value;
+});
 const highlightedEntryId = ref("");
 const pendingFocusEntryId = ref("");
 
@@ -124,94 +133,68 @@ const pendingFocusEntryId = ref("");
 // ---------------------------------------------------------------------------
 
 const rules = ref<RuleSummary[]>([]);
-const loadingRules = ref(true);
-const rulesLoaded = ref(false);
-const rulesError = ref("");
-const ruleQuery = ref("");
-const ruleFilter = ref<string>("all");
-const exposureFilter = ref<string>("all");
-const ruleSort = ref<string>("updated");
+const ruleSets = ref<RuleSetSummary[]>([]);
+const publicBaseUrl = ref("");
+const localSets = computed(() => editorRuleSets(ruleSets.value, publicBaseUrl.value));
 const defaultRuleGroup = ref("");
+const loadingLibrary = ref(true);
+const libraryErrors = reactive({ rules: "", sets: "" });
+const publicSetIds = computed(() => new Set(ruleSets.value.filter((item) => item.publicEnabled).map((item) => item.id)));
+let libraryRequest = 0;
 
-const libraryStats = computed(() => {
-  const published = rules.value.filter((rule) => rule.status === "published").length;
-  const draftCount = rules.value.filter((rule) => rule.status !== "published").length;
-  const exposed = rules.value.filter((rule) => rule.publicGroups.length > 0).length;
-  return { total: rules.value.length, published, draft: draftCount, exposed };
-});
-
-const statusFilterOptions = computed(() => [
-  { value: "all", label: t("admin.all"), count: libraryStats.value.total },
-  { value: "published", label: t("inspection.published"), count: libraryStats.value.published },
-  { value: "draft", label: t("inspection.drafts"), count: libraryStats.value.draft },
-]);
-
-const exposureFilterOptions = computed(() => [
-  { value: "all", label: t("rules.allVisibility") },
-  { value: "exposed", label: t("rules.ruleConfigs") },
-  { value: "unexposed", label: t("rules.notRuleConfigs") },
-]);
-
-const sortOptions = computed(() => [
-  { value: "updated", label: t("admin.lastUpdated") },
-  { value: "entries", label: t("rules.mostRuleEntries") },
-  { value: "name", label: t("rules.nameZ") },
-]);
-
-const filteredRules = computed(() => {
-  const query = ruleQuery.value.trim().toLowerCase();
-  const list = rules.value.filter((rule) => {
-    if (ruleFilter.value === "published" && rule.status !== "published") return false;
-    if (ruleFilter.value === "draft" && rule.status === "published") return false;
-    if (exposureFilter.value === "exposed" && rule.publicGroups.length === 0) return false;
-    if (exposureFilter.value === "unexposed" && rule.publicGroups.length > 0) return false;
-    if (!query) return true;
-    const haystack = [
-      rule.name,
-      rule.description,
-      rule.source.label,
-      rule.source.group,
-      rule.source.url,
-      ...rule.publicGroups,
-    ]
-      .join(" ")
-      .toLowerCase();
-    return haystack.includes(query);
-  });
-  const sorted = [...list];
-  sorted.sort((a, b) => {
-    if (ruleSort.value === "name") return a.name.localeCompare(b.name, localeTag());
-    if (ruleSort.value === "entries") {
-      const diff = b.stats.enabledEntries - a.stats.enabledEntries;
-      if (diff !== 0) return diff;
-      return b.updatedAt - a.updatedAt || a.name.localeCompare(b.name, localeTag());
-    }
-    return b.updatedAt - a.updatedAt || a.name.localeCompare(b.name, localeTag());
-  });
-  return sorted;
-});
-
-const activeStatusIndex = computed(() =>
-  Math.max(0, statusFilterOptions.value.findIndex((option) => option.value === ruleFilter.value)),
-);
-
-async function loadRules() {
-  loadingRules.value = true;
-  rulesError.value = "";
-  try {
-    const result = await api.rules();
-    rules.value = Array.isArray(result.rules) ? result.rules : [];
-    rulesLoaded.value = true;
-  } catch (err) {
-    const message = err instanceof Error ? err.message : t("common.unknownError");
-    if (rulesLoaded.value) {
-      emit("notify", t("rules.failedRefreshRulesError", { error: message }), "err");
-    } else {
-      rulesError.value = message;
-    }
-  } finally {
-    loadingRules.value = false;
+async function loadLibrary() {
+  const request = ++libraryRequest;
+  const initial = !rules.value.length && !ruleSets.value.length;
+  loadingLibrary.value = true;
+  const [routing, sets] = await Promise.allSettled([api.rules(), api.ruleSets()]);
+  if (request !== libraryRequest) return;
+  if (routing.status === "fulfilled") {
+    rules.value = routing.value.rules;
+    libraryErrors.rules = "";
+  } else {
+    libraryErrors.rules = routing.reason instanceof Error ? routing.reason.message : t("common.unknownError");
   }
+  if (sets.status === "fulfilled") {
+    ruleSets.value = sets.value.ruleSets;
+    libraryErrors.sets = "";
+  } else {
+    libraryErrors.sets = sets.reason instanceof Error ? sets.reason.message : t("common.unknownError");
+  }
+  loadingLibrary.value = false;
+  const error = libraryErrors.rules || libraryErrors.sets;
+  if (!initial && error) emit("notify", t("rules.failedRefreshRulesError", { error }), "err");
+}
+
+function refreshLibrary() {
+  void loadLibrary();
+  void loadLinkBaseUrl();
+}
+
+const sharedFile = ref<{ routing: boolean; id: string } | null>(null);
+const shareTarget = computed(() => {
+  const target = sharedFile.value;
+  if (!target) return null;
+  const items = target.routing ? rules.value : ruleSets.value;
+  return items.find((item) => item.id === target.id) ?? null;
+});
+
+function openShare(item: LibraryItem) {
+  sharedFile.value = { routing: isRoutingRule(item), id: item.id };
+  if (!publicBaseUrl.value) void loadLinkBaseUrl();
+}
+
+async function shareCurrentRule() {
+  if (!currentRuleId.value || !isPublished.value) return;
+  await loadLibrary();
+  const current = rules.value.find((item) => item.id === currentRuleId.value);
+  if (current?.status === "published") openShare(current);
+}
+
+function updateSharing(item: LibraryItem, enabled: boolean) {
+  const items = isRoutingRule(item) ? rules.value : ruleSets.value;
+  const current = items.find((entry) => entry.id === item.id);
+  if (current) current.publicEnabled = enabled;
+  void loadLibrary();
 }
 
 async function loadDefaultGroup() {
@@ -235,22 +218,35 @@ const sourceDialogOpen = ref(false);
 // ---------------------------------------------------------------------------
 
 const readOnlyMode = ref(false);
-const draft = ref<RuleDraft>(emptyDraft());
+const draft = ref<DynamicRule>(emptyDraft());
+const kindTabs = computed(() => {
+  const entries = draft.value.spec.entries.filter((entry) => matchesRuleGroup(entry, selectedGroupFilter.value));
+  const inline = entries.filter((entry) => matchesRuleKind(entry, "inline")).length;
+  return [
+    { value: "all", label: t("admin.all"), icon: ListOrdered, count: entries.length },
+    { value: "inline", label: t("common.inlineRules"), icon: Braces, count: inline },
+    { value: "ruleset", label: t("rules.localRuleSets"), icon: Layers, count: entries.length - inline },
+  ] as const;
+});
 const savedSnapshot = ref<RuleDraftSnapshot | null>(null);
 const savedSignature = ref("");
 const publicGroups = ref<string[]>([]);
-const publicUrl = ref("");
+const showSource = computed(() => {
+  const { source } = draft.value;
+  return !publicGroups.value.length && Boolean(source.label && (source.group || source.url || readOnlyMode.value));
+});
 const currentIsPreset = ref(false);
 const currentPresetModifiedFlag = ref(false);
 const errorsName = ref("");
 const savingDraft = ref(false);
 
-function emptyDraft(): RuleDraft {
+function emptyDraft(): DynamicRule {
   return {
     id: "",
     name: "",
     description: "",
     status: "draft",
+    publicEnabled: false,
     source: { kind: "manual", label: "", group: "", url: "" },
     spec: {
       entries: [],
@@ -271,6 +267,8 @@ function emptyDraft(): RuleDraft {
       removedGroups: [],
       dropDirectOnlyGroups: true,
       preventDnsLeak: true,
+      autoRenameNodes: false,
+      nodeRenameKeepTraits: true,
     },
     createdAt: 0,
     updatedAt: 0,
@@ -278,7 +276,7 @@ function emptyDraft(): RuleDraft {
   };
 }
 
-function makeSnapshot(d: RuleDraft): RuleDraftSnapshot {
+function makeSnapshot(d: DynamicRule): RuleDraftSnapshot {
   return cloneData({
     name: d.name,
     description: d.description,
@@ -294,12 +292,13 @@ function applySnapshot(snap: RuleDraftSnapshot) {
   draft.value.profile = cloneData(snap.profile);
 }
 
-function detailToDraft(detail: DynamicRule | RuleDetail): RuleDraft {
+function detailToDraft(detail: DynamicRule): DynamicRule {
   return cloneData({
     id: detail.id,
     name: detail.name,
     description: detail.description,
     status: detail.status,
+    publicEnabled: detail.publicEnabled,
     source: detail.source,
     spec: detail.spec,
     profile: detail.profile,
@@ -309,15 +308,19 @@ function detailToDraft(detail: DynamicRule | RuleDetail): RuleDraft {
   });
 }
 
+let legacyEntries: ReturnType<typeof expandLegacyEntries> = null;
+
 function draftPayload(): RuleDraftInput {
   const current = draft.value;
-  return {
+  const payload = {
     name: current.name.trim(),
     description: current.description.trim(),
     source: cloneData(current.source),
     spec: cloneData(current.spec),
     profile: cloneData(current.profile),
   };
+  preserveLegacyEntries(payload.spec, payload.profile, legacyEntries);
+  return payload;
 }
 
 const currentRuleId = computed(() => draft.value.id || "");
@@ -367,113 +370,74 @@ const targetOptions = computed(() => {
   for (const builtin of BUILTIN_GROUP_TARGETS) {
     if (seen.has(builtin)) continue;
     seen.add(builtin);
-    out.push({ label: builtin, value: builtin });
+    out.push({ label: [ruleTargetLabel(builtin), builtin].join(" · "), value: builtin });
   }
   return out;
 });
 
 function applyBaseline() {
+  legacyEntries = expandLegacyEntries(draft.value.spec, draft.value.profile);
   savedSnapshot.value = makeSnapshot(draft.value);
   savedSignature.value = stableSerialize(draft.value);
   workspaceDirty.value = false;
 }
 
-const currentRuleForDiff = computed<DynamicRule>(() => ({
-  id: draft.value.id,
-  name: draft.value.name,
-  description: draft.value.description,
-  status: draft.value.status,
-  source: draft.value.source,
-  spec: draft.value.spec,
-  profile: draft.value.profile,
-  createdAt: draft.value.createdAt,
-  updatedAt: draft.value.updatedAt,
-  publishedAt: draft.value.publishedAt,
-}));
+const currentRuleForDiff = computed<DynamicRule>(() => {
+  const rule = draft.value;
+  return legacyEntries ? { ...rule, ...draftPayload() } : rule;
+});
 
 function setDetail(detail: RuleDetail) {
   draft.value = detailToDraft(detail);
   publicGroups.value = [...(detail.publicGroups ?? [])];
-  publicUrl.value = detail.publicUrl ?? "";
-  currentIsPreset.value = Boolean(detail.isPreset || detail.id === PRESET_RULE_ID);
+  currentIsPreset.value = Boolean(detail.isPreset);
   currentPresetModifiedFlag.value = Boolean(detail.presetModified);
   applyBaseline();
 }
 
 function handleRevisionRestored(detail: RuleDetail) {
   setDetail(detail);
-  validation.value = null;
-  preview.value = null;
   errorsName.value = "";
-  void runValidate();
-  void loadRules();
+  void loadLibrary();
   emit("notify", t("rules.restoredRevisionDraftReviewRepublishReady"), "ok");
 }
 
 const importDialogOpen = ref(false);
+const exportDialogOpen = ref(false);
+const exportTarget = ref<{
+  ruleId: string;
+  name: string;
+  description: string;
+  spec: RuleSpec;
+  profile: RulePostprocessProfile;
+} | null>(null);
 const exportingRule = ref(false);
 
-function buildRuleExportFileName(id: string, name: string): string {
-  const raw = (id || name || "draft").trim();
-  const slug = raw
-    .toLowerCase()
-    .replace(/[^a-z0-9\u4e00-\u9fa5_-]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 48);
-  return `subgate-rule-${slug || "draft"}.json`;
-}
-
-function downloadRuleExportPayload(payload: Record<string, unknown>, id: string, name: string): void {
-  const blob = new Blob([`${JSON.stringify(payload, null, 2)}\n`], {
-    type: "application/json;charset=utf-8",
-  });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = buildRuleExportFileName(id, name);
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  URL.revokeObjectURL(url);
-}
-
 async function exportCurrentRule(): Promise<void> {
-  if (exportingRule.value) return;
-  exportingRule.value = true;
-  try {
-    let payload: Record<string, unknown>;
-    if (currentRuleId.value && !workspaceDirty.value) {
-      payload = await api.exportRule(currentRuleId.value);
-    } else {
-      payload = {
-        format: "subgate.rule",
-        version: 1,
-        exportedAt: Date.now(),
-        id: currentRuleId.value || "",
-        name: draft.value.name.trim() || t("inspection.unnamedRule"),
-        description: draft.value.description,
-        tags: [],
-        source: cloneData(draft.value.source),
-        spec: cloneData(draft.value.spec),
-        profile: cloneData(draft.value.profile),
-      };
-    }
-    downloadRuleExportPayload(payload, currentRuleId.value, draft.value.name);
-    emit("notify", t("rules.ruleExported"), "ok");
-  } catch (err) {
-    emit("notify", err instanceof Error ? err.message : t("rules.failedExportRule"), "err");
-  } finally {
-    exportingRule.value = false;
-  }
+  const rule = currentRuleForDiff.value;
+  exportTarget.value = {
+    ruleId: currentRuleId.value || "",
+    name: draft.value.name.trim() || t("inspection.unnamedRule"),
+    description: draft.value.description,
+    spec: cloneData(rule.spec),
+    profile: cloneData(rule.profile),
+  };
+  exportDialogOpen.value = true;
 }
 
 async function exportRuleBySummary(rule: RuleSummary): Promise<void> {
   if (exportingRule.value) return;
   exportingRule.value = true;
   try {
-    const payload = await api.exportRule(rule.id);
-    downloadRuleExportPayload(payload, rule.id, rule.name);
-    emit("notify", t("rules.ruleExported"), "ok");
+    const detail = await api.ruleDetail(rule.id);
+    exportTarget.value = {
+      ruleId: detail.id,
+      name: detail.name,
+      description: detail.description,
+      spec: cloneData(detail.spec),
+      profile: cloneData(detail.profile),
+    };
+    exportDialogOpen.value = true;
   } catch (err) {
     emit("notify", err instanceof Error ? err.message : t("rules.failedExportRule"), "err");
   } finally {
@@ -481,24 +445,17 @@ async function exportRuleBySummary(rule: RuleSummary): Promise<void> {
   }
 }
 
-function handleOpenExistingRule(ruleId: string): void {
-  const target = rules.value.find((item) => item.id === ruleId);
-  if (target) {
-    void openRule(target, false);
-  }
+function handleOpenExistingRule(id: string) {
+  void openRule({ id });
 }
 
 function handleRuleImported(detail: RuleDetail): void {
   setDetail(detail);
   readOnlyMode.value = false;
-  selectedGroupFilter.value = "__all__";
-  mobilePane.value = "rules";
-  validation.value = null;
-  preview.value = null;
+  selectGroup("__all__");
   errorsName.value = "";
   view.value = "workspace";
-  void runValidate();
-  void loadRules();
+  void loadLibrary();
   emit("notify", t("rules.importedNewDraftReviewBeforePublishing"), "ok");
 }
 
@@ -508,6 +465,7 @@ function enterNewDraft(response: RuleParseResponse) {
     name: response.source.label || "",
     description: "",
     status: "draft",
+    publicEnabled: false,
     source: cloneData(response.source),
     spec: cloneData(response.spec),
     profile: cloneData(response.profile),
@@ -516,30 +474,23 @@ function enterNewDraft(response: RuleParseResponse) {
     publishedAt: null,
   };
   publicGroups.value = [];
-  publicUrl.value = "";
+  currentIsPreset.value = false;
+  currentPresetModifiedFlag.value = false;
   readOnlyMode.value = false;
-  selectedGroupFilter.value = "__all__";
-  mobilePane.value = "rules";
-  validation.value = response.validation ?? null;
-  preview.value = null;
+  selectGroup("__all__");
   errorsName.value = "";
   applyBaseline();
   view.value = "workspace";
-  void runValidate();
 }
 
-async function openRule(rule: RuleSummary, readOnly = false) {
+async function openRule(rule: Pick<RuleSummary, "id">, readOnly = false) {
   try {
     const detail = await api.ruleDetail(rule.id);
     setDetail(detail);
     readOnlyMode.value = readOnly;
-    selectedGroupFilter.value = "__all__";
-    mobilePane.value = "rules";
-    validation.value = null;
-    preview.value = null;
+    selectGroup("__all__");
     errorsName.value = "";
     view.value = "workspace";
-    void runValidate();
   } catch (err) {
     emit("notify", err instanceof Error ? err.message : t("common.unknownError"), "err");
   }
@@ -620,23 +571,29 @@ function revertDiffItem(item: RuleDiffItem) {
       ...draft.value.spec.groups.filter((g) => !baseNames.has(g.name)),
     ];
     draft.value.spec.groups = reordered;
-  } else if (target.type === "extraRules") {
-    draft.value.profile.extraRules = [...base.profile.extraRules];
   } else if (target.type === "profile") {
-    const currentExtra = [...draft.value.profile.extraRules];
-    draft.value.profile = {
-      ...cloneData(base.profile),
-      extraRules: currentExtra,
-    };
+    draft.value.profile = cloneData(base.profile);
   }
   recomputeDirtyNow();
   scheduleValidate(180);
   emit("notify", t("rules.revertedChange"), "ok");
 }
 
-function locateEntryById(entryId: string) {
-  selectedGroupFilter.value = "__all__";
+function selectGroup(key: GroupFilterKey) {
+  selectedGroupFilter.value = key;
+  selectKind("all");
+}
+
+function selectKind(kind: RuleKindFilter) {
+  if (selectedGroupFilter.value === "__final__" && kind === "ruleset") {
+    selectedGroupFilter.value = "__all__";
+  }
+  kindFilter.value = kind;
   mobilePane.value = "rules";
+}
+
+function locateEntryById(entryId: string) {
+  selectGroup("__all__");
   flashHighlight(entryId);
 }
 
@@ -668,10 +625,8 @@ async function handleIncomingFork(payload: RuleForkPayload) {
       const detail = await api.ruleDetail(payload.ruleId);
       setDetail(detail);
       readOnlyMode.value = false;
-      selectedGroupFilter.value = "__all__";
-      mobilePane.value = "rules";
+      selectGroup("__all__");
       view.value = "workspace";
-      void runValidate();
       emit("notify", t("rules.ruleOpenedEditing"), "ok");
       return;
     }
@@ -705,35 +660,55 @@ const validation = ref<RuleValidation | null>(null);
 const validating = ref(false);
 const validationError = ref("");
 const preview = ref<RulePreview | null>(null);
+const displayedPreview = computed(() => {
+  const current = preview.value;
+  return current ? { ...current, renderedIni: previewIni(current.renderedIni, localSets.value) } : null;
+});
+const diagnostics = ref<InstanceType<typeof RuleDiagnosticsPanel> | null>(null);
 const previewLoading = ref(false);
 const routeTesting = ref(false);
 const routeTestInput = ref("");
 
-let validateSeq = 0;
-let previewSeq = 0;
+// Preview also returns validation. Only the latest request for the current draft may update either pane.
+let checkSequence = 0;
+let pendingPreview: Promise<boolean> | null = null;
 let validateTimer: ReturnType<typeof setTimeout> | null = null;
 
 const issues = computed<RuleIssue[]>(() => validation.value?.issues ?? []);
 const errorCount = computed(() => issues.value.filter((i) => i.severity === "error").length);
 
-async function runValidate() {
-  if (view.value !== "workspace") return;
-  const seq = ++validateSeq;
+function invalidateChecks() {
+  checkSequence++;
+  pendingPreview = null;
+  validating.value = false;
+  previewLoading.value = false;
+  routeTesting.value = false;
+}
+
+async function runValidate(name = draft.value.name): Promise<RuleValidation | null> {
+  if (view.value !== "workspace") return null;
+  cancelScheduledValidate();
+  invalidateChecks();
+  const seq = checkSequence;
   validating.value = true;
   validationError.value = "";
   try {
     const result = await api.validateRule({
-      name: draft.value.name,
+      name,
       spec: cloneData(draft.value.spec),
       profile: cloneData(draft.value.profile),
     });
-    if (seq !== validateSeq) return;
+    if (seq !== checkSequence) return null;
     validation.value = result;
+    return result;
   } catch (err) {
-    if (seq !== validateSeq) return;
-    validationError.value = err instanceof Error ? err.message : t("common.unknownError");
+    if (seq === checkSequence) {
+      validation.value = null;
+      validationError.value = err instanceof Error ? err.message : t("common.unknownError");
+    }
+    return null;
   } finally {
-    if (seq === validateSeq) validating.value = false;
+    if (seq === checkSequence) validating.value = false;
   }
 }
 
@@ -744,36 +719,51 @@ function cancelScheduledValidate() {
   }
 }
 
-function scheduleValidate(delay = 350) {
-  if (view.value !== "workspace") return;
-  cancelScheduledValidate();
-  validateTimer = setTimeout(() => {
-    validateTimer = null;
-    void runValidate();
-  }, delay);
+function refreshDiagnostics() {
+  if (diagnostics.value?.iniActive) void fetchPreview();
+  else void runValidate();
 }
 
-async function fetchPreview(options: { routeTest?: boolean } = {}) {
-  if (view.value !== "workspace") return;
-  const seq = ++previewSeq;
-  if (options.routeTest) routeTesting.value = true;
-  else previewLoading.value = true;
+function scheduleValidate(delay = 350) {
+  if (view.value !== "workspace" || pendingPreview) return;
+  cancelScheduledValidate();
+  validateTimer = setTimeout(refreshDiagnostics, delay);
+}
+
+function fetchPreview(routeTest = false) {
+  cancelScheduledValidate();
+  invalidateChecks();
+  previewLoading.value = true;
+  routeTesting.value = routeTest;
+  pendingPreview = loadPreview(checkSequence);
+  return pendingPreview;
+}
+
+async function loadPreview(seq: number): Promise<boolean> {
   try {
+    const { name, spec, profile } = draftPayload();
     const result = await api.previewRule({
-      name: draft.value.name,
-      spec: cloneData(draft.value.spec),
-      profile: cloneData(draft.value.profile),
+      name,
+      spec,
+      profile,
       routeTest: routeTestInput.value.trim() || undefined,
     });
-    if (seq !== previewSeq) return;
+    if (seq !== checkSequence) return false;
     preview.value = result;
-    if (result.validation) validation.value = result.validation;
+    validationError.value = "";
+    validation.value = result.validation;
+    return true;
   } catch (err) {
-    if (seq === previewSeq) {
-      emit("notify", err instanceof Error ? err.message : t("common.unknownError"), "err");
+    if (seq === checkSequence) {
+      preview.value = null;
+      validation.value = null;
+      validationError.value = err instanceof Error ? err.message : t("common.unknownError");
+      if (!diagnostics.value?.iniActive) emit("notify", validationError.value, "err");
     }
+    return false;
   } finally {
-    if (seq === previewSeq) {
+    if (seq === checkSequence) {
+      pendingPreview = null;
       previewLoading.value = false;
       routeTesting.value = false;
     }
@@ -782,7 +772,7 @@ async function fetchPreview(options: { routeTest?: boolean } = {}) {
 
 function runRouteTest() {
   if (routeTesting.value) return;
-  void fetchPreview({ routeTest: true });
+  void fetchPreview(true);
 }
 
 function flashHighlight(entryId: string) {
@@ -796,47 +786,23 @@ function flashHighlight(entryId: string) {
 }
 
 function locateIssue(issue: RuleIssue) {
-  if (issue.field === "profile" || issue.field === "extraRules") {
-    if (issue.field === "extraRules") {
-      selectedGroupFilter.value = "__extra__";
-      mobilePane.value = "rules";
-    } else {
-      dynamicDrawerOpen.value = true;
-    }
-    return;
-  }
-  if (issue.entryId) {
-    selectedGroupFilter.value = "__all__";
-    mobilePane.value = "rules";
-    flashHighlight(issue.entryId);
-  }
-}
-
-function locateRuleValue(ruleValue: string) {
-  const normalized = ruleValue.trim().toLowerCase();
-  const matched = draft.value.spec.entries.find(
-    (entry) => entry.value.trim().toLowerCase() === normalized || normalized.startsWith(entry.value.trim().toLowerCase()),
-  );
-  if (matched) {
-    selectedGroupFilter.value = "__all__";
-    mobilePane.value = "rules";
-    flashHighlight(matched.id);
-  } else {
-    selectedGroupFilter.value = "__extra__";
-    mobilePane.value = "rules";
-  }
+  if (issue.entryId) locateEntryById(issue.entryId);
+  else if (issue.field === "profile") mobilePane.value = "dynamic";
+  else if (issue.field === "groups") mobilePane.value = "groups";
+  else selectGroup("__all__");
 }
 
 const INI_COPY_KEY = "rule-ini";
-const { isCopied, markCopied } = useCopyFeedback();
+const { isCopied, markCopied, clearCopyFeedback } = useCopyFeedback();
 
 async function copyRenderedIni() {
-  if (!preview.value?.renderedIni) {
-    await fetchPreview();
+  if (pendingPreview || validateTimer || !displayedPreview.value?.renderedIni) {
+    const ready = await (pendingPreview ?? fetchPreview());
+    if (!ready) return;
   }
-  if (!preview.value?.renderedIni) return;
+  if (!displayedPreview.value?.renderedIni) return;
   try {
-    await copyToClipboard(preview.value.renderedIni);
+    await copyToClipboard(displayedPreview.value.renderedIni);
     markCopied(INI_COPY_KEY);
     emit("notify", t("rules.iniContentCopied"), "ok");
   } catch {
@@ -845,10 +811,21 @@ async function copyRenderedIni() {
 }
 
 watch(
-  draft,
-  () => {
-    if (view.value !== "workspace") return;
+  [view, draft],
+  ([mode, current], [, previous]) => {
+    invalidateChecks();
+    clearCopyFeedback();
+    if (mode === "library" || current !== previous) {
+      cancelScheduledValidate();
+      preview.value = null;
+      validation.value = null;
+      validationError.value = "";
+      if (mode === "workspace") refreshDiagnostics();
+      return;
+    }
     scheduleDirtyCheck();
+    if (diagnostics.value?.iniActive) scheduleValidate();
+    else preview.value = null;
   },
   { deep: true },
 );
@@ -857,24 +834,14 @@ watch(
 // Entry & group mutations
 // ---------------------------------------------------------------------------
 
-function onAddEntry(kind: "inline" | "url" | "final", target?: string) {
+function onAddEntry(entry: RuleEntrySpec) {
   if (readOnlyMode.value) return;
   cancelScheduledValidate();
-  const resolvedTarget = target || draft.value.spec.groups[0]?.name || "DIRECT";
-  if (kind === "final") {
-    const entry = createEmptyEntry("inline", resolvedTarget);
-    entry.value = "FINAL";
-    draft.value.spec.entries.push(entry);
-    flashHighlight(entry.id);
-    scheduleValidate(180);
-    return;
-  }
-  const entry = createEmptyEntry(kind, resolvedTarget);
-  // Insert single manually added rules at the top so the new card appears
-  // immediately in front of the user (and has top priority in Clash matching).
-  draft.value.spec.entries.unshift(entry);
+  if (isFinalEntry(entry)) draft.value.spec.entries.push(entry);
+  else draft.value.spec.entries.unshift(entry);
   flashHighlight(entry.id);
-  pendingFocusEntryId.value = entry.id;
+  if (entry.value) scheduleValidate(180);
+  else pendingFocusEntryId.value = entry.id;
 }
 
 function onRemoveEntry(index: number) {
@@ -896,7 +863,8 @@ function onUpdateEntry(index: number, patch: Partial<RuleEntrySpec>) {
   if (readOnlyMode.value) return;
   const entry = draft.value.spec.entries[index];
   if (!entry) return;
-  const isDiscrete = patch.enabled !== undefined || patch.target !== undefined;
+  const isDiscrete = patch.enabled !== undefined || patch.target !== undefined ||
+    (entry.kind === "ruleset" && patch.value !== undefined);
   Object.assign(entry, patch);
   if (isDiscrete) {
     scheduleValidate(180);
@@ -905,7 +873,12 @@ function onUpdateEntry(index: number, patch: Partial<RuleEntrySpec>) {
 
 function onBulkInsert(incoming: RuleEntrySpec[]) {
   if (readOnlyMode.value || !incoming.length) return;
-  insertEntriesBeforeFinal(draft.value.spec.entries, incoming);
+  if (incoming.some((entry) => entry.target !== selectedGroupFilter.value) && selectedGroupFilter.value !== "__all__") {
+    selectGroup("__all__");
+  } else if (incoming.some((entry) => !matchesRuleKind(entry, kindFilter.value))) {
+    selectKind("all");
+  }
+  insertEntriesBeforeFinal(draft.value.spec.entries, incoming, legacyEntries);
   if (incoming[0]) flashHighlight(incoming[0].id);
   emit("notify", t("rules.insertedCountRules", { count: incoming.length }), "ok");
   scheduleValidate(180);
@@ -938,15 +911,10 @@ function onBatchDelete(ids: string[]) {
   scheduleValidate(180);
 }
 
-function onUpdateExtraRules(rulesList: string[]) {
-  if (readOnlyMode.value) return;
-  draft.value.profile.extraRules = rulesList;
-}
-
 function onCreateGroup(group: RuleGroupSpec) {
   if (readOnlyMode.value) return;
   draft.value.spec.groups.push(group);
-  selectedGroupFilter.value = group.name;
+  selectGroup(group.name);
   emit("notify", t("rules.createdGroupName", { name: group.name }), "ok");
   scheduleValidate(180);
 }
@@ -1051,14 +1019,22 @@ async function saveDraft(): Promise<RuleDetail | null> {
   errorsName.value = "";
   savingDraft.value = true;
   try {
+    const submittedDraft = draft.value;
+    const submitted = stableSerialize(submittedDraft);
     const payload = draftPayload();
     const detail = currentRuleId.value
       ? await api.updateRule(currentRuleId.value, payload)
       : await api.createRule(payload);
+    void loadLibrary();
+    if (view.value !== "workspace" || draft.value !== submittedDraft) return detail;
+    // Rebase edits made during the request onto the saved revision, including a newly assigned ID.
+    const edits = stableSerialize(submittedDraft) !== submitted ? makeSnapshot(submittedDraft) : null;
     setDetail(detail);
+    if (edits) {
+      applySnapshot(edits);
+      recomputeDirtyNow();
+    }
     emit("notify", isPublished.value ? t("rules.ruleSaved") : t("rules.draftSaved"), "ok");
-    void runValidate();
-    void loadRules();
     return detail;
   } catch (err) {
     const message = err instanceof Error ? err.message : t("common.unknownError");
@@ -1124,38 +1100,6 @@ function resolvedPublishGroup(): string {
     : publishForm.group.trim();
 }
 
-async function runValidationBlocking(nameOverride?: string): Promise<RuleValidation> {
-  validating.value = true;
-  validationError.value = "";
-  try {
-    const result = await api.validateRule({
-      name: nameOverride ?? draft.value.name,
-      spec: cloneData(draft.value.spec),
-      profile: cloneData(draft.value.profile),
-    });
-    validation.value = result;
-    return result;
-  } catch (err) {
-    validationError.value = err instanceof Error ? err.message : t("common.unknownError");
-    return { ok: false, issues: [], stats: draftStatsFallback() };
-  } finally {
-    validating.value = false;
-  }
-}
-
-function draftStatsFallback(): RuleStats {
-  const entries = draft.value.spec.entries;
-  const enabled = entries.filter((entry) => entry.enabled);
-  return {
-    entryCount: entries.length,
-    enabledEntries: enabled.length,
-    urlEntries: enabled.filter((entry) => entry.kind === "url").length,
-    inlineEntries: enabled.filter((entry) => entry.kind !== "url").length,
-    groupCount: draft.value.spec.groups.length,
-    extraRules: draft.value.profile.extraRules.length,
-  };
-}
-
 async function submitPublish() {
   if (publishing.value) return;
   publishError.value = "";
@@ -1169,15 +1113,15 @@ async function submitPublish() {
     publishError.value = t("rules.selectEnterRuleConfigGroup");
     return;
   }
-  const latest = await runValidationBlocking(name);
-  if (!latest.ok) {
-    publishError.value = t("rules.validationFailed");
-    diagOpen.value = true;
-    mobilePane.value = "diag";
-    return;
-  }
   publishing.value = true;
   try {
+    const latest = await runValidate(name);
+    if (!latest?.ok) {
+      publishError.value = validationError.value || t("rules.validationFailed");
+      diagOpen.value = true;
+      mobilePane.value = "diag";
+      return;
+    }
     const payload = draftPayload();
     payload.name = name;
     payload.description = publishForm.description.trim();
@@ -1201,7 +1145,7 @@ async function submitPublish() {
       publishForm.addToPublicConfig ? t("rules.rulePublishedAddedRuleConfigs") : t("rules.rulePublished"),
       "ok",
     );
-    void loadRules();
+    void loadLibrary();
   } catch (err) {
     publishError.value = err instanceof Error ? err.message : t("common.unknownError");
   } finally {
@@ -1213,36 +1157,14 @@ const publicDialogOpen = ref(false);
 const publicError = ref("");
 const publicSaving = ref(false);
 const publicForm = reactive({ group: "", customGroup: "" });
-const publicDialogRule = ref<{ id: string; publicGroups: string[]; publicUrl: string } | null>(null);
-
+const publicDialogRule = ref<Pick<RuleSummary, "id" | "publicGroups"> | null>(null);
 const publicDialogGroups = computed(() => publicDialogRule.value?.publicGroups ?? []);
 
-async function openPublicDialog() {
-  if (!currentRuleId.value || !isPublished.value) return;
-  publicDialogRule.value = {
-    id: currentRuleId.value,
-    publicGroups: [...publicGroups.value],
-    publicUrl: publicUrl.value,
-  };
+async function openPublicDialog(rule: Pick<RuleSummary, "id" | "publicGroups">) {
+  publicDialogRule.value = { id: rule.id, publicGroups: [...rule.publicGroups] };
   publicError.value = "";
   await Promise.all([loadPublicGroups(), loadDefaultGroup()]);
-  const current = publicGroups.value[0] || defaultRuleGroup.value || publicGroupNames.value[0] || "";
-  publicForm.group = current || publicGroupCustomValue;
-  publicForm.customGroup = "";
-  publicDialogOpen.value = true;
-}
-
-async function openRulePublicDialog(rule: RuleSummary) {
-  if (rule.status !== "published") return;
-  publicDialogRule.value = {
-    id: rule.id,
-    publicGroups: [...rule.publicGroups],
-    publicUrl: rule.publicUrl,
-  };
-  publicError.value = "";
-  await Promise.all([loadPublicGroups(), loadDefaultGroup()]);
-  const current =
-    rule.publicGroups[0] || defaultRuleGroup.value || publicGroupNames.value[0] || "";
+  const current = rule.publicGroups[0] || defaultRuleGroup.value || publicGroupNames.value[0] || "";
   publicForm.group = current || publicGroupCustomValue;
   publicForm.customGroup = "";
   publicDialogOpen.value = true;
@@ -1263,12 +1185,13 @@ async function savePublicConfig() {
   publicSaving.value = true;
   try {
     const detail = await api.addRulePublicConfig(target.id, { group });
-    if (view.value === "workspace" && currentRuleId.value === target.id) setDetail(detail);
-    target.publicGroups = [...(detail.publicGroups ?? [])];
-    target.publicUrl = detail.publicUrl ?? "";
+    target.publicGroups = [...detail.publicGroups];
+    if (view.value === "workspace" && currentRuleId.value === target.id) {
+      publicGroups.value = [...detail.publicGroups];
+    }
     publicDialogOpen.value = false;
     emit("notify", t("rules.ruleConfigGroupUpdated"), "ok");
-    void loadRules();
+    void loadLibrary();
   } catch (err) {
     publicError.value = err instanceof Error ? err.message : t("common.unknownError");
   } finally {
@@ -1287,7 +1210,7 @@ async function removeFromPublicConfig() {
     target.publicGroups = [];
     publicDialogOpen.value = false;
     emit("notify", t("rules.removedRuleConfigs"), "ok");
-    void loadRules();
+    void loadLibrary();
   } catch (err) {
     publicError.value = err instanceof Error ? err.message : t("common.unknownError");
   } finally {
@@ -1338,7 +1261,6 @@ function closeConfirm() {
   confirmAction = null;
 }
 
-const PRESET_RULE_ID = "subgate-default";
 const restoringPreset = ref(false);
 const currentPresetModified = computed(() =>
   Boolean(currentPresetModifiedFlag.value || workspaceDirty.value),
@@ -1363,13 +1285,10 @@ function requestResetRule(target: {
         const detail = await api.resetRule(target.id);
         if (view.value === "workspace" && currentRuleId.value === target.id) {
           setDetail(detail);
-          validation.value = null;
-          preview.value = null;
           errorsName.value = "";
-          void runValidate();
         }
         emit("notify", t("rules.presetRuleRestored"), "ok");
-        await loadRules();
+        await loadLibrary();
       } catch (err) {
         emit("notify", err instanceof Error ? err.message : t("common.unknownError"), "err");
       } finally {
@@ -1389,10 +1308,10 @@ function requestResetCurrent() {
   });
 }
 
-function requestDeleteRule(rule: RuleSummary) {
+function requestDeleteRule(rule: Pick<RuleSummary, "id" | "name" | "isPreset">) {
   askConfirm(
     t("rules.deleteRule"),
-    rule.isPreset || rule.id === PRESET_RULE_ID
+    rule.isPreset
       ? t("rules.deletingNameAlsoRemovesItsLinked", {
           name: rule.name,
         })
@@ -1406,10 +1325,8 @@ function requestDeleteRule(rule: RuleSummary) {
         emit("notify", t("rules.deletedRuleName", { name: rule.name }), "ok");
         if (view.value === "workspace" && currentRuleId.value === rule.id) {
           view.value = "library";
-          validation.value = null;
-          preview.value = null;
         }
-        void loadRules();
+        void loadLibrary();
       } catch (err) {
         emit("notify", err instanceof Error ? err.message : t("common.unknownError"), "err");
       }
@@ -1425,14 +1342,6 @@ function requestDeleteCurrent() {
   requestDeleteRule({
     id: currentRuleId.value,
     name: draft.value.name,
-    description: draft.value.description,
-    status: draft.value.status,
-    source: draft.value.source,
-    stats: draftStatsFallback(),
-    updatedAt: draft.value.updatedAt,
-    publishedAt: draft.value.publishedAt,
-    publicGroups: publicGroups.value,
-    publicUrl: publicUrl.value,
     isPreset: currentIsPreset.value,
   });
 }
@@ -1443,6 +1352,7 @@ const inspectingKey = ref("");
 
 async function inspectCurrent() {
   if (inspectingKey.value) return;
+  recomputeDirtyNow();
   inspectingKey.value = "__current__";
   try {
     if (currentRuleId.value && !workspaceDirty.value) {
@@ -1453,7 +1363,6 @@ async function inspectCurrent() {
         spec: cloneData(draft.value.spec),
         profile: cloneData(draft.value.profile),
       });
-      preview.value = prev;
       inspectReport.value = await api.inspectRule({
         content: prev.renderedIni,
         name: draft.value.name.trim() || undefined,
@@ -1468,19 +1377,28 @@ async function inspectCurrent() {
   }
 }
 
-function handleRuleCommand(command: string | number | object, rule: RuleSummary) {
-  switch (String(command)) {
+function handleRuleCommand(command: LibraryAction, rule: RuleSummary) {
+  switch (command) {
+    case "edit":
+      void openRule(rule);
+      break;
+    case "publish":
+      openRuleForPublish(rule);
+      break;
     case "readonly":
       void openRule(rule, true);
       break;
     case "inspect":
       void inspectRule(rule);
       break;
+    case "routing-map":
+      routingMapRule.value = rule;
+      break;
     case "export":
       void exportRuleBySummary(rule);
       break;
     case "public-config":
-      void openRulePublicDialog(rule);
+      void openPublicDialog(rule);
       break;
     case "reset":
       requestResetRule({
@@ -1500,6 +1418,9 @@ function handleWorkspaceCommand(command: string | number | object) {
     case "readonly":
       enterReadOnly();
       break;
+    case "share":
+      void shareCurrentRule();
+      break;
     case "history":
       revisionDialogOpen.value = true;
       break;
@@ -1507,7 +1428,14 @@ function handleWorkspaceCommand(command: string | number | object) {
       void exportCurrentRule();
       break;
     case "import":
-      importDialogOpen.value = true;
+      recomputeDirtyNow();
+      if (workspaceDirty.value) {
+        askConfirm(t("rules.discardChanges"), t("rules.importLeaveWarning"), t("rules.discardChanges"), () => {
+          importDialogOpen.value = true;
+        });
+      } else {
+        importDialogOpen.value = true;
+      }
       break;
     case "reset":
       requestResetCurrent();
@@ -1545,10 +1473,14 @@ watch(
 );
 
 function onKeydown(event: KeyboardEvent) {
-  if (view.value !== "workspace" || !workspaceDirty.value) return;
+  if (view.value !== "workspace" || readOnlyMode.value) return;
   if (
+    (event.target instanceof Element && event.target.closest(".el-dialog")) ||
+    routingMapRule.value ||
+    importDialogOpen.value ||
     publishDialogOpen.value ||
     publicDialogOpen.value ||
+    shareTarget.value ||
     confirmOpen.value ||
     groupRemovalOpen.value
   ) {
@@ -1558,26 +1490,39 @@ function onKeydown(event: KeyboardEvent) {
   if (!mod || event.altKey || event.defaultPrevented) return;
   if (event.key.toLowerCase() === "s") {
     event.preventDefault();
-    void saveDraft();
+    recomputeDirtyNow();
+    if (workspaceDirty.value || !currentRuleId.value) void saveDraft();
   }
 }
 
 function onBeforeUnload(event: BeforeUnloadEvent) {
+  if (dirtyTimer) recomputeDirtyNow();
   if (view.value === "workspace" && workspaceDirty.value) {
     event.preventDefault();
     event.returnValue = "";
   }
 }
 
+async function loadLinkBaseUrl() {
+  try {
+    const links = await api.getLinkSettings();
+    publicBaseUrl.value = links.baseUrl;
+  } catch {
+    publicBaseUrl.value = "";
+    emit("notify", t("rules.publicAddressUnavailable"), "err");
+  }
+}
+
 onMounted(() => {
-  void loadRules();
+  refreshLibrary();
   void loadDefaultGroup();
   window.addEventListener("beforeunload", onBeforeUnload);
   window.addEventListener("keydown", onKeydown);
 });
 
 onBeforeUnmount(() => {
-  if (validateTimer) clearTimeout(validateTimer);
+  cancelScheduledValidate();
+  invalidateChecks();
   if (dirtyTimer) clearTimeout(dirtyTimer);
   window.removeEventListener("beforeunload", onBeforeUnload);
   window.removeEventListener("keydown", onKeydown);
@@ -1590,306 +1535,27 @@ onBeforeUnmount(() => {
     class="st-page st-settings-page st-rule-page"
     :class="{ 'st-rule-page--studio': view === 'workspace' }"
   >
-    <template v-if="view === 'library'">
-      <section class="st-card st-page-intro">
-        <div class="st-card-head-main st-page-intro-main">
-          <span class="st-head-icon st-head-icon--blue">
-            <FileText class="h-3.5 w-3.5" />
-          </span>
-          <div class="min-w-0">
-            <h2 class="st-card-title">{{ t("rules.ruleStudio") }}</h2>
-            <p class="st-card-meta">
-              {{ t("rules.visuallyManageRulesDynamicRegionPolicies") }}
-            </p>
-          </div>
-        </div>
-        <div class="st-page-intro-actions">
-          <UiButton type="button" variant="quiet" size="sm" @click="importDialogOpen = true">
-            <Upload class="h-3.5 w-3.5" />
-            {{ t("admin.importRule") }}
-          </UiButton>
-          <UiButton type="button" variant="primary" size="sm" @click="sourceDialogOpen = true">
-            <Plus class="h-3.5 w-3.5" />
-            {{ t("rules.newRule") }}
-          </UiButton>
-        </div>
-      </section>
+    <RuleLibrary
+      v-show="view === 'library'"
+      :rules="rules"
+      :rule-sets="ruleSets"
+      :loading="loadingLibrary"
+      :errors="libraryErrors"
+      :public-base-url="publicBaseUrl"
+      :public-set-ids="publicSetIds"
+      :inspecting="Boolean(inspectingKey)"
+      :restoring="restoringPreset"
+      @create-rule="sourceDialogOpen = true"
+      @import-rule="importDialogOpen = true"
+      @rule-action="handleRuleCommand"
+      @refresh="refreshLibrary"
+      @share="openShare"
+      @notify="(msg, tone) => emit('notify', msg, tone)"
+    />
 
-      <section class="st-card st-stats-card" :aria-label="t('rules.ruleStudio')">
-        <div class="st-stats-grid">
-          <div class="st-stat-cell">
-            <p class="st-stat-label">{{ t("rules.totalRules") }}</p>
-            <p class="st-stat-value">{{ libraryStats.total }}</p>
-          </div>
-          <div class="st-stat-cell">
-            <p class="st-stat-label">{{ t("inspection.published") }}</p>
-            <p class="st-stat-value">{{ libraryStats.published }}</p>
-          </div>
-          <div class="st-stat-cell">
-            <p class="st-stat-label">{{ t("inspection.drafts") }}</p>
-            <p class="st-stat-value">{{ libraryStats.draft }}</p>
-          </div>
-          <div class="st-stat-cell">
-            <p class="st-stat-label">{{ t("rules.ruleConfigs") }}</p>
-            <p class="st-stat-value">{{ libraryStats.exposed }}</p>
-          </div>
-        </div>
-      </section>
-
-      <section class="st-card sg-lib-card">
-        <div class="sg-lib-toolbar-wrap">
-          <div class="sg-lib-toolbar">
-            <div class="sg-lib-search">
-              <el-input
-                v-model="ruleQuery"
-                :aria-label="t('admin.searchRules')"
-                :placeholder="t('rules.searchRuleNameSourceDescription')"
-                clearable
-              >
-                <template #prefix>
-                  <Search class="h-3.5 w-3.5" />
-                </template>
-              </el-input>
-            </div>
-            <div class="sg-lib-controls">
-              <UiSelect
-                v-model="exposureFilter"
-                :options="exposureFilterOptions"
-                :aria-label="t('rules.filterVisibility')"
-                class="sg-lib-select sg-lib-select--exposure"
-              />
-              <UiSelect
-                v-model="ruleSort"
-                :options="sortOptions"
-                :aria-label="t('admin.sortOrder')"
-                class="sg-lib-select sg-lib-select--sort"
-              />
-            </div>
-            <UiButton
-              type="button"
-              variant="quiet"
-              size="sm"
-              class="sg-lib-refresh"
-              :disabled="loadingRules"
-              :title="t('admin.refresh')"
-              :aria-label="t('admin.refresh')"
-              @click="loadRules"
-            >
-              <RefreshCw class="h-3.5 w-3.5" :class="{ 'animate-spin': loadingRules }" />
-              <span class="sg-lib-refresh-label">{{ t("admin.refresh") }}</span>
-            </UiButton>
-          </div>
-        </div>
-
-          <div class="sg-lib-tabs-row">
-            <div class="sg-lib-tabs" role="tablist" :aria-label="t('rules.filterStatus')">
-              <button
-                v-for="tab in statusFilterOptions"
-                :key="tab.value"
-                type="button"
-                role="tab"
-                class="sg-lib-tab"
-                :class="{ 'is-active': ruleFilter === tab.value }"
-                :aria-selected="ruleFilter === tab.value"
-                @click="ruleFilter = tab.value"
-              >
-                {{ tab.label }}
-                <span class="sg-lib-tab__count">{{ tab.count }}</span>
-              </button>
-              <span
-                class="sg-lib-tabs__indicator"
-                :style="{ transform: `translateX(${activeStatusIndex * 100}%)` }"
-                aria-hidden="true"
-              />
-            </div>
-          </div>
-
-        <div class="sg-lib-body">
-          <UiPageLoading v-if="loadingRules && !rulesLoaded" :label="t('rules.loadingRules')" />
-          <EmptyState
-            v-else-if="rulesError && !rulesLoaded"
-            :icon="CircleAlert"
-            :title="t('rules.failedLoadRules')"
-            :description="rulesError"
-          >
-            <template #action>
-              <UiButton type="button" variant="quiet" size="sm" @click="loadRules">
-                {{ t("common.reload") }}
-              </UiButton>
-            </template>
-          </EmptyState>
-          <EmptyState
-            v-else-if="!rules.length"
-            :icon="FileText"
-            :title="t('rules.noRulesYet')"
-            :description="t('rules.useImportRuleAboveImportProject')"
-          />
-          <EmptyState
-            v-else-if="!filteredRules.length"
-            :icon="Search"
-            :title="t('rules.noRulesMatchCurrentFilters')"
-            :description="t('rules.emptyHint')"
-          />
-          <ul v-else class="sg-rule-list" role="list">
-            <li v-for="rule in filteredRules" :key="rule.id" class="sg-rule-row">
-              <div class="sg-rule-main">
-                <div class="sg-rule-head">
-                  <span
-                    class="st-head-icon"
-                    :class="rule.status === 'published' ? 'st-head-icon--blue' : 'st-head-icon--amber'"
-                    aria-hidden="true"
-                  >
-                    <FileText v-if="rule.status === 'published'" class="h-3.5 w-3.5" />
-                    <Pencil v-else class="h-3.5 w-3.5" />
-                  </span>
-                  <button type="button" class="sg-rule-name-btn" @click="openRule(rule, false)">
-                    {{ rule.name }}
-                  </button>
-                  <el-tag
-                    class="st-pill st-pill--dot"
-                    :class="rule.status === 'published' ? 'st-pill--ok' : ''"
-                  >
-                    {{ ruleStatusLabel(rule.status) }}
-                  </el-tag>
-                  <el-tag v-if="rule.isPreset || rule.id === PRESET_RULE_ID" class="st-pill st-pill--accent">
-                    {{ t("common.preset") }}
-                  </el-tag>
-                </div>
-                <p v-if="rule.description.trim()" class="sg-rule-desc" :title="rule.description">
-                  {{ rule.description }}
-                </p>
-                <div class="sg-rule-meta">
-                  <el-tag v-if="rule.publicGroups.length" class="st-pill st-pill--accent st-pill--compact">
-                    <Globe class="h-3 w-3" aria-hidden="true" />
-                    {{ t("common.ruleConfig") }} · {{ rule.publicGroups.join(" / ") }}
-                  </el-tag>
-                  <span v-else class="sg-rule-meta-item">
-                    <Globe class="h-3 w-3" aria-hidden="true" />
-                    {{ t("rules.notRuleConfigs") }}
-                  </span>
-                  <span class="sg-rule-meta-item">
-                    <FileText class="h-3 w-3" aria-hidden="true" />
-                    {{ rule.source.label || t("rules.manualContent") }}
-                    <template v-if="rule.source.group"> / {{ rule.source.group }}</template>
-                  </span>
-                  <span class="sg-rule-meta-item" :title="formatFullTime(rule.updatedAt)">
-                    <Clock class="h-3 w-3" aria-hidden="true" />
-                    {{ t("rules.updatedTime", { time: formatTime(rule.updatedAt) }) }}
-                  </span>
-                </div>
-                <div class="sg-rule-foot">
-                  <div class="sg-rule-metrics">
-                    <span class="sg-rule-metric">
-                      <strong>
-                        {{ rule.stats.enabledEntries }}<template v-if="rule.stats.entryCount > rule.stats.enabledEntries"> / {{ rule.stats.entryCount }}</template>
-                      </strong>
-                      <span>{{ t("inspection.ruleEntries") }}</span>
-                    </span>
-                    <span class="sg-rule-metric">
-                      <strong>{{ rule.stats.groupCount }}</strong>
-                      <span>{{ t("common.policyGroups") }}</span>
-                    </span>
-                    <span v-if="rule.stats.extraRules" class="sg-rule-metric">
-                      <strong>{{ rule.stats.extraRules }}</strong>
-                      <span>{{ t("common.dynamicExtras") }}</span>
-                    </span>
-                  </div>
-                </div>
-              </div>
-              <div class="sg-rule-actions">
-                <UiButton type="button" variant="primary" size="sm" @click="openRule(rule, false)">
-                  <Pencil class="h-3.5 w-3.5" />
-                  {{ t("admin.edit") }}
-                </UiButton>
-                <UiButton
-                  v-if="rule.status !== 'published'"
-                  type="button"
-                  variant="soft"
-                  size="sm"
-                  @click="openRuleForPublish(rule)"
-                >
-                  <Send class="h-3.5 w-3.5" />
-                  {{ t("rules.publish") }}
-                </UiButton>
-                <UiButton
-                  v-else
-                  type="button"
-                  variant="quiet"
-                  size="sm"
-                  :loading="inspectingKey === rule.id"
-                  :disabled="Boolean(inspectingKey) && inspectingKey !== rule.id"
-                  @click="inspectRule(rule)"
-                >
-                  <ScanSearch class="h-3.5 w-3.5" />
-                  {{ t("admin.inspect") }}
-                </UiButton>
-                <el-dropdown
-                  class="sg-rule-more-dropdown"
-                  popper-class="sg-rule-menu-popper"
-                  trigger="click"
-                  placement="bottom-end"
-                  :popper-options="{ modifiers: [{ name: 'offset', options: { offset: [0, POPUP_OFFSET] } }] }"
-                  @command="handleRuleCommand($event, rule)"
-                >
-                  <el-button
-                    text
-                    class="st-el-icon-btn sg-rule-more-btn"
-                    :title="t('admin.moreActions')"
-                    :aria-label="t('admin.moreActions')"
-                  >
-                    <MoreHorizontal class="h-4 w-4" />
-                  </el-button>
-                  <template #dropdown>
-                    <el-dropdown-menu>
-                      <div class="sg-menu-section-label" role="presentation">{{ t("rules.inspectPreview") }}</div>
-                      <el-dropdown-item command="readonly">
-                        <span class="sg-rule-menu-item"><Eye class="h-3.5 w-3.5" />{{ t("rules.viewReadOnly") }}</span>
-                      </el-dropdown-item>
-                      <el-dropdown-item
-                        v-if="rule.status !== 'published'"
-                        command="inspect"
-                        :disabled="Boolean(inspectingKey)"
-                      >
-                        <span class="sg-rule-menu-item"><ScanSearch class="h-3.5 w-3.5" />{{ t("common.ruleInspector") }}</span>
-                      </el-dropdown-item>
-
-                      <div class="sg-menu-divider" role="separator" />
-                      <div class="sg-menu-section-label" role="presentation">{{ t("rules.distributionMaintenance") }}</div>
-                      <el-dropdown-item v-if="rule.status === 'published' && rule.publicUrl" command="public-config">
-                        <span class="sg-rule-menu-item"><Globe class="h-3.5 w-3.5" />{{ t("admin.ruleConfigGroup") }}</span>
-                      </el-dropdown-item>
-                      <el-dropdown-item command="export">
-                        <span class="sg-rule-menu-item"><Download class="h-3.5 w-3.5" />{{ t("rules.exportRule") }}</span>
-                      </el-dropdown-item>
-                      <el-dropdown-item
-                        v-if="rule.isPreset || rule.id === PRESET_RULE_ID"
-                        command="reset"
-                        :disabled="restoringPreset || !rule.presetModified"
-                      >
-                        <span class="sg-rule-menu-item">
-                          <RotateCcw class="h-3.5 w-3.5" />
-                          {{ t("admin.resetPreset") }}
-                        </span>
-                      </el-dropdown-item>
-
-                      <div class="sg-menu-divider" role="separator" />
-                      <div class="sg-menu-section-label" role="presentation">{{ t("rules.dangerZone") }}</div>
-                      <el-dropdown-item command="delete">
-                        <span class="sg-rule-menu-item is-danger"><Trash2 class="h-3.5 w-3.5" />{{ t("admin.deleteRule") }}</span>
-                      </el-dropdown-item>
-                    </el-dropdown-menu>
-                  </template>
-                </el-dropdown>
-              </div>
-            </li>
-          </ul>
-        </div>
-      </section>
-    </template>
-
-    <template v-else>
+    <template v-if="view === 'workspace'">
       <DraftSaveBar
-        :dirty="workspaceDirty && !readOnlyMode"
+        :dirty="workspaceDirty && !readOnlyMode && !routingMapRule"
         :dirty-count="diffSummary.addedCount + diffSummary.removedCount + diffSummary.modifiedCount || 1"
         :saving="savingDraft"
         :hint="t('admin.takesEffectImmediatelyAfterSavingPress')"
@@ -1946,19 +1612,11 @@ onBeforeUnmount(() => {
                 type="button"
                 variant="quiet"
                 size="sm"
-                class="sg-desktop-only-btn"
-                @click="dynamicDrawerOpen = true"
-              >
-                <Sparkles class="h-3.5 w-3.5" />
-                <span>{{ t("inspection.dynamicPolicy") }}</span>
-              </UiButton>
-              <UiButton
-                type="button"
-                variant="quiet"
-                size="sm"
                 :loading="inspectingKey === '__current__'"
                 :disabled="Boolean(inspectingKey) && inspectingKey !== '__current__'"
+                class="sg-head-inspect"
                 :title="t('common.ruleInspector')"
+                :aria-label="t('common.ruleInspector')"
                 @click="inspectCurrent"
               >
                 <ScanSearch class="h-3.5 w-3.5" />
@@ -1968,8 +1626,21 @@ onBeforeUnmount(() => {
                 type="button"
                 variant="quiet"
                 size="sm"
+                class="sg-head-routing"
+                aria-haspopup="dialog"
+                :title="t('ruleEditor.routingMap')"
+                @click="routingMapRule = draft"
+              >
+                <Waypoints class="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{{ t("ruleEditor.viewFlow") }}</span>
+              </UiButton>
+              <UiButton
+                type="button"
+                variant="quiet"
+                size="sm"
                 class="sg-desktop-only-btn"
                 :class="{ 'is-toggle-active': diagOpen }"
+                :aria-expanded="diagOpen"
                 :aria-pressed="diagOpen"
                 @click="diagOpen = !diagOpen"
               >
@@ -1992,15 +1663,34 @@ onBeforeUnmount(() => {
                 >
                   <span v-if="workspaceDirty && !savingDraft" class="sg-dirty-dot" aria-hidden="true" />
                   <Save class="h-3.5 w-3.5" />
-                  <span>{{ isPublished ? t("admin.saveEdits") : t("rules.saveDraft") }}</span>
+                  <span class="sg-save-long">{{ isPublished ? t("admin.saveEdits") : t("rules.saveDraft") }}</span>
+                  <span class="sg-save-short">{{ t("common.save") }}</span>
                 </UiButton>
-                <UiButton v-if="!isPublished" type="button" variant="primary" size="sm" @click="openPublishDialog">
+                <UiButton
+                  v-if="!isPublished"
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  class="sg-head-publish"
+                  :aria-label="t('rules.publish')"
+                  :title="t('rules.publish')"
+                  :disabled="savingDraft"
+                  @click="openPublishDialog"
+                >
                   <Send class="h-3.5 w-3.5" />
                   <span>{{ t("rules.publish") }}</span>
                 </UiButton>
-                <UiButton v-else type="button" variant="primary" size="sm" @click="openPublicDialog">
+                <UiButton
+                  v-else
+                  variant="primary"
+                  size="sm"
+                  class="sg-head-config"
+                  :aria-label="t('rules.publicPageGroup')"
+                  :title="publicGroups.length ? t('rules.publicGroupNames', { names: publicGroups.join(' / ') }) : t('rules.publicPageGroup')"
+                  @click="openPublicDialog({ id: currentRuleId, publicGroups })"
+                >
                   <Globe class="h-3.5 w-3.5" />
-                  <span>{{ t("common.ruleConfig") }}</span>
+                  <span>{{ t("rules.publicPageGroup") }}</span>
                 </UiButton>
               </template>
               <UiButton
@@ -2054,6 +1744,9 @@ onBeforeUnmount(() => {
                     </template>
 
                     <div class="sg-menu-section-label" role="presentation">{{ t("rules.importExport") }}</div>
+                    <el-dropdown-item v-if="isPublished" command="share">
+                      <span class="sg-rule-menu-item"><Share2 class="h-3.5 w-3.5" />{{ t("rules.shareRouting") }}</span>
+                    </el-dropdown-item>
                     <el-dropdown-item command="export" :disabled="exportingRule">
                       <span class="sg-rule-menu-item"><Download class="h-3.5 w-3.5" />{{ t("rules.exportRule") }}</span>
                     </el-dropdown-item>
@@ -2061,9 +1754,9 @@ onBeforeUnmount(() => {
                       <span class="sg-rule-menu-item"><Upload class="h-3.5 w-3.5" />{{ t("admin.importRule") }}</span>
                     </el-dropdown-item>
                     <el-dropdown-item
-                      v-if="currentRuleId && currentIsPreset"
                       command="reset"
-                      :disabled="restoringPreset || !currentPresetModified"
+                      :disabled="restoringPreset || !currentRuleId || !currentIsPreset || !currentPresetModified"
+                      :title="!currentRuleId || !currentIsPreset ? t('rules.resetUnavailableNonPreset') : !currentPresetModified ? t('rules.resetUnavailableUnmodified') : t('admin.resetPreset')"
                     >
                       <span class="sg-rule-menu-item">
                         <RotateCcw class="h-3.5 w-3.5" />
@@ -2086,17 +1779,17 @@ onBeforeUnmount(() => {
         </div>
 
         <div
-          v-if="(!readOnlyMode && errorsName) || publicGroups.length || draft.source.label"
+          v-if="(!readOnlyMode && errorsName) || (readOnlyMode && publicGroups.length) || showSource"
           class="sg-head-meta"
         >
           <p v-if="!readOnlyMode && errorsName" class="st-field-error text-xs m-0">{{ errorsName }}</p>
-          <div v-if="publicGroups.length" class="sg-head-meta-row">
+          <div v-if="readOnlyMode && publicGroups.length" class="sg-head-meta-row">
             <div class="sg-head-meta-groups">
               <Globe class="h-3.5 w-3.5 shrink-0" />
               <span v-for="group in publicGroups" :key="group" class="st-rule-chip">{{ group }}</span>
             </div>
           </div>
-          <div v-else-if="draft.source.label" class="sg-head-meta-row">
+          <div v-else-if="showSource" class="sg-head-meta-row">
             <FileText class="h-3.5 w-3.5 shrink-0" />
             <span class="truncate">{{ draft.source.label }}</span>
             <span v-if="draft.source.group" class="st-rule-chip">{{ draft.source.group }}</span>
@@ -2112,50 +1805,81 @@ onBeforeUnmount(() => {
       </header>
 
       <!-- Mobile pane switcher -->
-      <div class="sg-mobile-tabs" role="tablist">
-        <button type="button" role="tab" :class="{ 'is-active': mobilePane === 'rules' }" @click="mobilePane = 'rules'">
-          {{ t("common.rule") }}
+      <RuleTabs class="sg-mobile-tabs" :aria-label="t('shell.ruleManagement')">
+        <button
+          v-for="tab in mobileTabs"
+          :key="tab.value"
+          type="button"
+          role="tab"
+          :tabindex="mobilePane === tab.value ? 0 : -1"
+          :aria-selected="mobilePane === tab.value"
+          :class="{ 'is-filtered': tab.value === 'groups' && groupFilterLabel }"
+          :aria-label="tab.value === 'groups' && groupFilterLabel ? [tab.label, groupFilterLabel].join(' · ') : undefined"
+          @click="mobilePane = tab.value"
+        >
+          <component :is="tab.icon" class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />{{ tab.label }}
         </button>
-        <button type="button" role="tab" :class="{ 'is-active': mobilePane === 'groups' }" @click="mobilePane = 'groups'">
-          {{ t("common.policyGroups") }}
-        </button>
-        <button type="button" role="tab" :class="{ 'is-active': mobilePane === 'dynamic' }" @click="mobilePane = 'dynamic'">
-          {{ t("admin.dynamic") }}
-        </button>
-        <button type="button" role="tab" :class="{ 'is-active': mobilePane === 'diag' }" @click="mobilePane = 'diag'">
-          {{ t("rules.diagnosticsLabel") }}
-        </button>
-      </div>
+      </RuleTabs>
 
       <!-- Studio main workspace -->
-      <div class="sg-studio-grid" :class="{ 'has-diag': diagOpen }">
+      <div class="sg-studio-grid" :class="{ 'has-diag': diagOpen, 'has-save-bar': workspaceDirty }">
         <RuleGroupSidebar
           class="sg-studio-sidebar"
           :class="{ 'is-mobile-visible': mobilePane === 'groups' }"
           :groups="draft.spec.groups"
           :entries="draft.spec.entries"
-          :extra-rule-count="draft.profile.extraRules.length"
-          :removed-groups="draft.profile.removedGroups"
           :selected-filter="selectedGroupFilter"
           :disabled="readOnlyMode"
-          @update:selected-filter="(key) => { selectedGroupFilter = key; mobilePane = 'rules'; }"
+          @update:selected-filter="selectGroup"
           @create-group="onCreateGroup"
           @update-group="onUpdateGroup"
           @move-group="onMoveGroup"
           @request-remove-group="requestRemoveGroup"
         />
 
-        <div class="sg-studio-center" :class="{ 'is-mobile-visible': mobilePane === 'rules' }">
+        <div class="sg-studio-center" :class="{ 'is-mobile-visible': mobilePane === 'rules' || mobilePane === 'dynamic' }">
+          <RuleTabs
+            class="sg-kind-tabs"
+            :class="{ 'is-dynamic': mobilePane === 'dynamic' }"
+            :aria-label="t('ruleEditor.filterRuleType')"
+          >
+            <button
+              v-for="tab in kindTabs"
+              :key="tab.value"
+              type="button"
+              role="tab"
+              :tabindex="mobilePane !== 'dynamic' && kindFilter === tab.value ? 0 : -1"
+              :aria-selected="mobilePane !== 'dynamic' && kindFilter === tab.value"
+              @click="selectKind(tab.value)"
+            >
+              <component :is="tab.icon" class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              {{ tab.label }}<span class="sg-tab-count">{{ tab.count }}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              class="sg-kind-dynamic"
+              :tabindex="mobilePane === 'dynamic' ? 0 : -1"
+              :aria-selected="mobilePane === 'dynamic'"
+              @click="mobilePane = 'dynamic'"
+            >
+              <Zap class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />{{ t("admin.dynamic") }}
+            </button>
+          </RuleTabs>
           <RuleEntryTable
+            v-show="mobilePane !== 'dynamic'"
+            :key="currentRuleId"
+            :kind-filter="kindFilter"
             :entries="draft.spec.entries"
             :groups="draft.spec.groups"
-            :extra-rules="draft.profile.extraRules"
+            :local-sets="localSets"
             :selected-filter="selectedGroupFilter"
             :target-options="targetOptions"
             :issues="issues"
             :highlighted-entry-id="highlightedEntryId"
             :focus-entry-id="pendingFocusEntryId"
             :disabled="readOnlyMode"
+            @copy-error="emit('notify', t('common.copyFailed'), 'err')"
             @add-entry="onAddEntry"
             @remove-entry="onRemoveEntry"
             @move-entry="onMoveEntry"
@@ -2164,29 +1888,30 @@ onBeforeUnmount(() => {
             @batch-target="onBatchTarget"
             @batch-enable="onBatchEnable"
             @batch-delete="onBatchDelete"
-            @update-extra-rules="onUpdateExtraRules"
             @focus-consumed="pendingFocusEntryId = ''"
             @validate="scheduleValidate(180)"
           />
-        </div>
-
-        <div class="sg-studio-dynamic-mobile" :class="{ 'is-mobile-visible': mobilePane === 'dynamic' }">
-          <RuleDynamicDrawer
-            :model-value="draft.profile"
-            :groups="draft.spec.groups"
-            :disabled="readOnlyMode"
-            @validate="scheduleValidate(180)"
-          />
+          <KeepAlive :key="'policy:' + currentRuleId">
+            <UiScrollArea v-if="mobilePane === 'dynamic'" class="sg-policy-scroll">
+              <RuleDynamicPanel
+                :model-value="draft.profile"
+                :groups="draft.spec.groups"
+                :disabled="readOnlyMode"
+                @validate="scheduleValidate(180)"
+              />
+            </UiScrollArea>
+          </KeepAlive>
         </div>
 
         <RuleDiagnosticsPanel
           v-if="diagOpen || mobilePane === 'diag'"
+          ref="diagnostics"
           class="sg-studio-diag"
           :class="{ 'is-mobile-visible': mobilePane === 'diag' }"
           :validation="validation"
           :validating="validating"
           :validation-error="validationError"
-          :preview="preview"
+          :preview="displayedPreview"
           :preview-loading="previewLoading"
           :ini-copied="isCopied(INI_COPY_KEY)"
           :route-testing="routeTesting"
@@ -2196,10 +1921,10 @@ onBeforeUnmount(() => {
           :disabled="readOnlyMode"
           @update:route-test-input="(v) => (routeTestInput = v)"
           @run-route-test="runRouteTest"
-          @run-validate="runValidate"
+          @run-validate="runValidate()"
           @refresh-preview="fetchPreview()"
           @locate-issue="locateIssue"
-          @locate-rule-value="locateRuleValue"
+          @locate-policy="mobilePane = 'dynamic'"
           @locate-entry-id="locateEntryById"
           @revert-diff-item="revertDiffItem"
           @revert-all-diff="revertAllDiff"
@@ -2208,12 +1933,41 @@ onBeforeUnmount(() => {
       </div>
     </template>
 
+    <RuleRoutingDialog
+      v-model:rule="routingMapRule"
+      :local-sets="localSets"
+      :initial-filter="view === 'workspace' ? selectedGroupFilter : '__all__'"
+    />
+
+    <RuleShareDialog
+      :item="shareTarget"
+      :rules="rules"
+      :rule-sets="ruleSets"
+      :public-set-ids="publicSetIds"
+      :public-base-url="publicBaseUrl"
+      @close="sharedFile = null"
+      @changed="updateSharing"
+      @refresh="refreshLibrary"
+    />
+
     <!-- Rule import dialog -->
     <RuleImportDialog
       v-model:open="importDialogOpen"
       :existing-rules="rules"
       @imported="handleRuleImported"
       @open-existing="handleOpenExistingRule"
+      @notify="(msg, tone) => emit('notify', msg, tone)"
+    />
+
+    <RuleExportDialog
+      v-if="exportTarget"
+      v-model:open="exportDialogOpen"
+      :rule-id="exportTarget.ruleId"
+      :name="exportTarget.name"
+      :description="exportTarget.description"
+      :spec="exportTarget.spec"
+      :profile="exportTarget.profile"
+      @closed="exportTarget = null"
       @notify="(msg, tone) => emit('notify', msg, tone)"
     />
 
@@ -2227,27 +1981,6 @@ onBeforeUnmount(() => {
       @restored="handleRevisionRestored"
       @notify="(msg, tone) => emit('notify', msg, tone)"
     />
-
-    <!-- Dynamic policy dialog -->
-    <UiDialog
-      :open="dynamicDrawerOpen"
-      size="lg"
-      :title="t('inspection.dynamicPolicy')"
-      :description="t('rules.postProcessingRulesAppliedLiveClash')"
-      @update:open="(val) => { if (!val) { dynamicDrawerOpen = false; scheduleValidate(180); } }"
-    >
-      <RuleDynamicDrawer
-        :model-value="draft.profile"
-        :groups="draft.spec.groups"
-        :disabled="readOnlyMode"
-        @validate="scheduleValidate(180)"
-      />
-      <template #footer>
-        <UiButton type="button" variant="primary" size="sm" @click="dynamicDrawerOpen = false">
-          {{ t("admin.completed") }}
-        </UiButton>
-      </template>
-    </UiDialog>
 
     <RuleSourceDialog
       v-model:open="sourceDialogOpen"
@@ -2281,8 +2014,8 @@ onBeforeUnmount(() => {
           <UiSwitch v-model="publishForm.addToPublicConfig" :label="t('rules.alsoAddRuleConfigs')" />
         </div>
         <div v-if="publishForm.addToPublicConfig">
-          <label class="st-label st-label--required">{{ t("admin.ruleConfigGroup") }}</label>
-          <UiSelect v-model="publishForm.group" :options="publicGroupOptions" :aria-label="t('admin.ruleConfigGroup')" />
+          <label class="st-label st-label--required">{{ t("rules.publicPageGroup") }}</label>
+          <UiSelect v-model="publishForm.group" :options="publicGroupOptions" :aria-label="t('rules.publicPageGroup')" />
           <el-input
             v-if="publishForm.group === publicGroupCustomValue"
             v-model="publishForm.customGroup"
@@ -2307,15 +2040,15 @@ onBeforeUnmount(() => {
     <UiDialog
       :open="publicDialogOpen"
       size="md"
-      :title="t('admin.ruleConfigGroup')"
+      :title="t('rules.publicPageGroup')"
       :description="t('rules.chooseConfigGroupRulePublicPage')"
       @update:open="(value) => !value && !publicSaving && (publicDialogOpen = false)"
     >
       <div class="space-y-3">
         <el-alert v-if="publicError" :title="publicError" type="error" :closable="false" show-icon />
         <div>
-          <label class="st-label">{{ t("admin.ruleConfigGroup") }}</label>
-          <UiSelect v-model="publicForm.group" :options="publicGroupOptions" :aria-label="t('admin.ruleConfigGroup')" />
+          <label class="st-label">{{ t("rules.publicPageGroup") }}</label>
+          <UiSelect v-model="publicForm.group" :options="publicGroupOptions" :aria-label="t('rules.publicPageGroup')" />
           <el-input
             v-if="publicForm.group === publicGroupCustomValue"
             v-model="publicForm.customGroup"
@@ -2449,15 +2182,14 @@ onBeforeUnmount(() => {
   color: var(--st-ok);
 }
 
-.st-rule-badge--draft,
+.st-rule-badge--draft {
+  background: var(--st-warn-soft);
+  color: var(--st-warn);
+}
+
 .st-rule-badge--muted {
   background: var(--st-bg-soft);
   color: var(--st-ink-3);
-}
-
-.st-rule-badge--public {
-  background: var(--st-brand-soft);
-  color: var(--st-brand-text);
 }
 
 .st-rule-badge--err {
@@ -2465,15 +2197,11 @@ onBeforeUnmount(() => {
   color: var(--st-danger);
 }
 
-.sg-rule-actions {
-  display: flex;
-  flex-direction: row;
-  flex-wrap: nowrap;
-  flex: 0 0 auto;
-  align-items: center;
-  align-self: center;
-  justify-content: flex-end;
-  gap: 8px;
+@media (min-width: 640px) and (min-height: 560px) {
+  .st-rule-page:not(.st-rule-page--studio) {
+    flex: 1 1 0;
+    min-height: 0;
+  }
 }
 
 .sg-rule-more-btn {
@@ -2494,37 +2222,14 @@ onBeforeUnmount(() => {
   }
 }
 
-.sg-mobile-tabs {
+.sg-mobile-tabs.sg-rule-tabs,
+.sg-save-short {
   display: none;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 4px;
-  padding: 4px;
-  border-radius: var(--st-r-lg);
-  border: 1px solid var(--st-line);
-  background: var(--st-bg);
-}
-
-.sg-mobile-tabs button {
-  min-height: 36px;
-  border: 0;
-  border-radius: var(--st-r-md);
-  background: transparent;
-  color: var(--st-ink-3);
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-}
-
-.sg-mobile-tabs button.is-active {
-  background: var(--st-brand-soft);
-  color: var(--st-brand-text);
-  font-weight: 600;
 }
 
 .st-rule-page--studio {
-  flex: 1 1 0%;
+  flex: 1 0 auto;
   min-height: 0;
-  overflow: hidden;
 }
 
 .sg-studio-header {
@@ -2543,8 +2248,8 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px 14px;
-  padding: 10px 14px;
+  gap: 8px 12px;
+  padding: 10px 12px;
 }
 
 .sg-head-identity {
@@ -2597,6 +2302,17 @@ onBeforeUnmount(() => {
   flex: 1 1 180px;
   min-width: 140px;
   max-width: 340px;
+}
+
+.sg-head-name-input :deep(.el-input__inner) {
+  font-size: 14px;
+  font-weight: 630;
+  color: var(--st-ink);
+}
+
+.sg-head-name-input :deep(.el-input__wrapper:not(:hover, .is-focus)) {
+  box-shadow: none;
+  background: var(--st-bg-soft);
 }
 
 .sg-head-title {
@@ -2678,10 +2394,12 @@ onBeforeUnmount(() => {
 }
 
 .sg-head-meta-groups {
-  display: inline-flex;
+  display: flex;
   align-items: center;
+  min-width: 0;
   gap: 6px;
-  flex-shrink: 0;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
 }
 
 .sg-head-meta-url {
@@ -2691,293 +2409,7 @@ onBeforeUnmount(() => {
   opacity: 0.9;
 }
 
-.sg-lib-card {
-  overflow: hidden;
-}
-
-.sg-lib-toolbar-wrap {
-  padding: 12px 14px;
-  border-bottom: 1px solid var(--st-line);
-  background: color-mix(in srgb, var(--st-brand-soft) 14%, var(--st-bg-soft));
-}
-
-.sg-lib-toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-
-.sg-lib-search {
-  flex: 1 1 260px;
-  min-width: 220px;
-  max-width: 400px;
-}
-
-.sg-lib-search :deep(.el-input) {
-  width: 100%;
-}
-
-.sg-lib-controls {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-left: auto;
-  min-width: 0;
-}
-
-.sg-lib-select--exposure {
-  width: 148px;
-}
-
-.sg-lib-select--sort {
-  width: 136px;
-}
-
-.sg-lib-refresh {
-  flex: 0 0 auto;
-  min-height: 32px;
-}
-
-.sg-lib-tabs-row {
-  display: flex;
-  align-items: center;
-  padding: 0 14px;
-  border-bottom: 1px solid var(--st-line);
-  background: var(--st-bg);
-}
-
-.sg-lib-tabs {
-  position: relative;
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  width: min(100%, 336px);
-}
-
-.sg-lib-tab {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  height: 38px;
-  padding: 0 10px;
-  border: 0;
-  background: transparent;
-  color: var(--st-ink-3);
-  font: inherit;
-  font-size: 12.5px;
-  font-weight: 600;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: color var(--st-t-fast) var(--st-ease);
-}
-
-.sg-lib-tab:hover {
-  color: var(--st-ink);
-}
-
-.sg-lib-tab.is-active {
-  color: var(--st-brand-text);
-}
-
-.sg-lib-tab:focus-visible {
-  outline: 2px solid var(--st-brand-line);
-  outline-offset: -2px;
-  border-radius: 6px;
-}
-
-.sg-lib-tab__count {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 18px;
-  height: 16px;
-  padding: 0 5px;
-  border-radius: 999px;
-  background: var(--st-bg-soft);
-  color: var(--st-ink-3);
-  font-size: 10.5px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  transition: background-color var(--st-t-fast) var(--st-ease), color var(--st-t-fast) var(--st-ease);
-}
-
-.sg-lib-tab.is-active .sg-lib-tab__count {
-  background: var(--st-brand-soft);
-  color: var(--st-brand-text);
-}
-
-.sg-lib-tabs__indicator {
-  position: absolute;
-  left: 0;
-  bottom: -1px;
-  width: calc(100% / 3);
-  height: 2px;
-  border-radius: 2px 2px 0 0;
-  background: var(--st-brand);
-  transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.sg-lib-body {
-  padding: 0;
-}
-
-.sg-rule-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-}
-
-.sg-rule-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 20px;
-  align-items: center;
-  padding: 16px 18px;
-}
-
-.sg-rule-row + .sg-rule-row {
-  border-top: 1px solid var(--st-line);
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .sg-rule-row:hover {
-    background: color-mix(in srgb, var(--st-bg-soft) 72%, var(--st-bg));
-  }
-}
-
-.sg-rule-main {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  min-width: 0;
-}
-
-.sg-rule-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.sg-rule-head .st-head-icon {
-  width: 28px;
-  height: 28px;
-  flex: 0 0 auto;
-}
-
-.sg-rule-name-btn {
-  padding: 0;
-  border: 0;
-  border-radius: 4px;
-  background: none;
-  color: var(--st-ink);
-  font: inherit;
-  font-size: 14.5px;
-  font-weight: 600;
-  text-align: left;
-  overflow-wrap: anywhere;
-  cursor: pointer;
-  transition: color var(--st-t-fast) var(--st-ease);
-}
-
-.sg-rule-name-btn:hover {
-  color: var(--st-brand-text);
-}
-
-.sg-rule-name-btn:focus-visible {
-  outline: 2px solid var(--st-brand-line);
-  outline-offset: 3px;
-}
-
-.sg-rule-desc {
-  display: -webkit-box;
-  margin: 0;
-  overflow: hidden;
-  overflow-wrap: anywhere;
-  color: var(--st-ink-2);
-  font-size: 12px;
-  line-height: 1.55;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-}
-
-.sg-rule-meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 12px;
-  color: var(--st-ink-3);
-  font-size: 12px;
-}
-
-.sg-rule-meta :deep(.el-tag) {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.sg-rule-meta-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-}
-
-.sg-rule-meta-item svg {
-  flex: none;
-  opacity: 0.65;
-}
-
-.sg-rule-foot {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-start;
-  gap: 8px;
-  margin-top: 2px;
-}
-
-.sg-rule-metrics {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.sg-rule-metric {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 4px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: var(--st-bg-soft);
-  color: var(--st-ink-3);
-  font-size: 11px;
-}
-
-.sg-rule-metric strong {
-  color: var(--st-ink-2);
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-
-.sg-rule-actions :deep(.el-button) {
-  width: auto;
-  min-height: 32px;
-  justify-content: center;
-}
-
-.sg-rule-actions .sg-rule-more-btn.el-button {
-  width: 32px;
-  min-width: 32px;
-  height: 32px;
-  min-height: 32px;
-  padding: 0;
-  flex: none;
-}
-
-.sg-rule-menu-item {
+:global(.sg-rule-menu-popper .sg-rule-menu-item) {
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -2985,7 +2417,7 @@ onBeforeUnmount(() => {
   font-size: 12.5px;
 }
 
-.sg-rule-menu-item.is-danger {
+:global(.sg-rule-menu-popper .sg-rule-menu-item.is-danger) {
   color: var(--st-danger);
 }
 
@@ -2996,9 +2428,17 @@ onBeforeUnmount(() => {
 }
 
 :global(.sg-rule-menu-popper .el-dropdown-menu__item) {
+  min-height: 36px;
+  gap: 8px;
   border-radius: 8px;
   padding: 7px 10px;
   line-height: 1.35;
+}
+
+:global(.sg-rule-menu-popper .el-dropdown-menu__item.is-disabled) {
+  opacity: 0.42;
+  color: var(--st-ink-3) !important;
+  cursor: not-allowed;
 }
 
 :global(.sg-rule-menu-popper .el-dropdown-menu__item:has(.is-danger):hover),
@@ -3025,10 +2465,12 @@ onBeforeUnmount(() => {
 }
 
 .sg-studio-grid {
-  flex: 1 1 0%;
+  --group-width: clamp(244px, 19vw, 288px);
+  flex: 1 0 460px;
   min-height: 460px;
   display: grid;
-  grid-template-columns: 248px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  grid-template-columns: var(--group-width) minmax(0, 1fr);
   gap: 12px;
   align-items: stretch;
   width: 100%;
@@ -3036,7 +2478,7 @@ onBeforeUnmount(() => {
 }
 
 .sg-studio-grid.has-diag {
-  grid-template-columns: 248px minmax(0, 1fr) 316px;
+  grid-template-columns: var(--group-width) minmax(0, 1fr) 316px;
 }
 
 .sg-studio-sidebar,
@@ -3047,16 +2489,70 @@ onBeforeUnmount(() => {
 }
 
 .sg-studio-center {
+  container-type: inline-size;
+  box-shadow: var(--st-shadow-1);
   display: flex;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
   height: 100%;
+  overflow: hidden;
+  border: 1px solid var(--st-line);
+  border-radius: var(--st-r-xl);
+  background: var(--st-bg);
 }
 
-.sg-studio-dynamic-mobile {
-  display: none;
-  min-width: 0;
+.sg-kind-tabs.sg-rule-tabs {
+  flex: none;
+  margin: 10px 12px 2px;
+}
+
+.sg-kind-tabs:has(.sg-kind-dynamic[aria-selected="true"]) {
+  --tab-color: var(--st-teal);
+}
+
+.sg-tab-count {
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--st-bg-sink);
+  color: var(--st-ink-3);
+  font-family: var(--st-font-mono);
+  font-size: 10.5px;
+  font-weight: 550;
+  transition: color var(--st-t), background-color var(--st-t);
+}
+
+[aria-selected="true"] .sg-tab-count {
+  color: var(--st-brand-text);
+  background: var(--st-brand-soft);
+}
+
+@container (max-width: 565px) {
+  .sg-kind-tabs.sg-rule-tabs button { padding-inline: 3px; gap: 4px; }
+  .sg-kind-tabs svg { display: none; }
+}
+@container (max-width: 465px) {
+  .sg-kind-tabs.sg-rule-tabs { margin: 8px 10px 0; }
+  .sg-kind-tabs .sg-tab-count { display: none; }
+}
+
+@keyframes sg-studio-enter {
+  from { opacity: .48; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .sg-studio-header,
+  .sg-studio-sidebar,
+  .sg-studio-diag,
+  .sg-policy-scroll,
+  .sg-entry-panel { animation: sg-studio-enter 240ms var(--st-ease); }
+}
+
+.sg-policy-scroll {
+  min-height: 0;
+  flex: 1 1 0%;
+  padding: 12px;
 }
 
 .sg-remove-opt {
@@ -3078,51 +2574,73 @@ onBeforeUnmount(() => {
 }
 
 @media (max-width: 1360px) {
-  .sg-studio-grid {
-    grid-template-columns: 224px minmax(0, 1fr);
-  }
-
   .sg-studio-grid.has-diag {
-    grid-template-columns: 216px minmax(0, 1fr) 276px;
+    grid-template-columns: 244px minmax(0, 1fr) 276px;
   }
 }
 
-@media (max-width: 1159px) {
-  .st-rule-page--studio {
-    flex: 1 0 auto;
-    overflow: visible;
-  }
-
-  .sg-studio-grid {
-    flex: 1 1 auto;
-    min-height: 480px;
-  }
-
+@media (min-width: 1024px) and (max-width: 1199px) {
   .sg-studio-grid.has-diag {
-    grid-template-columns: 220px minmax(0, 1fr);
-    grid-template-rows: minmax(460px, calc(100dvh - 220px)) auto;
+    flex-basis: auto;
+    grid-template-columns: var(--group-width) minmax(0, 1fr);
+    grid-template-rows: minmax(460px, calc(100dvh - 350px)) auto;
   }
 
-  .sg-studio-diag {
+  .sg-studio-grid .sg-studio-diag {
     grid-column: 1 / -1;
     height: auto;
     max-height: 440px;
   }
 }
 
+/* The last row must scroll clear of the floating save control. */
+@media (min-width: 1024px) {
+  .sg-studio-grid.has-save-bar:not(.has-diag) :deep(.sg-entry-scroll),
+  .sg-studio-grid.has-save-bar:not(.has-diag) .sg-policy-scroll,
+  .sg-studio-grid.has-save-bar :deep(.sg-diag-body) { padding-bottom: 68px; }
+  .sg-studio-grid:not(.has-diag) .sg-studio-diag { display: none; }
+}
+
 @media (max-width: 1023px) {
-  .st-rule-page--studio {
-    flex: none;
-    overflow: visible;
-  }
+  .st-rule-page--studio { flex: none; }
 
   .sg-desktop-only-btn,
   .sg-head-sep--actions {
     display: none !important;
   }
 
-  .sg-mobile-tabs {
+  .sg-mobile-tabs.sg-rule-tabs {
+    --tab-bg: var(--st-brand);
+    --active-tab-text: var(--st-brand-ink);
     display: grid;
+    box-shadow: var(--st-shadow-1), inset 0 0 0 1px var(--st-line);
+    padding: 4px;
+  }
+
+  .sg-mobile-tabs .is-filtered::after {
+    content: "";
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--st-brand);
+  }
+
+  .sg-mobile-tabs .is-filtered[aria-selected="true"]::after {
+    background: var(--st-brand-ink);
+  }
+
+  .sg-kind-tabs.is-dynamic,
+  .sg-kind-tabs.sg-rule-tabs .sg-kind-dynamic {
+    display: none;
+  }
+
+  .sg-policy-scroll {
+    flex: none;
+    overflow: visible;
+    padding: 10px;
   }
 
   .sg-studio-grid,
@@ -3133,9 +2651,10 @@ onBeforeUnmount(() => {
     grid-template-rows: auto;
   }
 
+  .sg-studio-grid.has-save-bar { padding-bottom: 58px; }
+
   .sg-studio-sidebar,
   .sg-studio-center,
-  .sg-studio-dynamic-mobile,
   .sg-studio-diag {
     display: none;
     height: auto;
@@ -3144,7 +2663,6 @@ onBeforeUnmount(() => {
 
   .sg-studio-sidebar.is-mobile-visible,
   .sg-studio-center.is-mobile-visible,
-  .sg-studio-dynamic-mobile.is-mobile-visible,
   .sg-studio-diag.is-mobile-visible {
     display: flex;
     flex-direction: column;
@@ -3152,17 +2670,34 @@ onBeforeUnmount(() => {
   }
 }
 
-@media (max-width: 639px) {
+@media (max-width: 1023px), (pointer: coarse) {
+  .sg-head-actions :deep(.el-button),
+  .sg-head-name-input :deep(.el-input__wrapper),
+  .sg-back-btn {
+    min-height: 36px;
+  }
 
+  .sg-head-actions .sg-rule-more-btn.el-button {
+    width: 36px;
+    min-width: 36px;
+    height: 36px;
+    min-height: 36px;
+  }
+}
+
+@media (max-width: 639px) {
   .sg-head-main {
-    padding: 10px 12px;
+    padding: 8px 10px;
   }
 
   .sg-head-identity {
     flex: 1 1 100%;
+    gap: 6px;
   }
 
   .sg-head-name-input {
+    flex: 1 1 110px;
+    min-width: 0;
     max-width: none;
   }
 
@@ -3173,18 +2708,9 @@ onBeforeUnmount(() => {
   }
 
   .sg-head-primary {
+    flex-wrap: wrap;
+    min-width: 0;
     margin-left: auto;
-  }
-
-  .sg-head-actions :deep(.el-button) {
-    min-height: 34px;
-  }
-
-  .sg-head-actions .sg-rule-more-btn.el-button {
-    width: 34px;
-    min-width: 34px;
-    height: 34px;
-    min-height: 34px;
   }
 
   .sg-head-sep {
@@ -3192,115 +2718,49 @@ onBeforeUnmount(() => {
   }
 }
 
-@media (max-width: 1023px) {
-  .sg-lib-search {
-    order: 1;
-    flex: 1 1 auto;
-    min-width: 0;
-    max-width: none;
-  }
-
-  .sg-lib-refresh {
-    order: 2;
-  }
-
-  .sg-lib-controls {
-    order: 3;
-    flex: 1 1 auto;
-    margin-left: 0;
-    min-width: 0;
-  }
-
-  .sg-lib-select--exposure,
-  .sg-lib-select--sort {
-    flex: 1 1 0;
-    width: auto;
-  }
-
-  .sg-rule-row {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 10px;
-    align-items: stretch;
-  }
-
-  .sg-rule-actions {
-    flex-direction: row;
-    flex-wrap: wrap;
-    align-self: auto;
-    align-items: center;
-    justify-content: flex-start;
-    gap: 8px;
-    padding: 11px 0 0;
-    border-top: 1px solid var(--st-line);
-  }
-
-  .sg-rule-more-dropdown {
-    margin-left: auto;
-  }
-
-  .sg-rule-actions :deep(.el-button) {
-    width: auto;
-  }
+@media (max-width: 469px) {
+  .sg-mobile-tabs svg { display: none; }
 }
 
-@media (max-width: 639px) {
-  .sg-lib-toolbar-wrap {
-    padding: 12px;
+@media (max-width: 495px) {
+  .sg-head-primary {
+    gap: 6px;
   }
 
-  .sg-lib-search {
-    order: 1;
-    flex: 1 1 0;
-    min-width: 0;
-  }
-
-  .sg-lib-refresh {
-    order: 1;
-  }
-
-  .sg-lib-controls {
-    order: 2;
-    flex: 1 1 100%;
-    width: 100%;
-  }
-
-  .sg-lib-select--exposure,
-  .sg-lib-select--sort {
-    flex: 1 1 0;
-    width: auto;
-  }
-
-  .sg-rule-row {
-    padding: 12px 14px;
-  }
-
-  .sg-rule-actions {
-    width: 100%;
-  }
-
-  .sg-rule-actions :deep(.el-button) {
-    min-height: 36px;
-  }
-
-  .sg-rule-actions :deep(.el-button:first-child) {
-    flex: 1 1 auto;
-  }
-
-  .sg-rule-actions .sg-rule-more-btn.el-button {
+  .sg-head-inspect.el-button,
+  .sg-back-btn {
     width: 36px;
     min-width: 36px;
-    height: 36px;
-    min-height: 36px;
+    justify-content: center;
     padding: 0;
   }
 
-  .sg-lib-tabs-row {
-    padding: 0 12px;
+  .sg-head-inspect svg + span,
+  .sg-back-label {
+    display: none;
   }
-
-  .sg-lib-tabs {
-    width: 100%;
-  }
-
 }
+
+@media (max-width: 479px) {
+  .sg-head-config.el-button {
+    width: 36px;
+    min-width: 36px;
+    padding: 0;
+  }
+  .sg-head-config svg + span { display: none; }
+}
+
+@media (max-width: 429px) {
+  .sg-head-primary .sg-save-long { display: none; }
+  .sg-head-primary .sg-save-short { display: inline; }
+  .sg-head-primary :deep(.el-button:not(.sg-rule-more-btn, .sg-head-config, .sg-head-publish)),
+  .sg-head-routing.el-button { padding-inline: 6px; }
+  .sg-head-actions, .sg-head-group { gap: 4px; }
+}
+
+@media (max-width: 369px) {
+  .sg-head-publish.el-button { width: 36px; min-width: 36px; padding: 0; }
+  .sg-head-publish svg + span { display: none; }
+}
+
 </style>

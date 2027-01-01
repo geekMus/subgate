@@ -28,9 +28,17 @@
 ## 4. 托管转换器运维
 
 - **镜像白名单**：仅支持托管 `asdlokj1qpi23/subconverter`（允许自定义标签与镜像加速前缀），其他来源拒绝安装。
+- **重启策略**随实例保存。新安装默认使用 `unless-stopped`。提交 `dockerConfig` 时，省略 `restartPolicy` 或留空会采用此默认值。仅修改自动更新设置时会保留原策略。旧版未指定策略的容器会在下次重建时启用新默认值。
 - **蓝绿更新与回滚**：重命名旧容器 → 建新容器 → 健康检查 → 切换托管后端并清缓存 → 删除旧容器；任一步失败自动恢复旧容器；成功后保留上一镜像 ID 支持一键回滚。
 - **自动更新**：按 `CONVERTER_AUTO_UPDATE_CHECK_SEC` 定时检查，也可在页面或 `POST /api/admin/converters/auto-update/run` 手动触发。
 - **托管后端**：`source=managed` 由实例接管，后端池禁止直接改地址/Token 或删除；卸载请在「托管转换器」页操作（不删除镜像），异常未绑定可调用 `POST /api/admin/converters/{id}/bind-backend`。
+
+| 界面选项 | Docker 参数 | 容器退出后的行为 |
+| --- | --- | --- |
+| 除非手动停止，否则重启（默认） | `unless-stopped` | 自动重启。手动停止后，即使 Docker 重启也会保持停止。 |
+| 失败后重启 | `on-failure` | 仅在退出码非零时重启。 |
+| 始终重启 | `always` | 自动重启。手动停止后，下次 Docker 启动时会再次运行。 |
+| 不重启 | `no` | 退出后保持停止，需手动启动。 |
 
 ### 4.1 私有回读与原生转换巡检
 
@@ -56,16 +64,16 @@
 
 | 项 | 说明 |
 | --- | --- |
-| 目录 | `rules/`（`catalog.json` 清单 + `presets/*.ini` 本体，唯一真相源） |
-| 通道 | `main` → 正式版（stable）；`dev` → 测试版（test） |
-| 路由 | `/__sg/rules/<id>.ini`（正式版）、`/__sg/rules/<id>--dev.ini`（测试版） |
-| 校验 | 规则内容 sha256（按 LF 归一化）必须与 `catalog.json` 一致；单文件 ≤ 2MB，单次刷新总量 ≤ 16MB |
+| 目录 | `rules/presets/<id>/manifest.json` 配合 `routing.ini` 或 `rules.list`，统一生成 `rules/catalog.json` |
+| 通道 | `main` → 稳定版（stable）；`dev` → 开发版（test） |
+| 路由 | `/__sg/rules/<id>.ini`（稳定版）、`/__sg/rules/<id>--dev.ini`（开发版） |
+| 校验 | 规则内容 sha256（按 LF 归一化）必须与 `catalog.json` 一致；分流规则 ≤ 2 MB、规则集 ≤ 1 MB，单次刷新总量 ≤ 16MB |
 | 缓存 | TTL 默认 1800s + ETag；失败保留旧缓存并标记 `stale`，从未成功过则回落编译期内嵌副本 |
-| 接口 | `GET /api/admin/project-rules`、`POST /api/admin/project-rules/refresh`、`POST /api/admin/project-rules/apply`、`POST /api/admin/project-rules/remove`、`GET /api/public/project-rules`（仅正式版） |
+| 接口 | `GET /api/admin/project-rules`、`POST /api/admin/project-rules/refresh`、`POST /api/admin/project-rules/apply`、`POST /api/admin/project-rules/remove`、`GET /api/public/project-rules`（仅稳定版） |
 
 环境变量：`PROJECT_RULES_ENABLED`、`PROJECT_RULES_SOURCE`（auto / mirror / self_hosted / custom）、`PROJECT_RULES_CUSTOM_BASE_URL`（仅 http/https，拒绝回环与内网）、`PROJECT_RULES_INCLUDE_TEST`、`PROJECT_RULES_TTL_SECS`。
 
-发布流程：修改 `rules/presets/*.ini` → 同步 `rules/catalog.json` 的 `sha256` 与 `updatedAt` → `cargo test`（会校验哈希一致）→ 合入 `main` 后正式版自动生效，无需发版。
+维护时按[预设维护指南](../rules/README.md)修改预设目录，运行 `bun run rules:catalog`，提交清单和正文。`bun run check:rules` 检查清单是否同步，`cargo test` 验证内嵌正文与依赖。
 
 配置入口统一：项目规则只在 `rules/` 维护一份；规则管理页通过顶部「导入规则」弹窗（「项目预设」页签）动态加载并导入，公开服务配置单项「规则地址」支持下拉选择项目预设，而「导入规则配置」弹窗通过 `GET /api/admin/remote-config-presets` 下拉选择 `rules/cm-acl-rule-configs.json` 的仓库 RAW 地址（可通过 `REMOTE_CONFIG_PRESET_RAW_BASE` 覆盖）。
 

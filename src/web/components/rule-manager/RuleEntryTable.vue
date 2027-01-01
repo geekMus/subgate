@@ -1,12 +1,17 @@
 <script setup lang="ts">
 import { t } from "@shared/i18n";
-import type { RuleEntrySpec, RuleGroupSpec, RuleIssue } from "@shared/types";
+import LocalRuleSetPicker from "./LocalRuleSetPicker.vue";
+import RuleEntryRow from "./RuleEntryRow.vue";
+import { vRuleReveal } from "./ruleMotion";
+import type { RuleEntrySpec, RuleGroupSpec, RuleIssue, RuleSetSummary } from "@shared/types";
 import {
   Check,
   ChevronDown,
   ClipboardPaste,
-  GripVertical,
+  Layers,
   LayoutTemplate,
+  Link2,
+  ListPlus,
   Pencil,
   Plus,
   RotateCcw,
@@ -16,12 +21,17 @@ import {
 } from "lucide-vue-next";
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from "vue";
 import { POPUP_OFFSET } from "../../popupOffset";
-import { ruleIssueText } from "../../ruleCenterUi";
+import { ruleTargetLabel } from "../../ruleCenterUi";
+import { isFinalEntry } from "../../ruleGroups";
+import { copyToClipboard } from "../../clipboard";
+import { useCopyFeedback } from "../../composables/useCopyFeedback";
 import {
-  composeExtraRule,
-  formatExtraRuleParts,
-  isFinalEntry,
+  type RuleKindFilter,
+  createEmptyEntry,
+  matchesRuleGroup,
+  matchesRuleKind,
   parseBulkRuleText,
+  remoteRuleSetName,
   suggestTemplateTarget,
 } from "./ruleStudio";
 import {
@@ -34,6 +44,7 @@ import type { GroupFilterKey } from "./RuleGroupSidebar.vue";
 import UiButton from "../ui/UiButton.vue";
 import UiConfirmPopover from "../ui/UiConfirmPopover.vue";
 import UiDialog from "../ui/UiDialog.vue";
+import UiHelpTip from "../ui/UiHelpTip.vue";
 import UiScrollArea from "../ui/UiScrollArea.vue";
 import UiSelect from "../ui/UiSelect.vue";
 
@@ -41,7 +52,8 @@ const props = withDefaults(
   defineProps<{
     entries: RuleEntrySpec[];
     groups: RuleGroupSpec[];
-    extraRules: string[];
+    localSets: ReadonlyMap<string, RuleSetSummary>;
+    kindFilter: RuleKindFilter;
     selectedFilter: GroupFilterKey;
     targetOptions: Array<{ label: string; value: string }>;
     issues: RuleIssue[];
@@ -57,7 +69,8 @@ const props = withDefaults(
 );
 
 const emit = defineEmits<{
-  addEntry: [kind: "inline" | "url" | "final", target?: string];
+  addEntry: [entry: RuleEntrySpec];
+  copyError: [];
   removeEntry: [index: number];
   moveEntry: [fromIndex: number, toIndex: number];
   updateEntry: [index: number, patch: Partial<RuleEntrySpec>];
@@ -65,34 +78,17 @@ const emit = defineEmits<{
   batchTarget: [ids: string[], target: string];
   batchEnable: [ids: string[], enabled: boolean];
   batchDelete: [ids: string[]];
-  updateExtraRules: [rules: string[]];
   focusConsumed: [];
   validate: [];
 }>();
 
 const searchQuery = ref("");
-const kindFilter = ref<"all" | "inline" | "url" | "extra">("all");
+const setPickerOpen = ref(false);
+const replacingEntry = ref<RuleEntrySpec | null>(null);
+const { isCopied, markCopied } = useCopyFeedback();
 const selectedIds = ref<string[]>([]);
 const batchTargetValue = ref("");
-const highlightedExtraIndex = ref<number | null>(null);
-
-const isExtraOnlyView = computed(
-  () => props.selectedFilter === "__extra__" || kindFilter.value === "extra",
-);
 const isFinalView = computed(() => props.selectedFilter === "__final__");
-const showKindPills = computed(
-  () => props.selectedFilter !== "__extra__" && props.selectedFilter !== "__final__",
-);
-const showTemplateBtn = computed(
-  () => !isExtraOnlyView.value && !isFinalView.value && kindFilter.value !== "url",
-);
-const showBulkBtn = computed(() => !isExtraOnlyView.value && !isFinalView.value);
-const showAddInlineBtn = computed(
-  () => !isExtraOnlyView.value && !isFinalView.value && kindFilter.value !== "url",
-);
-const showAddUrlBtn = computed(
-  () => !isExtraOnlyView.value && !isFinalView.value && kindFilter.value !== "inline",
-);
 const hasFinalEntry = computed(() => props.entries.some((entry) => isFinalEntry(entry)));
 
 const bulkOpen = ref(false);
@@ -100,42 +96,32 @@ const bulkText = ref("");
 const bulkDefaultTarget = ref("DIRECT");
 
 const entryRowRefs = new Map<string, HTMLElement>();
-const entryInputRefs = new Map<string, HTMLInputElement>();
-const extraInputRefs = new Map<number, HTMLInputElement>();
 
 function setEntryRef(id: string, el: unknown) {
   if (el instanceof HTMLElement) entryRowRefs.set(id, el);
   else entryRowRefs.delete(id);
 }
 
-function setEntryInputRef(id: string, el: unknown) {
-  if (el instanceof HTMLInputElement) entryInputRefs.set(id, el);
-  else entryInputRefs.delete(id);
-}
-
-function setExtraInputRef(index: number, el: unknown) {
-  if (el instanceof HTMLInputElement) extraInputRefs.set(index, el);
-  else extraInputRefs.delete(index);
-}
-
-function scrollElementIntoContainerIfNeeded(el: HTMLElement | null) {
+function revealEntry(el: HTMLElement | null) {
   if (!el) return;
-  const container = entryScrollRef.value?.element ?? null;
-  if (container) {
-    const cRect = container.getBoundingClientRect();
-    const eRect = el.getBoundingClientRect();
-    if (eRect.top >= cRect.top && eRect.bottom <= cRect.bottom) return;
-  }
-  el.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  const panel = entryScrollRef.value?.element?.getBoundingClientRect();
+  const viewport = el.closest(".st-main")?.getBoundingClientRect();
+  const row = el.getBoundingClientRect();
+  const top = Math.max(panel?.top ?? 0, viewport?.top ?? 0, 0);
+  const bottom = Math.min(panel?.bottom ?? innerHeight, viewport?.bottom ?? innerHeight, innerHeight);
+  if (row.top >= top && row.bottom <= bottom) return;
+  const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  el.scrollIntoView({ behavior: reduced ? "instant" : "smooth", block: "center" });
 }
 
 watch(
   () => props.highlightedEntryId,
   async (id) => {
     if (!id) return;
+    if (!filteredEntries.value.some(({ entry }) => entry.id === id)) searchQuery.value = "";
     await nextTick();
     requestAnimationFrame(() => {
-      scrollElementIntoContainerIfNeeded(entryRowRefs.get(id) ?? null);
+      revealEntry(entryRowRefs.get(id) ?? null);
     });
   },
 );
@@ -153,35 +139,12 @@ watch(
     if (!id) return;
     await nextTick();
     const container = entryScrollRef.value?.element ?? null;
-    if (container && container.scrollTop > 0) {
-      container.scrollTo({ top: 0, behavior: "smooth" });
-    }
-    const input = entryInputRefs.get(id);
+    if (container && container.scrollTop > 0) container.scrollTop = 0;
+    const input = entryRowRefs.get(id)?.querySelector<HTMLInputElement>(".sg-rule-input");
     if (input && prefersFinePointer()) {
       input.focus({ preventScroll: true });
     }
     emit("focusConsumed");
-  },
-);
-
-watch(
-  () => props.selectedFilter,
-  (next) => {
-    // Switching left-sidebar filter to a dedicated view or group resets incompatible kind pills
-    if (next === "__extra__" || next === "__final__") {
-      kindFilter.value = "all";
-    } else if (kindFilter.value === "extra") {
-      kindFilter.value = "all";
-    }
-  },
-);
-
-watch(
-  () => props.entries.length,
-  () => {
-    if (!selectedIds.value.length) return;
-    const valid = new Set(props.entries.map((e) => e.id));
-    selectedIds.value = selectedIds.value.filter((id) => valid.has(id));
   },
 );
 
@@ -192,50 +155,48 @@ const selectedIdSet = computed(() => new Set(selectedIds.value));
 // ---------------------------------------------------------------------------
 
 interface TargetPickerState {
-  kind: "entry" | "extra";
   index: number;
   currentValue: string;
 }
 
 const targetPickerOpen = ref(false);
 const targetAnchorEl = ref<HTMLElement | null>(null);
+const targetMenu = ref<HTMLElement | null>(null);
 const targetPicker = ref<TargetPickerState | null>(null);
 
 function closeTargetPicker() {
+  if (targetMenu.value?.contains(document.activeElement)) targetAnchorEl.value?.focus({ preventScroll: true });
   targetPickerOpen.value = false;
   targetPicker.value = null;
 }
 
-function openTargetPicker(
-  kind: "entry" | "extra",
-  index: number,
-  currentValue: string,
-  event: MouseEvent,
-) {
+function openTargetPicker(index: number, currentValue: string, event: MouseEvent) {
   if (props.disabled) return;
   const trigger = event.currentTarget as HTMLElement | null;
-  if (
-    targetPickerOpen.value &&
-    targetPicker.value?.kind === kind &&
-    targetPicker.value.index === index
-  ) {
+  if (targetPickerOpen.value && targetPicker.value?.index === index) {
     closeTargetPicker();
     return;
   }
   targetAnchorEl.value = trigger;
-  targetPicker.value = { kind, index, currentValue };
+  targetPicker.value = { index, currentValue };
   targetPickerOpen.value = true;
+}
+
+function focusTarget(option?: HTMLButtonElement | null) {
+  const menu = targetMenu.value;
+  if (!menu || !targetPickerOpen.value) return;
+  const button = option ?? menu.querySelector<HTMLButtonElement>(".is-selected") ?? menu.querySelector("button");
+  if (!button) return;
+  button.focus({ preventScroll: true });
+  if (button.offsetTop < menu.scrollTop) menu.scrollTop = button.offsetTop;
+  const bottom = button.offsetTop + button.offsetHeight;
+  if (bottom > menu.scrollTop + menu.clientHeight) menu.scrollTop = bottom - menu.clientHeight;
 }
 
 function pickTargetOption(value: string) {
   const ctx = targetPicker.value;
   if (!ctx) return;
-  if (ctx.kind === "entry") {
-    emit("updateEntry", ctx.index, { target: value });
-  } else {
-    updateExtraRuleField(ctx.index, "target", value);
-    emit("validate");
-  }
+  emit("updateEntry", ctx.index, { target: value });
   closeTargetPicker();
 }
 
@@ -249,127 +210,87 @@ function onWindowPointerDownForPicker(event: PointerEvent) {
 }
 
 function onWindowKeydownForPicker(event: KeyboardEvent) {
-  if (event.key === "Escape" && targetPickerOpen.value) {
+  if (!targetPickerOpen.value) return;
+  if (event.key === "Tab") {
     closeTargetPicker();
+    return;
   }
+  if (event.key === "Escape") {
+    event.preventDefault();
+    event.stopPropagation();
+    closeTargetPicker();
+    return;
+  }
+  const menu = targetMenu.value;
+  if (!menu || !["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
+  event.preventDefault();
+  const options = Array.from(menu.querySelectorAll("button"));
+  const current = options.findIndex((button) => button === document.activeElement);
+  let index = current + (event.key === "ArrowUp" ? -1 : 1);
+  if (event.key === "Home") index = 0;
+  if (event.key === "End") index = options.length - 1;
+  focusTarget(options[(index + options.length) % options.length]);
 }
 
 watch(targetPickerOpen, (open) => {
   if (open) {
     window.addEventListener("pointerdown", onWindowPointerDownForPicker, true);
-    window.addEventListener("keydown", onWindowKeydownForPicker);
+    window.addEventListener("keydown", onWindowKeydownForPicker, true);
   } else {
     window.removeEventListener("pointerdown", onWindowPointerDownForPicker, true);
-    window.removeEventListener("keydown", onWindowKeydownForPicker);
+    window.removeEventListener("keydown", onWindowKeydownForPicker, true);
   }
 });
 
-watch([kindFilter, () => props.selectedFilter], () => {
+watch([() => props.kindFilter, () => props.selectedFilter, searchQuery], () => {
+  entryScrollRef.value?.scrollToTop();
+  selectedIds.value = [];
+  batchTargetValue.value = "";
   if (targetPickerOpen.value) closeTargetPicker();
 });
 
 onBeforeUnmount(() => {
   window.removeEventListener("pointerdown", onWindowPointerDownForPicker, true);
-  window.removeEventListener("keydown", onWindowKeydownForPicker);
+  window.removeEventListener("keydown", onWindowKeydownForPicker, true);
 });
 
-function resetInputScroll(event: FocusEvent) {
-  const el = event.target as HTMLInputElement | null;
-  if (el) el.scrollLeft = 0;
-}
-
-function shouldSkipBlurValidate(event: FocusEvent): boolean {
-  const input = event.target as HTMLInputElement | null;
-  const related = event.relatedTarget as HTMLElement | null;
-  if (related?.closest(".sg-rule-del-btn")) return true;
-  if (related?.closest(".sg-target-trigger") && !input?.value.trim()) return true;
-  return false;
-}
-
-function onRuleInputBlur(event: FocusEvent) {
-  resetInputScroll(event);
-  if (shouldSkipBlurValidate(event)) return;
-  emit("validate");
-}
-
-function onExtraInputBlur(event: FocusEvent) {
-  resetInputScroll(event);
-  if (shouldSkipBlurValidate(event)) return;
-  emit("validate");
-}
-
 const issuesByEntryId = computed(() => {
-  const map = new Map<string, RuleIssue[]>();
+  const map = new Map<string, RuleIssue>();
   for (const issue of props.issues) {
-    if (!issue.entryId) continue;
-    const list = map.get(issue.entryId) ?? [];
-    list.push(issue);
-    map.set(issue.entryId, list);
+    if (issue.entryId && (!map.has(issue.entryId) || issue.severity === "error")) {
+      map.set(issue.entryId, issue);
+    }
   }
   return map;
 });
 
-function firstIssue(entryId: string): RuleIssue | null {
-  return issuesByEntryId.value.get(entryId)?.[0] ?? null;
+interface VisibleRule {
+  entry: RuleEntrySpec;
+  index: number;
+  file: string;
+  local?: RuleSetSummary;
 }
 
-const parsedExtraRules = computed(() =>
-  props.extraRules.map((rule, index) => {
-    const parts = formatExtraRuleParts(rule);
-    return { rule, index, value: parts.value, target: parts.target };
-  }),
-);
-
-const showExtraSection = computed(() => {
-  if (kindFilter.value === "inline" || kindFilter.value === "url") return false;
-  if (props.selectedFilter === "__final__") return false;
-  if (props.selectedFilter === "__all__" || props.selectedFilter === "__extra__") return true;
-  return parsedExtraRules.value.some((item) => item.target === props.selectedFilter);
-});
-
-const filteredExtraRules = computed(() => {
-  if (!showExtraSection.value) return [];
-  const q = searchQuery.value.trim().toLowerCase();
-  return parsedExtraRules.value.filter((item) => {
-    if (
-      props.selectedFilter !== "__all__" &&
-      props.selectedFilter !== "__extra__" &&
-      item.target !== props.selectedFilter
-    ) {
-      return false;
-    }
-    if (!q) return true;
-    return item.rule.toLowerCase().includes(q);
-  });
-});
-
 const filteredEntries = computed(() => {
-  if (props.selectedFilter === "__extra__" || kindFilter.value === "extra") return [];
   const q = searchQuery.value.trim().toLowerCase();
-  const out: Array<{ entry: RuleEntrySpec; index: number }> = [];
+  const out: VisibleRule[] = [];
   for (let index = 0; index < props.entries.length; index += 1) {
     const entry = props.entries[index]!;
-    if (props.selectedFilter === "__final__" && !isFinalEntry(entry)) continue;
-    if (
-      props.selectedFilter !== "__all__" &&
-      props.selectedFilter !== "__final__" &&
-      entry.target.trim() !== props.selectedFilter
-    ) {
-      continue;
-    }
-    if (kindFilter.value === "inline" && entry.kind === "url") continue;
-    if (kindFilter.value === "url" && entry.kind !== "url") continue;
-    if (q) {
-      const matchVal = entry.value.toLowerCase().includes(q);
-      const matchTarget = entry.target.toLowerCase().includes(q);
-      if (!matchVal && !matchTarget) continue;
-    }
-    out.push({ entry, index });
+    if (!matchesRuleGroup(entry, props.selectedFilter) || !matchesRuleKind(entry, props.kindFilter)) continue;
+    const local = entry.kind === "ruleset" ? props.localSets.get(entry.value.trim().toLowerCase()) : undefined;
+    const file = entry.kind === "url" ? remoteRuleSetName(entry.value) : "";
+    if (q && ![entry.value, entry.target, ruleTargetLabel(entry.target), local?.name, local?.iniUrl, file]
+      .some((text) => text?.toLowerCase().includes(q))) continue;
+    out.push({ entry, index, local, file });
   }
   return out;
 });
 
-const canDrag = computed(() => !props.disabled);
+watch(filteredEntries, (visible) => {
+  if (!selectedIds.value.length) return;
+  const ids = new Set(visible.map(({ entry }) => entry.id));
+  selectedIds.value = selectedIds.value.filter((id) => ids.has(id));
+});
 
 const allVisibleSelected = computed(() => {
   const list = filteredEntries.value;
@@ -379,14 +300,7 @@ const allVisibleSelected = computed(() => {
 });
 
 function toggleSelectAll() {
-  if (allVisibleSelected.value) {
-    const visible = new Set(filteredEntries.value.map((r) => r.entry.id));
-    selectedIds.value = selectedIds.value.filter((id) => !visible.has(id));
-  } else {
-    const next = new Set(selectedIds.value);
-    for (const { entry } of filteredEntries.value) next.add(entry.id);
-    selectedIds.value = [...next];
-  }
+  selectedIds.value = allVisibleSelected.value ? [] : filteredEntries.value.map(({ entry }) => entry.id);
 }
 
 function toggleSelectOne(id: string) {
@@ -412,11 +326,7 @@ function applyBatchDelete() {
 }
 
 function defaultAddTarget(): string {
-  if (
-    props.selectedFilter !== "__all__" &&
-    props.selectedFilter !== "__extra__" &&
-    props.selectedFilter !== "__final__"
-  ) {
+  if (props.selectedFilter !== "__all__" && !isFinalView.value) {
     return props.selectedFilter;
   }
   return props.groups[0]?.name.trim() || "DIRECT";
@@ -427,13 +337,6 @@ function defaultAddTarget(): string {
 // ---------------------------------------------------------------------------
 
 const entryScrollRef = ref<InstanceType<typeof UiScrollArea> | null>(null);
-const extraRowRefs = new Map<number, HTMLElement>();
-
-function setExtraRef(origIndex: number, el: unknown) {
-  if (el instanceof HTMLElement) extraRowRefs.set(origIndex, el);
-  else extraRowRefs.delete(origIndex);
-}
-
 const entryDrag = useSortableDrag({
   getContainer: () => entryScrollRef.value?.element ?? null,
   getItemElement: (visIdx) => {
@@ -453,98 +356,47 @@ const entryDrag = useSortableDrag({
 
 const displayedEntries = computed(() => {
   const indexed = filteredEntries.value.map((item, visIdx) => ({ ...item, visIdx }));
-  return canDrag.value
-    ? moveItemForPreview(indexed, entryDrag.dragFrom.value, entryDrag.dragTo.value)
-    : indexed;
+  return moveItemForPreview(indexed, entryDrag.dragFrom.value, entryDrag.dragTo.value);
 });
 
-function onEntryHandlePointerDown(visIdx: number, event: PointerEvent) {
-  if (!canDrag.value) return;
-  entryDrag.startDrag(visIdx, event);
+function openSetPicker(entry: RuleEntrySpec | null = null) {
+  if (props.disabled) return;
+  replacingEntry.value = entry;
+  setPickerOpen.value = true;
 }
 
-const extraDrag = useSortableDrag({
-  getContainer: () => entryScrollRef.value?.element ?? null,
-  getItemElement: (visIdx) => {
-    const item = filteredExtraRules.value[visIdx];
-    return item ? extraRowRefs.get(item.index) ?? null : null;
-  },
-  getItemCount: () => filteredExtraRules.value.length,
-  onCommit: (fromVis, toVis) => {
-    const fromItem = filteredExtraRules.value[fromVis];
-    const toItem = filteredExtraRules.value[toVis];
-    if (!fromItem || !toItem || fromItem.index === toItem.index) return;
-    const next = [...props.extraRules];
-    const [moved] = next.splice(fromItem.index, 1);
-    if (moved !== undefined) next.splice(toItem.index, 0, moved);
-    emit("updateExtraRules", next);
-    emit("validate");
-  },
-  edgePx: 76,
-  maxSpeedPx: 22,
-});
-
-const displayedExtraRules = computed(() => {
-  const indexed = filteredExtraRules.value.map((item, visIdx) => ({ ...item, visIdx }));
-  return canDrag.value
-    ? moveItemForPreview(indexed, extraDrag.dragFrom.value, extraDrag.dragTo.value)
-    : indexed;
-});
-
-function onExtraHandlePointerDown(visIdx: number, event: PointerEvent) {
-  if (!canDrag.value) return;
-  extraDrag.startDrag(visIdx, event);
+function selectLocalSet(id: string) {
+  if (props.disabled || !props.localSets.has(id)) return;
+  const previous = replacingEntry.value;
+  if (previous) {
+    const index = props.entries.findIndex((item) => item.id === previous.id);
+    if (index < 0 || previous.value === id) return;
+    searchQuery.value = "";
+    emit("updateEntry", index, { value: id });
+    return;
+  }
+  searchQuery.value = "";
+  emit("addEntry", { ...createEmptyEntry("ruleset", defaultAddTarget()), value: id });
 }
 
-// ---------------------------------------------------------------------------
-// Dynamic extra rules inline edit
-// ---------------------------------------------------------------------------
-
-function handleAddStatic(kind: "inline" | "url" | "final") {
-  if (searchQuery.value.trim()) searchQuery.value = "";
-  emit("addEntry", kind, defaultAddTarget());
+function handleAddStatic(kind: "inline" | "url" | "ruleset" | "final") {
+  if (kind === "ruleset") {
+    openSetPicker();
+    return;
+  }
+  searchQuery.value = "";
+  const entry = createEmptyEntry(kind === "final" ? "inline" : kind, defaultAddTarget());
+  if (kind === "final") entry.value = "FINAL";
+  emit("addEntry", entry);
 }
 
-function addExtraRule() {
-  if (searchQuery.value.trim()) searchQuery.value = "";
-  const target = defaultAddTarget();
-  const next = [`DOMAIN-SUFFIX,example.com,${target}`, ...props.extraRules];
-  emit("updateExtraRules", next);
-  highlightedExtraIndex.value = 0;
-  setTimeout(() => {
-    if (highlightedExtraIndex.value === 0) highlightedExtraIndex.value = null;
-  }, 2200);
-  void nextTick(() => {
-    const container = entryScrollRef.value?.element ?? null;
-    if (container && container.scrollTop > 0) {
-      container.scrollTo({ top: 0, behavior: "smooth" });
-    }
-    const input = extraInputRefs.get(0);
-    if (input && prefersFinePointer()) {
-      input.focus({ preventScroll: true });
-      input.select();
-    }
-  });
-}
-
-function updateExtraRuleField(index: number, field: "value" | "target", val: string) {
-  const current = props.extraRules[index];
-  if (current === undefined) return;
-  const parts = formatExtraRuleParts(current);
-  const nextRule = composeExtraRule(
-    field === "value" ? val : parts.value,
-    field === "target" ? val : parts.target || "DIRECT",
-  );
-  const next = [...props.extraRules];
-  next[index] = nextRule;
-  emit("updateExtraRules", next);
-}
-
-function removeExtraRule(index: number) {
-  const next = [...props.extraRules];
-  next.splice(index, 1);
-  emit("updateExtraRules", next);
-  emit("validate");
+async function copySetLink(entryId: string, url: string) {
+  try {
+    await copyToClipboard(url);
+    markCopied(entryId + ":" + url);
+  } catch {
+    emit("copyError");
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -704,7 +556,7 @@ function handleRestoreAllPresets() {
           size="small"
           clearable
           :aria-label="t('ruleEditor.searchRuleContentTarget')"
-          :placeholder="t('ruleEditor.searchDomainRulesetGroup')"
+          :placeholder="t('ruleEditor.search')"
         >
           <template #prefix>
             <Search class="h-3.5 w-3.5" />
@@ -712,108 +564,80 @@ function handleRestoreAllPresets() {
         </el-input>
       </div>
 
-      <div v-if="!disabled" class="sg-entry-actions">
-        <UiButton v-if="showTemplateBtn" type="button" variant="quiet" size="sm" @click="openTemplateDialog">
-          <LayoutTemplate class="h-3.5 w-3.5" />
-          <span>{{ t("ruleEditor.templates") }}</span>
+      <div v-if="!disabled && (!isFinalView || !hasFinalEntry)" class="sg-entry-actions">
+        <UiButton v-if="isFinalView" variant="primary" size="sm" @click="handleAddStatic('final')">
+          <Plus class="h-3.5 w-3.5" />{{ t("ruleEditor.addFallbackRule") }}
         </UiButton>
-        <UiButton v-if="showBulkBtn" type="button" variant="quiet" size="sm" @click="openBulkDialog">
-          <ClipboardPaste class="h-3.5 w-3.5" />
-          <span>{{ t("ruleEditor.bulkPaste") }}</span>
-        </UiButton>
-        <UiButton
-          v-if="isExtraOnlyView"
-          type="button"
-          variant="primary"
-          size="sm"
-          @click="addExtraRule"
-        >
-          <Plus class="h-3.5 w-3.5" />
-          <span>{{ t("ruleEditor.appendDynamicRule") }}</span>
-        </UiButton>
-        <UiButton
-          v-else-if="isFinalView && !hasFinalEntry"
-          type="button"
-          variant="primary"
-          size="sm"
-          @click="handleAddStatic('final')"
-        >
-          <Plus class="h-3.5 w-3.5" />
-          <span>{{ t("ruleEditor.addFallbackRule") }}</span>
-        </UiButton>
-        <template v-else-if="!isFinalView">
+        <template v-else>
           <UiButton
-            v-if="showAddUrlBtn"
-            type="button"
-            :variant="kindFilter === 'url' ? 'primary' : 'quiet'"
+            v-if="kindFilter !== 'ruleset'"
+            class="sg-action-template"
             size="sm"
-            @click="handleAddStatic('url')"
+            :title="t('ruleEditor.ruleTemplates')"
+            :aria-label="t('ruleEditor.ruleTemplates')"
+            @click="openTemplateDialog"
           >
-            <Plus class="h-3.5 w-3.5" />
-            <span>{{ t("ruleEditor.addRuleset") }}</span>
+            <LayoutTemplate class="h-3.5 w-3.5" />
+            <span class="sg-action-label">{{ t("ruleEditor.templates") }}</span>
           </UiButton>
           <UiButton
-            v-if="showAddInlineBtn"
-            type="button"
+            class="sg-action-paste"
+            size="sm"
+            :title="t('ruleEditor.bulkPaste')"
+            :aria-label="t('ruleEditor.bulkPaste')"
+            @click="openBulkDialog"
+          >
+            <ClipboardPaste class="h-3.5 w-3.5" />
+            <span class="sg-action-label">{{ t("ruleEditor.bulkPaste") }}</span>
+          </UiButton>
+          <UiButton
+            v-if="kindFilter === 'inline'"
             variant="primary"
             size="sm"
+            :aria-label="t('ruleEditor.addInlineRule')"
             @click="handleAddStatic('inline')"
           >
-            <Plus class="h-3.5 w-3.5" />
-            <span>{{ kindFilter === "inline" ? t("ruleEditor.addInlineRule") : t("admin.addRule") }}</span>
+            <Plus class="h-3.5 w-3.5" />{{ t("admin.add") }}
           </UiButton>
+          <el-dropdown
+            v-else
+            trigger="click"
+            placement="bottom-end"
+            popper-class="sg-rule-menu-popper"
+            :popper-options="{ modifiers: [{ name: 'offset', options: { offset: [0, POPUP_OFFSET] } }] }"
+            @command="handleAddStatic"
+          >
+            <UiButton size="sm" variant="primary" :aria-label="t('admin.addRule')">
+              <Plus class="h-3.5 w-3.5" />{{ t("admin.add") }}<ChevronDown class="sg-add-arrow h-3.5 w-3.5" />
+            </UiButton>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item v-if="kindFilter === 'all'" command="inline">
+                  <ListPlus class="h-4 w-4" />{{ t("ruleEditor.addInlineRule") }}
+                </el-dropdown-item>
+                <el-dropdown-item command="url">
+                  <Link2 class="h-4 w-4" />{{ t("ruleEditor.addRuleset") }}
+                </el-dropdown-item>
+                <el-dropdown-item command="ruleset">
+                  <Layers class="h-4 w-4" />{{ t("ruleEditor.addLocalRuleSet") }}
+                </el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
         </template>
       </div>
     </div>
 
-    <div class="sg-entry-subbar">
-      <div v-if="showKindPills" class="sg-entry-kinds" role="group" :aria-label="t('ruleEditor.filterRuleType')">
-        <button
-          type="button"
-          class="sg-kind-pill"
-          :class="{ 'is-active': kindFilter === 'all' }"
-          @click="kindFilter = 'all'"
-        >
-          {{ t("admin.all") }}
-        </button>
-        <button
-          type="button"
-          class="sg-kind-pill"
-          :class="{ 'is-active': kindFilter === 'inline' }"
-          @click="kindFilter = 'inline'"
-        >
-          {{ t("ruleEditor.inline") }}
-        </button>
-        <button
-          type="button"
-          class="sg-kind-pill"
-          :class="{ 'is-active': kindFilter === 'url' }"
-          @click="kindFilter = 'url'"
-        >
-          {{ t("inspection.rulesets") }}
-        </button>
-        <button
-          type="button"
-          class="sg-kind-pill"
-          :class="{ 'is-active': kindFilter === 'extra' }"
-          @click="kindFilter = 'extra'"
-        >
-          {{ t("admin.dynamic") }}
-        </button>
-      </div>
-      <span v-else class="sg-subbar-view-label">
-        {{ selectedFilter === "__extra__" ? t("inspection.dynamicExtraRules") : t("admin.fallbackRule") }}
-      </span>
-
-      <div v-if="!disabled" class="sg-subbar-meta">
-        <label v-if="filteredEntries.length" class="sg-select-all">
-          <input type="checkbox" :checked="allVisibleSelected" @change="toggleSelectAll" />
-          <span>{{ t("ruleEditor.selectAllVisible") }} ({{ filteredEntries.length }})</span>
-        </label>
-        <span class="sg-drag-hint">
-          {{ t("ruleEditor.dragTopLeftHandleReorder") }}
-        </span>
-      </div>
+    <div v-if="!disabled && filteredEntries.length" class="sg-entry-subbar">
+      <label class="sg-select-all">
+        <input
+          type="checkbox"
+          :checked="allVisibleSelected"
+          :indeterminate="selectedIds.length > 0 && !allVisibleSelected"
+          @change="toggleSelectAll"
+        />
+        {{ t("admin.selectAll") }}<span class="sg-select-count">({{ filteredEntries.length }})</span>
+      </label>
     </div>
 
     <div v-if="!disabled && selectedIds.length" class="sg-batch-bar">
@@ -825,6 +649,7 @@ function handleRestoreAllPresets() {
           v-model="batchTargetValue"
           :options="targetOptions"
           class="sg-batch-select"
+          :placeholder="t('admin.destinationGroup')"
           :aria-label="t('ruleEditor.batchChangeTargetGroup')"
         />
         <UiButton type="button" variant="quiet" size="sm" :disabled="!batchTargetValue" @click="applyBatchTarget">
@@ -863,210 +688,52 @@ function handleRestoreAllPresets() {
       </div>
     </div>
 
-    <UiScrollArea ref="entryScrollRef" class="sg-entry-scroll">
-
-      <div
-        v-if="!filteredEntries.length && (!showExtraSection || !filteredExtraRules.length)"
-        class="sg-entry-empty"
-      >
-        <p class="text-sm text-ink-3">{{ t("ruleEditor.noRulesMatchCurrentFilter") }}</p>
-        <div v-if="!disabled" class="mt-3 flex flex-wrap justify-center gap-2">
-          <UiButton v-if="isExtraOnlyView" type="button" variant="primary" size="sm" @click="addExtraRule">
-            <Plus class="h-3.5 w-3.5" />
-            {{ t("ruleEditor.appendDynamicRule") }}
-          </UiButton>
-          <UiButton v-else-if="isFinalView && !hasFinalEntry" type="button" variant="primary" size="sm" @click="handleAddStatic('final')">
-            <Plus class="h-3.5 w-3.5" />
-            {{ t("ruleEditor.addFallbackRule") }}
-          </UiButton>
-          <template v-else-if="!isFinalView">
-            <UiButton v-if="showAddInlineBtn" type="button" variant="primary" size="sm" @click="handleAddStatic('inline')">
-              <Plus class="h-3.5 w-3.5" />
-              {{ t("ruleEditor.addInlineRule") }}
-            </UiButton>
-            <UiButton v-if="showAddUrlBtn" type="button" :variant="kindFilter === 'url' ? 'primary' : 'quiet'" size="sm" @click="handleAddStatic('url')">
-              <Plus class="h-3.5 w-3.5" />
-              {{ t("ruleEditor.addRuleset") }}
-            </UiButton>
-            <UiButton v-if="showTemplateBtn" type="button" variant="quiet" size="sm" @click="openTemplateDialog">
-              <LayoutTemplate class="h-3.5 w-3.5" />
-              {{ t("ruleEditor.templates") }}
-            </UiButton>
-          </template>
-        </div>
+    <UiScrollArea ref="entryScrollRef" v-rule-reveal="kindFilter + selectedFilter" class="sg-entry-scroll">
+      <div v-if="!displayedEntries.length" class="sg-entry-empty">
+        <p class="text-sm text-ink-3">
+          {{ t("ruleEditor.noRulesMatchCurrentFilter") }}
+        </p>
       </div>
-
-      <div v-if="showExtraSection && filteredExtraRules.length" class="sg-extra-section">
-        <div class="sg-section-label">
-          <span>{{ t("inspection.dynamicExtraRules") }} ({{ filteredExtraRules.length }})</span>
-          <UiButton v-if="!disabled && !isExtraOnlyView" type="button" variant="quiet" size="sm" @click="addExtraRule">
-            <Plus class="h-3 w-3" />
-            {{ t("ruleEditor.appendDynamicRule") }}
-          </UiButton>
-        </div>
-        <article
-          v-for="item in displayedExtraRules"
-          :key="'extra-' + item.index"
-          :ref="(el) => setExtraRef(item.index, el)"
-          class="sg-rule-card sg-rule-card--extra"
-          :class="{
-            'is-drag-ghost': extraDrag.dragFrom.value === item.visIdx,
-            'is-highlight': highlightedExtraIndex === item.index,
-          }"
-        >
-          <div class="sg-rule-card-top">
-            <span
-              v-if="canDrag"
-              class="sg-drag-handle"
-              :title="t('admin.dragReorder')"
-              :aria-label="t('admin.dragReorder')"
-              @pointerdown="onExtraHandlePointerDown(item.visIdx, $event)"
-            >
-              <GripVertical class="h-4 w-4" />
-            </span>
-            <span class="sg-badge sg-badge--dynamic">{{ t("admin.dynamic") }}</span>
-            <input
-              :ref="(el) => setExtraInputRef(item.index, el)"
-              type="text"
-              :value="item.value"
-              :disabled="disabled"
-              class="mono sg-inline-input sg-rule-input"
-              :aria-label="t('ruleEditor.dynamicExtraRuleContent')"
-              placeholder="DOMAIN-SUFFIX,example.com"
-              @input="updateExtraRuleField(item.index, 'value', ($event.target as HTMLInputElement).value)"
-              @keydown.enter="($event.target as HTMLInputElement).blur()"
-              @blur="onExtraInputBlur"
-            />
-          </div>
-          <div class="sg-rule-card-foot">
-            <div class="sg-rule-target-wrap">
-              <span class="sg-foot-label">{{ t("common.target") }}</span>
-              <button
-                type="button"
-                class="sg-target-trigger sg-rule-target"
-                :class="{ 'is-open': targetPickerOpen && targetPicker?.kind === 'extra' && targetPicker.index === item.index }"
-                :disabled="disabled"
-                :aria-label="t('admin.destinationGroup')"
-                :aria-expanded="targetPickerOpen && targetPicker?.kind === 'extra' && targetPicker.index === item.index"
-                @click="openTargetPicker('extra', item.index, item.target, $event)"
-              >
-                <span class="sg-target-trigger-label">{{ item.target || "DIRECT" }}</span>
-                <ChevronDown class="h-3.5 w-3.5 shrink-0 sg-target-caret" aria-hidden="true" />
-              </button>
-            </div>
-            <button
-              v-if="!disabled"
-              type="button"
-              class="sg-rule-del-btn"
-              @click="removeExtraRule(item.index)"
-            >
-              <Trash2 class="h-3.5 w-3.5" />
-              <span>{{ t("admin.delete") }}</span>
-            </button>
-          </div>
-        </article>
-      </div>
-
-      <div v-if="displayedEntries.length" class="sg-entries-list">
-        <article
-          v-for="{ entry, index, visIdx } in displayedEntries"
+      <div v-else class="sg-entries-list">
+        <div
+          v-for="({ entry, index, visIdx, file, local }, position) in displayedEntries"
           :key="entry.id"
           :ref="(el) => setEntryRef(entry.id, el)"
-          class="sg-rule-card"
-          :class="{
-            'is-disabled': !entry.enabled,
-            'is-invalid': Boolean(firstIssue(entry.id)),
-            'is-highlight': highlightedEntryId === entry.id,
-            'is-drag-ghost': entryDrag.dragFrom.value === visIdx,
-          }"
+          class="sg-entry-row"
         >
-          <div class="sg-rule-card-top">
-            <span
-              v-if="canDrag"
-              class="sg-drag-handle"
-              :title="t('admin.dragReorder')"
-              :aria-label="t('admin.dragReorder')"
-              @pointerdown="onEntryHandlePointerDown(visIdx, $event)"
-            >
-              <GripVertical class="h-4 w-4" />
-            </span>
-            <input
-              v-if="!disabled"
-              type="checkbox"
-              class="sg-row-check"
-              :checked="selectedIdSet.has(entry.id)"
-              :aria-label="t('ruleEditor.selectRuleIndex', { index: index + 1 })"
-              @change="toggleSelectOne(entry.id)"
-            />
-            <span class="sg-entry-index">{{ index + 1 }}</span>
-            <span
-              class="sg-badge"
-              :class="entry.kind === 'url' ? 'sg-badge--url' : 'sg-badge--inline'"
-            >
-              {{ entry.kind === "url" ? t("inspection.rulesets") : t("ruleEditor.inline") }}
-            </span>
-            <input
-              :ref="(el) => setEntryInputRef(entry.id, el)"
-              type="text"
-              :value="entry.value"
-              :disabled="disabled"
-              class="mono sg-inline-input sg-rule-input"
-              :aria-label="entry.kind === 'url' ? t('ruleEditor.rulesetUrl') : t('ruleEditor.ruleMatchValue')"
-              :placeholder="entry.kind === 'url' ? 'https://example.com/rules.list' : 'DOMAIN-SUFFIX,example.com'"
-              @input="emit('updateEntry', index, { value: ($event.target as HTMLInputElement).value })"
-              @keydown.enter="($event.target as HTMLInputElement).blur()"
-              @blur="onRuleInputBlur"
-            />
-          </div>
-
-          <p v-if="firstIssue(entry.id)" class="sg-entry-issue">
-            {{ ruleIssueText(firstIssue(entry.id)!) }}
-          </p>
-
-          <div class="sg-rule-card-foot">
-            <div class="sg-rule-target-wrap">
-              <span class="sg-foot-label">{{ t("common.target") }}</span>
-              <button
-                type="button"
-                class="sg-target-trigger sg-rule-target"
-                :class="{ 'is-open': targetPickerOpen && targetPicker?.kind === 'entry' && targetPicker.index === index }"
-                :disabled="disabled"
-                :aria-label="t('admin.destinationGroup')"
-                :aria-expanded="targetPickerOpen && targetPicker?.kind === 'entry' && targetPicker.index === index"
-                @click="openTargetPicker('entry', index, entry.target, $event)"
-              >
-                <span class="sg-target-trigger-label">{{ entry.target || "DIRECT" }}</span>
-                <ChevronDown class="h-3.5 w-3.5 shrink-0 sg-target-caret" aria-hidden="true" />
-              </button>
-            </div>
-
-            <div class="sg-rule-foot-actions">
-              <button
-                type="button"
-                role="switch"
-                class="sg-switch"
-                :class="{ 'is-on': entry.enabled }"
-                :disabled="disabled"
-                :aria-checked="entry.enabled"
-                :aria-label="t('ruleEditor.enableRule')"
-                @click="emit('updateEntry', index, { enabled: !entry.enabled })"
-              >
-                <span class="sg-switch-thumb" aria-hidden="true" />
-              </button>
-              <button
-                v-if="!disabled"
-                type="button"
-                class="sg-rule-del-btn"
-                @click="emit('removeEntry', index)"
-              >
-                <Trash2 class="h-3.5 w-3.5" />
-                <span>{{ t("admin.delete") }}</span>
-              </button>
-            </div>
-          </div>
-        </article>
+          <RuleEntryRow
+            :class="{
+              'is-highlight': highlightedEntryId === entry.id,
+              'is-drag-ghost': entryDrag.dragFrom.value === visIdx,
+            }"
+            :entry="entry"
+            :position="position + 1"
+            :file="file"
+            :local="local"
+            :copied="Boolean(local && isCopied(entry.id + ':' + local.iniUrl))"
+            :selected="selectedIdSet.has(entry.id)"
+            :disabled="disabled"
+            :issue="issuesByEntryId.get(entry.id)"
+            :target-open="targetPickerOpen && targetPicker?.index === index"
+            @drag="entryDrag.startDrag(visIdx, $event)"
+            @select="toggleSelectOne(entry.id)"
+            @edit-set="openSetPicker(entry)"
+            @copy-url="copySetLink(entry.id, $event)"
+            @open-target="openTargetPicker(index, entry.target, $event)"
+            @update="emit('updateEntry', index, $event)"
+            @validate="emit('validate')"
+            @remove="emit('removeEntry', index)"
+          />
+        </div>
       </div>
     </UiScrollArea>
+
+    <LocalRuleSetPicker
+      v-model:open="setPickerOpen"
+      :sets="localSets"
+      :current-id="replacingEntry?.value.trim().toLowerCase()"
+      @pick="selectLocalSet"
+    />
 
     <!-- Single shared target-group popover (fast virtual-ref anchored to clicked trigger) -->
     <el-popover
@@ -1078,13 +745,15 @@ function handleRestoreAllPresets() {
       :show-arrow="false"
       :width="228"
       popper-class="sg-target-popper"
+      @show="focusTarget()"
     >
-      <div class="sg-target-menu" role="listbox">
+      <div ref="targetMenu" class="sg-target-menu" role="listbox" :aria-label="t('admin.destinationGroup')">
         <button
           v-for="opt in targetOptions"
           :key="opt.value"
           type="button"
           role="option"
+          tabindex="-1"
           class="sg-target-opt"
           :class="{ 'is-selected': targetPicker?.currentValue === opt.value }"
           :aria-selected="targetPicker?.currentValue === opt.value"
@@ -1106,7 +775,10 @@ function handleRestoreAllPresets() {
     >
       <div class="space-y-3">
         <div class="flex flex-wrap items-center gap-3">
-          <label class="st-label mb-0">{{ t("ruleEditor.defaultTargetGroup") }}</label>
+          <div class="st-label st-label--help mb-0">
+            {{ t("ruleEditor.defaultTargetGroup") }}
+            <UiHelpTip :title="t('ruleEditor.pasteRuleLines')" :text="t('ruleEditor.pasteHelp')" example="ruleset:subgate-direct" />
+          </div>
           <UiSelect
             v-model="bulkDefaultTarget"
             :options="targetOptions"
@@ -1204,7 +876,7 @@ function handleRestoreAllPresets() {
             <div class="sg-pack-main">
               <div class="flex flex-wrap items-center gap-2">
                 <strong class="text-sm text-ink">{{ pack.label }}</strong>
-                <span class="sg-badge" :class="pack.isPreset ? 'sg-badge--inline' : 'sg-badge--dynamic'">
+                <span class="sg-badge" :class="pack.isPreset ? 'sg-badge--inline' : 'sg-badge--custom'">
                   {{ pack.isPreset ? t("common.preset") : t("admin.custom") }}
                 </span>
                 <span class="sg-badge sg-badge--muted">
@@ -1318,118 +990,65 @@ function handleRestoreAllPresets() {
 .sg-entry-panel {
   display: flex;
   flex-direction: column;
-  flex: 1 1 0%;
+  flex: 1 1 0;
   min-width: 0;
   min-height: 0;
-  height: 100%;
-  border: 1px solid var(--st-line);
-  border-radius: var(--st-r-xl);
-  background: var(--st-bg);
-  box-shadow: var(--st-shadow-1);
   overflow: hidden;
+  container-type: inline-size;
+}
+
+.sg-entry-toolbar,
+.sg-entry-actions,
+.sg-entry-subbar,
+.sg-select-all {
+  display: flex;
+  align-items: center;
 }
 
 .sg-entry-toolbar {
-  flex: 0 0 auto;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px 10px;
-  padding: 10px 12px;
+  flex: none;
+  gap: 8px;
+  padding: 8px 12px;
   border-bottom: 1px solid var(--st-line);
-  background: var(--st-bg);
 }
 
 .sg-entry-search {
-  flex: 0 1 248px;
-  width: 248px;
-  min-width: 180px;
-  max-width: 100%;
+  flex: 1;
+  min-width: 0;
 }
 
 .sg-entry-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-end;
+  flex: none;
   gap: 6px;
-  margin-left: auto;
-  min-height: 32px;
 }
 
 .sg-entry-subbar {
-  flex: 0 0 auto;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px 10px;
-  min-height: 44px;
-  padding: 7px 12px;
+  flex: none;
+  padding: 0 12px;
+  min-height: 32px;
   border-bottom: 1px solid var(--st-line);
   background: var(--st-bg-soft);
-}
-
-.sg-entry-kinds {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  flex-wrap: wrap;
-}
-
-.sg-subbar-view-label {
-  display: inline-flex;
-  align-items: center;
-  min-height: 28px;
   font-size: 12px;
-  font-weight: 600;
-  color: var(--st-ink-2);
 }
 
-.sg-subbar-meta {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 12px;
-  margin-left: auto;
-}
-
-.sg-kind-pill {
-  min-height: 28px;
-  padding: 0 10px;
-  border-radius: 999px;
-  border: 1px solid var(--st-line);
-  background: var(--st-bg);
+.sg-select-all {
+  /* Match the 24px (36px on touch) handle, its -6px inset and the 3px gap. */
+  margin-left: 21px;
+  gap: 6px;
+  min-height: 30px;
   color: var(--st-ink-2);
-  font-size: 12px;
   cursor: pointer;
-  transition: all var(--st-t-fast) var(--st-ease);
 }
 
-.sg-kind-pill.is-active {
-  border-color: var(--st-brand-line);
-  background: var(--st-brand-soft);
-  color: var(--st-brand-text);
-  font-weight: 600;
+.sg-select-all input {
+  width: 14px;
+  height: 14px;
+  accent-color: var(--st-brand);
 }
 
-@media (max-width: 767px) {
-  .sg-entry-search {
-    flex: 1 1 100%;
-    width: 100%;
-  }
-  .sg-entry-actions {
-    width: 100%;
-    margin-left: 0;
-    justify-content: flex-start;
-  }
-  .sg-subbar-meta {
-    width: 100%;
-    margin-left: 0;
-    justify-content: space-between;
-  }
+.sg-select-count {
+  font-variant-numeric: tabular-nums;
+  color: var(--st-ink-3);
 }
 
 .sg-batch-bar {
@@ -1477,27 +1096,12 @@ function handleRestoreAllPresets() {
 }
 
 .sg-entry-scroll {
-  flex: 1 1 0%;
+  flex: 1 1 0;
   min-height: 0;
-  overflow-y: auto;
-  padding: 10px 12px 12px;
-}
-
-.sg-select-all {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12px;
-  color: var(--st-ink-2);
-  cursor: pointer;
-}
-
-.sg-drag-hint {
-  font-size: 11px;
-  color: var(--st-ink-3);
 }
 
 .sg-entry-empty {
+  margin: 12px;
   border: 1px dashed var(--st-line-2);
   border-radius: var(--st-r-lg);
   padding: 36px 16px;
@@ -1505,305 +1109,14 @@ function handleRestoreAllPresets() {
   background: var(--st-bg-soft);
 }
 
-.sg-extra-section {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-bottom: 12px;
+.sg-entry-row {
+  container-type: inline-size;
 }
 
-.sg-section-label {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--st-ink-2);
-}
-
-.sg-entries-list {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.sg-rule-card {
-  display: flex;
-  flex-direction: column;
-  flex-shrink: 0;
-  content-visibility: auto;
-  contain-intrinsic-size: auto 92px;
-  border: 1px solid var(--st-line);
-  border-radius: var(--st-r-lg);
-  background: var(--st-bg);
-  overflow: hidden;
-  transition: border-color var(--st-t-fast) var(--st-ease), box-shadow var(--st-t-fast) var(--st-ease), opacity var(--st-t-fast) var(--st-ease);
-}
-
-.sg-rule-card:hover {
-  border-color: var(--st-line-2);
-}
-
-.sg-rule-card--extra {
-  border-color: color-mix(in srgb, var(--st-violet) 28%, var(--st-line));
-}
-
-.sg-rule-card.is-disabled {
-  opacity: 0.6;
-}
-
-.sg-rule-card.is-invalid {
-  border-color: var(--st-danger);
-}
-
-.sg-rule-card.is-highlight {
-  border-color: var(--st-brand);
-  box-shadow: 0 0 0 2px var(--st-brand-soft);
-}
-
-.sg-rule-card.is-drag-ghost {
-  opacity: 0.34;
-  border-style: dashed;
-  border-color: var(--st-brand-line);
-  background: color-mix(in srgb, var(--st-brand) 6%, var(--st-bg));
-  filter: saturate(0.65);
-}
-
-.sg-rule-card-top {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  padding: 10px 12px;
-}
-
-.sg-drag-handle {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  width: 26px;
-  height: 26px;
-  margin-left: -4px;
-  border-radius: var(--st-r-sm);
-  color: var(--st-ink-3);
-  cursor: grab;
-  touch-action: none;
-}
-
-.sg-drag-handle:hover {
-  background: var(--st-bg-soft);
-  color: var(--st-ink);
-}
-
-.sg-drag-handle:active {
-  cursor: grabbing;
-}
-
-.sg-row-check {
-  width: 15px;
-  height: 15px;
-  flex-shrink: 0;
+.sg-select-all input {
+  width: 14px;
+  height: 14px;
   accent-color: var(--st-brand);
-}
-
-.sg-entry-index {
-  min-width: 22px;
-  text-align: center;
-  font-size: 11px;
-  color: var(--st-ink-3);
-  font-family: var(--st-font-mono);
-}
-
-.sg-rule-input {
-  flex: 1 1 200px;
-  min-width: 0;
-}
-
-.sg-inline-input {
-  height: 30px;
-  padding: 0 10px;
-  border: 1px solid var(--st-line-2);
-  border-radius: 7px;
-  background: var(--st-bg);
-  color: var(--st-ink);
-  font-size: 12px;
-  line-height: 28px;
-  outline: none;
-  transition: border-color var(--st-t-fast) var(--st-ease), box-shadow var(--st-t-fast) var(--st-ease);
-}
-
-.sg-inline-input::placeholder {
-  color: var(--st-ink-3);
-  text-overflow: ellipsis;
-}
-
-.sg-inline-input:hover:not(:disabled) {
-  border-color: var(--st-ink-3);
-}
-
-.sg-inline-input:focus {
-  border-color: var(--st-brand);
-  box-shadow: 0 0 0 3px var(--st-brand-soft);
-}
-
-.sg-inline-input:disabled {
-  background: var(--st-bg-soft);
-  border-color: var(--st-line);
-  cursor: not-allowed;
-}
-
-.sg-target-trigger {
-  display: inline-flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-height: 32px;
-  padding: 0 10px;
-  border: 1px solid var(--st-line-2);
-  border-radius: 7px;
-  background: var(--st-bg);
-  color: var(--st-ink);
-  font-size: 12px;
-  text-align: left;
-  cursor: pointer;
-  transition: border-color var(--st-t-fast) var(--st-ease), box-shadow var(--st-t-fast) var(--st-ease);
-}
-
-.sg-target-trigger:hover:not(:disabled) {
-  border-color: var(--st-ink-3);
-}
-
-.sg-target-trigger.is-open,
-.sg-target-trigger:focus-visible {
-  border-color: var(--st-brand);
-  box-shadow: 0 0 0 3px var(--st-brand-soft);
-  outline: none;
-}
-
-.sg-target-trigger:disabled {
-  background: var(--st-bg-soft);
-  border-color: var(--st-line);
-  cursor: not-allowed;
-}
-
-.sg-target-trigger-label {
-  min-width: 0;
-  flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.sg-target-caret {
-  color: var(--st-ink-3);
-  transition: transform var(--st-t-fast) var(--st-ease);
-}
-
-.sg-target-trigger.is-open .sg-target-caret {
-  transform: rotate(180deg);
-}
-
-.sg-switch {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  width: 34px;
-  height: 19px;
-  padding: 2px;
-  border: 0;
-  border-radius: 999px;
-  background: var(--st-line-2);
-  cursor: pointer;
-  transition: background var(--st-t-fast) var(--st-ease);
-}
-
-.sg-switch.is-on {
-  background: var(--st-brand);
-}
-
-.sg-switch:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-.sg-switch-thumb {
-  width: 15px;
-  height: 15px;
-  border-radius: 999px;
-  background: #ffffff;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
-  transition: transform var(--st-t-fast) var(--st-ease);
-}
-
-.sg-switch.is-on .sg-switch-thumb {
-  transform: translateX(15px);
-}
-
-.sg-entry-issue {
-  margin: 0;
-  padding: 0 12px 8px;
-  font-size: 12px;
-  color: var(--st-danger);
-}
-
-.sg-rule-card-foot {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 8px 12px;
-  border-top: 1px solid var(--st-line);
-  background: var(--st-bg-soft);
-}
-
-.sg-rule-target-wrap {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  flex: 1 1 180px;
-}
-
-.sg-foot-label {
-  font-size: 11.5px;
-  color: var(--st-ink-3);
-  white-space: nowrap;
-}
-
-.sg-rule-target {
-  flex: 0 1 220px;
-  min-width: 168px;
-  max-width: 100%;
-}
-
-.sg-rule-foot-actions {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin-left: auto;
-}
-
-.sg-rule-del-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  min-height: 30px;
-  padding: 0 10px;
-  border: 1px solid var(--st-line);
-  border-radius: var(--st-r-sm);
-  background: var(--st-bg);
-  color: var(--st-ink-2);
-  font-size: 12px;
-  cursor: pointer;
-  transition: all var(--st-t-fast) var(--st-ease);
-}
-
-.sg-rule-del-btn:hover {
-  border-color: var(--st-danger);
-  background: var(--st-danger-soft);
-  color: var(--st-danger);
 }
 
 .sg-badge {
@@ -1821,12 +1134,7 @@ function handleRestoreAllPresets() {
   color: var(--st-info);
 }
 
-.sg-badge--url {
-  background: var(--st-teal-soft);
-  color: var(--st-teal);
-}
-
-.sg-badge--dynamic {
+.sg-badge--custom {
   background: var(--st-violet-soft);
   color: var(--st-violet);
 }
@@ -1943,65 +1251,53 @@ function handleRestoreAllPresets() {
     overflow: visible;
   }
 
-  .sg-entry-scroll {
+  .sg-entry-scroll.st-scroll-area {
     flex: none;
-    overflow-y: visible;
+    overflow: visible;
+    scrollbar-gutter: auto;
   }
 }
 
-@media (max-width: 639px) {
-  .sg-entry-scroll {
-    padding: 10px;
+@container (max-width: 519px) {
+  .sg-action-label {
+    display: none;
   }
-
-  .sg-entry-toolbar {
-    padding: 10px;
+  .sg-entry-actions .sg-action-template,
+  .sg-entry-actions .sg-action-paste {
+    width: 32px;
+    padding: 0;
   }
+}
 
-  .sg-entry-search {
-    flex: 1 1 100%;
-    min-width: 0;
-  }
+@container (max-width: 569.99px) {
+  .sg-entry-subbar { padding-inline: 10px; }
+}
 
-  .sg-entry-kinds {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    width: 100%;
-    gap: 6px;
-  }
+@container (max-width: 449px) {
+  .sg-entry-toolbar { padding-inline: 10px; }
+}
 
-  .sg-kind-pill {
-    justify-content: center;
-    padding: 0 6px;
+@container (max-width: 359px) {
+  .sg-entry-search :deep(.el-input__prefix),
+  .sg-add-arrow { display: none; }
+  .sg-entry-toolbar { gap: 6px; }
+  .sg-entry-actions { gap: 4px; }
+}
+
+@media (max-width: 1023px), (pointer: coarse) {
+  .sg-entry-toolbar :deep(.el-button),
+  .sg-entry-toolbar :deep(.el-input__wrapper),
+  .sg-batch-bar :deep(.el-button),
+  .sg-clear-btn,
+  .sg-select-all {
     min-height: 36px;
   }
+  .sg-select-all { margin-left: 33px; }
+  .sg-entry-actions .sg-action-template,
+  .sg-entry-actions .sg-action-paste { min-width: 36px; }
+}
 
-  .sg-entry-actions {
-    width: 100%;
-    justify-content: space-between;
-  }
-
-  .sg-rule-input {
-    flex: 1 1 100%;
-    width: 100%;
-  }
-
-  .sg-rule-target-wrap {
-    flex: 1 1 100%;
-  }
-
-  .sg-rule-target {
-    flex: 1;
-    min-width: 0;
-  }
-
-  .sg-rule-foot-actions {
-    width: 100%;
-    justify-content: space-between;
-    margin-left: 0;
-  }
-
-  .sg-rule-del-btn,
+@media (max-width: 639px) {
   .sg-pack-action {
     min-height: 36px;
   }
@@ -2024,17 +1320,26 @@ function handleRestoreAllPresets() {
     justify-content: center;
   }
 
+  .sg-batch-bar { position: relative; }
+  .sg-batch-count { min-height: 24px; display: flex; align-items: center; }
+  .sg-batch-actions {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
   .sg-batch-select {
-    flex: 1;
+    grid-column: span 2;
     width: auto;
   }
-
-  .sg-inline-input,
-  .sg-target-trigger {
-    min-height: 36px;
-    height: 36px;
-    font-size: 13.5px;
+  .sg-batch-actions :deep(.el-button) { padding-inline: 4px; }
+  .sg-batch-actions .sg-clear-btn {
+    position: absolute;
+    right: 8px;
+    top: 2px;
+    border: none;
+    background: transparent;
   }
+
 }
 </style>
 
@@ -2048,6 +1353,7 @@ function handleRestoreAllPresets() {
 }
 
 .sg-target-menu {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 1px;
@@ -2073,9 +1379,18 @@ function handleRestoreAllPresets() {
   transition: background var(--st-t-fast) var(--st-ease), color var(--st-t-fast) var(--st-ease);
 }
 
+.sg-target-opt:focus-visible {
+  outline: 2px solid var(--st-brand);
+  outline-offset: -2px;
+}
+
 .sg-target-opt:hover {
   background: var(--st-bg-soft);
   color: var(--st-ink);
+}
+
+@media (max-width: 1023px), (pointer: coarse) {
+  .sg-target-opt { min-height: 36px; }
 }
 
 .sg-target-opt.is-selected {
@@ -2083,4 +1398,5 @@ function handleRestoreAllPresets() {
   color: var(--st-brand-text);
   font-weight: 600;
 }
+
 </style>

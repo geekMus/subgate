@@ -2804,34 +2804,6 @@ struct BuiltProfile {
     deduped_count: usize,
 }
 
-#[derive(Debug, Clone, serde::Deserialize)]
-struct NodeTraitRule {
-    label: String,
-    keywords: Vec<String>,
-}
-
-fn node_trait_rules() -> &'static [NodeTraitRule] {
-    static DATA: std::sync::OnceLock<Vec<NodeTraitRule>> = std::sync::OnceLock::new();
-    DATA.get_or_init(|| serde_json::from_str(include_str!("node_traits.json")).unwrap_or_default())
-}
-
-/// 从原始节点名提取至多两个优质关键词（按词表优先级）。
-fn node_traits(name: &str) -> Vec<&'static str> {
-    let lower = name.to_lowercase();
-    let mut hits: Vec<&'static str> = Vec::new();
-    for rule in node_trait_rules() {
-        if rule
-            .keywords
-            .iter()
-            .any(|keyword| lower.contains(&keyword.to_lowercase()))
-        {
-            hits.push(rule.label.as_str());
-        }
-    }
-    hits.truncate(2);
-    hits
-}
-
 /// 按「地区 + 地区内序号 + 特性词」重写节点名；特性词始终保留，同一地区的序号各自从 01 开始，重名追加 -2/-3。
 fn apply_auto_rename(entries: &mut [(Value, BuiltNodeMeta)]) {
     if entries.is_empty() {
@@ -2861,7 +2833,7 @@ fn apply_auto_rename(entries: &mut [(Value, BuiltNodeMeta)]) {
             .len()
             .max(2);
         let mut base = format!("{region} {index:0width$}");
-        let traits = node_traits(&meta.name);
+        let traits = crate::region_policy::extract_node_traits(&meta.name);
         if !traits.is_empty() {
             base.push_str(" · ");
             base.push_str(&traits.join(" · "));
@@ -2945,6 +2917,7 @@ fn node_dedup_key(protocol: &str, server: &str, port: Option<u16>) -> Option<(St
 fn build_profile_from_sources<'a>(
     profile: &AggProfileRow,
     sources: impl IntoIterator<Item = (&'a AggSourceRow, &'a [StoredNode])>,
+    apply_rename: bool,
 ) -> BuiltProfile {
     let include = keyword_tokens(&profile.include_keywords);
     let exclude = keyword_tokens(&profile.exclude_keywords);
@@ -3052,7 +3025,7 @@ fn build_profile_from_sources<'a>(
         _ => {}
     }
 
-    if profile.rename_nodes {
+    if apply_rename {
         apply_auto_rename(&mut entries);
     }
 
@@ -3094,6 +3067,7 @@ fn build_profile(profile: &AggProfileRow, sources: &[AggSourceRow]) -> BuiltProf
     build_profile_from_sources(
         profile,
         sources.iter().map(|source| (source, source.nodes.as_slice())),
+        profile.rename_nodes,
     )
 }
 
@@ -3538,6 +3512,7 @@ fn cached_profile_summary(
         loaded
             .iter()
             .map(|(source, nodes)| (source, nodes.as_slice())),
+        profile.rename_nodes,
     );
     let summary = profile_summary_from_built(&built);
     if current_mutation_gen() == generation
@@ -3599,6 +3574,7 @@ fn batch_profile_summaries(
                 loaded
                     .iter()
                     .map(|(source, nodes)| (source, nodes.as_slice())),
+                profile.rename_nodes,
             );
             let summary = profile_summary_from_built(&built);
             results[index] = Some(summary.clone());
@@ -3675,6 +3651,7 @@ fn cached_profile_output(
         loaded
             .iter()
             .map(|(source, nodes)| (source, nodes.as_slice())),
+        !conversion && profile.rename_nodes,
     );
     let canonical = if conversion && format == OutputFormat::Base64 {
         #[derive(Serialize)]
@@ -4601,6 +4578,7 @@ pub async fn profile_nodes_handler(
             loaded
                 .iter()
                 .map(|(source, nodes)| (source, nodes.as_slice())),
+            profile.rename_nodes,
         );
         let (nodes, truncated) = built_profile_nodes_json(&built, None);
         let (protocols, regions, sources) = build_facet_counts(&nodes);
@@ -4684,6 +4662,7 @@ pub async fn preview_profile_handler(
             loaded
                 .iter()
                 .map(|(source, nodes)| (source, nodes.as_slice())),
+            draft.rename_nodes,
         );
         let (all_nodes, _) = built_profile_nodes_json(&built, None);
         let (protocols, regions, sources) = build_facet_counts(&all_nodes);
@@ -6733,8 +6712,8 @@ Connection: close
         assert!(names.iter().any(|name| name.contains("专线") && name.contains("高速")));
         assert!(names.iter().all(|name| !name.contains("机场") && !name.contains("0.5x")));
 
-        assert_eq!(node_traits("家宽 高速 优选"), vec!["家宽", "高速"]);
-        assert!(node_traits("普通线路").is_empty());
+        assert_eq!(crate::region_policy::extract_node_traits("家宽 高速 优选"), vec!["家宽", "高速"]);
+        assert!(crate::region_policy::extract_node_traits("普通线路").is_empty());
     }
 
     #[test]

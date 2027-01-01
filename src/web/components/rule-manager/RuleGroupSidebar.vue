@@ -2,21 +2,20 @@
 import { t } from "@shared/i18n";
 import type { RuleEntrySpec, RuleGroupSpec } from "@shared/types";
 import {
-  EyeOff,
   GripVertical,
-  Layers,
+  ListEnd,
   ListFilter,
+  Network,
   Pencil,
   Plus,
   Search,
-  Sparkles,
   Trash2,
 } from "lucide-vue-next";
 import { computed, reactive, ref } from "vue";
-import { groupMemberLabel } from "../../ruleCenterUi";
+import { isFinalEntry } from "../../ruleGroups";
+import { groupKindLabel, groupMemberLabel, ruleTargetLabel } from "../../ruleCenterUi";
 import {
   BUILTIN_GROUP_TARGETS,
-  GROUP_KIND_OPTIONS,
   createEmptyGroup,
   serializeGroupRaw,
 } from "./ruleStudio";
@@ -24,16 +23,17 @@ import { moveItemForPreview, useSortableDrag } from "../../composables/useSortab
 import UiButton from "../ui/UiButton.vue";
 import UiDialog from "../ui/UiDialog.vue";
 import UiScrollArea from "../ui/UiScrollArea.vue";
-import UiSelect from "../ui/UiSelect.vue";
+import UiHelpTip from "../ui/UiHelpTip.vue";
+import RuleGroupHelp from "./RuleGroupHelp.vue";
+import RuleGroupMethod from "./RuleGroupMethod.vue";
+import RuleGroupType from "./RuleGroupType.vue";
 
-export type GroupFilterKey = "__all__" | "__extra__" | "__final__" | string;
+export type GroupFilterKey = "__all__" | "__final__" | string;
 
 const props = withDefaults(
   defineProps<{
     groups: RuleGroupSpec[];
     entries: RuleEntrySpec[];
-    extraRuleCount: number;
-    removedGroups: string[];
     selectedFilter: GroupFilterKey;
     disabled?: boolean;
   }>(),
@@ -50,14 +50,7 @@ const emit = defineEmits<{
 
 const searchQuery = ref("");
 
-const finalCount = computed(
-  () =>
-    props.entries.filter(
-      (entry) =>
-        entry.kind !== "url" &&
-        /^(FINAL|MATCH)(?:\s|,|$)/i.test(entry.value.trim().replace(/^\[\]/, "")),
-    ).length,
-);
+const finalCount = computed(() => props.entries.filter(isFinalEntry).length);
 
 const groupCounts = computed(() => {
   const counts = new Map<string, number>();
@@ -69,30 +62,14 @@ const groupCounts = computed(() => {
   return counts;
 });
 
-const removedSet = computed(() => new Set(props.removedGroups.map((g) => g.trim())));
-
-function isMarkedRemoved(name: string): boolean {
-  if (removedSet.value.has(name)) return true;
-  return props.removedGroups.some((pattern) => {
-    const p = pattern.trim();
-    if (!p.includes("*")) return false;
-    const escaped = p.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replaceAll("*", ".*");
-    try {
-      return new RegExp(`^${escaped}$`).test(name);
-    } catch {
-      return false;
-    }
-  });
-}
-
 const filteredGroups = computed(() => {
   const q = searchQuery.value.trim().toLowerCase();
   if (!q) return props.groups.map((group, index) => ({ group, index }));
   return props.groups
     .map((group, index) => ({ group, index }))
     .filter(
-      ({ group }) =>
-        group.name.toLowerCase().includes(q) || group.kind.toLowerCase().includes(q),
+      ({ group }) => [group.name, group.kind, groupKindLabel(group.kind)]
+        .some((value) => value.toLowerCase().includes(q)),
     );
 });
 
@@ -190,7 +167,7 @@ const availableMemberOptions = computed(() => {
     const val = `[]${builtin}`;
     if (seen.has(val)) continue;
     seen.add(val);
-    items.push({ label: builtin, value: val });
+    items.push({ label: ruleTargetLabel(builtin), value: val });
   }
   for (const g of props.groups) {
     const name = g.name.trim();
@@ -309,9 +286,10 @@ function selectFilter(key: GroupFilterKey) {
   <aside class="sg-group-sidebar" :aria-label="t('ruleEditor.policyGroupNavigation')">
     <div class="sg-sidebar-head">
       <div class="sg-sidebar-title">
-        <Layers class="h-3.5 w-3.5 shrink-0" />
-        <span class="truncate">{{ t("common.policyGroups") }}</span>
+        <span class="st-head-icon st-head-icon--teal"><Network class="h-3.5 w-3.5" /></span>
+        <span>{{ t("rules.mobileGroups") }}</span>
         <span class="sg-chip-count">{{ groups.length }}</span>
+        <RuleGroupHelp :include-relay="groups.some(group => group.kind === 'relay')" />
       </div>
       <UiButton
         v-if="!disabled"
@@ -323,8 +301,7 @@ function selectFilter(key: GroupFilterKey) {
         :aria-label="t('ruleEditor.newGroup')"
         @click="openCreateDialog"
       >
-        <Plus class="h-3.5 w-3.5" />
-        <span>{{ t("ruleEditor.new") }}</span>
+        <Plus class="h-3.5 w-3.5" aria-hidden="true" />{{ t("ruleEditor.new") }}
       </UiButton>
     </div>
 
@@ -333,30 +310,22 @@ function selectFilter(key: GroupFilterKey) {
         type="button"
         class="sg-nav-item"
         :class="{ 'is-active': selectedFilter === '__all__' }"
+        :aria-pressed="selectedFilter === '__all__'"
         @click="selectFilter('__all__')"
       >
         <ListFilter class="h-3.5 w-3.5 shrink-0" />
         <span class="flex-1 truncate text-left">{{ t("ruleEditor.allRules") }}</span>
-        <span class="sg-chip-count">{{ entries.length + extraRuleCount }}</span>
+        <span class="sg-chip-count">{{ entries.length }}</span>
       </button>
       <button
-        type="button"
-        class="sg-nav-item"
-        :class="{ 'is-active': selectedFilter === '__extra__' }"
-        @click="selectFilter('__extra__')"
-      >
-        <Sparkles class="h-3.5 w-3.5 shrink-0" />
-        <span class="flex-1 truncate text-left">{{ t("common.dynamicExtras") }}</span>
-        <span class="sg-chip-count">{{ extraRuleCount }}</span>
-      </button>
-      <button
-        v-if="finalCount > 0"
+        v-if="finalCount > 0 || !disabled"
         type="button"
         class="sg-nav-item"
         :class="{ 'is-active': selectedFilter === '__final__' }"
+        :aria-pressed="selectedFilter === '__final__'"
         @click="selectFilter('__final__')"
       >
-        <span class="sg-dot" aria-hidden="true" />
+        <ListEnd class="h-3.5 w-3.5 shrink-0 text-warn" aria-hidden="true" />
         <span class="flex-1 truncate text-left">{{ t("admin.fallbackRule") }}</span>
         <span class="sg-chip-count">{{ finalCount }}</span>
       </button>
@@ -387,55 +356,46 @@ function selectFilter(key: GroupFilterKey) {
         class="sg-group-card"
         :class="{
           'is-active': selectedFilter === group.name,
-          'is-removed': isMarkedRemoved(group.name),
           'is-drag-ghost': groupDrag.dragFrom.value === visIdx,
         }"
-        @click="selectFilter(group.name)"
       >
-        <div class="sg-group-card-top">
-          <span
-            v-if="canDragGroup"
-            class="sg-drag-handle"
-            :title="t('admin.dragReorder')"
-            :aria-label="t('admin.dragReorder')"
-            @click.stop
-            @pointerdown="onGroupHandlePointerDown(visIdx, $event)"
-          >
-            <GripVertical class="h-4 w-4" />
-          </span>
-          <div class="sg-group-card-info">
-            <div class="sg-group-card-name-row">
-              <span class="sg-group-card-name" :title="group.name">{{ group.name }}</span>
-              <EyeOff
-                v-if="isMarkedRemoved(group.name)"
-                class="h-3.5 w-3.5 shrink-0 sg-removed-icon"
-                :title="t('ruleEditor.markedRemovalDynamicOutput')"
-              />
-            </div>
-            <div class="sg-group-card-meta">
-              <span class="mono">{{ group.kind }}</span>
-              <span>·</span>
-              <span>{{ t("common.countRules", { count: groupCounts.get(group.name) ?? 0 }) }}</span>
-            </div>
-          </div>
-        </div>
-
-        <div v-if="!disabled" class="sg-group-card-foot" @click.stop>
+        <span
+          v-if="canDragGroup"
+          class="sg-drag-handle"
+          :title="t('admin.dragReorder')"
+          :aria-label="t('admin.dragReorder')"
+          @pointerdown="onGroupHandlePointerDown(visIdx, $event)"
+        >
+          <GripVertical class="h-4 w-4" />
+        </span>
+        <button
+          type="button"
+          class="sg-group-card-info"
+          :aria-pressed="selectedFilter === group.name"
+          @click="selectFilter(group.name)"
+        >
+          <span class="sg-group-card-name">{{ group.name }}</span>
+          <RuleGroupType :kind="group.kind" />
+        </button>
+        <div class="sg-group-card-foot">
+          <span class="sg-group-card-meta">{{ t("rules.ruleSetEntriesCount", { count: groupCounts.get(group.name) ?? 0 }) }}</span>
           <button
+            v-if="!disabled"
             type="button"
             class="sg-card-action"
+            :aria-label="[t('admin.edit'), group.name].join(' ')"
             @click="openEditDialog(group)"
           >
-            <Pencil class="h-3 w-3" />
-            <span>{{ t("admin.edit") }}</span>
+            <Pencil class="h-3.5 w-3.5" aria-hidden="true" />{{ t("admin.edit") }}
           </button>
           <button
+            v-if="!disabled"
             type="button"
             class="sg-card-action sg-card-action--danger"
+            :aria-label="[t('admin.delete'), group.name].join(' ')"
             @click="emit('requestRemoveGroup', group)"
           >
-            <Trash2 class="h-3 w-3" />
-            <span>{{ t("admin.delete") }}</span>
+            <Trash2 class="h-3.5 w-3.5" aria-hidden="true" />{{ t("admin.delete") }}
           </button>
         </div>
       </article>
@@ -445,7 +405,7 @@ function selectFilter(key: GroupFilterKey) {
       :open="dialogOpen"
       size="md"
       :title="editingOriginalName === null ? t('ruleEditor.newGroup') : t('ruleEditor.editGroup')"
-      :description="t('ruleEditor.configureGroupNameTypeMembersSpeed')"
+      :description="editingOriginalName === null ? undefined : t('ruleEditor.renameGroupHint')"
       @update:open="(val) => !val && (dialogOpen = false)"
     >
       <div class="space-y-3">
@@ -460,25 +420,21 @@ function selectFilter(key: GroupFilterKey) {
               maxlength="60"
             />
           </div>
-          <div>
-            <label class="st-label st-label--required">{{ t("ruleEditor.groupType") }}</label>
-            <UiSelect
-              v-model="form.kind"
-              :options="GROUP_KIND_OPTIONS"
-              :aria-label="t('ruleEditor.groupType')"
-            />
-          </div>
+          <RuleGroupMethod v-model="form.kind" required />
         </div>
 
         <div>
-          <label class="st-label">{{ t("ruleEditor.quickAddMembers") }}</label>
+          <div class="st-label st-label--help">
+            {{ t("ruleEditor.quickAddMembers") }}
+            <UiHelpTip :title="t('ruleEditor.builtinAction')" :text="t('ruleEditor.builtinActionsHelp')" />
+          </div>
           <div class="flex flex-wrap gap-1.5">
             <button
               v-for="opt in availableMemberOptions"
               :key="opt.value"
               type="button"
               class="sg-member-pick"
-              :class="{ 'is-selected': form.members.includes(opt.value) }"
+              :aria-pressed="form.members.includes(opt.value)"
               @click="toggleMemberChip(opt.value)"
             >
               {{ opt.label }}
@@ -487,7 +443,14 @@ function selectFilter(key: GroupFilterKey) {
         </div>
 
         <div>
-          <label class="st-label">{{ t("ruleEditor.customMemberNodeRegex") }}</label>
+          <div class="st-label st-label--help">
+            {{ t("ruleEditor.customMemberNodeRegex") }}
+            <UiHelpTip
+              :title="t('ruleEditor.memberFilterTitle')"
+              :text="t('ruleEditor.memberFilterHelp')"
+              :example="t('ruleEditor.memberFilterExample')"
+            />
+          </div>
           <div class="flex gap-2">
             <el-input
               v-model="memberDraft"
@@ -496,8 +459,8 @@ function selectFilter(key: GroupFilterKey) {
               :placeholder="t('ruleEditor.membersPlaceholder')"
               @keyup.enter="addCustomMember"
             />
-            <UiButton type="button" variant="quiet" size="sm" @click="addCustomMember">
-              {{ t("admin.add") }}
+            <UiButton type="button" variant="quiet" class="sg-member-add" @click="addCustomMember">
+              <Plus class="h-3.5 w-3.5" aria-hidden="true" />{{ t("admin.add") }}
             </UiButton>
           </div>
         </div>
@@ -505,9 +468,12 @@ function selectFilter(key: GroupFilterKey) {
         <div>
           <label class="st-label">{{ t("ruleEditor.memberOrder") }} ({{ form.members.length }})</label>
           <p v-if="!form.members.length" class="st-hint">
-            {{ t("ruleEditor.noMembersYetDynamicRegionPolicies") }}
+            {{ form.kind === "select" ? t("ruleEditor.addMemberHint") : t("ruleEditor.defaultAllNodes") }}
           </p>
-          <div v-else ref="memberListRef" class="sg-member-list">
+          <p v-if="form.kind !== 'select' && form.members.length > 1" class="st-hint mb-1">
+            {{ t("ruleEditor.firstMemberOnly") }}
+          </p>
+          <div v-if="form.members.length" ref="memberListRef" class="sg-member-list">
             <div
               v-for="item in displayedMembers"
               :key="item.value + '-' + item.index"
@@ -522,15 +488,14 @@ function selectFilter(key: GroupFilterKey) {
               >
                 <GripVertical class="h-3.5 w-3.5" />
               </span>
-              <span class="mono text-xs truncate flex-1">{{ groupMemberLabel(item.value) }}</span>
+              <span class="text-xs truncate flex-1" :title="item.value">{{ groupMemberLabel(item.value) }}</span>
               <button
                 type="button"
-                class="sg-card-action sg-card-action--danger sg-card-action--compact"
-                :aria-label="t('admin.remove')"
+                class="sg-card-action sg-card-action--danger"
+                :aria-label="[t('admin.remove'), groupMemberLabel(item.value)].join(' ')"
                 @click="removeMemberAt(item.index)"
               >
-                <Trash2 class="h-3.5 w-3.5" />
-                <span>{{ t("admin.remove") }}</span>
+                <Trash2 class="h-3.5 w-3.5" aria-hidden="true" />{{ t("admin.remove") }}
               </button>
             </div>
           </div>
@@ -541,7 +506,10 @@ function selectFilter(key: GroupFilterKey) {
           class="grid grid-cols-1 gap-3 sm:grid-cols-2 pt-2 sg-divider-top"
         >
           <div class="sm:col-span-2">
-            <label class="st-label">{{ t("ruleEditor.testUrl") }}</label>
+            <div class="st-label st-label--help">
+              {{ t("ruleEditor.testUrl") }}
+              <UiHelpTip :title="t('ruleEditor.testUrl')" :text="t('ruleEditor.healthCheckHelp')" />
+            </div>
             <el-input
               v-model="form.testUrl"
               class="mono"
@@ -554,7 +522,10 @@ function selectFilter(key: GroupFilterKey) {
             <el-input v-model="form.interval" class="mono" :aria-label="t('ruleEditor.testIntervalSeconds')" placeholder="300" />
           </div>
           <div v-if="form.kind === 'url-test'">
-            <label class="st-label">{{ t("ruleEditor.toleranceMs") }}</label>
+            <div class="st-label st-label--help">
+              {{ t("ruleEditor.toleranceMs") }}
+              <UiHelpTip :title="t('ruleEditor.toleranceMs')" :text="t('ruleEditor.toleranceHelp')" />
+            </div>
             <el-input v-model="form.tolerance" class="mono" :aria-label="t('ruleEditor.toleranceMs')" placeholder="50" />
           </div>
           <div>
@@ -578,6 +549,7 @@ function selectFilter(key: GroupFilterKey) {
 
 <style scoped>
 .sg-group-sidebar {
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -587,7 +559,7 @@ function selectFilter(key: GroupFilterKey) {
   border: 1px solid var(--st-line);
   border-radius: var(--st-r-xl);
   background: var(--st-bg);
-  padding: 12px 12px 10px;
+  padding: 10px 10px 0;
   box-shadow: var(--st-shadow-1);
   overflow: hidden;
 }
@@ -609,6 +581,11 @@ function selectFilter(key: GroupFilterKey) {
   font-size: 13px;
   font-weight: 600;
   color: var(--st-ink);
+}
+
+.sg-sidebar-title .st-head-icon {
+  width: 24px;
+  height: 24px;
 }
 
 .sg-sidebar-add {
@@ -651,23 +628,13 @@ function selectFilter(key: GroupFilterKey) {
   font-weight: 600;
 }
 
-.sg-dot {
-  width: 7px;
-  height: 7px;
-  margin: 0 3px;
-  border-radius: 999px;
-  background: var(--st-warn);
-  flex-shrink: 0;
-}
-
 .sg-sidebar-list {
   display: flex;
   flex-direction: column;
   flex: 1 1 0%;
-  gap: 8px;
   min-height: 0;
-  overflow-y: auto;
-  padding-right: 4px;
+  margin-inline: -10px;
+  border-top: 1px solid var(--st-line);
 }
 
 .sg-empty-tip {
@@ -678,31 +645,31 @@ function selectFilter(key: GroupFilterKey) {
 }
 
 .sg-group-card {
-  display: flex;
-  flex-direction: column;
-  flex-shrink: 0;
+  position: relative;
+  container-type: inline-size;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  padding: 9px 10px 6px 4px;
+  gap: 3px 4px;
+  flex: none;
   content-visibility: auto;
-  contain-intrinsic-size: auto 84px;
-  border: 1px solid var(--st-line);
-  border-radius: var(--st-r-lg);
-  background: var(--st-bg-soft);
-  overflow: hidden;
-  cursor: pointer;
-  transition: border-color var(--st-t-fast) var(--st-ease), background var(--st-t-fast) var(--st-ease), opacity var(--st-t-fast) var(--st-ease);
+  contain-intrinsic-block-size: auto 51px;
+  border-bottom: 1px solid color-mix(in srgb, var(--st-line) 75%, transparent);
+  transition: background-color var(--st-t), box-shadow var(--st-t), opacity var(--st-t-fast);
 }
 
-.sg-group-card:hover {
-  border-color: var(--st-line-2);
+.sg-group-card:hover,
+.sg-group-card:focus-within {
+  background: var(--st-bg-soft);
 }
 
 .sg-group-card.is-active {
-  border-color: var(--st-brand-line);
+  box-shadow: inset 3px 0 var(--st-brand);
   background: var(--st-brand-soft);
 }
 
-.sg-group-card.is-removed {
-  opacity: 0.65;
-}
+.sg-group-card.is-active .sg-group-card-name { color: var(--st-brand-text); }
 
 .sg-group-card.is-drag-ghost {
   opacity: 0.34;
@@ -712,22 +679,16 @@ function selectFilter(key: GroupFilterKey) {
   filter: saturate(0.65);
 }
 
-.sg-group-card-top {
-  display: flex;
-  align-items: flex-start;
-  gap: 6px;
-  padding: 9px 10px 8px;
-}
-
 .sg-drag-handle {
+  position: relative;
+  z-index: 1;
+  grid-row: 1 / 3;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
   width: 24px;
   height: 24px;
-  margin-left: -4px;
-  margin-top: -1px;
   border-radius: var(--st-r-sm);
   color: var(--st-ink-3);
   cursor: grab;
@@ -749,85 +710,78 @@ function selectFilter(key: GroupFilterKey) {
   margin: 0;
 }
 
-.sg-group-card-info {
-  min-width: 0;
-  flex: 1;
-}
-
-.sg-group-card-name-row {
+.sg-group-card-info,
+.sg-group-card-foot {
+  grid-column: 2;
   display: flex;
   align-items: center;
   gap: 6px;
   min-width: 0;
+}
+
+.sg-group-card-info {
+  justify-content: space-between;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+/* The whole row selects the group, with the handle and actions above it. */
+.sg-group-card-info::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+.sg-group-card-info:focus-visible::after {
+  outline: 2px solid var(--st-brand);
+  outline-offset: -2px;
 }
 
 .sg-group-card-name {
   min-width: 0;
-  flex: 1;
   font-size: 13px;
   font-weight: 600;
   color: var(--st-ink);
-  word-break: break-word;
-  line-height: 1.35;
-}
-
-.sg-removed-icon {
-  color: var(--st-warn);
+  line-height: 1.5;
 }
 
 .sg-group-card-meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 5px;
-  margin-top: 3px;
-  font-size: 11px;
+  margin-right: auto;
   color: var(--st-ink-3);
-}
-
-.sg-group-card-foot {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 10px;
-  border-top: 1px solid var(--st-line);
-  background: var(--st-bg);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.45;
 }
 
 .sg-card-action {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  flex: none;
   gap: 4px;
-  flex: 1;
-  min-height: 30px;
-  padding: 0 8px;
-  border: 1px solid var(--st-line);
-  border-radius: var(--st-r-sm);
-  background: var(--st-bg-soft);
-  color: var(--st-ink-2);
-  font-size: 11.5px;
+  padding: 0 6px;
+  min-height: 28px;
+  font-size: 12px;
   font-weight: 500;
-  cursor: pointer;
-  transition: all var(--st-t-fast) var(--st-ease);
+  border-radius: var(--st-r-sm);
+  color: var(--st-brand-text);
+  transition: color var(--st-t-fast), background var(--st-t-fast);
 }
 
-.sg-card-action:hover {
-  border-color: var(--st-line-2);
-  color: var(--st-ink);
+.sg-card-action:hover,
+.sg-card-action:focus-visible {
+  background: var(--st-brand-soft);
 }
 
-.sg-card-action--danger:hover {
-  border-color: var(--st-danger);
+.sg-card-action--danger {
+  color: var(--st-ink-2);
+}
+
+.sg-card-action--danger:hover,
+.sg-card-action--danger:focus-visible {
   background: var(--st-danger-soft);
   color: var(--st-danger);
-}
-
-.sg-card-action--compact {
-  flex: 0 0 auto;
-  width: 28px;
-  min-height: 28px;
-  padding: 0;
 }
 
 .sg-chip-count {
@@ -845,6 +799,8 @@ function selectFilter(key: GroupFilterKey) {
 }
 
 .sg-member-pick {
+  max-width: 100%;
+  overflow-wrap: anywhere;
   padding: 4px 10px;
   border-radius: 999px;
   border: 1px solid var(--st-line);
@@ -854,7 +810,7 @@ function selectFilter(key: GroupFilterKey) {
   cursor: pointer;
 }
 
-.sg-member-pick.is-selected {
+.sg-member-pick[aria-pressed="true"] {
   border-color: var(--st-brand-line);
   background: var(--st-brand-soft);
   color: var(--st-brand-text);
@@ -891,14 +847,47 @@ function selectFilter(key: GroupFilterKey) {
   border-top: 1px solid var(--st-line);
 }
 
+@container (max-width: 246px) {
+  .sg-sidebar-title { gap: 4px; font-size: 12.5px; }
+  .sg-sidebar-head .sg-sidebar-add { padding-inline: 7px; }
+  .sg-group-card-foot { gap: 3px; }
+  .sg-group-card-foot .sg-card-action { padding-inline: 3px; }
+}
+
 @media (max-width: 1023px) {
   .sg-sidebar-list {
+    flex: none;
     max-height: none;
   }
+}
 
+@media (max-width: 1023px), (pointer: coarse) {
+  .sg-group-card {
+    padding-block: 4px;
+    row-gap: 0;
+    contain-intrinsic-block-size: auto 72px;
+  }
+  .sg-sidebar-search :deep(.el-input__wrapper),
+  .sg-sidebar-head .sg-sidebar-add,
+  .sg-nav-item,
+  .sg-group-card-info,
+  .sg-member-pick,
+  .sg-member-add.el-button,
+  .sg-drag-handle,
   .sg-card-action {
     min-height: 36px;
-    font-size: 12px;
+    min-width: 36px;
   }
+}
+
+@media (min-width: 640px) and (max-width: 1023px) {
+  .sg-group-card {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    padding-block: 8px;
+    contain-intrinsic-block-size: auto 36px;
+  }
+  .sg-drag-handle { grid-row: 1; }
+  .sg-group-card-info { justify-content: flex-start; gap: 12px; }
+  .sg-group-card-foot { grid-column: 3; gap: 12px; }
 }
 </style>

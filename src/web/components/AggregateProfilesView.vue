@@ -29,7 +29,7 @@ import { computed, onMounted, reactive, ref } from "vue";
 import { internalRuleId, sameRuleConfigUrl } from "@shared/remoteConfig";
 import { api } from "../api";
 import { copyToClipboard } from "../clipboard";
-import { formatBytes, formatFullTime } from "../format";
+import { formatBytes, formatFullTime, subscriptionFormatLabel } from "../format";
 import { useCopyFeedback } from "../composables/useCopyFeedback";
 import AggExportDialog from "./AggExportDialog.vue";
 import AggNodesDialog from "./AggNodesDialog.vue";
@@ -378,6 +378,11 @@ function linkedSources(profile: AggProfileView): AggSourceView[] {
 
 function sourceMissingCount(profile: AggProfileView): number {
   return profile.sourceIds.filter((id) => !sourceMap.value.has(id)).length;
+}
+
+function sourceStatus(source: AggSourceView): string {
+  if (!source.enabled) return t("common.disabled");
+  return subscriptionFormatLabel(source.format) || t("admin.pendingFetch");
 }
 
 function sourceDotClass(source: AggSourceView): string {
@@ -1233,7 +1238,7 @@ onMounted(() => {
                   <span class="truncate">{{ source.name }}</span>
                 </span>
                 <span class="mt-0.5 block text-[11px] text-ink-3">
-                  {{ t("profiles.countNodesStatus", { count: source.nodeCount, status: source.enabled ? source.format || t("admin.pendingFetch") : t("common.disabled") }) }}
+                  {{ t("profiles.countNodesStatus", { count: source.nodeCount, status: sourceStatus(source) }) }}
                 </span>
               </span>
             </label>
@@ -1285,25 +1290,6 @@ onMounted(() => {
                 <p class="st-agg-toggle-row__desc">{{ t("profiles.deduplicateProtocolHostPort") }}</p>
               </div>
               <UiSwitch v-model="form.dedupNodes" :label="t('profiles.smartDedup')" />
-            </div>
-
-            <div class="st-agg-toggle-row is-column-desc" :class="{ 'is-active': form.renameNodes }">
-              <div class="min-w-0 flex-1">
-                <div class="flex items-start justify-between gap-3">
-                  <div class="min-w-0 flex-1">
-                    <p class="st-agg-toggle-row__title">{{ t("profiles.autoRenameNodes") }}</p>
-                    <p class="st-agg-toggle-row__desc">
-                      {{ t("profiles.rewritesNodeNamesRegionIndexTrait") }}
-                    </p>
-                  </div>
-                  <UiSwitch v-model="form.renameNodes" :label="t('profiles.autoRenameNodes')" />
-                </div>
-                <div class="st-agg-rename-preview" :class="{ 'is-active': form.renameNodes }">
-                  <span class="st-agg-rename-preview__label">{{ t("profiles.example") }}</span>
-                  <span class="st-agg-rename-preview__chip">{{ t("profiles.hk01ResidentialFast") }}</span>
-                  <span class="st-agg-rename-preview__fallback">{{ t("profiles.shownNode02RegionUnrecognized") }}</span>
-                </div>
-              </div>
             </div>
           </div>
         </section>

@@ -19,9 +19,24 @@ pub(crate) fn supports_inline_provider(target: &str, user_agent: &str) -> bool {
         "clash-verge",
         "clashverge",
         "flclash",
+        "clash-party",
+        "clashparty",
+        "mihomo-party",
+        "clash-nyanpasu",
+        "clashnyanpasu",
+        "clashx meta",
+        "clashx.meta",
+        "sparkle",
     ]
     .iter()
     .any(|marker| ua.contains(marker))
+}
+
+pub(crate) fn supports_rule_providers(target: &str, user_agent: &str, query: &str) -> bool {
+    supports_inline_provider(target, user_agent)
+        && !super::flag(query, "list")
+        && !matches!(super::param(query, "new_name").as_deref(), Some("0" | "false"))
+        && !super::flag(query, "expand")
 }
 
 #[derive(Serialize)]
@@ -109,6 +124,46 @@ mod tests {
             let doc: Value = serde_yaml::from_slice(&response.body).unwrap();
             assert!(doc.get("proxy-providers").is_none());
             assert_eq!(doc[key][0]["name"], "A");
+        }
+    }
+
+    #[test]
+    fn supports_rule_providers_respects_client_and_expand_flags() {
+        assert!(supports_rule_providers("mihomo", "", ""));
+        assert!(supports_rule_providers("mihomo", "", "expand=false"));
+        assert!(supports_rule_providers("mihomo", "", "expand=0"));
+        assert!(!supports_rule_providers("mihomo", "", "expand=true"));
+        assert!(!supports_rule_providers("mihomo", "", "expand=1"));
+        assert!(!supports_rule_providers("mihomo", "", "list=true"));
+        assert!(!supports_rule_providers("mihomo", "", "new_name=false"));
+        assert!(!supports_rule_providers("mihomo", "", "new_name=0"));
+
+        for ua in [
+            "OpenClash",
+            "mihomo/1.19.0",
+            "Clash.Meta/1.16",
+            "clash-verge/v2.6.0",
+            "FlClash/0.8",
+            "clash-party/1.0",
+            "mihomo-party/1.0",
+            "clash-nyanpasu/2.0",
+            "ClashX Meta/1.4",
+            "sparkle/1.0",
+        ] {
+            assert!(supports_rule_providers("clash", ua, ""), "{ua}");
+            assert!(supports_rule_providers("clash", ua, "expand=false"), "{ua}");
+            assert!(!supports_rule_providers("clash", ua, "expand=true"), "{ua}");
+        }
+
+        for (target, ua, query) in [
+            ("clash", "Clash/1.18.0", ""),
+            ("clash", "Mozilla/5.0", ""),
+            ("clash", "", ""),
+            ("clashr", "OpenClash", ""),
+            ("singbox", "mihomo/1.19.0", ""),
+            ("surge", "OpenClash", ""),
+        ] {
+            assert!(!supports_rule_providers(target, ua, query), "{target}/{ua}/{query}");
         }
     }
 }

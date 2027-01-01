@@ -15,7 +15,8 @@ use url::Url;
 use super::Failure;
 use crate::{app::AppState, auth::sha256_hex, rule_center};
 use dependency::{Base, MAX_LIST_BYTES, MAX_SOURCES, MAX_TOTAL_BYTES};
-use syntax::{Group, valid_label, valid_rule};
+pub(crate) use syntax::valid_rule;
+use syntax::{Group, valid_label};
 
 fn unsupported() -> Failure {
     Failure::new(422, "rule_dependency_unsupported", false)
@@ -45,6 +46,7 @@ struct Rules {
 enum Entry {
     Inline { target: String, rule: String },
     List { target: String, index: usize },
+    LocalSet { target: String, index: usize },
 }
 
 impl Rules {
@@ -66,7 +68,9 @@ impl Rules {
         for entry in &self.entries {
             let valid = match entry {
                 Entry::Inline { target, rule } => valid_label(target) && valid_rule(rule),
-                Entry::List { target, .. } => valid_label(target),
+                Entry::List { target, .. } | Entry::LocalSet { target, .. } => {
+                    valid_label(target)
+                }
             };
             if !valid {
                 return Err(unsupported());
@@ -97,6 +101,9 @@ impl RuleSnapshot {
             total += base.render()?.len();
         }
         for entry in &rules.entries {
+            if let Entry::LocalSet { .. } = entry {
+                return Err(unsupported());
+            }
             if let Entry::List { index, .. } = entry {
                 // 同一份规则被多次引用也要按展开后的大小计费。
                 let list = rules.lists.get(*index).ok_or(Failure::INVALID)?;
@@ -150,6 +157,7 @@ impl RuleSnapshot {
                 Entry::List { target, index } => {
                     ini.push_str(&format!("ruleset={target},{}\n", urls[*index]))
                 }
+                Entry::LocalSet { .. } => return Err(unsupported()),
             }
         }
         if let Some(enabled) = rules.generate {
@@ -175,6 +183,7 @@ impl RuleSnapshot {
 struct Plan {
     rules: Rules,
     lists: Vec<Url>,
+    local_sets: Vec<String>,
     base: Option<Url>,
 }
 
@@ -208,6 +217,20 @@ impl Plan {
                             target,
                             rule: rule.to_owned(),
                         }
+                    } else if let Some(id) = source.strip_prefix("ruleset:") {
+                        let id = id.trim().to_ascii_lowercase();
+                        if !crate::rule_sets::is_valid_rule_set_id(&id) {
+                            return Err(unsupported());
+                        }
+                        let index = plan
+                            .local_sets
+                            .iter()
+                            .position(|existing| *existing == id)
+                            .unwrap_or_else(|| {
+                                plan.local_sets.push(id);
+                                plan.local_sets.len() - 1
+                            });
+                        Entry::LocalSet { target, index }
                     } else {
                         let url = dependency::public_url(source, false)?;
                         let index = plan
@@ -234,7 +257,8 @@ impl Plan {
                 }
                 _ => return Err(unsupported()),
             }
-            if plan.lists.len() + usize::from(plan.base.is_some()) > MAX_SOURCES
+            if plan.lists.len() + plan.local_sets.len() + usize::from(plan.base.is_some())
+                > MAX_SOURCES
                 || plan.rules.entries.len() > rule_center::MAX_RULE_ENTRIES
                 || plan.rules.groups.len() > rule_center::MAX_RULE_GROUPS
             {
@@ -249,6 +273,45 @@ impl Plan {
     fn finish(self, documents: Vec<String>) -> Result<RuleSnapshot, Failure> {
         self.finish_for(documents, false)
             .map(|(snapshot, _)| snapshot)
+    }
+
+    fn resolve_local_sets_with(
+        &mut self,
+        documents: &mut Vec<String>,
+        mut load: impl FnMut(&str) -> Result<crate::rule_sets::RuleSetRecord, Failure>,
+    ) -> Result<(), Failure> {
+        if self.local_sets.is_empty() {
+            return Ok(());
+        }
+        for id in &self.local_sets {
+            let record = load(id)?;
+            let lines = crate::rule_sets::to_classical_lines(&record);
+            if lines.is_empty() {
+                return Err(unsupported());
+            }
+            let mut text = lines.join("\n");
+            text.push('\n');
+            documents.push(text);
+        }
+        let local_start = self.lists.len();
+        for entry in &mut self.rules.entries {
+            if let Entry::LocalSet { target, index } = entry {
+                let list_idx = local_start + *index;
+                let target = target.clone();
+                *entry = Entry::List {
+                    target,
+                    index: list_idx,
+                };
+            }
+        }
+        for _ in &self.local_sets {
+            self.lists.push(
+                Url::parse("https://raw.githubusercontent.com/subgate/local/main/set.list")
+                    .expect("static placeholder"),
+            );
+        }
+        self.local_sets.clear();
+        Ok(())
     }
 
     fn finish_for(
@@ -279,10 +342,46 @@ impl Plan {
 // 仅发送端缓存最近一个完整成功快照。固定 TTL（命中不续期），过期重取，失败不使用旧值。
 // 并发冷启动共用一次拉取；连等待锁在内整个准备过程有硬超时。
 struct Cached {
-    key: (Instant, u64, String, bool),
+    key: (Instant, u64, u64, String, bool),
     fetched: Instant,
     snapshot: RuleSnapshot,
     skipped: usize,
+}
+
+#[derive(Clone)]
+struct ProviderPlan {
+    rules: Rules,
+    list_urls: Vec<Url>,
+    local_sets: Vec<crate::rule_sets::RuleSetRecord>,
+    public_base_url: String,
+}
+
+async fn prepare_providers(
+    state: &AppState,
+    ini: &str,
+) -> Result<ProviderPlan, Failure> {
+    let mut plan = Plan::parse(ini)?;
+    let mut local_sets = Vec::with_capacity(plan.local_sets.len());
+    for id in &plan.local_sets {
+        let record = state
+            .db
+            .get_rule_set(id)
+            .map_err(|_| Failure::UNAVAILABLE)?
+            .ok_or(Failure::RULE)?;
+        local_sets.push(record);
+    }
+    if let Some(url) = &plan.base {
+        let yaml = dependency::fetch_base(state, url).await?;
+        let base = Base::parse(&yaml)?;
+        base.render()?;
+        plan.rules.base = Some(base);
+    }
+    Ok(ProviderPlan {
+        rules: plan.rules,
+        list_urls: plan.lists,
+        local_sets,
+        public_base_url: state.get_settings().public_base_url.clone(),
+    })
 }
 
 async fn prepare_for(
@@ -292,13 +391,14 @@ async fn prepare_for(
 ) -> Result<(RuleSnapshot, usize), Failure> {
     static CACHE: Mutex<Option<Cached>> = Mutex::const_new(None);
     const TTL: Duration = Duration::from_secs(300);
-    let plan = Plan::parse(ini)?;
-    if plan.lists.is_empty() && plan.base.is_none() {
+    let mut plan = Plan::parse(ini)?;
+    if plan.lists.is_empty() && plan.local_sets.is_empty() && plan.base.is_none() {
         return plan.finish_for(Vec::new(), clash);
     }
     let key = (
         state.started_at,
         state.settings_revision(),
+        state.rule_sets_revision(),
         sha256_hex(ini),
         clash,
     );
@@ -310,7 +410,26 @@ async fn prepare_for(
         {
             return Ok((hit.snapshot.clone(), hit.skipped));
         }
-        let documents = dependency::fetch(state, &plan).await?;
+        let mut documents = if plan.lists.is_empty() && plan.base.is_none() {
+            Vec::new()
+        } else {
+            dependency::fetch(state, &plan).await?
+        };
+        let base_doc = if plan.base.is_some() {
+            documents.pop()
+        } else {
+            None
+        };
+        plan.resolve_local_sets_with(&mut documents, |id| {
+            state
+                .db
+                .get_rule_set(id)
+                .map_err(|_| Failure::UNAVAILABLE)?
+                .ok_or(Failure::RULE)
+        })?;
+        if let Some(base) = base_doc {
+            documents.push(base);
+        }
         let (snapshot, skipped) = plan.finish_for(documents, clash)?;
         *cache = Some(Cached {
             key,

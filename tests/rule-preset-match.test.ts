@@ -10,20 +10,20 @@ import {
 
 describe("normalizeProjectRuleRoutePath", () => {
   test("normalizes relative and absolute project rule URLs", () => {
-    expect(normalizeProjectRuleRoutePath("/__sg/rules/subgate-default.ini")).toBe(
-      "/__sg/rules/subgate-default.ini",
+    expect(normalizeProjectRuleRoutePath("/__sg/rules/cm-online-full-cf.ini")).toBe(
+      "/__sg/rules/cm-online-full-cf.ini",
     );
     expect(
-      normalizeProjectRuleRoutePath("https://sub.example.com/__sg/rules/subgate-default--dev.ini?v=1#top"),
-    ).toBe("/__sg/rules/subgate-default--dev.ini");
+      normalizeProjectRuleRoutePath("https://sub.example.com/__sg/rules/cm-online-full-cf--dev.ini?v=1#top"),
+    ).toBe("/__sg/rules/cm-online-full-cf--dev.ini");
     expect(normalizeProjectRuleRoutePath("  ")).toBe("");
   });
 });
 
 describe("buildProjectPresetRoute", () => {
   test("builds stable and test project rule paths", () => {
-    expect(buildProjectPresetRoute("subgate-default", "stable")).toBe("/__sg/rules/subgate-default.ini");
-    expect(buildProjectPresetRoute("subgate-default", "test")).toBe("/__sg/rules/subgate-default--dev.ini");
+    expect(buildProjectPresetRoute("cm-online-full-cf", "stable")).toBe("/__sg/rules/cm-online-full-cf.ini");
+    expect(buildProjectPresetRoute("cm-online-full-cf", "test")).toBe("/__sg/rules/cm-online-full-cf--dev.ini");
     expect(buildProjectPresetRoute("   ", "stable")).toBe("");
   });
 });
@@ -32,35 +32,35 @@ describe("findExistingPresetRule", () => {
   test("matches auto-seeded default rule by id on stable channel only", () => {
     const rules = [
       {
-        id: "subgate-default",
+        id: "cm-online-full-cf",
         source: { kind: "default", url: "" },
       },
     ];
-    expect(findExistingPresetRule(rules, "subgate-default", "stable")?.id).toBe("subgate-default");
-    expect(findExistingPresetRule(rules, "subgate-default", "test")).toBeNull();
+    expect(findExistingPresetRule(rules, "cm-online-full-cf", "stable")?.id).toBe("cm-online-full-cf");
+    expect(findExistingPresetRule(rules, "cm-online-full-cf", "test")).toBeNull();
   });
 
   test("matches imported rules by normalized source URL regardless of generated id", () => {
     const rules = [
       {
         id: "custom-copy-1",
-        source: { kind: "builtin", url: "https://example.com/__sg/rules/subgate-default.ini" },
+        source: { kind: "builtin", url: "https://example.com/__sg/rules/cm-online-full-cf.ini" },
       },
       {
         id: "custom-dev-1",
-        source: { kind: "builtin", url: "/__sg/rules/subgate-default--dev.ini" },
+        source: { kind: "builtin", url: "/__sg/rules/cm-online-full-cf--dev.ini" },
       },
     ];
-    expect(findExistingPresetRule(rules, "subgate-default", "stable")?.id).toBe("custom-copy-1");
-    expect(findExistingPresetRule(rules, "subgate-default", "test")?.id).toBe("custom-dev-1");
+    expect(findExistingPresetRule(rules, "cm-online-full-cf", "stable")?.id).toBe("custom-copy-1");
+    expect(findExistingPresetRule(rules, "cm-online-full-cf", "test")?.id).toBe("custom-dev-1");
   });
 
   test("returns null when rule library is empty or preset not imported", () => {
-    expect(findExistingPresetRule([], "subgate-default", "stable")).toBeNull();
+    expect(findExistingPresetRule([], "cm-online-full-cf", "stable")).toBeNull();
     expect(
       findExistingPresetRule(
         [{ id: "my-rule", source: { kind: "manual", url: "" } }],
-        "subgate-default",
+        "cm-online-full-cf",
         "stable",
       ),
     ).toBeNull();
@@ -70,12 +70,12 @@ describe("findExistingPresetRule", () => {
 describe("findExistingPresetRemoteConfig (public page reuse)", () => {
   test("matches public remote configs by relative URL, absolute URL, or dynamicRuleId", () => {
     const configs = [
-      { label: "默认规则", url: "/__sg/rules/subgate-default.ini" },
+      { label: "默认规则", url: "/__sg/rules/cm-online-full-cf.ini" },
       { label: "测试规则", url: "https://sub.example.com/__sg/rules/cm-full--dev.ini?raw=1" },
       { label: "规则库引用", url: "https://custom.example.com/r.ini", dynamicRuleId: "acl4ssr-lite" },
     ];
-    expect(findExistingPresetRemoteConfig(configs, "subgate-default", "stable")?.label).toBe("默认规则");
-    expect(findExistingPresetRemoteConfig(configs, "subgate-default", "test")).toBeNull();
+    expect(findExistingPresetRemoteConfig(configs, "cm-online-full-cf", "stable")?.label).toBe("默认规则");
+    expect(findExistingPresetRemoteConfig(configs, "cm-online-full-cf", "test")).toBeNull();
     expect(findExistingPresetRemoteConfig(configs, "cm-full", "test")?.label).toBe("测试规则");
     expect(findExistingPresetRemoteConfig(configs, "acl4ssr-lite", "stable")?.label).toBe("规则库引用");
     expect(findExistingPresetRemoteConfig(configs, "not-imported", "stable")).toBeNull();
@@ -96,11 +96,11 @@ describe("buildMergedPresetCards", () => {
         fromCache: false,
         items: [
           {
-            id: "subgate-default",
+            id: "cm-online-full-cf",
             label: "Subgate 默认规则",
             description: "正式版描述",
-            url: "/__sg/rules/subgate-default.ini",
-            file: "presets/subgate-default.ini",
+            url: "/__sg/rules/cm-online-full-cf.ini",
+            file: "presets/cm-online-full-cf/routing.ini",
             sha256: "abc",
             tags: [],
           },
@@ -113,11 +113,11 @@ describe("buildMergedPresetCards", () => {
         fromCache: false,
         items: [
           {
-            id: "subgate-default",
+            id: "cm-online-full-cf",
             label: "Subgate 默认规则",
             description: "测试版描述",
-            url: "/__sg/rules/subgate-default--dev.ini",
-            file: "presets/subgate-default.ini",
+            url: "/__sg/rules/cm-online-full-cf--dev.ini",
+            file: "presets/cm-online-full-cf/routing.ini",
             sha256: "def",
             tags: [],
           },
@@ -136,16 +136,16 @@ describe("buildMergedPresetCards", () => {
   };
 
   test("merges stable and test channels and marks existing public remote configs", () => {
-    const configs = [{ url: "/__sg/rules/subgate-default.ini" }];
+    const configs = [{ url: "/__sg/rules/cm-online-full-cf.ini" }];
     const cards = buildMergedPresetCards(sampleReport, (id, channel) =>
       findExistingPresetRemoteConfig(configs, id, channel) ? buildProjectPresetRoute(id, channel) : null,
     );
     expect(cards).toHaveLength(2);
     expect(cards[0]).toMatchObject({
-      id: "subgate-default",
+      id: "cm-online-full-cf",
       hasStable: true,
       hasTest: true,
-      existingStableId: "/__sg/rules/subgate-default.ini",
+      existingStableId: "/__sg/rules/cm-online-full-cf.ini",
       existingTestId: null,
     });
     expect(cards[1]).toMatchObject({
@@ -170,19 +170,19 @@ describe("buildMergedPresetCards", () => {
 
   test("matches rules by public raw URL and exposes stableUrl/testUrl on cards", () => {
     const stablePublicUrl =
-      "https://raw.githubusercontent.com/geekMus/subgate/main/rules/presets/subgate-online-full-cf.ini";
+      "https://raw.githubusercontent.com/geekMus/subgate/main/rules/presets/cm-online-full-cf/routing.ini";
     const testPublicUrl =
-      "https://raw.githubusercontent.com/geekMus/subgate/dev/rules/presets/subgate-online-full-cf.ini";
+      "https://raw.githubusercontent.com/geekMus/subgate/dev/rules/presets/cm-online-full-cf/routing.ini";
     const rules = [
       {
         id: "imported-copy",
         source: { kind: "remote", url: `${stablePublicUrl}?raw=1#top` },
       },
     ];
-    expect(findExistingPresetRule(rules, "subgate-default", "stable", stablePublicUrl)?.id).toBe(
+    expect(findExistingPresetRule(rules, "cm-online-full-cf", "stable", stablePublicUrl)?.id).toBe(
       "imported-copy",
     );
-    expect(findExistingPresetRule(rules, "subgate-default", "test", testPublicUrl)).toBeNull();
+    expect(findExistingPresetRule(rules, "cm-online-full-cf", "test", testPublicUrl)).toBeNull();
 
     const publicReport: ProjectRulesReport = {
       enabled: true,
@@ -199,10 +199,10 @@ describe("buildMergedPresetCards", () => {
           stale: false,
           items: [
             {
-              id: "subgate-default",
+              id: "cm-online-full-cf",
               label: "默认规则",
               description: "desc",
-              file: "presets/subgate-online-full-cf.ini",
+              file: "presets/cm-online-full-cf/routing.ini",
               url: stablePublicUrl,
               sha256: "abc",
               kind: "full",
@@ -217,10 +217,10 @@ describe("buildMergedPresetCards", () => {
           stale: false,
           items: [
             {
-              id: "subgate-default",
+              id: "cm-online-full-cf",
               label: "默认规则",
               description: "desc",
-              file: "presets/subgate-online-full-cf.ini",
+              file: "presets/cm-online-full-cf/routing.ini",
               url: testPublicUrl,
               sha256: "def",
               kind: "full",

@@ -89,6 +89,8 @@ export function cloneRulePostprocessProfile(profile: RulePostprocessProfile): Ru
     removedGroups: [...(profile.removedGroups ?? [])],
     dropDirectOnlyGroups: profile.dropDirectOnlyGroups === true,
     preventDnsLeak: profile.preventDnsLeak !== false,
+    autoRenameNodes: profile.autoRenameNodes === true,
+    nodeRenameKeepTraits: profile.nodeRenameKeepTraits !== false,
   };
 }
 
@@ -246,5 +248,7 @@ export function mergeRulePostprocessProfile(
     removedGroups: stringArrayOr(record.removedGroups, base.removedGroups),
     dropDirectOnlyGroups: boolOr(record.dropDirectOnlyGroups, base.dropDirectOnlyGroups),
     preventDnsLeak: boolOr(record.preventDnsLeak, base.preventDnsLeak),
+    autoRenameNodes: boolOr(record.autoRenameNodes, base.autoRenameNodes),
+    nodeRenameKeepTraits: boolOr(record.nodeRenameKeepTraits, base.nodeRenameKeepTraits),
   };
 }

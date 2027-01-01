@@ -1,0 +1,7 @@
+{
+  "name": "CM_Online_Full_CF",
+  "primary": true,
+  "description": "基于 ACL4SSR Online Full CF，覆盖常用服务、国内直连和海外代理分流。",
+  "kind": "full",
+  "tags": [{ "text": "推荐", "color": "#2563eb" }]
+}

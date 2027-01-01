@@ -1,5 +1,6 @@
 import { t } from "@shared/i18n";
 import type { EvidenceItem, RuleIssue } from "@shared/types";
+import { groupReference } from "./ruleGroups";
 
 export function ruleIssueText(issue: RuleIssue): string {
   const p = issue.params ?? {};
@@ -48,6 +49,8 @@ export function ruleIssueText(issue: RuleIssue): string {
       return t("inspection.ruleIndexDuplicatesEarlierRuleValue", p);
     case "entry.invalidUrl":
       return t("inspection.rulesetUrlInvalidRuleIndexValue", p);
+    case "entry.unknownRuleSet":
+      return t("inspection.unknownRuleSet", p);
     case "entry.multipleFinal":
       return t("inspection.redundantFinal", p);
     case "rule.tooLong":
@@ -138,9 +141,47 @@ export function roleLabel(role: string): string {
   }
 }
 
+export const GROUP_KINDS: readonly string[] = ["select", "url-test", "fallback", "load-balance"];
+
+export function groupKindLabel(kind: string): string {
+  switch (kind) {
+    case "select": return t("inspection.manualSelection");
+    case "url-test": return t("inspection.lowestLatency");
+    case "fallback": return t("common.failover");
+    case "load-balance": return t("inspection.loadBalancing");
+    case "relay": return t("inspection.proxyChain");
+    default: return kind || t("common.unknown");
+  }
+}
+
+export function groupKindHint(kind: string): string {
+  switch (kind) {
+    case "select": return t("inspection.manualSelectionHint");
+    case "url-test": return t("inspection.lowestLatencyHint");
+    case "fallback": return t("inspection.failoverHint");
+    case "load-balance": return t("inspection.loadBalancingHint");
+    case "relay": return t("inspection.proxyChainHint");
+    default: return "";
+  }
+}
+
+export function ruleTargetLabel(target: string): string {
+  switch (target) {
+    case "DIRECT": return t("common.direct");
+    case "REJECT": return t("inspection.reject");
+    case "REJECT-DROP": return t("inspection.silentDrop");
+    case "PASS": return t("inspection.continueMatching");
+    case "RETURN": return t("inspection.returnToParent");
+    case "COMPATIBLE": return t("inspection.compatible");
+    default: return target;
+  }
+}
+
 export function groupMemberLabel(member: string): string {
-  const trimmed = member.trim();
-  return trimmed.startsWith("[]") ? trimmed.slice(2).trim() : trimmed;
+  const reference = groupReference(member);
+  if (reference) return ruleTargetLabel(reference);
+  const pattern = member.trim();
+  return pattern === ".*" ? t("inspection.allNodes") : pattern;
 }
 
 export function capabilityLabel(id: string): string {
@@ -174,7 +215,7 @@ export function capabilityLabel(id: string): string {
     case "globalProxy":
       return t("inspection.overseasProxy");
     case "extraRules":
-      return t("inspection.dynamicExtraRules");
+      return t("common.inlineRules");
     default:
       return id;
   }
@@ -200,7 +241,7 @@ export function dynamicFeatureLabel(feature: string): string {
     case "selectorPolicy":
       return t("inspection.selectorPolicy");
     case "extraRules":
-      return t("inspection.dynamicExtraRules");
+      return t("common.inlineRules");
     case "aliases":
       return t("inspection.customKeyword");
     default:
@@ -214,13 +255,13 @@ export function evidenceText(item: EvidenceItem): string {
       return `${t("common.policyGroups")} ${item.label}`;
     case "selector":
       return item.target
-        ? `${t("inspection.selectors")} ${item.label} → ${item.target}`
+        ? `${t("inspection.selectors")} ${item.label} → ${ruleTargetLabel(item.target)}`
         : `${t("inspection.selectors")} ${item.label}`;
     case "extra":
-      return `${t("inspection.extraRules")} ${item.label}`;
+      return item.label;
     case "ruleset":
     case "inline":
-      return item.target ? `${item.label} → ${item.target}` : item.label;
+      return item.target ? `${item.label} → ${ruleTargetLabel(item.target)}` : item.label;
     default:
       return item.label || item.target;
   }

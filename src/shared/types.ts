@@ -234,6 +234,8 @@ export interface RulePostprocessProfile {
   /** 自动移除成员只剩 DIRECT 的策略组 */
   dropDirectOnlyGroups: boolean;
   preventDnsLeak: boolean;
+  autoRenameNodes: boolean;
+  nodeRenameKeepTraits: boolean;
 }
 
 export interface RuleSourceInfo {
@@ -248,8 +250,151 @@ export interface RuleEntrySpec {
   id: string;
   target: string;
   value: string;
-  kind: "url" | "inline" | string;
+  kind: "url" | "inline" | "ruleset" | string;
   enabled: boolean;
+}
+
+export type RuleSetBehavior = "classical" | "domain" | "ipcidr";
+
+export interface RuleSetRef {
+  ruleId: string;
+  ruleName: string;
+}
+
+export interface RuleSetSummary {
+  id: string;
+  name: string;
+  description: string;
+  behavior: RuleSetBehavior | string;
+  publicEnabled: boolean;
+  isPreset?: boolean;
+  presetChannel?: "stable" | "test";
+  presetModified?: boolean;
+  ruleCount: number;
+  referencedBy: RuleSetRef[];
+  iniUrl: string;
+  publicListUrl: string;
+  publicYamlUrl: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface RuleSetDetail extends RuleSetSummary {
+  content: string;
+}
+
+export interface RuleSetPresetItem {
+  id: string;
+  name: string;
+  description: string;
+  behavior: RuleSetBehavior | string;
+  ruleCount: number;
+  exists: boolean;
+  modified: boolean;
+  publicListUrl: string;
+  publicYamlUrl: string;
+}
+
+export interface RuleSetChannelItem {
+  id: string;
+  routeId: string;
+  name: string;
+  description: string;
+  behavior: RuleSetBehavior | string;
+  file: string;
+  url: string;
+  sha256: string;
+  ruleCount: number;
+  exists: boolean;
+  modified: boolean;
+  publicListUrl: string;
+  publicYamlUrl: string;
+}
+
+export interface RuleSetChannelSnapshot {
+  channel: "stable" | "test" | string;
+  branch: string;
+  fetchedAt: number;
+  items: RuleSetChannelItem[];
+  error: string | null;
+  stale: boolean;
+}
+
+export interface RuleSetPresetsReport {
+  enabled: boolean;
+  source: string;
+  includeTest: boolean;
+  testMatchesStable: boolean;
+  channels: RuleSetChannelSnapshot[];
+  presets: RuleSetPresetItem[];
+}
+
+export interface RuleSetImportInput {
+  kind: "preset" | "url" | "file";
+  presetId?: string;
+  channel?: "stable" | "test";
+  overwrite?: boolean;
+  url?: string;
+  filename?: string;
+  content?: string;
+  id?: string;
+  name?: string;
+  description?: string;
+  behavior?: "auto" | RuleSetBehavior | string;
+  publicEnabled?: boolean;
+  skipInvalid?: boolean;
+}
+
+export interface RuleSetImportResponse {
+  ruleSet: RuleSetDetail;
+  detectedBehavior: RuleSetBehavior | string;
+  skippedCount: number;
+  overwritten: boolean;
+}
+
+export interface RuleSetInput {
+  id?: string;
+  name: string;
+  description: string;
+  behavior: RuleSetBehavior | string;
+  content: string;
+  publicEnabled?: boolean;
+}
+
+export interface RuleSetIssue {
+  line: number;
+  message: string;
+  sample: string;
+}
+
+export interface RuleSetValidation {
+  ok: boolean;
+  count: number;
+  issues: RuleSetIssue[];
+}
+
+export type RuleExportFormat = "ini" | "clash" | "json";
+export type RuleSetExportMode = "inline" | "url";
+
+export interface RuleExportPreviewRequest {
+  id?: string;
+  name: string;
+  description: string;
+  spec: RuleSpec;
+  profile: RulePostprocessProfile;
+  format: RuleExportFormat;
+  rulesetMode: RuleSetExportMode;
+  bakeStatic?: boolean;
+}
+
+export interface RuleExportPreviewResponse {
+  format: RuleExportFormat | string;
+  filename: string;
+  content: string;
+  contentType: string;
+  inlinedRuleSets: number;
+  bakedNotes: string[];
+  omittedDynamicPolicies: string[];
 }
 
 export interface RuleGroupSpec {
@@ -281,6 +426,7 @@ export interface DynamicRule {
   name: string;
   description: string;
   status: "draft" | "published" | string;
+  publicEnabled: boolean;
   source: RuleSourceInfo;
   spec: RuleSpec;
   profile: RulePostprocessProfile;
@@ -349,7 +495,10 @@ export interface RulePreview {
 export interface RuleDetail extends DynamicRule {
   publicGroups: string[];
   publicUrl: string;
+  rawUrl: string;
+  ruleSetIds: string[];
   isPreset?: boolean;
+  presetChannel?: "stable" | "test";
   presetModified?: boolean;
 }
 
@@ -374,13 +523,17 @@ export interface RuleSummary {
   name: string;
   description: string;
   status: "draft" | "published" | string;
+  publicEnabled: boolean;
   source: RuleSourceInfo;
   stats: RuleStats;
   updatedAt: number;
   publishedAt?: number | null;
   publicGroups: string[];
   publicUrl: string;
+  rawUrl: string;
+  ruleSetIds: string[];
   isPreset?: boolean;
+  presetChannel?: "stable" | "test";
   presetModified?: boolean;
 }
 
@@ -1078,6 +1231,8 @@ export interface SelfUpdateStep {
 
 export interface ProjectRuleItem {
   id: string;
+  dependencies?: string[];
+  dependencyDigest?: string;
   label: string;
   description: string;
   file: string;

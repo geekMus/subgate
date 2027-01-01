@@ -1,4 +1,8 @@
-import type { ProjectRuleItem, ProjectRulesReport } from "@shared/types";
+import type { ProjectRuleItem, ProjectRulesReport, RuleSetChannelItem, RuleSetPresetsReport } from "@shared/types";
+
+export type PresetReport = ProjectRulesReport | RuleSetPresetsReport;
+export type PresetItem = ProjectRuleItem | RuleSetChannelItem;
+export type PresetChannel = "stable" | "test";
 
 export interface PresetMatchRule {
   id: string;
@@ -19,8 +23,8 @@ export interface MergedPresetCard {
   description: string;
   hasStable: boolean;
   hasTest: boolean;
-  stableItem: ProjectRuleItem | null;
-  testItem: ProjectRuleItem | null;
+  stableItem: PresetItem | null;
+  testItem: PresetItem | null;
   stableUrl: string;
   testUrl: string;
   existingStableId: string | null;
@@ -80,6 +84,14 @@ export function findExistingPresetRule<T extends PresetMatchRule>(
   const expectedRoute = buildProjectPresetRoute(normalizedId, channel);
   const expectedPublicUrl = publicUrl ? normalizeComparableRuleUrl(publicUrl) : "";
   for (const rule of rules) {
+    const ruleId = rule.id.trim().toLowerCase();
+    // 旧记录的来源 URL 可能沿用另一版本，以完整 ID 区分通道。
+    if (channel === "stable" && ruleId === `${normalizedId}--dev`) {
+      continue;
+    }
+    if (channel === "test" && ruleId === normalizedId) {
+      continue;
+    }
     const rawUrl = rule.source?.url ?? "";
     if (expectedPublicUrl && rawUrl) {
       const normalizedRaw = normalizeComparableRuleUrl(rawUrl);
@@ -91,7 +103,6 @@ export function findExistingPresetRule<T extends PresetMatchRule>(
     if (sourcePath === expectedRoute) {
       return rule;
     }
-    const ruleId = rule.id.trim().toLowerCase();
     if (channel === "stable" && ruleId === normalizedId) {
       return rule;
     }
@@ -116,58 +127,63 @@ export function findExistingPresetRemoteConfig<T extends PresetMatchRemoteConfig
   return findExistingPresetRule(wrapped, presetId, channel, publicUrl)?.config ?? null;
 }
 
-export function buildMergedPresetCards(
-  report: ProjectRulesReport | null,
-  matchExisting: (presetId: string, channel: "stable" | "test", publicUrl?: string) => string | null,
-): MergedPresetCard[] {
-  if (!report || report.enabled === false) return [];
-  const stableItems: ProjectRuleItem[] =
-    report.channels.find((ch) => ch.channel === "stable")?.items ?? [];
-  const allowTest = Boolean(report.includeTest && !report.testMatchesStable);
-  const testItems: ProjectRuleItem[] = allowTest
-    ? (report.channels.find((ch) => ch.channel === "test")?.items ?? [])
-    : [];
-  const map = new Map<string, MergedPresetCard>();
-  for (const item of stableItems) {
-    const stableUrl = resolveProjectPresetPublicUrl(item, "stable");
-    map.set(item.id, {
-      id: item.id,
-      label: item.label,
-      description: item.description,
-      hasStable: true,
-      hasTest: false,
-      stableItem: item,
-      testItem: null,
-      stableUrl,
-      testUrl: "",
-      existingStableId: matchExisting(item.id, "stable", stableUrl),
-      existingTestId: null,
-    });
+export function presetName(item: PresetItem): string {
+  return "label" in item ? item.label : item.name;
+}
+
+function samePreset(a: PresetItem, b: PresetItem): boolean {
+  if (a.sha256 !== b.sha256 || presetName(a) !== presetName(b) || a.description !== b.description) {
+    return false;
   }
-  for (const item of testItems) {
-    const testUrl = resolveProjectPresetPublicUrl(item, "test");
-    const existingTestId = matchExisting(item.id, "test", testUrl);
-    const existing = map.get(item.id);
-    if (existing) {
-      existing.hasTest = true;
-      existing.testItem = item;
-      existing.testUrl = testUrl;
-      existing.existingTestId = existingTestId;
-    } else {
-      map.set(item.id, {
+  if ("behavior" in a && "behavior" in b) return a.behavior === b.behavior;
+  if ("kind" in a && "kind" in b) {
+    return a.kind === b.kind && a.dependencyDigest === b.dependencyDigest;
+  }
+  return false;
+}
+
+export function buildMergedPresetCards(
+  report: PresetReport | null,
+  matchExisting: (presetId: string, channel: PresetChannel, publicUrl?: string) => string | null,
+  includeEmbedded = false,
+): MergedPresetCard[] {
+  if (!report || (!report.enabled && !includeEmbedded)) return [];
+  const cards = new Map<string, MergedPresetCard>();
+  for (const channel of ["stable", "test"] as const) {
+    if (channel === "test" && (!report.enabled || !report.includeTest || report.testMatchesStable)) continue;
+    const snapshot = report.channels.find((entry) => entry.channel === channel);
+    for (const item of snapshot?.items ?? []) {
+      const card: MergedPresetCard = cards.get(item.id) ?? {
         id: item.id,
-        label: item.label,
+        label: presetName(item),
         description: item.description,
         hasStable: false,
-        hasTest: true,
+        hasTest: false,
         stableItem: null,
-        testItem: item,
+        testItem: null,
         stableUrl: "",
-        testUrl,
+        testUrl: "",
         existingStableId: null,
-        existingTestId,
-      });
+        existingTestId: null,
+      };
+      if (channel === "test" && card.stableItem && samePreset(card.stableItem, item)) continue;
+      const url = "routeId" in item ? item.url : resolveProjectPresetPublicUrl(item, channel);
+      const existing = "routeId" in item
+        ? (item.exists ? item.routeId : null)
+        : matchExisting(item.id, channel, url);
+      if (channel === "stable") {
+        card.hasStable = true;
+        card.stableItem = item;
+        card.stableUrl = url;
+        card.existingStableId = existing;
+      } else {
+        card.hasTest = true;
+        card.testItem = item;
+        card.testUrl = url;
+        card.existingTestId = existing;
+      }
+      cards.set(item.id, card);
     }
   }
-  return Array.from(map.values());
+  return Array.from(cards.values());
 }

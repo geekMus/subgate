@@ -357,14 +357,8 @@ pub(crate) fn resolve_service_callback_origin_for_peer(
     format!("http://127.0.0.1:{}", state.config.port)
 }
 
-/// Reconstruct the client-facing request URL for audit logs. Forwarded headers
-/// are only trusted when the TCP peer is a configured trusted reverse proxy.
-fn build_request_url(
-    headers: &HeaderMap,
-    path: &str,
-    query_raw: &str,
-    trust_forwarded: bool,
-) -> String {
+/// Only a configured reverse proxy may supply the client-facing scheme and host.
+pub(crate) fn request_origin(headers: &HeaderMap, trust_forwarded: bool) -> Option<String> {
     let host = if trust_forwarded {
         header_first_token(headers, "x-forwarded-host").or_else(|| header_first_token(headers, "host"))
     } else {
@@ -378,12 +372,17 @@ fn build_request_url(
     } else {
         "http"
     };
-    let mut url = String::with_capacity(path.len() + query_raw.len() + 32);
-    if let Some(host) = host.and_then(sanitize_request_host) {
-        url.push_str(scheme);
-        url.push_str("://");
-        url.push_str(&host);
-    }
+    let host = host.and_then(sanitize_request_host)?;
+    Some(format!("{scheme}://{host}"))
+}
+
+fn build_request_url(
+    headers: &HeaderMap,
+    path: &str,
+    query_raw: &str,
+    trust_forwarded: bool,
+) -> String {
+    let mut url = request_origin(headers, trust_forwarded).unwrap_or_default();
     url.push_str(path);
     if !query_raw.is_empty() {
         url.push('?');
@@ -1608,6 +1607,8 @@ async fn apply_region_policy_with_profile(
         removed_groups: profile.removed_groups.clone(),
         drop_direct_only_groups: profile.drop_direct_only_groups,
         prevent_dns_leak: profile.prevent_dns_leak,
+        auto_rename_nodes: profile.auto_rename_nodes,
+        node_rename_keep_traits: profile.node_rename_keep_traits,
     };
     let prepared = crate::region_policy::parse_clash_document(&response.body);
     let mut enrichment = crate::node_geo::GeoEnrichment::default();
@@ -1983,10 +1984,8 @@ fn resolve_upstream_query_and_rules(
     let builtin_config_rule = crate::builtin_rules::rule_from_config_url(&parsed.config_url);
     let dynamic_config_rule =
         crate::rule_center::dynamic_rule_id_from_config_url(&parsed.config_url).and_then(|id| {
-            settings
-                .dynamic_rules
-                .iter()
-                .find(|rule| rule.id == id && rule.status == "published")
+            crate::rule_center::library_rule(settings, &id)
+                .filter(|rule| rule.status == "published")
                 .cloned()
         });
     if let Some(rule) = &dynamic_config_rule {
@@ -3022,8 +3021,9 @@ async fn handle_guarded_request(
         let base = policy_fingerprint_for(&parsed, &settings, dynamic_config_rule.as_ref())
             .unwrap_or_default();
         let allow_create = is_default_remote_config(&parsed.config_url, &settings.remote_configs);
+        let rs_rev = state.rule_sets_revision();
         let mut extra = format!(
-            "mask={mask_enabled}|ac={allow_create}|name={}|brand={}",
+            "mask={mask_enabled}|ac={allow_create}|rs={rs_rev}|name={}|brand={}",
             settings.default_subscription_name, settings.brand_name
         );
         if upstream_query != query_raw {
@@ -3336,10 +3336,8 @@ pub async fn handle_agg_rule_conversion(
     let builtin_config_rule = crate::builtin_rules::rule_from_config_url(effective_rule_url);
     let dynamic_config_rule =
         crate::rule_center::dynamic_rule_id_from_config_url(effective_rule_url).and_then(|id| {
-            settings
-                .dynamic_rules
-                .iter()
-                .find(|rule| rule.id == id && rule.status == "published")
+            crate::rule_center::library_rule(&settings, &id)
+                .filter(|rule| rule.status == "published")
                 .cloned()
         });
     if !effective_rule_url.is_empty() && builtin_config_rule.is_none() && dynamic_config_rule.is_none() {
@@ -3377,6 +3375,11 @@ pub async fn handle_agg_rule_conversion(
         if let Some(ver)=version{ser.append_pair("ver",ver);}
         if !upstream_config_url.is_empty() {
             ser.append_pair("config", &upstream_config_url);
+        }
+        if let Some(expand) = crate::exchange::formats::param(origin_query, "expand")
+            .filter(|v| matches!(v.as_str(), "0" | "1" | "true" | "false"))
+        {
+            ser.append_pair("expand", &expand);
         }
         ser.append_pair("emoji", "true");
         ser.append_pair("new_name", "true");
@@ -3575,7 +3578,7 @@ mod tests {
 
     #[test]
     fn log_urls_hide_internal_rule_paths() {
-        let query = "target=clash&config=https%3A%2F%2Frules.subgate.invalid%2F__sg%2Frules%2Fsubgate-default.ini&insert=false";
+        let query = "target=clash&config=https%3A%2F%2Frules.subgate.invalid%2F__sg%2Frules%2Fcm-online-full-cf.ini&insert=false";
         let cleaned = super::public_log_query(query);
         assert!(!cleaned.contains("__sg"));
         assert!(!cleaned.contains("rules.subgate.invalid"));
@@ -3586,14 +3589,14 @@ mod tests {
         assert_eq!(plain, "target=clash&config=https%3A%2F%2Fexample.com%2Fr.ini");
 
         let url = super::public_log_url(
-            "https://sub.example.com/agg/2a6xunjd3wyx9e74qq64u4ry?target=clash&config=https%3A%2F%2Frules.subgate.invalid%2F__sg%2Frules%2Fsubgate-default.ini",
+            "https://sub.example.com/agg/2a6xunjd3wyx9e74qq64u4ry?target=clash&config=https%3A%2F%2Frules.subgate.invalid%2F__sg%2Frules%2Fcm-online-full-cf.ini",
         );
         assert_eq!(
             url,
             "https://sub.example.com/agg/2a6xunjd3wyx9e74qq64u4ry?target=clash"
         );
         assert!(super::is_internal_config_pair(
-            "config=https%3A%2F%2Frules.subgate.invalid%2F__sg%2Frules%2Fsubgate-default.ini"
+            "config=https%3A%2F%2Frules.subgate.invalid%2F__sg%2Frules%2Fcm-online-full-cf.ini"
         ));
         assert!(!super::is_internal_config_pair("config=https://example.com/r.ini"));
     }
@@ -3833,9 +3836,9 @@ proxy-groups:
 
     #[test]
     fn internal_rule_and_duplicate_config_helpers_work() {
-        assert!(super::is_internal_rule_url("/__sg/rules/subgate-default.ini"));
+        assert!(super::is_internal_rule_url("/__sg/rules/cm-online-full-cf.ini"));
         assert!(super::is_internal_rule_url(
-            "https://sub.example.com/__sg/rules/subgate-default.ini"
+            "https://sub.example.com/__sg/rules/cm-online-full-cf.ini"
         ));
         assert!(super::is_internal_rule_url(
             "https%253A%252F%252Frules.subgate.invalid%252F__sg%252Frules%252Ffoo.ini"
@@ -3907,8 +3910,8 @@ proxy-groups:
         let origin = super::resolve_service_callback_origin_for_peer(&state, &settings, &headers, false);
         assert_eq!(origin, "https://sub.example.com");
 
-        let fetch_url = crate::rule_center::dynamic_rule_fetch_url("subgate-default", &settings, Some(&origin));
-        assert_eq!(fetch_url, "https://sub.example.com/__sg/rules/subgate-default.ini");
+        let fetch_url = crate::rule_center::dynamic_rule_fetch_url("cm-online-full-cf", &settings, Some(&origin));
+        assert_eq!(fetch_url, "https://sub.example.com/__sg/rules/cm-online-full-cf.ini");
     }
 
     #[tokio::test]

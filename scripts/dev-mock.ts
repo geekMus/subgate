@@ -319,7 +319,7 @@ const server = Bun.serve({
         source: "auto",
         includeTest: true,
         ttlSecs: 1800,
-        applied: [["subgate-default", "stable"]],
+        applied: [["cm-online-full-cf", "stable"]],
         testMatchesStable: false,
         channels: [
           {
@@ -330,10 +330,10 @@ const server = Bun.serve({
             stale: false,
             items: [
               {
-                id: "subgate-default",
-                label: "基于 CM_Online_Full_CF 动态增强规则",
+                id: "cm-online-full-cf",
+                label: "CM_Online_Full_CF",
                 description: "CM_Online_Full_CF 静态基座加网关动态调整的预设规则",
-                file: "presets/subgate-online-full-cf.ini",
+                file: "presets/cm-online-full-cf/routing.ini",
                 sha256: "ad0357e67855234eafafe30e3afe693b34ba22879709cc65179b99a835789d3d",
                 kind: "full",
                 tags: [{ text: "推荐", color: "#2563eb" }],
@@ -348,10 +348,10 @@ const server = Bun.serve({
             stale: false,
             items: [
               {
-                id: "subgate-default",
-                label: "基于 CM_Online_Full_CF 动态增强规则（测试版）",
+                id: "cm-online-full-cf",
+                label: "CM_Online_Full_CF（开发版）",
                 description: "dev 分支最新规则，用于线上环境验证",
-                file: "presets/subgate-online-full-cf.ini",
+                file: "presets/cm-online-full-cf/routing.ini",
                 sha256: "9f2c11aa77b0c4d73e5f8a0b1c2d3e4f5061728394a5b6c7d8e9f0011223344",
                 kind: "full",
                 tags: [{ text: "测试", color: "#d97706" }],
@@ -368,7 +368,7 @@ const server = Bun.serve({
       pathname === "/api/admin/project-rules/apply" ||
       pathname === "/api/admin/project-rules/remove"
     ) {
-      return json({ url: "/__sg/rules/subgate-default.ini", added: true, removed: true });
+      return json({ url: "/__sg/rules/cm-online-full-cf.ini", added: true, removed: true });
     }
     if (pathname === "/api/admin/stats") {
       return json({

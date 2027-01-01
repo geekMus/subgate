@@ -29,12 +29,14 @@ import { parseSurgeVersions, summarizeTargets } from "../backendExchange";
 import { exchangeFailureTitle, exchangeReasonLabel } from "../exchangeReason";
 import { useDraft } from "../composables/useDraft";
 import { formatBytes, formatLatencyMs, formatTime, routingStrategyLabel } from "../format";
+import { converterStatusMeta } from "../converterTasks";
 import BackendExchangeDialog from "./BackendExchangeDialog.vue";
 import ConfirmDialog from "./ui/ConfirmDialog.vue";
 import DraftSaveBar from "./ui/DraftSaveBar.vue";
 import EmptyState from "./ui/EmptyState.vue";
 import UiButton from "./ui/UiButton.vue";
 import UiDialog from "./ui/UiDialog.vue";
+import UiHelpTip from "./ui/UiHelpTip.vue";
 import UiSegmented from "./ui/UiSegmented.vue";
 import UiSelect from "./ui/UiSelect.vue";
 import UiSwitch from "./ui/UiSwitch.vue";
@@ -52,10 +54,10 @@ const emit = defineEmits<{
   manageConverters: [];
 }>();
 
-const STRATEGY_OPTIONS = computed(() => [
-  { value: "weighted_rr", label: t("backends.weightedRoundRobinRecommended") },
-  { value: "least_latency", label: t("admin.fastestBackendFirst") },
-  { value: "sticky", label: t("admin.stickyBackend") },
+const strategyOptions = computed(() => [
+  { value: "weighted_rr", label: routingStrategyLabel("weighted_rr"), hint: t("backends.weightedHint") },
+  { value: "least_latency", label: routingStrategyLabel("least_latency"), hint: t("backends.latencyHint") },
+  { value: "sticky", label: routingStrategyLabel("sticky"), hint: t("backends.affinityHint") },
 ]);
 const STICKY_KEY_OPTIONS = computed(() => [
   { value: "sub_id", label: t("admin.subscriptionId") },
@@ -254,11 +256,11 @@ function exchangeReasonText(ex: BackendExchange): string {
   return exchangeReasonLabel(ex.reason);
 }
 
-const strategyLabel = computed(
-  () => STRATEGY_OPTIONS.value.find((o) => o.value === routingForm.strategy)?.label ?? routingForm.strategy,
+const strategyLabel = computed(() => routingStrategyLabel(routingForm.strategy));
+const usesSourceKey = computed(() => routingForm.strategy === "sticky" || routingForm.canaryPercent > 0);
+const sourceKeyLabel = computed(() =>
+  STICKY_KEY_OPTIONS.value.find((option) => option.value === routingForm.stickyKey)?.label ?? t("admin.subscriptionId"),
 );
-
-const strategyShortLabel = computed(() => routingStrategyLabel(routingForm.strategy));
 
 const timeoutSummary = computed(() => {
   const ms = routingForm.totalTimeoutMs;
@@ -720,13 +722,11 @@ watch([() => modal.bindWeight, () => modal.bindTimeoutMs], () => {
 const converterOptions = computed(() =>
   converterInstances.value.map((inst) => {
     const linked = inst.backendId != null && backends.value.some((b) => b.id === inst.backendId);
-    const status =
-      inst.status === "running" ? t("admin.running") : inst.status === "stopped" ? t("admin.stopped") : inst.status;
     return {
       value: String(inst.id),
       label: t("backends.nameStatusLinked", {
         name: inst.name,
-        status,
+        status: converterStatusMeta(inst.status).label,
         linked: linked ? t("backends.linkedBackend") : "",
       }),
     };
@@ -1035,7 +1035,7 @@ async function confirmDelete() {
         </div>
         <div class="st-stat-cell">
           <p class="st-stat-label">{{ t("backends.distributionStrategy") }}</p>
-          <p class="st-stat-value st-stat-value--compact">{{ strategyShortLabel }}</p>
+          <p class="st-stat-value st-stat-value--compact">{{ strategyLabel }}</p>
           <p class="st-stat-meta">
             {{ t("backends.upCountAttemptsTotalTimeoutTimeout", { count: routingForm.maxAttempts, timeout: timeoutSummary }) }}
           </p>
@@ -1143,22 +1143,34 @@ async function confirmDelete() {
             />
             <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
               <div>
-                <label class="st-label st-label--required">{{ t("backends.distributionStrategy") }}</label>
-                <UiSelect v-model="routingForm.strategy" :options="STRATEGY_OPTIONS" :aria-label="t('backends.distributionStrategy')" />
-                <p class="st-hint">{{ t("backends.higherWeightReceivesMoreRequests") }}</p>
+                <div class="st-label st-label--required st-label--help">
+                  {{ t("backends.distributionStrategy") }}
+                  <UiHelpTip :title="t('backends.distributionStrategy')" :width="312">
+                    <div v-for="option in strategyOptions" :key="option.value">
+                      <strong class="text-brand-text">{{ option.label }}</strong>
+                      <p>{{ option.hint }}</p>
+                    </div>
+                  </UiHelpTip>
+                </div>
+                <UiSelect v-model="routingForm.strategy" :options="strategyOptions" :aria-label="t('backends.distributionStrategy')" />
               </div>
               <div>
-                <label class="st-label" :class="{ 'st-label--required': routingForm.strategy === 'sticky' }">{{ t("backends.stickyKeyUsingStickyBackend") }}</label>
+                <div class="st-label st-label--help" :class="{ 'st-label--required': usesSourceKey }">
+                  {{ t("backends.stickyKey") }}
+                  <UiHelpTip :title="t('backends.stickyKey')" :text="t('backends.stickyKeyHint')" />
+                </div>
                 <UiSelect
                   v-model="routingForm.stickyKey"
                   :options="STICKY_KEY_OPTIONS"
                   :aria-label="t('backends.stickyKey')"
-                  :disabled="routingForm.strategy !== 'sticky'"
+                  :disabled="!usesSourceKey"
                 />
-                <p class="st-hint">{{ t("backends.stickSameSourceSameBackend") }}</p>
               </div>
               <div>
-                <label class="st-label st-label--required">{{ t("backends.maxAttempts") }}</label>
+                <div class="st-label st-label--required st-label--help">
+                  {{ t("backends.maxAttempts") }}
+                  <UiHelpTip :title="t('common.failover')" :text="t('backends.failoverHelp')" />
+                </div>
                 <el-input-number
                   v-model="routingForm.maxAttempts"
                   :aria-label="t('backends.maxAttempts')"
@@ -1246,7 +1258,10 @@ async function confirmDelete() {
                 <p v-if="routingErrors.cooldownSec" class="st-field-error" role="alert">{{ routingErrors.cooldownSec }}</p>
               </div>
               <div>
-                <label class="st-label" :class="{ 'st-label--required': routingForm.canaryPercent > 0 }">{{ t("backends.canaryBackend") }}</label>
+                <div class="st-label st-label--help" :class="{ 'st-label--required': routingForm.canaryPercent > 0 }">
+                  {{ t("backends.canaryBackend") }}
+                  <UiHelpTip :title="t('backends.canaryBackend')" :text="t('backends.canaryHelp')" />
+                </div>
                 <UiSelect
                   v-model="canaryValue"
                   :options="canaryOptions"
@@ -1272,7 +1287,7 @@ async function confirmDelete() {
                 <p v-if="routingErrors.canaryPercent" class="st-field-error" role="alert">
                   {{ routingErrors.canaryPercent }}
                 </p>
-                <p v-else class="st-hint">{{ t("backends.canaryHint") }}</p>
+                <p v-else class="st-hint">{{ t("backends.canaryHint", { key: sourceKeyLabel }) }}</p>
               </div>
             </div>
 
@@ -1415,7 +1430,7 @@ async function confirmDelete() {
             </div>
           </div>
           <div :title="t('backends.failoverCountHint')">
-            <div class="text-[11px] text-ink-3">{{ t("backends.takeOver") }}</div>
+            <div class="text-[11px] text-ink-3">{{ t("common.failover") }}</div>
             <div class="mono mt-0.5 text-sm font-medium text-ink">{{ b.failoversIn }}</div>
           </div>
           <div>
@@ -1596,16 +1611,17 @@ async function confirmDelete() {
             </div>
             <template v-else>
               <div>
-                <div class="flex items-center justify-between gap-2">
+                <div class="flex flex-wrap items-center justify-between gap-2">
                   <label class="st-label st-label--required">{{ t("backends.selectDeployedConverter") }}</label>
                   <el-button
                     link
                     class="st-link-btn"
+                    :aria-label="t('backends.refreshInstances')"
                     :disabled="loadingConverters"
                     @click="loadConverters"
                   >
                     <RefreshCw class="h-3 w-3" :class="{ 'animate-spin': loadingConverters }" />
-                    {{ t("backends.refreshInstances") }}
+                    {{ t("admin.refresh") }}
                   </el-button>
                 </div>
                 <UiSelect
@@ -1629,9 +1645,9 @@ async function confirmDelete() {
                   <el-tag class="st-pill">{{ t("admin.dockerContainer") }}</el-tag>
                   <el-tag
                     class="st-pill"
-                    :class="selectedConverter.status === 'running' ? 'st-pill--ok' : 'st-pill--warn'"
+                    :class="converterStatusMeta(selectedConverter.status).className"
                   >
-                    {{ selectedConverter.status === "running" ? t("admin.running") : selectedConverter.status === "stopped" ? t("admin.stopped") : selectedConverter.status }}
+                    {{ converterStatusMeta(selectedConverter.status).label }}
                   </el-tag>
                   <el-tag v-if="selectedConverterLinkedBackend" class="st-pill st-pill--accent">
                     {{ t("backends.managedBackendId", { id: selectedConverterLinkedBackend.id }) }}
@@ -1785,10 +1801,13 @@ async function confirmDelete() {
             </p>
           </div>
           <div class="sm:col-span-2">
-            <label class="st-label">{{ t("backends.accessToken") }}</label>
+            <div class="st-label st-label--help">
+              <label for="backend-access-token">{{ t("backends.accessToken") }}</label>
+              <UiHelpTip :title="t('backends.accessToken')" :text="t('backends.accessTokenHelp')" />
+            </div>
             <el-input
+              id="backend-access-token"
               v-model="modal.token"
-              :aria-label="t('backends.accessToken')"
               type="password"
               show-password
               autocomplete="new-password"
@@ -1900,6 +1919,11 @@ async function confirmDelete() {
 </template>
 
 <style scoped>
+.st-backends-top .st-stat-value--compact {
+  font-size: clamp(14px, 1.6vw, 19px);
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
 .st-ex-badge {
   display: inline-flex;
   align-items: center;

@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { locale, t } from "@shared/i18n";
 import type {
-  ReleaseNoteItem,
   VersionCheckResponse,
   VersionNotesMode,
 } from "@shared/types";
@@ -10,24 +9,21 @@ import {
   ArrowRight,
   Bug,
   CheckCircle2,
+  ChevronRight,
   Clock,
   Cpu,
   ExternalLink,
   GitCommitHorizontal,
-  Loader2,
   Package,
   RefreshCw,
   ScrollText,
   Server,
   Star,
 } from "lucide-vue-next";
-import { computed, ref, watch } from "vue";
-import { api } from "../api";
+import { computed } from "vue";
 import { branding } from "../branding";
 import { formatTime } from "../format";
 import { formatVersionLabel } from "../project";
-import { buildUpdateSummary, sanitizeHttpUrl } from "../utils/releaseNotes";
-import ReleaseInlineTokens from "./ReleaseInlineTokens.vue";
 import SelfUpdatePanel from "./SelfUpdatePanel.vue";
 import BrandMark from "./ui/BrandMark.vue";
 import UiButton from "./ui/UiButton.vue";
@@ -55,126 +51,17 @@ const emit = defineEmits<{
   notify: [msg: string, tone?: "ok" | "err"];
 }>();
 
-const cachedPendingNotes = ref<ReleaseNoteItem[]>([]);
-const cachedPendingTotal = ref(0);
-const cachedPendingBreaking = ref(false);
-const previewReleases = ref<ReleaseNoteItem[]>([]);
-const previewTotal = ref(0);
-const previewLoading = ref(false);
-const previewError = ref("");
-let previewRequestSeq = 0;
-
-const previewMode = computed<VersionNotesMode>(() =>
-  props.info?.updateAvailable ? "pending" : "recent",
-);
-
-async function loadPreviewNotes(): Promise<void> {
-  if (!props.open) return;
-  const seq = ++previewRequestSeq;
-  previewLoading.value = true;
-  previewError.value = "";
-  const mode = previewMode.value;
-  try {
-    const payload = await api.getVersionNotes({
-      mode,
-      limit: mode === "pending" ? 20 : 5,
-      lang: locale.value,
-    });
-    if (seq !== previewRequestSeq) return;
-    if (!payload.ok && payload.releases.length === 0 && payload.error) {
-      previewError.value = payload.error;
-    }
-    previewReleases.value = payload.releases ?? [];
-    previewTotal.value = payload.total ?? payload.releases?.length ?? 0;
-    if (mode === "pending") {
-      const pending = previewReleases.value.filter((item) => item.pending);
-      cachedPendingNotes.value = pending;
-      cachedPendingTotal.value =
-        payload.fromVersion && payload.toVersion ? payload.total : pending.length;
-      cachedPendingBreaking.value = pending.some((item) => item.hasBreaking);
-    } else {
-      cachedPendingNotes.value = [];
-      cachedPendingTotal.value = 0;
-      cachedPendingBreaking.value = false;
-    }
-  } catch (err) {
-    if (seq !== previewRequestSeq) return;
-    previewError.value = err instanceof Error ? err.message : t("common.unknownError");
-  } finally {
-    if (seq === previewRequestSeq) previewLoading.value = false;
+const pendingReleaseCount = computed(() => props.info?.pendingReleaseCount ?? 0);
+const hasPendingBreaking = computed(() => Boolean(props.info?.hasBreakingChanges));
+const changelogEntryDesc = computed(() => {
+  if (props.info?.updateAvailable && latestLabel.value && props.info.checkBasis !== "digest") {
+    return t("shell.changelogEntryPendingDesc", { latest: latestLabel.value });
   }
-}
-
-watch(
-  () => [props.open, previewMode.value, props.info?.latest, props.info?.checkedAt, locale.value] as const,
-  ([isOpen], prev) => {
-    if (!isOpen) return;
-    const prevOpen = prev?.[0] ?? false;
-    const prevMode = prev?.[1];
-    const prevLatest = prev?.[2];
-    const prevChecked = prev?.[3];
-    const prevLocale = prev?.[4];
-    if (
-      !prevOpen ||
-      prevMode !== previewMode.value ||
-      prevLatest !== props.info?.latest ||
-      prevChecked !== props.info?.checkedAt ||
-      prevLocale !== locale.value
-    ) {
-      void loadPreviewNotes();
-    }
-  },
-  { immediate: true },
-);
-
-const pendingReleaseCount = computed(() =>
-  Math.max(props.info?.pendingReleaseCount ?? 0, cachedPendingTotal.value),
-);
-
-const hasPendingBreaking = computed(() =>
-  Boolean(props.info?.hasBreakingChanges || cachedPendingBreaking.value),
-);
-
-const effectivePreviewReleases = computed<ReleaseNoteItem[]>(() => {
-  if (previewReleases.value.length > 0) return previewReleases.value;
-  if (
-    !previewLoading.value &&
-    previewMode.value === "pending" &&
-    props.info?.releaseNotes?.trim()
-  ) {
-    return [
-      {
-        version: props.info.latest || props.info.current || "latest",
-        title: props.info.releaseTitle?.trim() || t("shell.releaseNotes"),
-        notes: props.info.releaseNotes.trim(),
-        url: sanitizeHttpUrl(props.info.releaseUrl ?? "") ?? `${repoUrl.value}/releases`,
-        publishedAt: props.info.publishedAt ?? null,
-        pending: true,
-        hasBreaking: Boolean(props.info.hasBreakingChanges),
-      },
-    ];
+  if (props.info?.updateAvailable) {
+    return t("shell.changelogEntryUpdateDesc");
   }
-  return [];
+  return t("shell.changelogEntryRecentDesc");
 });
-
-const previewSummary = computed(() => {
-  if (effectivePreviewReleases.value.length === 0) return null;
-  return buildUpdateSummary(
-    effectivePreviewReleases.value,
-    previewTotal.value || effectivePreviewReleases.value.length,
-    repoUrl.value,
-    3,
-  );
-});
-
-const showPreviewBreaking = computed(() => {
-  if (previewMode.value === "pending") {
-    return hasPendingBreaking.value || Boolean(previewSummary.value && previewSummary.value.breakingCount > 0);
-  }
-  return Boolean(previewSummary.value && previewSummary.value.breakingCount > 0);
-});
-
-const showPreviewVersionMeta = computed(() => effectivePreviewReleases.value.length > 1);
 
 const currentLabel = computed(() => formatVersionLabel(props.info?.current ?? ""));
 const latestLabel = computed(() => (props.info?.latest ? formatVersionLabel(props.info.latest) : ""));
@@ -352,63 +239,40 @@ const reportIssueUrl = computed(() => {
       </div>
     </div>
 
-    <section class="st-ver-changelog-card" :aria-label="t('shell.changelogPreviewTitle')">
-      <div class="st-ver-changelog-head">
-        <div class="st-ver-changelog-title-row">
-          <ScrollText class="h-3.5 w-3.5 shrink-0 st-ver-changelog-icon" aria-hidden="true" />
-          <span class="st-ver-changelog-title">{{ t("shell.changelogPreviewTitle") }}</span>
-          <span v-if="showPreviewBreaking" class="st-ver-micro-badge is-breaking">
+    <button
+      type="button"
+      class="st-ver-changelog-entry"
+      :class="{ 'is-update': Boolean(info?.updateAvailable) }"
+      aria-haspopup="dialog"
+      @click="emit('openChangelog', info?.updateAvailable ? 'pending' : 'recent')"
+    >
+      <span class="st-ver-changelog-icon-tile" aria-hidden="true">
+        <ScrollText class="h-4 w-4" />
+      </span>
+      <span class="st-ver-changelog-entry-body">
+        <span class="st-ver-changelog-entry-top">
+          <span class="st-ver-changelog-entry-title">{{ t("shell.changelogTitle") }}</span>
+          <span
+            v-if="info?.updateAvailable && hasPendingBreaking"
+            class="st-ver-micro-badge is-breaking"
+          >
             <AlertTriangle class="h-3 w-3 shrink-0" aria-hidden="true" />
             <span>{{ t("shell.notesBreakingBadge") }}</span>
           </span>
-        </div>
-        <button
-          type="button"
-          class="st-ver-changelog-cta"
-          @click="emit('openChangelog', previewMode)"
-        >
-          <span>{{ t("shell.viewFullChangelog") }}</span>
-          <ArrowRight class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-        </button>
-      </div>
-
-      <div v-if="previewLoading && !previewSummary" class="st-ver-changelog-state">
-        <Loader2 class="h-3.5 w-3.5 animate-spin shrink-0" aria-hidden="true" />
-        <span>{{ t("shell.notesLoading") }}</span>
-      </div>
-
-      <ul v-else-if="previewSummary && previewSummary.items.length > 0" class="st-ver-changelog-list">
-        <li
-          v-for="(item, idx) in previewSummary.items"
-          :key="`${item.version}:${idx}`"
-          class="st-ver-changelog-item"
-          :class="{ 'is-breaking': item.group === 'breaking' }"
-        >
-          <span class="st-ver-changelog-text">
-            <ReleaseInlineTokens :tokens="item.tokens" />
-          </span>
-          <span v-if="showPreviewVersionMeta" class="st-ver-changelog-ver mono">
-            {{ formatVersionLabel(item.version) }}
-          </span>
-        </li>
-      </ul>
-
-      <p v-else-if="previewError" class="st-ver-changelog-empty">
-        {{ t("shell.notesLoadFailed", { error: previewError }) }}
-      </p>
-
-      <p v-else class="st-ver-changelog-empty">
-        {{ t("shell.notesEmpty") }}
-      </p>
-    </section>
+        </span>
+        <span class="st-ver-changelog-entry-desc">{{ changelogEntryDesc }}</span>
+      </span>
+      <span class="st-ver-changelog-action">
+        <span class="st-ver-changelog-action-label">{{ t("shell.viewChangelogAction") }}</span>
+        <ChevronRight class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+      </span>
+    </button>
 
     <SelfUpdatePanel
       :open="open"
       :current-version="info?.current ?? null"
       :latest-version="info?.latest ?? null"
       :update-available="Boolean(info?.updateAvailable)"
-      :pending-notes="cachedPendingNotes"
-      :pending-total="cachedPendingTotal"
       :has-breaking-changes="hasPendingBreaking"
       :repo-url="repoUrl"
       @notify="(msg, tone) => emit('notify', msg, tone)"
@@ -794,26 +658,73 @@ const reportIssueUrl = computed(() => {
   font-size: 11.5px;
 }
 
-.st-ver-changelog-card {
+.st-ver-changelog-entry {
   display: flex;
-  flex-direction: column;
-  gap: 9px;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
   margin-top: 12px;
   padding: 12px 14px;
   border: 1px solid var(--st-line);
-  border-radius: 12px;
+  border-radius: 13px;
   background: var(--st-bg);
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color var(--st-t-fast) var(--st-ease),
+    background-color var(--st-t-fast) var(--st-ease),
+    box-shadow var(--st-t-fast) var(--st-ease);
 }
 
-.st-ver-changelog-head {
+.st-ver-changelog-entry.is-update {
+  border-color: color-mix(in srgb, var(--st-brand) 28%, var(--st-line));
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .st-ver-changelog-entry:hover {
+    border-color: var(--st-brand-line);
+    background: color-mix(in srgb, var(--st-bg-soft) 55%, var(--st-bg));
+    box-shadow: var(--st-shadow-1);
+  }
+  .st-ver-changelog-entry:hover .st-ver-changelog-action {
+    border-color: var(--st-brand-line);
+    color: var(--st-brand-text);
+  }
+}
+
+.st-ver-changelog-entry:focus-visible {
+  outline: 2px solid var(--st-brand);
+  outline-offset: 2px;
+}
+
+.st-ver-changelog-icon-tile {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 38px;
+  height: 38px;
+  border: 1px solid var(--st-line);
+  border-radius: 11px;
+  background: var(--st-bg-soft);
+  color: var(--st-ink-2);
+}
+
+.st-ver-changelog-entry.is-update .st-ver-changelog-icon-tile {
+  border-color: var(--st-brand-line);
+  background: var(--st-brand-soft);
+  color: var(--st-brand-text);
+}
+
+.st-ver-changelog-entry-body {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
 }
 
-.st-ver-changelog-title-row {
+.st-ver-changelog-entry-top {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -821,14 +732,20 @@ const reportIssueUrl = computed(() => {
   min-width: 0;
 }
 
-.st-ver-changelog-icon {
-  color: var(--st-ink-3);
+.st-ver-changelog-entry-title {
+  color: var(--st-ink);
+  font-size: 13.5px;
+  font-weight: 650;
+  line-height: 1.3;
 }
 
-.st-ver-changelog-title {
-  color: var(--st-ink);
-  font-size: 12.5px;
-  font-weight: 650;
+.st-ver-changelog-entry-desc {
+  color: var(--st-ink-3);
+  font-size: 12px;
+  line-height: 1.4;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .st-ver-micro-badge {
@@ -847,90 +764,42 @@ const reportIssueUrl = computed(() => {
   color: var(--st-warn);
 }
 
-.st-ver-changelog-cta {
+.st-ver-changelog-action {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  min-height: 26px;
-  padding: 0 8px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--st-brand-text);
+  gap: 3px;
+  flex: none;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--st-line);
+  border-radius: 999px;
+  background: var(--st-bg);
+  color: var(--st-ink-2);
   font-size: 12px;
   font-weight: 500;
   white-space: nowrap;
-  cursor: pointer;
-  transition: background-color 120ms ease;
-}
-
-.st-ver-changelog-cta:hover {
-  background: color-mix(in srgb, var(--st-brand) 8%, transparent);
-}
-
-.st-ver-changelog-state,
-.st-ver-changelog-empty {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin: 0;
-  color: var(--st-ink-3);
-  font-size: 12.5px;
-  line-height: 1.5;
-}
-
-.st-ver-changelog-list {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.st-ver-changelog-item {
-  position: relative;
-  padding-left: 13px;
-  color: var(--st-ink-2);
-  font-size: 12.5px;
-  line-height: 1.55;
-  overflow-wrap: anywhere;
-}
-
-.st-ver-changelog-item::before {
-  content: "";
-  position: absolute;
-  left: 2px;
-  top: 0.64em;
-  width: 4.5px;
-  height: 4.5px;
-  border-radius: 999px;
-  background: var(--st-ink-3);
-  opacity: 0.58;
-}
-
-.st-ver-changelog-item.is-breaking {
-  color: var(--st-ink);
-}
-
-.st-ver-changelog-item.is-breaking::before {
-  background: var(--st-warn);
-  opacity: 0.9;
-}
-
-.st-ver-changelog-ver {
-  margin-left: 6px;
-  color: var(--st-ink-3);
-  font-size: 11px;
-  opacity: 0.72;
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
+  transition:
+    border-color var(--st-t-fast) var(--st-ease),
+    color var(--st-t-fast) var(--st-ease);
 }
 
 @media (max-width: 639px) {
-  .st-ver-changelog-cta {
-    min-height: 34px;
-    padding: 0 10px;
+  .st-ver-changelog-entry {
+    min-height: 52px;
+    padding: 10px 12px;
+  }
+  .st-ver-changelog-entry-desc {
+    white-space: normal;
+  }
+  .st-ver-changelog-action-label {
+    display: none;
+  }
+  .st-ver-changelog-action {
+    width: 28px;
+    padding: 0;
+    justify-content: center;
+    border-color: transparent;
+    background: transparent;
   }
 }
 

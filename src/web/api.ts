@@ -395,6 +395,11 @@ export const api = {
     request<import("@shared/types").RuleDetail>("/api/admin/rules/restore-preset", {
       method: "POST",
     }),
+  setRuleSharing: (id: string, publicEnabled: boolean) =>
+    request<{ publicEnabled: boolean }>(`/api/admin/rules/${encodeURIComponent(id)}/sharing`, {
+      method: "PUT",
+      body: JSON.stringify({ publicEnabled }),
+    }),
   resetRule: (id: string) =>
     request<import("@shared/types").RuleDetail>(
       `/api/admin/rules/${encodeURIComponent(id)}/reset`,
@@ -405,10 +410,77 @@ export const api = {
       `/api/admin/rules/${encodeURIComponent(id)}`,
       { method: "DELETE" },
     ),
-  exportRule: (id: string) =>
-    request<Record<string, unknown>>(
-      `/api/admin/rules/${encodeURIComponent(id)}/export`,
+  exportRule: (
+    id: string,
+    opts?: { format?: "json" | "ini" | "clash"; rulesetMode?: "inline" | "url"; bakeStatic?: boolean },
+  ) => {
+    const params = new URLSearchParams();
+    if (opts?.format) params.set("format", opts.format);
+    if (opts?.rulesetMode) params.set("ruleset_mode", opts.rulesetMode);
+    if (opts?.bakeStatic !== undefined) params.set("bake_static", String(opts.bakeStatic));
+    const qs = params.toString();
+    return request<Record<string, unknown>>(
+      `/api/admin/rules/${encodeURIComponent(id)}/export${qs ? `?${qs}` : ""}`,
+    );
+  },
+  exportRulePreview: (body: import("@shared/types").RuleExportPreviewRequest) =>
+    request<import("@shared/types").RuleExportPreviewResponse>("/api/admin/rules/export-preview", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  ruleSets: () =>
+    request<{ ruleSets: import("@shared/types").RuleSetSummary[] }>("/api/admin/rule-sets"),
+  ruleSetPresets: () =>
+    request<import("@shared/types").RuleSetPresetsReport>("/api/admin/rule-sets/presets"),
+  refreshRuleSetPresets: () =>
+    request<import("@shared/types").RuleSetPresetsReport>("/api/admin/rule-sets/presets/refresh", {
+      method: "POST",
+    }),
+  setRuleSetSharing: (id: string, publicEnabled: boolean) =>
+    request<{ publicEnabled: boolean }>(`/api/admin/rule-sets/${encodeURIComponent(id)}/sharing`, {
+      method: "PUT",
+      body: JSON.stringify({ publicEnabled }),
+    }),
+  resetRuleSet: (id: string) =>
+    request<import("@shared/types").RuleSetDetail>(
+      `/api/admin/rule-sets/${encodeURIComponent(id)}/reset`,
+      { method: "POST" },
     ),
+  importRuleSet: (body: import("@shared/types").RuleSetImportInput) =>
+    request<import("@shared/types").RuleSetImportResponse>("/api/admin/rule-sets/import", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  ruleSet: (id: string) =>
+    request<import("@shared/types").RuleSetDetail>(
+      `/api/admin/rule-sets/${encodeURIComponent(id)}`,
+    ),
+  createRuleSet: (body: import("@shared/types").RuleSetInput) =>
+    request<import("@shared/types").RuleSetDetail>("/api/admin/rule-sets", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  updateRuleSet: (id: string, body: import("@shared/types").RuleSetInput) =>
+    request<import("@shared/types").RuleSetDetail>(
+      `/api/admin/rule-sets/${encodeURIComponent(id)}`,
+      { method: "PUT", body: JSON.stringify(body) },
+    ),
+  deleteRuleSet: (id: string, force = false) =>
+    request<{ ok: boolean; deleted: string }>(
+      `/api/admin/rule-sets/${encodeURIComponent(id)}${force ? "?force=true" : ""}`,
+      { method: "DELETE" },
+    ),
+  validateRuleSet: (body: { behavior: string; content: string }) =>
+    request<import("@shared/types").RuleSetValidation>("/api/admin/rule-sets/validate", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  importRuleFile: (file: File) =>
+    request<RuleDetail>(`/api/admin/rules/import?filename=${encodeURIComponent(file.name)}`, {
+      method: "POST",
+      headers: { "content-type": "application/octet-stream" },
+      body: file,
+    }),
   importRule: (payload: Record<string, unknown>) =>
     request<import("@shared/types").RuleDetail>("/api/admin/rules/import", {
       method: "POST",

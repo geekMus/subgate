@@ -676,15 +676,21 @@
   line-height: 1.5;
 }
 
+.el-button.st-el-icon-btn.st-dialog-fullscreen,
 .el-button.st-el-icon-btn.st-dialog-close {
   width: 34px;
   height: 34px;
-  margin: -4px -6px 0 0;
+  margin: -4px 0 0;
   border: 1px solid transparent;
   border-radius: 9px;
 }
 
+.el-button.st-el-icon-btn.st-dialog-close {
+  margin-right: -6px;
+}
+
 @media (hover: hover) and (pointer: fine) {
+  .el-button.st-el-icon-btn.st-dialog-fullscreen:hover,
   .el-button.st-el-icon-btn.st-dialog-close:hover {
     border-color: var(--st-line);
     background: var(--st-bg-soft);
@@ -705,7 +711,7 @@
   line-height: 1.65;
 }
 
-.st-el-dialog .st-dialog-body pre {
+.st-el-dialog .st-dialog-body pre:not(.sg-ce-backdrop) {
   font-size: 12px;
   line-height: 1.65;
 }
@@ -866,6 +872,7 @@
     width: 34px;
     height: 34px;
   }
+  .el-button.st-el-icon-btn.st-dialog-fullscreen,
   .el-button.st-el-icon-btn.st-dialog-close {
     width: 32px;
     height: 32px;
@@ -1104,10 +1111,10 @@
     width: 36px;
     height: 36px;
   }
+  .el-button.st-el-icon-btn.st-dialog-fullscreen,
   .el-button.st-el-icon-btn.st-dialog-close {
     width: 36px;
     height: 36px;
-    margin: -4px -6px 0 0;
   }
 
   .st-toolbar-card .el-button.st-btn,

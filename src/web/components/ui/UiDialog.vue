@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { t } from "@shared/i18n";
-import { X } from "lucide-vue-next";
+import { Maximize2, Minimize2, X } from "lucide-vue-next";
 import { computed, ref, useId, watch } from "vue";
+import { useDialogFullscreen } from "../../composables/useDialogFullscreen";
 import UiScrollArea from "./UiScrollArea.vue";
 
 const props = withDefaults(
@@ -10,11 +11,11 @@ const props = withDefaults(
     title: string;
     description?: string;
     size?: "sm" | "md" | "lg" | "xl";
-    fullscreen?: boolean;
+    fullscreenable?: boolean;
     fillHeight?: boolean;
     dialogClass?: string;
   }>(),
-  { size: "md", fullscreen: false, fillHeight: false, dialogClass: "" },
+  { size: "md", fullscreenable: false, fillHeight: false, dialogClass: "" },
 );
 
 const emit = defineEmits<{
@@ -23,6 +24,9 @@ const emit = defineEmits<{
 }>();
 
 const titleId = useId();
+const { fullscreen, toggleFullscreen, restore } = useDialogFullscreen(() => props.open);
+defineExpose({ restore });
+const fullscreenLabel = computed(() => fullscreen.value ? t("common.restoreWindow") : t("common.fullScreen"));
 const width = computed(() => {
   const widths = { sm: 440, md: 600, lg: 760, xl: 920 };
   return `${widths[props.size]}px`;
@@ -47,6 +51,7 @@ watch(
     :model-value="open"
     :width="width"
     :fullscreen="fullscreen"
+    :close-on-press-escape="!fullscreen"
     :show-close="false"
     align-center
     append-to-body
@@ -65,11 +70,22 @@ watch(
           <slot name="icon" />
           <div class="st-dialog-heading-copy">
             <h2 :id="titleId" class="st-dialog-title">{{ displayTitle }}</h2>
-            <p v-if="displayDescription" class="st-dialog-description">{{ displayDescription }}</p>
+            <p v-if="displayDescription && !fullscreen" class="st-dialog-description">{{ displayDescription }}</p>
           </div>
         </div>
         <div class="st-dialog-actions">
           <slot name="header-actions" />
+          <el-button
+            v-if="fullscreenable"
+            class="st-el-icon-btn st-dialog-fullscreen"
+            :title="fullscreenLabel"
+            :aria-label="fullscreenLabel"
+            :aria-pressed="fullscreen"
+            @click="toggleFullscreen"
+          >
+            <Minimize2 v-if="fullscreen" class="h-4 w-4" aria-hidden="true" />
+            <Maximize2 v-else class="h-4 w-4" aria-hidden="true" />
+          </el-button>
           <el-button
             class="st-el-icon-btn st-dialog-close"
             :aria-label="t('common.close')"

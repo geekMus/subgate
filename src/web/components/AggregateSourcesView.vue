@@ -18,7 +18,7 @@ import { computed, onMounted, reactive, ref } from "vue";
 import { api } from "../api";
 import { copyToClipboard } from "../clipboard";
 import { useCopyFeedback } from "../composables/useCopyFeedback";
-import { formatBytes, formatFullTime, formatTime } from "../format";
+import { formatBytes, formatFullTime, formatTime, subscriptionFormatLabel } from "../format";
 import AggNodesDialog from "./AggNodesDialog.vue";
 import AggSourceLogsDialog from "./AggSourceLogsDialog.vue";
 import AggUrlPreviewBar from "./AggUrlPreviewBar.vue";
@@ -27,6 +27,7 @@ import EmptyState from "./ui/EmptyState.vue";
 import UiButton from "./ui/UiButton.vue";
 import UiCollapse from "./ui/UiCollapse.vue";
 import UiDialog from "./ui/UiDialog.vue";
+import UiHelpTip from "./ui/UiHelpTip.vue";
 import UiPageLoading from "./ui/UiPageLoading.vue";
 import UiSegmented from "./ui/UiSegmented.vue";
 import UiSelect from "./ui/UiSelect.vue";
@@ -155,7 +156,8 @@ const filteredItems = computed(() => {
       item.name.toLowerCase().includes(q) ||
       item.host.toLowerCase().includes(q) ||
       item.note.toLowerCase().includes(q) ||
-      item.format.toLowerCase().includes(q)
+      item.format.toLowerCase().includes(q) ||
+      subscriptionFormatLabel(item.format).toLowerCase().includes(q)
     );
   });
   const sorted = [...list];
@@ -844,9 +846,9 @@ onMounted(() => {
                   <Rss class="h-4 w-4" />
                 </span>
                 <div class="min-w-0">
-                  <div class="flex items-center gap-1.5">
+                  <div class="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
                     <h3 class="truncate font-display text-[0.98rem] font-semibold text-ink">{{ item.name }}</h3>
-                    <span v-if="item.format" class="st-agg-fmt">{{ item.format }}</span>
+                    <span v-if="item.format" class="st-agg-fmt" :title="item.format">{{ subscriptionFormatLabel(item.format) }}</span>
                   </div>
                   <p class="mono truncate text-[11px] text-ink-3" :title="item.host">{{ sourceHostText(item) }}</p>
                 </div>
@@ -880,13 +882,13 @@ onMounted(() => {
                 <span class="text-[11.5px] font-medium text-ink-2">{{ t("admin.nodes") }}</span>
                 <ChevronRight class="h-3.5 w-3.5 text-ink-3" />
               </button>
-              <div class="flex shrink-0 items-center gap-1">
+              <div class="flex min-w-0 flex-wrap items-center justify-end gap-1">
                 <el-tag
                   v-if="item.pauseRefresh"
                   class="st-pill st-pill--compact st-pill--warn"
                   :title="t('sources.updatesPaused')"
                 >
-                  {{ t("sources.pauseUpdates") }}
+                  {{ t("sources.refreshPaused") }}
                 </el-tag>
                 <el-tag
                   class="st-pill st-pill--dot"
@@ -1051,8 +1053,11 @@ onMounted(() => {
           </p>
         </div>
         <div>
-          <label class="st-label">{{ t("sources.userAgentOptional") }}</label>
-          <el-input v-model="form.userAgent" maxlength="256" :placeholder="t('sources.leaveBlankUseClashVergeV2')" spellcheck="false" />
+          <div class="st-label st-label--help">
+            {{ t("sources.userAgentOptional") }}
+            <UiHelpTip :title="t('admin.clientIdentifierUa')" :text="t('sources.userAgentHelp')" example="clash-verge/v2.6.0" />
+          </div>
+          <el-input v-model="form.userAgent" :aria-label="t('sources.userAgentOptional')" maxlength="256" :placeholder="t('sources.leaveBlankUseClashVergeV2')" spellcheck="false" />
         </div>
         <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
@@ -1111,8 +1116,11 @@ onMounted(() => {
           </p>
         </div>
         <div>
-          <label class="st-label">{{ t("sources.sharedUserAgentOptional") }}</label>
-          <el-input v-model="importForm.userAgent" maxlength="256" :placeholder="t('sources.leaveBlankUseClashVergeV2')" spellcheck="false" />
+          <div class="st-label st-label--help">
+            {{ t("sources.sharedUserAgentOptional") }}
+            <UiHelpTip :title="t('admin.clientIdentifierUa')" :text="t('sources.userAgentHelp')" example="clash-verge/v2.6.0" />
+          </div>
+          <el-input v-model="importForm.userAgent" :aria-label="t('sources.sharedUserAgentOptional')" maxlength="256" :placeholder="t('sources.leaveBlankUseClashVergeV2')" spellcheck="false" />
         </div>
       </form>
       <template #footer>
@@ -1263,17 +1271,16 @@ onMounted(() => {
   color: var(--st-ink-3);
 }
 .st-agg-fmt {
-  flex: none;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   padding: 1px 5px;
   border: 1px solid var(--st-line);
   border-radius: 5px;
   background: var(--st-bg-soft);
   color: var(--st-ink-3);
-  font-family: var(--st-font-mono);
   font-size: 10px;
   font-weight: 600;
   line-height: 1.4;
-  text-transform: uppercase;
 }
 .st-agg-node-btn {
   display: inline-flex;

@@ -6,6 +6,7 @@ import { computed, ref, watch } from "vue";
 import { BLACKLIST_TYPE_META } from "../format";
 import UiButton from "./ui/UiButton.vue";
 import UiDialog from "./ui/UiDialog.vue";
+import UiHelpTip from "./ui/UiHelpTip.vue";
 import UiSelect from "./ui/UiSelect.vue";
 
 const props = withDefaults(
@@ -103,7 +104,11 @@ function handleSubmit() {
       </div>
 
       <div>
-        <label class="st-label st-label--required" for="quick-ban-pattern">{{ t("blacklist.contentBlock") }}</label>
+        <div class="st-label st-label--required st-label--help">
+          <label for="quick-ban-pattern">{{ t("blacklist.contentBlock") }}</label>
+          <UiHelpTip v-if="type === 'cidr'" :title="currentMeta.label" :text="t('admin.cidrHelp')" example="192.0.2.0/24" />
+          <UiHelpTip v-else-if="type === 'ua'" :title="currentMeta.label" :text="t('admin.clientIdentifierHelp')" example="python-requests" />
+        </div>
         <el-input
           id="quick-ban-pattern"
           v-model="pattern"
@@ -122,6 +127,7 @@ function handleSubmit() {
             v-for="opt in DURATION_OPTIONS"
             :key="opt.value"
             :variant="duration === opt.value ? 'soft' : 'quiet'"
+            class="!px-1"
             size="sm"
             block
             @click="duration = opt.value"

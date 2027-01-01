@@ -8,7 +8,9 @@ import {
   parseInlineMarkdown,
   parseMarkdownBlocks,
   parseSingleRelease,
+  sameReleaseVersion,
   sanitizeHttpUrl,
+  splitBreakingItemDetail,
 } from "../src/web/utils/releaseNotes";
 
 const REPO = "https://github.com/geekMus/subgate";
@@ -180,5 +182,51 @@ describe("classification and mergeReleaseNotes", () => {
       { key: "feature", count: 2 },
       { key: "fix", count: 1 },
     ]);
+  });
+
+  test("sameReleaseVersion ignores v prefix and rejects +dev builds", () => {
+    expect(sameReleaseVersion("v2026.12.31.3", "2026.12.31.3")).toBe(true);
+    expect(sameReleaseVersion("2026.12.31", "2026.12.31.1")).toBe(false);
+    expect(sameReleaseVersion("2026.12.31+dev", "2026.12.31")).toBe(false);
+    expect(sameReleaseVersion("2026.12.31", "2026.12.31+dev")).toBe(false);
+    expect(sameReleaseVersion("", "2026.12.31")).toBe(false);
+  });
+
+  test("splitBreakingItemDetail splits long parentheticals and preserves PR links", () => {
+    expect(splitBreakingItemDetail("移除旧协议（不再读取 `AGG_SOURCE_ORIGINS`） (#154)")).toEqual({
+      headline: "移除旧协议 (#154)",
+      detail: "不再读取 `AGG_SOURCE_ORIGINS`",
+    });
+    expect(splitBreakingItemDetail("默认启用节点脱敏（未保存脱敏开关的新实例默认要求受保护转换）")).toEqual({
+      headline: "默认启用节点脱敏",
+      detail: "未保存脱敏开关的新实例默认要求受保护转换",
+    });
+    expect(splitBreakingItemDetail("调整参数（简短） (#12)")).toEqual({
+      headline: "调整参数（简短） (#12)",
+      detail: null,
+    });
+  });
+
+  test("excludes standalone markdown tables from displayed item counts", () => {
+    const rel = note(
+      "2026.12.31",
+      [
+        "## ⚡ 性能改进",
+        "### 更新与运维",
+        "- 缓存 GitHub Releases 响应 10 分钟",
+        "",
+        "| 指标 | 调整前 | 调整后 |",
+        "| :--- | ---: | :---: |",
+        "| 查询 | 联网 | 命中缓存 |",
+      ].join("\n"),
+    );
+    const merged = mergeReleaseNotes([rel], 1, REPO);
+    expect(merged.totalItems).toBe(1);
+    expect(merged.sections[0].count).toBe(1);
+    expect(merged.sections[0].areas[0].itemCount).toBe(1);
+    const single = parseSingleRelease(rel, REPO);
+    expect(single.itemCount).toBe(1);
+    const plain = parseSingleRelease(note("2026.12.29", "- 一\n- 二\n\n补充段落"), REPO);
+    expect(plain.itemCount).toBe(3);
   });
 });

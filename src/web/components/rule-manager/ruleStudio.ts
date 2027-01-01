@@ -3,8 +3,54 @@ import type {
   RuleEntrySpec,
   RuleGroupSpec,
   RulePostprocessProfile,
+  RuleSetSummary,
   RuleSpec,
 } from "@shared/types";
+import { buildAbsolutePublicUrl } from "@shared/urlScheme";
+import { groupKindLabel, ruleTargetLabel } from "../../ruleCenterUi";
+import { groupReference, isFinalEntry } from "../../ruleGroups";
+
+export type RuleKindFilter = "all" | "inline" | "ruleset";
+
+export function matchesRuleGroup(entry: RuleEntrySpec, group: string): boolean {
+  if (group === "__all__") return true;
+  if (group === "__final__") return isFinalEntry(entry);
+  return entry.target.trim() === group;
+}
+
+export function matchesRuleKind(entry: RuleEntrySpec, filter: RuleKindFilter): boolean {
+  if (filter === "all") return true;
+  if (filter === "ruleset") return entry.kind === "url" || entry.kind === "ruleset";
+  return entry.kind === "inline";
+}
+
+export function remoteRuleSetName(value: string): string {
+  try {
+    const url = new URL(value);
+    const file = url.pathname.split("/").filter(Boolean).pop();
+    return file ? decodeURIComponent(file) : url.hostname;
+  } catch {
+    return "";
+  }
+}
+
+export function editorRuleSets(sets: RuleSetSummary[], baseUrl: string): Map<string, RuleSetSummary> {
+  const result = new Map<string, RuleSetSummary>();
+  for (const item of sets) {
+    const url = buildAbsolutePublicUrl(item.iniUrl, baseUrl, "");
+    const iniUrl = /^https?:\/\//i.test(url) ? url : "";
+    result.set(item.id.toLowerCase(), { ...item, iniUrl });
+  }
+  return result;
+}
+
+// Only the rendered view uses public addresses. Editing, inspection and backups need the original IDs.
+export function previewIni(ini: string, sets: ReadonlyMap<string, RuleSetSummary>): string {
+  return ini.replace(/^(ruleset=[^,\r\n]*,)ruleset:([^\r\n]+)$/gm, (line, prefix: string, id: string) => {
+    const url = sets.get(id.trim().toLowerCase())?.iniUrl;
+    return url ? prefix + url : line;
+  });
+}
 
 export interface RuleDraftSnapshot {
   name: string;
@@ -32,7 +78,6 @@ export type RuleDiffRevertTarget =
   | { type: "entryOrder" }
   | { type: "group"; groupName: string }
   | { type: "groupOrder" }
-  | { type: "extraRules" }
   | { type: "profile" };
 
 export interface RuleDiffItem {
@@ -58,25 +103,6 @@ export interface RuleForkPayload {
   content?: string;
   name?: string;
 }
-
-export const RULE_TYPE_OPTIONS = [
-  { value: "DOMAIN-SUFFIX", label: "DOMAIN-SUFFIX" },
-  { value: "DOMAIN", label: "DOMAIN" },
-  { value: "DOMAIN-KEYWORD", label: "DOMAIN-KEYWORD" },
-  { value: "IP-CIDR", label: "IP-CIDR" },
-  { value: "IP-CIDR6", label: "IP-CIDR6" },
-  { value: "GEOIP", label: "GEOIP" },
-  { value: "DST-PORT", label: "DST-PORT" },
-  { value: "PROCESS-NAME", label: "PROCESS-NAME" },
-  { value: "FINAL", label: "FINAL" },
-];
-
-export const GROUP_KIND_OPTIONS = [
-  { value: "select", label: "select" },
-  { value: "url-test", label: "url-test" },
-  { value: "fallback", label: "fallback" },
-  { value: "load-balance", label: "load-balance" },
-];
 
 export const BUILTIN_GROUP_TARGETS = ["DIRECT", "REJECT", "PASS"];
 
@@ -191,20 +217,17 @@ export function cloneData<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
 }
 
-export function isFinalEntry(entry: Pick<RuleEntrySpec, "value" | "kind">): boolean {
-  if (entry.kind === "url") return false;
-  const trimmed = entry.value.trim().replace(/^\[\]/, "");
-  return /^(FINAL|MATCH)(?:\s|,|$)/i.test(trimmed);
-}
-
 export function createEntryId(prefix = "custom"): string {
   const rand = Math.random().toString(36).slice(2, 7);
   return `${prefix}-${Date.now().toString(36)}-${rand}`;
 }
 
-export function createEmptyEntry(kind: "inline" | "url", target: string): RuleEntrySpec {
+export function createEmptyEntry(
+  kind: "inline" | "url" | "ruleset",
+  target: string,
+): RuleEntrySpec {
   return {
-    id: createEntryId(kind === "url" ? "rs" : "rule"),
+    id: createEntryId(kind === "url" ? "rs" : kind === "ruleset" ? "ls" : "rule"),
     target: target || "DIRECT",
     value: "",
     kind,
@@ -228,9 +251,9 @@ export function createEmptyGroup(name = ""): RuleGroupSpec {
 export function insertEntriesBeforeFinal(
   entries: RuleEntrySpec[],
   incoming: RuleEntrySpec[],
+  legacy: ReturnType<typeof expandLegacyEntries> = null,
 ): number {
-  const finalIndex = entries.findIndex((item) => isFinalEntry(item));
-  const at = finalIndex >= 0 ? finalIndex : entries.length;
+  const at = legacyBlockStart(entries, legacy) ?? insertIndexBeforeFinal(entries);
   entries.splice(at, 0, ...incoming);
   return at;
 }
@@ -250,41 +273,37 @@ export function parseBulkRuleText(
     let line = rawLine.trim();
     if (!line || line.startsWith("#") || line.startsWith(";")) continue;
 
-    // Handle subconverter ruleset=TARGET,VALUE
-    if (/^ruleset\s*=/i.test(line)) {
-      const rest = line.slice(line.indexOf("=") + 1).trim();
-      const comma = rest.indexOf(",");
-      if (comma <= 0) {
-        skipped += 1;
-        continue;
+    // Accept both INI references and bare rule set addresses or local IDs.
+    const ini = /^ruleset\s*=/i.test(line);
+    if (ini || /^(?:https?:\/\/|ruleset:)/i.test(line)) {
+      let target = defaultTarget;
+      let value = line;
+      if (ini) {
+        const rest = line.slice(line.indexOf("=") + 1).trim();
+        const comma = rest.indexOf(",");
+        if (comma <= 0) {
+          skipped += 1;
+          continue;
+        }
+        target = rest.slice(0, comma).trim() || defaultTarget;
+        value = rest.slice(comma + 1).trim();
       }
-      const target = rest.slice(0, comma).trim() || defaultTarget;
-      const value = rest.slice(comma + 1).trim();
-      const kind: "url" | "inline" = /^https?:\/\//i.test(value) ? "url" : "inline";
-      const cleanVal = kind === "inline" ? value.replace(/^\[\]/, "") : value;
-      if (!cleanVal) {
-        skipped += 1;
-        continue;
+      let kind = "inline";
+      if (/^https?:\/\//i.test(value)) {
+        kind = "url";
+      } else if (/^ruleset:/i.test(value)) {
+        kind = "ruleset";
+        value = value.slice("ruleset:".length).trim().toLowerCase();
+      } else {
+        value = value.replace(/^\[\]/, "").trim();
       }
-      const key = `${kind}|${target}|${cleanVal}`;
-      if (seen.has(key)) {
-        skipped += 1;
-        continue;
-      }
-      seen.add(key);
-      out.push({ id: createEntryId(kind === "url" ? "rs" : "rule"), target, value: cleanVal, kind, enabled: true });
-      continue;
-    }
-
-    // Handle bare URL as ruleset
-    if (/^https?:\/\//i.test(line)) {
-      const key = `url|${defaultTarget}|${line}`;
-      if (seen.has(key)) {
+      const key = [kind, target, value].join("|");
+      if (!value || seen.has(key)) {
         skipped += 1;
         continue;
       }
       seen.add(key);
-      out.push({ id: createEntryId("rs"), target: defaultTarget, value: line, kind: "url", enabled: true });
+      out.push({ id: createEntryId(kind === "inline" ? "rule" : "rs"), target, value, kind, enabled: true });
       continue;
     }
 
@@ -352,32 +371,58 @@ export function parseBulkRuleText(
   return { entries: out, skipped };
 }
 
-export function formatExtraRuleParts(rule: string): { value: string; target: string } {
-  const parts = rule.split(",").map((p) => p.trim());
-  if (parts.length < 3) return { value: rule.trim(), target: "" };
-  const last = parts[parts.length - 1] ?? "";
-  if (last.toLowerCase() === "no-resolve" && parts.length >= 4) {
-    return {
-      target: parts[parts.length - 2] ?? "",
-      value: [...parts.slice(0, parts.length - 2), last].join(","),
-    };
+// Older profiles appended Clash lines just before the first enabled fallback.
+// Present those lines in the same order as ordinary, individually editable entries.
+export function expandLegacyEntries(spec: RuleSpec, profile: RulePostprocessProfile) {
+  const originals = profile.extraRules;
+  if (!originals?.length) return null;
+  const used = new Set(spec.entries.map((entry) => entry.id));
+  const entries: RuleEntrySpec[] = [];
+  for (const raw of originals) {
+    if (!raw.trim()) continue;
+    const parts = raw.split(",").map((part) => part.trim());
+    const [target] = parts.splice(2, 1);
+    let index = entries.length + 1;
+    while (used.has(`legacy-${index}`)) index += 1;
+    const id = `legacy-${index}`;
+    used.add(id);
+    entries.push({
+      id,
+      kind: "inline",
+      enabled: true,
+      value: parts.join(","),
+      target: target ?? "",
+    });
   }
-  return {
-    target: last,
-    value: parts.slice(0, parts.length - 1).join(","),
-  };
+  const at = insertIndexBeforeFinal(spec.entries);
+  spec.entries.splice(at, 0, ...entries);
+  profile.extraRules = [];
+  return { originals, entries: cloneData(entries) };
 }
 
-export function composeExtraRule(value: string, target: string): string {
-  const v = value.trim();
-  const tg = target.trim();
-  if (!v) return "";
-  if (!tg) return v;
-  const parts = v.split(",").map((p) => p.trim()).filter(Boolean);
-  if (parts.length >= 2 && parts[parts.length - 1]?.toLowerCase() === "no-resolve") {
-    return [...parts.slice(0, parts.length - 1), tg, "no-resolve"].join(",");
-  }
-  return `${v},${tg}`;
+function insertIndexBeforeFinal(entries: RuleEntrySpec[]) {
+  const index = entries.findIndex((entry) => entry.enabled && isFinalEntry(entry));
+  return index < 0 ? entries.length : index;
+}
+
+// Static insertions go before the original block, which stays private until edited or reordered.
+function legacyBlockStart(entries: RuleEntrySpec[], legacy: ReturnType<typeof expandLegacyEntries>) {
+  if (!legacy) return null;
+  const start = insertIndexBeforeFinal(entries) - legacy.entries.length;
+  if (start < 0 || legacy.entries.some((entry, index) => !sameEntry(entry, entries[start + index]!))) return null;
+  return start;
+}
+
+export function preserveLegacyEntries(
+  spec: RuleSpec,
+  profile: RulePostprocessProfile,
+  legacy: ReturnType<typeof expandLegacyEntries>,
+) {
+  if (!legacy) return;
+  const start = legacyBlockStart(spec.entries, legacy);
+  if (start === null) return;
+  spec.entries.splice(start, legacy.entries.length);
+  profile.extraRules = [...legacy.originals];
 }
 
 export function suggestTemplateTarget(
@@ -422,6 +467,10 @@ export function formatRegionPreview(
     list.push(fallbackName.trim() || t("ruleEditor.otherNodes"));
   }
   return list;
+}
+
+function sameEntry(a: RuleEntrySpec, b: RuleEntrySpec) {
+  return a.id === b.id && a.kind === b.kind && a.enabled === b.enabled && a.value === b.value && a.target === b.target;
 }
 
 function sameStringArray(a: string[], b: string[]): boolean {
@@ -491,20 +540,18 @@ export function computeRuleDiff(
         kind: "added",
         section: "entry",
         label: entry.value || t("ruleEditor.emptyRule"),
-        detail: `→ ${entry.target}`,
+        detail: `→ ${ruleTargetLabel(entry.target)}`,
         revertTarget: { type: "entry", entryId: entry.id },
       });
-    } else if (
-      prev.value !== entry.value ||
-      prev.target !== entry.target ||
-      prev.enabled !== entry.enabled ||
-      prev.kind !== entry.kind
-    ) {
+    } else if (!sameEntry(prev, entry)) {
+      const target = ruleTargetLabel(entry.target);
+      const change = prev.target === entry.target ? target : `${ruleTargetLabel(prev.target)} → ${target}`;
+      const state = entry.enabled ? t("admin.enable") : t("admin.disable");
       items.push({
         kind: "modified",
         section: "entry",
         label: entry.value || prev.value || t("ruleEditor.emptyRule"),
-        detail: `${prev.target} → ${entry.target}${prev.enabled !== entry.enabled ? (entry.enabled ? ` (${t("admin.enable")})` : ` (${t("admin.disable")})`) : ""}`,
+        detail: prev.enabled === entry.enabled ? change : `${change} · ${state}`,
         revertTarget: { type: "entry", entryId: entry.id },
       });
     }
@@ -515,7 +562,7 @@ export function computeRuleDiff(
         kind: "removed",
         section: "entry",
         label: prev.value || t("ruleEditor.emptyRule"),
-        detail: `→ ${prev.target}`,
+        detail: `→ ${ruleTargetLabel(prev.target)}`,
         revertTarget: { type: "entry", entryId: prev.id },
       });
     }
@@ -543,7 +590,7 @@ export function computeRuleDiff(
         kind: "added",
         section: "group",
         label: group.name,
-        detail: group.kind,
+        detail: groupKindLabel(group.kind),
         revertTarget: { type: "group", groupName: group.name },
       });
     } else if (!sameGroup(prev, group)) {
@@ -551,7 +598,9 @@ export function computeRuleDiff(
         kind: "modified",
         section: "group",
         label: group.name,
-        detail: `${prev.kind} → ${group.kind}`,
+        detail: prev.kind === group.kind
+          ? t("ruleEditor.groupSettingsChanged")
+          : `${groupKindLabel(prev.kind)} → ${groupKindLabel(group.kind)}`,
         revertTarget: { type: "group", groupName: group.name },
       });
     }
@@ -562,7 +611,7 @@ export function computeRuleDiff(
         kind: "removed",
         section: "group",
         label: prev.name,
-        detail: prev.kind,
+        detail: groupKindLabel(prev.kind),
         revertTarget: { type: "group", groupName: prev.name },
       });
     }
@@ -580,21 +629,7 @@ export function computeRuleDiff(
     });
   }
 
-  if (!sameStringArray(base.profile.extraRules, current.profile.extraRules)) {
-    const baseExtra = base.profile.extraRules.length;
-    const currExtra = current.profile.extraRules.length;
-    items.push({
-      kind: "modified",
-      section: "policy",
-      label: t("inspection.dynamicExtraRules"),
-      detail: `${baseExtra} → ${currExtra}`,
-      revertTarget: { type: "extraRules" },
-    });
-  }
-
-  const baseProfileRest = { ...base.profile, extraRules: [] };
-  const currProfileRest = { ...current.profile, extraRules: [] };
-  if (JSON.stringify(baseProfileRest) !== JSON.stringify(currProfileRest)) {
+  if (JSON.stringify(base.profile) !== JSON.stringify(current.profile)) {
     items.push({
       kind: "modified",
       section: "policy",
@@ -622,21 +657,17 @@ export function renameGroupInSpec(
   const to = newName.trim();
   if (!from || !to || from === to) return next;
 
+  const renameMember = (member: string) => groupReference(member) === from ? `[]${to}` : member;
   for (const group of next.groups) {
     if (group.name.trim() === from) {
       group.name = to;
     }
-    group.members = group.members.map((member) => {
-      const m = member.trim();
-      if (m === `[]${from}`) return `[]${to}`;
-      if (m === from) return to;
-      return member;
-    });
+    group.members = group.members.map(renameMember);
     if (group.raw) {
       const segs = group.raw.split("`");
       if (segs[0]?.trim() === from) segs[0] = to;
       group.raw = segs
-        .map((seg, idx) => (idx >= 2 && seg.trim() === `[]${from}` ? `[]${to}` : seg))
+        .map((seg, idx) => (idx >= 2 ? renameMember(seg) : seg))
         .join("`");
     } else {
       group.raw = serializeGroupRaw(group);

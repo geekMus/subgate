@@ -3,7 +3,6 @@
   "addRulesQuicklyRequestLogsOverview": "Add rules quickly from Request Logs, Overview, or Subscription Insights, or click \"Add Rule\".",
   "automatic": "Automatic",
   "blockCount": "Block Count",
-  "clientUa": "Client UA",
   "confirmAdd": "Confirm Add",
   "confirmDelete": "Delete rule \"{pattern}\"? Matching requests will no longer be blocked.",
   "contentBlock": "Content to Block",

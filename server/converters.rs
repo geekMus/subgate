@@ -142,6 +142,16 @@ impl ConverterRecord {
         self.docker_config_json =
             serde_json::to_string(&cfg.normalized()).unwrap_or_else(|_| "{}".into());
     }
+
+    fn set_created_container(&mut self, id: String, name: String) {
+        self.container_id = id;
+        self.container_name = name;
+        // An old container with an unspecified policy still uses the old default until replaced.
+        let mut cfg = self.docker_config();
+        if cfg.apply_restart_default() {
+            self.set_docker_config(&cfg);
+        }
+    }
 }
 
 const MAX_CONVERTER_TASKS: usize = 40;
@@ -503,7 +513,7 @@ fn accepted_task(task: Value) -> Response {
         .into_response()
 }
 
-pub const DOCKER_DEFAULT_RESTART_POLICY: &str = "no";
+pub const DOCKER_DEFAULT_RESTART_POLICY: &str = "unless-stopped";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase", default)]
@@ -550,6 +560,14 @@ impl DockerConfig {
         cfg.ip_address = cfg.ip_address.trim().to_string();
         cfg.restart_policy = cfg.restart_policy.trim().to_ascii_lowercase();
         cfg
+    }
+
+    fn apply_restart_default(&mut self) -> bool {
+        if !self.restart_policy.is_empty() {
+            return false;
+        }
+        self.restart_policy = DOCKER_DEFAULT_RESTART_POLICY.into();
+        true
     }
 }
 
@@ -658,10 +676,10 @@ fn normalize_docker_config(raw: DockerConfig) -> Result<DockerConfig, String> {
             return Err(format!("额外 Hosts #{} 的 IP 无效（可使用 IP 或 host-gateway）", index + 1));
         }
     }
-    cfg.restart_policy = match cfg.restart_policy.as_str() {
-        "" | "no" | "always" | "unless-stopped" | "on-failure" => cfg.restart_policy.clone(),
-        _ => return Err("重启策略仅支持 no、on-failure、always、unless-stopped".into()),
-    };
+    cfg.apply_restart_default();
+    if !matches!(cfg.restart_policy.as_str(), "no" | "always" | "unless-stopped" | "on-failure") {
+        return Err("请选择有效的重启策略".into());
+    }
     Ok(cfg)
 }
 
@@ -758,7 +776,8 @@ fn build_container_create_body(
     container_name: &str,
     network: &str,
 ) -> Value {
-    let cfg = inst.docker_config();
+    let mut cfg = inst.docker_config();
+    cfg.apply_restart_default();
     let mut env_pairs = inst.env();
     env_pairs.insert("SUBGATE_MANAGED_INSTANCE".into(), inst.name.clone());
     let mut env_vec: Vec<String> = env_pairs
@@ -792,14 +811,9 @@ fn build_container_create_body(
             items.push(binding);
         }
     }
-    let restart_policy = if cfg.restart_policy.is_empty() {
-        DOCKER_DEFAULT_RESTART_POLICY
-    } else {
-        cfg.restart_policy.as_str()
-    };
     let mut host_config = json!({
         "NetworkMode": network,
-        "RestartPolicy": { "Name": restart_policy },
+        "RestartPolicy": { "Name": cfg.restart_policy },
     });
     if let Some(obj) = host_config.as_object_mut() {
         if !cfg.mounts.is_empty() {
@@ -2039,8 +2053,7 @@ async fn start_container_instance(
         cleanup_container(&docker, &container_id).await;
         return Err(format!("容器启动后健康检查失败：{err}"));
     }
-    inst.container_id = container_id;
-    inst.container_name = container_name;
+    inst.set_created_container(container_id, container_name);
     inst.image_id = image_id;
     inst.current_digest = digest;
     reporter.stage("backend", "登记托管后端", "同步托管后端并启用流量");
@@ -2260,8 +2273,7 @@ async fn update_instance_inner(
     inst.previous_image = old.image.clone();
     inst.previous_digest = old.current_digest.clone();
     inst.previous_image_id = old.image_id.clone();
-    inst.container_id = new_container_id;
-    inst.container_name = new_container_name;
+    inst.set_created_container(new_container_id, new_container_name);
     inst.image_id = new_image_id;
     inst.current_digest = remote_digest.clone();
     inst.status = "running".into();
@@ -2464,8 +2476,7 @@ async fn rollback_instance_inner(
     inst.previous_image = old.image.clone();
     inst.previous_digest = old.current_digest.clone();
     inst.previous_image_id = old.image_id.clone();
-    inst.container_id = new_container_id;
-    inst.container_name = new_container_name;
+    inst.set_created_container(new_container_id, new_container_name);
     inst.image_id = target_image_id;
     inst.current_digest = old.previous_digest.clone();
     inst.status = "running".into();
@@ -2978,8 +2989,7 @@ async fn reconfigure_docker_instance_locked(
         let _ = save_instance(state, &mut failed).await;
         return Err(failed.last_error);
     }
-    candidate.container_id = new_container_id.clone();
-    candidate.container_name = new_container_name;
+    candidate.set_created_container(new_container_id.clone(), new_container_name);
     candidate.image_id = image_id;
     candidate.status = "running".into();
     candidate.last_error = String::new();
@@ -4332,9 +4342,9 @@ mod tests {
     }
 
     #[test]
-    fn docker_config_preserves_unspecified_values_and_accepts_ipv6_host_ip() {
+    fn docker_config_defaults_restart_policy_and_accepts_ipv6_host_ip() {
         let normalized_empty = normalize_docker_config(DockerConfig::default()).unwrap();
-        assert!(normalized_empty.restart_policy.is_empty());
+        assert_eq!(normalized_empty.restart_policy, "unless-stopped");
         assert!(normalized_empty.mounts.is_empty());
         assert!(normalized_empty.ports.is_empty());
         assert!(normalized_empty.network.is_empty());
@@ -4349,9 +4359,20 @@ mod tests {
             "subgate-conv-default-8-1",
             "bridge",
         );
-        assert_eq!(body["HostConfig"]["RestartPolicy"]["Name"], "no");
+        assert_eq!(body["HostConfig"]["RestartPolicy"]["Name"], "unless-stopped");
         assert!(body["HostConfig"].get("Binds").is_none());
         assert!(body["HostConfig"].get("PortBindings").is_none());
+
+        for (stored, expected) in [("", "unless-stopped"), ("  ", "unless-stopped"), (" NO ", "no")] {
+            let config = DockerConfig { restart_policy: stored.into(), ..Default::default() };
+            inst.set_docker_config(&config);
+            let body = build_container_create_body(&inst, "sha256:image", "conv-default", "bridge");
+            assert_eq!(body["HostConfig"]["RestartPolicy"]["Name"], expected);
+            assert_eq!(inst.docker_config().restart_policy, stored.trim().to_ascii_lowercase());
+            inst.set_created_container("container-id".into(), "conv-default".into());
+            assert_eq!(inst.docker_config().restart_policy, expected);
+            assert_eq!(normalize_docker_config(config).unwrap().restart_policy, expected);
+        }
 
         let mut cfg = sample_config();
         cfg.ports[0].host_ip = "2001:db8::10".into();

@@ -33,9 +33,11 @@ import {
   requestUrlOf,
   sanitizeConfigUrl,
   sanitizeLogUrl,
+  subscriptionFormatLabel,
 } from "../format";
 import { ipGeoText } from "../ipGeo";
 import CodeViewer from "./ui/CodeViewer.vue";
+import UiHelpTip from "./ui/UiHelpTip.vue";
 
 const props = defineProps<{
   log: RequestLogRecord;
@@ -197,8 +199,15 @@ async function copyText(text: string, label = "", key = "") {
     <section v-if="log.attempts && log.attempts.length > 0" class="log-section">
       <header class="log-section-head">
         <span class="log-section-icon log-tone--blue"><Server class="h-3.5 w-3.5" /></span>
-        <h3 class="log-section-title">{{ t("logs.backendAttempts") }}</h3>
-        <span class="log-count">{{ t("admin.times", { count: log.attempts.length }) }}</span>
+        <h3 class="log-section-title">
+          {{ log.failover ? t("logs.failoverCount", { count: log.attemptCount }) : t("logs.backendAttempts") }}
+        </h3>
+        <UiHelpTip
+          v-if="log.failover"
+          :title="t('common.failover')"
+          :text="t('logs.failoverTriedCountBackend', { count: log.attemptCount })"
+        />
+        <span v-else class="log-count">{{ t("admin.times", { count: log.attempts.length }) }}</span>
       </header>
       <div class="log-card">
         <div v-for="(attempt, idx) in log.attempts" :key="idx" class="log-attempt-row">
@@ -285,11 +294,21 @@ async function copyText(text: string, label = "", key = "") {
             <dd class="mono">{{ log.method }}</dd>
           </div>
           <div class="log-info-item">
-            <dt>{{ t("logs.targetFormat") }}</dt>
-            <dd class="mono">{{ log.target || "—" }}</dd>
+            <dt class="st-label st-label--help">
+              {{ t("logs.targetFormat") }}
+              <UiHelpTip
+                v-if="log.target"
+                :title="t('logs.targetFormat')"
+                :text="t('logs.targetValueHelp', { value: log.target })"
+              />
+            </dt>
+            <dd :title="log.target">{{ subscriptionFormatLabel(log.target) || "—" }}</dd>
           </div>
           <div class="log-info-item log-info-item--wide">
-            <dt>User-Agent</dt>
+            <dt class="st-label st-label--help">
+              {{ t("admin.clientIdentifierUa") }}
+              <UiHelpTip :title="t('admin.clientIdentifierUa')" :text="t('admin.clientIdentifierHelp')" />
+            </dt>
             <dd class="mono">{{ log.userAgent || "—" }}</dd>
           </div>
         </dl>

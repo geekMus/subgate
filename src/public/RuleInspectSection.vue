@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { acceptLanguage, t } from "@shared/i18n";
+import { ruleTargetLabel } from "../web/ruleCenterUi";
 import { resolvePublicApiError } from "./errorMessages";
 import { tagStyle } from "@shared/remoteConfig";
 import type { RuleInspectTarget, RuleInspection } from "@shared/types";
@@ -518,7 +519,7 @@ onMounted(async () => {
               <span>{{ t("publicTools.matchedTotalCapabilitiesMatched", { matched: matchedCapabilitiesCount, total: report.capabilities.length }) }}</span>
               <template v-if="report.summary.finalTarget">
                 <span aria-hidden="true">·</span>
-                <span>{{ t("publicTools.finalTarget") }}<code>{{ report.summary.finalTarget }}</code></span>
+                <span>{{ t("publicTools.finalTarget") }}<code :title="report.summary.finalTarget">{{ ruleTargetLabel(report.summary.finalTarget) }}</code></span>
               </template>
             </p>
           </div>

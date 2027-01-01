@@ -1,5 +1,4 @@
 <script setup lang="ts">
-defineOptions({ inheritAttrs: false });
 import { t } from "@shared/i18n";
 import type { RuleIssue, RulePreview, RuleValidation } from "@shared/types";
 import { ElAutocomplete } from "element-plus/es/components/autocomplete/index";
@@ -13,7 +12,6 @@ import {
   GitCompare,
   LocateFixed,
   Maximize2,
-  Minimize2,
   RefreshCw,
   RotateCcw,
   ScanSearch,
@@ -22,7 +20,9 @@ import {
 } from "lucide-vue-next";
 import { computed, ref } from "vue";
 import { POPUP_OFFSET } from "../../popupOffset";
-import { ruleFieldLabel, ruleIssueText } from "../../ruleCenterUi";
+import { ruleFieldLabel, ruleIssueText, ruleTargetLabel } from "../../ruleCenterUi";
+import RuleTabs from "./RuleTabs.vue";
+import { vRuleReveal } from "./ruleMotion";
 import type { RuleDiffItem, RuleDiffSummary } from "./ruleStudio";
 import CodeViewer from "../ui/CodeViewer.vue";
 import UiButton from "../ui/UiButton.vue";
@@ -67,7 +67,7 @@ const emit = defineEmits<{
   runValidate: [];
   refreshPreview: [];
   locateIssue: [issue: RuleIssue];
-  locateRuleValue: [ruleValue: string];
+  locatePolicy: [];
   locateEntryId: [entryId: string];
   revertDiffItem: [item: RuleDiffItem];
   revertAllDiff: [];
@@ -75,6 +75,7 @@ const emit = defineEmits<{
 }>();
 
 const activeTab = ref<DiagTab>("validate");
+defineExpose({ iniActive: computed(() => activeTab.value === "ini") });
 
 const routePresets = computed<RoutePresetItem[]>(() => [
   { value: "www.google.com", desc: t("ruleHistory.globalSearch") },
@@ -107,20 +108,23 @@ function handlePresetSelect(item: Record<string, unknown>) {
 const issues = computed(() => props.validation?.issues ?? []);
 const errorCount = computed(() => issues.value.filter((i) => i.severity === "error").length);
 const warningCount = computed(() => issues.value.filter((i) => i.severity === "warning").length);
+const validationTitle = computed(() => {
+  if (props.validating) return t("ruleHistory.validating");
+  if (props.validationError) return t("shell.checkFailed");
+  if (!props.validation) return t("ruleHistory.waitingValidate");
+  return props.validation.ok
+    ? t("admin.verificationPassed")
+    : t("ruleHistory.errorsErrorsWarningsWarnings", { errors: errorCount.value, warnings: warningCount.value });
+});
 const totalChanges = computed(
   () => props.diff.addedCount + props.diff.removedCount + props.diff.modifiedCount,
 );
 
 const routeKindLabel = computed(() => {
   const kind = props.preview?.routeTest?.kind;
-  if (kind === "extra") return t("common.dynamicExtras");
   if (kind === "final") return t("admin.fallbackRule");
   return t("common.inlineRules");
 });
-
-const tabIndex = computed(() =>
-  activeTab.value === "validate" ? 0 : activeTab.value === "diff" ? 1 : 2,
-);
 
 function switchTab(tab: DiagTab) {
   activeTab.value = tab;
@@ -130,14 +134,19 @@ function switchTab(tab: DiagTab) {
 function handleDiffRowClick(item: RuleDiffItem) {
   if (item.revertTarget.type === "entry" && item.kind !== "removed") {
     emit("locateEntryId", item.revertTarget.entryId);
+  } else if (item.revertTarget.type === "profile") {
+    emit("locatePolicy");
   }
 }
 
 const iniCode = computed(() => props.preview?.renderedIni ?? "");
 const iniLineCount = computed(() => (iniCode.value ? iniCode.value.split(/\r?\n/).length : 0));
 
+const iniEmptyText = computed(() => props.previewLoading
+  ? t("ruleHistory.generatingPreview")
+  : props.validationError || t("ruleHistory.noPreviewAvailable"),
+);
 const iniDialogOpen = ref(false);
-const iniFullscreen = ref(false);
 const iniDialogDescription = computed(() =>
   iniLineCount.value
     ? t("ruleHistory.countLinesFullRenderedOutput", { count: iniLineCount.value })
@@ -146,13 +155,12 @@ const iniDialogDescription = computed(() =>
 
 function openIniDialog() {
   if (!iniLineCount.value) return;
-  iniFullscreen.value = false;
   iniDialogOpen.value = true;
 }
 </script>
 
 <template>
-  <aside class="sg-diag-panel" v-bind="$attrs" :aria-label="t('ruleHistory.liveDiagnosticsRouteTest')">
+  <aside class="sg-diag-panel" :aria-label="t('ruleHistory.liveDiagnosticsRouteTest')">
     <section class="sg-diag-route">
       <div class="sg-diag-route-head">
         <span class="sg-diag-route-title">
@@ -219,15 +227,15 @@ function openIniDialog() {
               <span class="sg-route-kind-pill">{{ routeKindLabel }}</span>
               <ArrowRight class="h-3 w-3 shrink-0 text-ink-3" aria-hidden="true" />
               <span class="sg-route-target-name" :title="preview.routeTest.target ?? ''">
-                {{ preview.routeTest.target }}
+                {{ ruleTargetLabel(preview.routeTest.target ?? "") }}
               </span>
               <button
-                v-if="preview.routeTest.rule"
+                v-if="preview.routeTest.entryId"
                 type="button"
                 class="sg-locate-btn"
                 :title="t('ruleHistory.locateList')"
                 :aria-label="t('ruleHistory.locateList')"
-                @click="emit('locateRuleValue', preview.routeTest.rule)"
+                @click="emit('locateEntryId', preview.routeTest.entryId)"
               >
                 <LocateFixed class="h-3.5 w-3.5" />
                 <span>{{ t("ruleHistory.locate") }}</span>
@@ -238,7 +246,7 @@ function openIniDialog() {
             </p>
           </template>
           <p v-else class="sg-route-miss-text">
-            {{ t("ruleHistory.noInlineDynamicExtraRuleCould") }}
+            {{ t("ruleHistory.noInlineMatch") }}
           </p>
           <p
             v-if="preview.routeTest.validInput && preview.routeTest.skippedRulesets > 0"
@@ -250,17 +258,12 @@ function openIniDialog() {
       </Transition>
     </section>
 
-    <div class="sg-diag-tabs" role="tablist">
-      <span
-        class="sg-diag-tab-indicator"
-        :style="{ transform: `translateX(${tabIndex * 100}%)` }"
-        aria-hidden="true"
-      />
+    <RuleTabs class="sg-diag-tabs" :aria-label="t('rules.diagnostics')">
       <button
         type="button"
         role="tab"
         class="sg-diag-tab"
-        :class="{ 'is-active': activeTab === 'validate' }"
+        :tabindex="activeTab === 'validate' ? 0 : -1"
         :aria-selected="activeTab === 'validate'"
         @click="switchTab('validate')"
       >
@@ -278,7 +281,7 @@ function openIniDialog() {
         type="button"
         role="tab"
         class="sg-diag-tab"
-        :class="{ 'is-active': activeTab === 'diff' }"
+        :tabindex="activeTab === 'diff' ? 0 : -1"
         :aria-selected="activeTab === 'diff'"
         @click="switchTab('diff')"
       >
@@ -290,38 +293,28 @@ function openIniDialog() {
         type="button"
         role="tab"
         class="sg-diag-tab"
-        :class="{ 'is-active': activeTab === 'ini' }"
+        :tabindex="activeTab === 'ini' ? 0 : -1"
         :aria-selected="activeTab === 'ini'"
         @click="switchTab('ini')"
       >
         <FileText class="h-3.5 w-3.5 shrink-0" />
         <span>INI</span>
       </button>
-    </div>
+    </RuleTabs>
 
-    <UiScrollArea class="sg-diag-body">
+    <UiScrollArea v-rule-reveal="activeTab" class="sg-diag-body">
       <div v-if="activeTab === 'validate'" class="sg-diag-pane">
           <div
             class="sg-val-banner"
             :class="{
               'is-ok': Boolean(validation?.ok),
-              'is-err': Boolean(validation && !validation.ok),
+              'is-err': Boolean(validationError || (validation && !validation.ok)),
             }"
           >
             <CheckCircle2 v-if="validation?.ok" class="h-4 w-4 shrink-0 sg-val-icon" />
             <CircleAlert v-else class="h-4 w-4 shrink-0 sg-val-icon" />
             <div class="min-w-0 flex-1">
-              <p class="sg-val-title">
-                {{
-                  validating
-                    ? t("ruleHistory.validating")
-                    : validation
-                      ? validation.ok
-                        ? t("admin.verificationPassed")
-                        : t("ruleHistory.errorsErrorsWarningsWarnings", { errors: errorCount, warnings: warningCount })
-                      : t("ruleHistory.waitingValidate")
-                }}
-              </p>
+              <p class="sg-val-title">{{ validationTitle }}</p>
             </div>
             <button
               type="button"
@@ -395,7 +388,7 @@ function openIniDialog() {
                 class="sg-diff-item"
                 :class="[
                   'is-' + item.kind,
-                  { 'is-locatable': item.revertTarget.type === 'entry' && item.kind !== 'removed' },
+                  { 'is-locatable': item.revertTarget.type === 'profile' || (item.revertTarget.type === 'entry' && item.kind !== 'removed') },
                 ]"
                 @click="handleDiffRowClick(item)"
               >
@@ -426,7 +419,8 @@ function openIniDialog() {
             language="ini"
             :title="t('ruleHistory.rulePreview')"
             lang-badge="ini"
-            :empty-text="previewLoading ? t('ruleHistory.generatingPreview') : t('ruleHistory.noPreviewAvailable')"
+            :empty-text="iniEmptyText"
+            :tone="validationError ? 'error' : 'default'"
             height-mode="capped"
             max-height="clamp(280px, 56dvh, 640px)"
             external-copy
@@ -461,68 +455,62 @@ function openIniDialog() {
                 <span>{{ t("admin.refresh") }}</span>
               </button>
             </template>
-            <template v-if="preview?.dynamicGroupsHint?.length" #subhead>
-              <div class="sg-ini-meta-inline">
-                <span class="sg-ini-meta-label">{{ t("ruleHistory.dynamicRegions") }}</span>
-                <div class="sg-ini-chips">
-                  <span v-for="g in preview.dynamicGroupsHint" :key="g" class="st-rule-chip">{{ g }}</span>
-                </div>
-              </div>
-            </template>
           </CodeViewer>
         </div>
     </UiScrollArea>
-  </aside>
 
-  <UiDialog
-    :open="iniDialogOpen"
-    size="xl"
-    fill-height
-    :fullscreen="iniFullscreen"
-    :title="t('ruleHistory.rulePreview')"
-    :description="iniDialogDescription"
-    @update:open="iniDialogOpen = $event"
-  >
-    <template #icon>
-      <FileCode2 class="h-4 w-4 text-brand-text" aria-hidden="true" />
-    </template>
-    <template #header-actions>
-      <el-button
-        class="sg-ini-expand-btn"
-        :title="iniFullscreen ? t('ruleHistory.restoreWindow') : t('ruleHistory.fullScreen')"
-        :aria-label="iniFullscreen ? t('ruleHistory.restoreWindow') : t('ruleHistory.fullScreen')"
-        @click="iniFullscreen = !iniFullscreen"
-      >
-        <Minimize2 v-if="iniFullscreen" class="h-4 w-4" />
-        <Maximize2 v-else class="h-4 w-4" />
-        <span>{{ iniFullscreen ? t("ruleHistory.restoreWindow") : t("ruleHistory.fullScreen") }}</span>
-      </el-button>
-    </template>
-    <CodeViewer
-      :code="iniCode"
-      language="ini"
+    <UiDialog
+      :open="iniDialogOpen"
+      size="xl"
+      fill-height
+      fullscreenable
+      dialog-class="sg-ini-dialog"
       :title="t('ruleHistory.rulePreview')"
-      lang-badge="ini"
-      :empty-text="previewLoading ? t('ruleHistory.generatingPreview') : t('ruleHistory.noPreviewAvailable')"
-      height-mode="fill"
-      external-copy
-      :copied="iniCopied"
-      :copy-label="t('ruleHistory.copyIni')"
-      @copy="emit('copyIni')"
+      :description="iniDialogDescription"
+      @update:open="iniDialogOpen = $event"
     >
       <template #icon>
-        <FileCode2 class="h-3.5 w-3.5 shrink-0 text-brand-text" aria-hidden="true" />
+        <FileCode2 class="h-4 w-4 text-brand-text" aria-hidden="true" />
       </template>
-    </CodeViewer>
-    <template #footer>
-      <UiButton type="button" variant="quiet" size="sm" @click="iniDialogOpen = false">
-        {{ t("common.close") }}
-      </UiButton>
-    </template>
-  </UiDialog>
+      <CodeViewer
+        :code="iniCode"
+        language="ini"
+        :title="t('ruleHistory.rulePreview')"
+        lang-badge="ini"
+        :empty-text="iniEmptyText"
+        :tone="validationError ? 'error' : 'default'"
+        height-mode="fill"
+        external-copy
+        :copied="iniCopied"
+        :copy-label="t('ruleHistory.copyIni')"
+        @copy="emit('copyIni')"
+      >
+        <template #icon>
+          <FileCode2 class="h-3.5 w-3.5 shrink-0 text-brand-text" aria-hidden="true" />
+        </template>
+      </CodeViewer>
+      <template #footer>
+        <UiButton type="button" variant="quiet" size="sm" @click="iniDialogOpen = false">
+          {{ t("common.close") }}
+        </UiButton>
+      </template>
+    </UiDialog>
+  </aside>
 </template>
 
 <style scoped>
+@media (max-width: 639px), (max-height: 579px) {
+  :global(.sg-ini-dialog.el-dialog:not(.is-fullscreen)) {
+    height: 90dvh;
+  }
+
+  :global(.sg-ini-dialog .st-dialog-body) {
+    display: flex;
+    flex-direction: column;
+    scrollbar-gutter: auto;
+  }
+}
+
 .sg-diag-panel {
   display: flex;
   flex-direction: column;
@@ -705,60 +693,26 @@ function openIniDialog() {
   cursor: not-allowed;
 }
 
-/* Segmented tabs with sliding active indicator */
-.sg-diag-tabs {
-  position: relative;
-  flex: 0 0 auto;
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  border-bottom: 1px solid var(--st-line);
-  background: var(--st-bg-soft);
+.sg-diag-tabs.sg-rule-tabs {
+  flex: none;
+  margin: 10px 10px 0;
+  container-type: inline-size;
 }
 
-.sg-diag-tab-indicator {
-  position: absolute;
-  left: 0;
-  bottom: 0;
-  z-index: 2;
-  width: calc(100% / 3);
-  height: 2px;
-  border-radius: 2px 2px 0 0;
-  background: var(--st-brand);
-  pointer-events: none;
-  transition: transform var(--st-t) var(--st-ease);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .sg-diag-tab-indicator {
-    transition: none;
-  }
-}
-
-.sg-diag-tab {
-  position: relative;
-  z-index: 1;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  min-height: 38px;
-  border: 0;
-  background: transparent;
-  color: var(--st-ink-3);
+.sg-diag-tabs .sg-diag-tab {
   font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: color var(--st-t-fast) var(--st-ease), background var(--st-t-fast) var(--st-ease);
+  gap: 4px;
+  padding-inline: 2px;
 }
 
-.sg-diag-tab:hover {
-  color: var(--st-ink);
+@container (max-width: 308px) {
+  .sg-diag-tab:has(.sg-diag-badge) svg { display: none; }
 }
 
-.sg-diag-tab.is-active {
-  background: var(--st-bg);
-  color: var(--st-ink);
-  font-weight: 600;
+@container (max-width: 260px) {
+  .sg-diag-tab svg { display: none; }
+  .sg-diag-tabs .sg-diag-tab { gap: 2px; font-size: 11.5px; }
+  .sg-diag-tab .sg-diag-badge { padding-inline: 3px; }
 }
 
 .sg-diag-badge {
@@ -1118,52 +1072,18 @@ function openIniDialog() {
   cursor: not-allowed;
 }
 
-.sg-ini-meta-inline {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-}
-
-.sg-ini-meta-label {
-  flex-shrink: 0;
-  padding-top: 2px;
-  font-size: 10.5px;
-  font-weight: 600;
-  color: var(--st-ink-3);
-}
-
-.sg-ini-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  min-width: 0;
-}
-
-.sg-ini-expand-btn.el-button {
-  width: auto;
-  height: 34px;
-  margin: 0;
-  padding: 0 10px;
-  gap: 5px;
-  border: 1px solid transparent;
-  border-radius: 9px;
-  color: var(--st-ink-2);
-  font-size: 12px;
-}
-
-.sg-ini-expand-btn.el-button:hover {
-  border-color: var(--st-line);
-  background: var(--st-bg-soft);
-  color: var(--st-brand-text);
-}
-
-@media (max-width: 639px) {
-  .sg-ini-icon-btn {
-    width: auto;
-    height: 30px;
-    padding: 0 9px;
+@media (max-width: 1023px), (pointer: coarse) {
+  .sg-ini-icon-btn,
+  .sg-diff-revert-btn,
+  .sg-locate-btn,
+  .sg-route-submit,
+  .sg-route-input :deep(.el-input__wrapper),
+  .sg-diag-pane :deep(.st-cv-btn),
+  :global(.sg-ini-dialog .st-cv-btn) {
+    min-height: 36px;
   }
 }
+
 </style>
 
 <style>

@@ -17,7 +17,7 @@ async fn admin_remote_config_crud_and_public_config_exposure() {
     assert_eq!(settings["remoteConfigs"].as_array().unwrap().len(), 1);
     assert_eq!(settings["remoteConfigs"][0]["tags"][0]["text"], "推荐");
     assert_eq!(settings["remoteConfigs"][0]["builtinId"], serde_json::Value::Null);
-    assert_eq!(settings["remoteConfigs"][0]["dynamicRuleId"], "subgate-default");
+    assert_eq!(settings["remoteConfigs"][0]["dynamicRuleId"], "cm-online-full-cf");
     assert_eq!(settings["remoteConfigTagPalette"].as_array().unwrap().len(), 8);
 
     let public_config: serde_json::Value = client
@@ -35,7 +35,7 @@ async fn admin_remote_config_crud_and_public_config_exposure() {
         groups[0]["options"][0]["value"]
             .as_str()
             .unwrap()
-            .contains("/__sg/rules/subgate-default.ini")
+            .contains("/__sg/rules/cm-online-full-cf.ini")
     );
     assert_eq!(groups[0]["options"][0]["builtin"], false);
     assert_eq!(groups[0]["options"][0]["dynamic"], true);
@@ -45,7 +45,7 @@ async fn admin_remote_config_crud_and_public_config_exposure() {
         public_config["defaultRemoteConfig"]
             .as_str()
             .unwrap()
-            .contains("/__sg/rules/subgate-default.ini")
+            .contains("/__sg/rules/cm-online-full-cf.ini")
     );
 
     settings["remoteConfigs"] = json!([

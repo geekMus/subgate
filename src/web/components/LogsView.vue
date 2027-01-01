@@ -26,6 +26,7 @@ import {
   requestUrlOf,
   sanitizeConfigUrl,
   sanitizeLogUrl,
+  subscriptionFormatLabel,
 } from "../format";
 import ConfirmDialog from "./ui/ConfirmDialog.vue";
 import EmptyState from "./ui/EmptyState.vue";
@@ -34,6 +35,7 @@ import { useTableColumns } from "../tableColumns";
 import TableColumnFilter from "./ui/TableColumnFilter.vue";
 import { useTablePageSize } from "../tablePageSize";
 import UiButton from "./ui/UiButton.vue";
+import UiHelpTip from "./ui/UiHelpTip.vue";
 import UiPageLoading from "./ui/UiPageLoading.vue";
 import DataTable from "./ui/DataTable.vue";
 import type { DataTableColumn } from "./ui/dataTable";
@@ -191,12 +193,12 @@ const logColumnsAll = computed<DataTableColumn<RequestLogRecord>[]>(() => [
   {
     key: "target",
     label: t("logs.format"),
-    width: 82,
-    tabletWidth: 78,
-    maxWidth: 90,
+    width: 114,
+    tabletWidth: 106,
+    maxWidth: 156,
     grow: 0.03,
     defaultHidden: true,
-    tdClass: "mono whitespace-nowrap text-ink-2",
+    tdClass: "whitespace-normal break-words text-ink-2",
   },
   {
     key: "actions",
@@ -554,10 +556,13 @@ onBeforeUnmount(() => {
                   <span class="st-filter-label">{{ t("logs.subscriptionDomain") }}</span>
                   <el-input v-model="filters.domain" placeholder="sub.example.com" class="mono" />
                 </label>
-                <label class="st-filter-field w-[calc(50%-0.25rem)] sm:w-[118px]">
-                  <span class="st-filter-label">{{ t("logs.targetFormat") }}</span>
-                  <el-input v-model="filters.target" placeholder="clash" class="mono" />
-                </label>
+                <div class="st-filter-field w-[calc(50%-0.25rem)] sm:w-[118px]">
+                  <div class="st-filter-label st-label--help flex items-center">
+                    <label for="log-filter-target">{{ t("logs.format") }}</label>
+                    <UiHelpTip :title="t('logs.targetFormat')" :text="t('logs.targetFilterHelp')" example="singbox" />
+                  </div>
+                  <el-input id="log-filter-target" v-model="filters.target" placeholder="clash" class="mono" />
+                </div>
                 <div class="st-filter-field w-[calc(50%-0.25rem)] sm:w-[142px]">
                   <span class="st-filter-label">{{ t("admin.backends") }}</span>
                   <UiSelect v-model="filters.backendId" :options="backendOptions" :aria-label="t('logs.filterBackend')" />
@@ -758,7 +763,9 @@ onBeforeUnmount(() => {
           </div>
           <span v-else class="text-ink-3">—</span>
         </template>
-        <template #cell-target="{ row }">{{ row.target || "—" }}</template>
+        <template #cell-target="{ row }">
+          <span :title="row.target">{{ subscriptionFormatLabel(row.target) || "—" }}</span>
+        </template>
         <template #cell-latency="{ row }">{{ formatLatencyMs(row.latencyMs) }}</template>
         <template #cell-actions="{ row }">
           <div class="st-table-cell-actions">
@@ -811,8 +818,10 @@ onBeforeUnmount(() => {
                   <MapPin class="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
                   <span>{{ ipGeoText(row.clientIp) }}</span>
                 </span>
-                <span v-if="row.failover" class="font-medium text-warn">· {{ t("logs.failoverCount", { count: row.attemptCount }) }}</span>
-                <span v-if="cacheMeta(row.cacheStatus)">· {{ cacheMeta(row.cacheStatus)!.label }}</span>
+                <el-tag v-if="row.failover" class="st-pill st-pill--compact st-pill--warn">
+                  {{ t("logs.failoverCount", { count: row.attemptCount }) }}
+                </el-tag>
+                <span v-if="cacheMeta(row.cacheStatus)">{{ cacheMeta(row.cacheStatus)!.label }}</span>
               </span>
             </template>
             <div class="st-mcard-request">
@@ -822,7 +831,9 @@ onBeforeUnmount(() => {
               </span>
             </div>
             <div class="st-mcard-facts">
-              <span class="st-mcard-facts__item">{{ t("logs.format") }} <span class="mono">{{ row.target || "—" }}</span></span>
+              <span class="st-mcard-facts__item">
+                {{ t("logs.format") }} <strong :title="row.target">{{ subscriptionFormatLabel(row.target) || "—" }}</strong>
+              </span>
               <span class="st-mcard-facts__item">{{ t("common.latency") }} <span class="mono">{{ formatLatencyMs(row.latencyMs) }}</span></span>
               <span class="st-mcard-facts__item">
                 {{ t("admin.subscriptions") }} <span class="mono">{{ row.subDomains[0] || row.subIds[0] || "—" }}</span>

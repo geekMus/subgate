@@ -1,6 +1,7 @@
 import { localeTag, t } from "@shared/i18n";
 import { internalRuleId, isInternalRuleUrl } from "@shared/remoteConfig";
 import type { BlacklistType, RequestAction, RequestLogRecord } from "@shared/types";
+import { ruleExportOptions } from "./utils/aggUrl";
 
 export const BLACKLIST_TYPE_META: Record<BlacklistType, { label: string; placeholder: string; hint: string }> = {
   ip: {
@@ -232,6 +233,37 @@ export function formatLatencyMs(value: number | null | undefined): string {
 export function formatExpireUnix(expireSec?: number): string {
   if (!expireSec || expireSec <= 0) return t("common.unknown");
   return new Date(expireSec * 1000).toLocaleDateString(localeTag());
+}
+
+// Sources can wrap a format such as uri-list in Base64. Request logs record the target instead.
+export function subscriptionFormatLabel(format: string | null | undefined): string {
+  const value = format?.trim() ?? "";
+  if (value.toLowerCase().startsWith("base64-")) return "Base64 · " + formatName(value.slice(7));
+  return formatName(value);
+}
+
+function formatName(value: string): string {
+  const key = value.toLowerCase();
+  switch (key) {
+    case "": return "";
+    case "auto": return t("admin.autoDetect");
+    case "unknown": return t("common.unknown");
+    case "clash": return "Clash";
+    case "mihomo": return "Mihomo";
+    case "sing-box":
+    case "singbox": return "sing-box";
+    case "surge": return "Surge";
+    case "quantumult-x": return "Quantumult X";
+    case "v2ray-json": return "V2Ray JSON";
+    case "mixed": return t("sources.mixedSubscription");
+    case "uri":
+    case "uri-list": return t("sources.nodeLinks");
+    case "base64": return "Base64";
+    case "json":
+    case "ini":
+    case "html": return key.toUpperCase();
+  }
+  return ruleExportOptions.find((option) => option.value === key)?.label ?? value;
 }
 
 export function routingStrategyLabel(strategy: string | null | undefined): string {

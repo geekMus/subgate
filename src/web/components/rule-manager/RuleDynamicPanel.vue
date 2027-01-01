@@ -4,9 +4,10 @@ import type {
   RuleGroupSpec,
   RulePostprocessProfile,
 } from "@shared/types";
-import { ChevronDown, ChevronUp, Info, Plus, Sparkles, Trash2 } from "lucide-vue-next";
+import { ChevronDown, EyeOff, Gauge, MapPin, Network, Plus, Trash2, Zap } from "lucide-vue-next";
 import { computed, ref } from "vue";
 import { formatRegionPreview } from "./ruleStudio";
+import RuleGroupMethod from "./RuleGroupMethod.vue";
 import UiButton from "../ui/UiButton.vue";
 import UiCollapse from "../ui/UiCollapse.vue";
 import UiSelect from "../ui/UiSelect.vue";
@@ -32,13 +33,6 @@ const emit = defineEmits<{
 const selectorsOpen = ref(false);
 const templateOpen = ref(false);
 const advancedRemovedOpen = ref(false);
-
-const TEMPLATE_TYPE_OPTIONS = computed(() => [
-  { value: "url-test", label: t("ruleEditor.autoSpeedTestUrlTest") },
-  { value: "fallback", label: t("ruleEditor.failoverFallback") },
-  { value: "load-balance", label: t("ruleEditor.loadBalancingLoadBalance") },
-  { value: "select", label: t("ruleEditor.manualSelectSelect") },
-]);
 
 const regionPreviewList = computed(() =>
   formatRegionPreview(
@@ -231,48 +225,14 @@ const toleranceValue = computed<string>({
 </script>
 
 <template>
-  <div class="space-y-3">
-    <!-- Top orientation & live status bar -->
-    <div class="sg-dyn-guide">
-      <div class="flex items-start gap-2">
-        <Info class="mt-0.5 h-3.5 w-3.5 shrink-0 text-brand-text" />
-        <div class="min-w-0 flex-1 space-y-1.5">
-          <p class="text-xs leading-relaxed text-ink-2">
-            {{ t("ruleEditor.serverGeoOnly") }}
-          </p>
-          <p class="text-xs leading-relaxed text-ink-2">
-            {{ t("ruleEditor.leaveDefaultsIfUnsureCloseDialog") }}
-          </p>
-          <div class="flex flex-wrap items-center gap-1.5">
-            <span class="sg-status-pill" :class="{ 'is-on': modelValue.preventDnsLeak }">
-              {{ modelValue.preventDnsLeak ? t("ruleEditor.dnsLeakGuard") : t("ruleEditor.dnsLeakGuardOff") }}
-            </span>
-            <span class="sg-status-pill" :class="{ 'is-on': modelValue.removedGroups.length > 0 }">
-              {{ t("ruleEditor.hiddenGroupsCount", { count: modelValue.removedGroups.length }) }}
-            </span>
-            <span class="sg-status-pill" :class="{ 'is-on': configuredSelectorCount > 0 }">
-              {{ t("ruleEditor.advancedSelectorsCount", { count: configuredSelectorCount }) }}
-            </span>
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <!-- 1. Common switches -->
+  <div class="sg-dyn">
     <section class="sg-dyn-card">
-      <div class="flex items-start gap-2.5">
-        <span class="st-head-icon st-head-icon--violet shrink-0">
-          <Sparkles class="h-3.5 w-3.5" />
-        </span>
-        <div>
-          <h4 class="st-settings-block-title">{{ t("ruleEditor.commonSwitches") }}</h4>
-          <p class="st-settings-block-desc">
-            {{ t("ruleEditor.mostSetupsOnlyNeedTheseSwitches") }}
-          </p>
-        </div>
-      </div>
-
-      <div class="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+      <h4 class="st-settings-block-title">
+        <span class="st-head-icon st-head-icon--teal"><Zap class="h-3.5 w-3.5" /></span>
+        {{ t("inspection.dynamicPolicy") }}
+      </h4>
+      <p class="st-settings-block-desc">{{ t("ruleEditor.dynamicPolicyScope") }}</p>
+      <div class="sg-dyn-grid mt-3 gap-2">
         <div class="sg-dyn-switch-row">
           <div class="min-w-0">
             <div class="flex items-center gap-1">
@@ -341,7 +301,7 @@ const toleranceValue = computed<string>({
           <UiSwitch
             v-model="modelValue.regionPruneUnused"
             :disabled="disabled"
-            :label="t('ruleEditor.pruneEmptyRegions')"
+            :label="t('ruleEditor.pruneEmptyRegionGroups')"
             @update:model-value="emit('validate')"
           />
         </div>
@@ -360,10 +320,46 @@ const toleranceValue = computed<string>({
           <UiSwitch
             v-model="modelValue.regionFallbackEnabled"
             :disabled="disabled"
-            :label="t('ruleEditor.enableFallbackGroup')"
+            :label="t('ruleEditor.generateFallbackGroup')"
             @update:model-value="emit('validate')"
           />
         </div>
+        <div class="sg-dyn-switch-row">
+          <div class="min-w-0">
+            <div class="flex items-center gap-1">
+              <p class="text-xs font-medium text-ink">{{ t("ruleEditor.autoRenameNodes") }}</p>
+              <UiHelpTip
+                :title="t('ruleEditor.autoRenameNodes')"
+                :label="t('ruleEditor.autoRenameNodes')"
+                :text="t('ruleEditor.autoRenameNodesHelp')"
+              />
+            </div>
+            <p class="text-[11px] text-ink-3">{{ t("ruleEditor.autoRenameNodesDesc") }}</p>
+          </div>
+          <UiSwitch
+            v-model="modelValue.autoRenameNodes"
+            :disabled="disabled"
+            :label="t('ruleEditor.autoRenameNodes')"
+            @update:model-value="emit('validate')"
+          />
+        </div>
+        <div class="sg-dyn-switch-row">
+          <div class="min-w-0">
+            <p class="text-xs font-medium text-ink">{{ t("ruleEditor.keepNodeTraits") }}</p>
+            <p class="text-[11px] text-ink-3">{{ t("ruleEditor.keepNodeTraitsDesc") }}</p>
+          </div>
+          <UiSwitch
+            v-model="modelValue.nodeRenameKeepTraits"
+            :disabled="disabled || !modelValue.autoRenameNodes"
+            :label="t('ruleEditor.keepNodeTraits')"
+            @update:model-value="emit('validate')"
+          />
+        </div>
+      </div>
+      <div v-if="modelValue.autoRenameNodes" class="mt-2.5 flex flex-wrap items-center gap-1.5 text-[11px] text-ink-3">
+        <span>{{ t("ruleEditor.livePreview") }}</span>
+        <span class="sg-preview-chip">{{ t("ruleEditor.autoRenameExample") }}</span>
+        <span class="sg-preview-chip">{{ t("ruleEditor.autoRenameFallbackExample") }}</span>
       </div>
     </section>
 
@@ -371,7 +367,10 @@ const toleranceValue = computed<string>({
     <section class="sg-dyn-card">
       <div class="flex items-start justify-between gap-2">
         <div>
-          <h4 class="st-settings-block-title">{{ t("ruleEditor.hideProxyGroups") }}</h4>
+          <h4 class="st-settings-block-title">
+            <span class="st-head-icon st-head-icon--rose"><EyeOff class="h-3.5 w-3.5" /></span>
+            {{ t("ruleEditor.hideProxyGroups") }}
+          </h4>
           <p class="st-settings-block-desc">
             {{ t("ruleEditor.clickGroupChipsBelowToggleHiding") }}
           </p>
@@ -388,6 +387,7 @@ const toleranceValue = computed<string>({
           type="button"
           class="sg-toggle-chip"
           :class="{ 'is-danger': isGroupRemoved(name) }"
+          :aria-pressed="isGroupRemoved(name)"
           :disabled="disabled"
           @click="toggleRemovedGroup(name)"
         >
@@ -404,8 +404,7 @@ const toleranceValue = computed<string>({
           @click="advancedRemovedOpen = !advancedRemovedOpen"
         >
           <span class="text-xs font-medium text-ink-2">{{ t("ruleEditor.hideCustomNameWildcard") }}</span>
-          <ChevronUp v-if="advancedRemovedOpen" class="h-3.5 w-3.5 shrink-0 text-ink-3" />
-          <ChevronDown v-else class="h-3.5 w-3.5 shrink-0 text-ink-3" />
+          <ChevronDown class="sg-toggle-caret h-3.5 w-3.5 shrink-0 text-ink-3" />
         </button>
         <UiCollapse :open="advancedRemovedOpen">
           <div class="space-y-2 pt-2">
@@ -445,13 +444,16 @@ const toleranceValue = computed<string>({
     <!-- 3. Region naming & preview -->
     <section class="sg-dyn-card">
       <div>
-        <h4 class="st-settings-block-title">{{ t("ruleEditor.regionGroupNamingPreview") }}</h4>
+        <h4 class="st-settings-block-title">
+          <span class="st-head-icon st-head-icon--blue"><MapPin class="h-3.5 w-3.5" /></span>
+          {{ t("ruleEditor.regionGroupNamingPreview") }}
+        </h4>
         <p class="st-settings-block-desc">
-          {{ t("ruleEditor.regionNamesHint") }}
+          {{ t("ruleEditor.serverGeoOnly") }}
         </p>
       </div>
 
-      <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 mt-3">
+      <div class="sg-dyn-grid gap-3 mt-3">
         <div>
           <label class="st-label">{{ t("ruleEditor.regionGroupNamingFormat") }}</label>
           <el-input
@@ -494,7 +496,10 @@ const toleranceValue = computed<string>({
       >
         <div class="min-w-0">
           <div class="flex flex-wrap items-center gap-2">
-            <h4 class="st-settings-block-title">{{ t("ruleEditor.advancedRegionGroupAssignment") }}</h4>
+            <h4 class="st-settings-block-title">
+              <span class="st-head-icon st-head-icon--violet"><Network class="h-3.5 w-3.5" /></span>
+              {{ t("ruleEditor.advancedRegionGroupAssignment") }}
+            </h4>
             <span v-if="configuredSelectorCount" class="st-pill st-pill--compact">
               {{ t("ruleEditor.countCustomized", { count: configuredSelectorCount }) }}
             </span>
@@ -503,8 +508,7 @@ const toleranceValue = computed<string>({
             {{ t("ruleEditor.controlWhichProxyGroupsReceiveDynamic") }}
           </p>
         </div>
-        <ChevronUp v-if="selectorsOpen" class="h-4 w-4 shrink-0 text-ink-3" />
-        <ChevronDown v-else class="h-4 w-4 shrink-0 text-ink-3" />
+        <ChevronDown class="sg-toggle-caret h-4 w-4 shrink-0 text-ink-3" />
       </button>
 
       <UiCollapse :open="selectorsOpen">
@@ -582,30 +586,30 @@ const toleranceValue = computed<string>({
       </UiCollapse>
     </section>
 
-    <!-- 5. Advanced: speed test template (collapsed by default) -->
+    <!-- 5. Selection method for generated region groups -->
     <section class="sg-dyn-card">
       <button type="button" class="sg-collapse-head" :aria-expanded="templateOpen" @click="templateOpen = !templateOpen">
         <div>
-          <h4 class="st-settings-block-title">{{ t("ruleEditor.advancedRegionGroupSpeedTestTemplate") }}</h4>
+          <h4 class="st-settings-block-title">
+            <span class="st-head-icon st-head-icon--amber"><Gauge class="h-3.5 w-3.5" /></span>
+            {{ t("ruleEditor.advancedRegionGroupSpeedTestTemplate") }}
+          </h4>
           <p class="st-settings-block-desc">{{ t("ruleEditor.configureTestTypeUrlIntervalDynamic") }}</p>
         </div>
-        <ChevronUp v-if="templateOpen" class="h-4 w-4 shrink-0 text-ink-3" />
-        <ChevronDown v-else class="h-4 w-4 shrink-0 text-ink-3" />
+        <ChevronDown class="sg-toggle-caret h-4 w-4 shrink-0 text-ink-3" />
       </button>
       <UiCollapse :open="templateOpen">
-        <div class="grid grid-cols-1 gap-3 pt-3 sm:grid-cols-2">
-          <div>
-            <label class="st-label">{{ t("ruleEditor.testType") }}</label>
-            <UiSelect
-              v-model="modelValue.regionGroupTemplate.type"
-              :options="TEMPLATE_TYPE_OPTIONS"
-              :disabled="disabled"
-              :aria-label="t('ruleEditor.testType')"
-              @update:model-value="emit('validate')"
-            />
-          </div>
+        <div class="sg-dyn-grid gap-3 pt-3">
+          <RuleGroupMethod
+            v-model="modelValue.regionGroupTemplate.type"
+            :disabled="disabled"
+            @update:model-value="emit('validate')"
+          />
           <div v-if="modelValue.regionGroupTemplate.type !== 'select'">
-            <label class="st-label">{{ t("ruleEditor.testUrl") }}</label>
+            <div class="st-label st-label--help">
+              {{ t("ruleEditor.testUrl") }}
+              <UiHelpTip :title="t('ruleEditor.testUrl')" :text="t('ruleEditor.healthCheckHelp')" />
+            </div>
             <el-input
               v-model="modelValue.regionGroupTemplate.url"
               :disabled="disabled"
@@ -620,7 +624,10 @@ const toleranceValue = computed<string>({
             <el-input v-model="intervalValue" :disabled="disabled" class="mono" :aria-label="t('ruleEditor.testIntervalSeconds')" @blur="emit('validate')" />
           </div>
           <div v-if="modelValue.regionGroupTemplate.type === 'url-test'">
-            <label class="st-label">{{ t("ruleEditor.toleranceMs") }}</label>
+            <div class="st-label st-label--help">
+              {{ t("ruleEditor.toleranceMs") }}
+              <UiHelpTip :title="t('ruleEditor.toleranceMs')" :text="t('ruleEditor.toleranceHelp')" />
+            </div>
             <el-input v-model="toleranceValue" :disabled="disabled" class="mono" :aria-label="t('ruleEditor.toleranceMs')" @blur="emit('validate')" />
           </div>
           <div v-if="modelValue.regionGroupTemplate.type !== 'select'">
@@ -635,36 +642,43 @@ const toleranceValue = computed<string>({
 </template>
 
 <style scoped>
-.sg-dyn-guide {
-  border: 1px solid var(--st-brand-line);
-  border-radius: var(--st-r-xl);
-  background: color-mix(in srgb, var(--st-brand-soft) 55%, var(--st-bg));
-  padding: 11px 13px;
+.sg-dyn {
+  container-type: inline-size;
+  overflow-wrap: anywhere;
+  padding: 2px;
 }
 
-.sg-status-pill {
-  display: inline-flex;
+.sg-dyn-card .st-settings-block-title {
+  display: flex;
   align-items: center;
-  padding: 2px 8px;
-  border-radius: 999px;
-  border: 1px solid var(--st-line);
-  background: var(--st-bg);
-  color: var(--st-ink-3);
-  font-size: 11px;
+  gap: 8px;
+  font-size: 13px;
   line-height: 1.4;
 }
-
-.sg-status-pill.is-on {
-  border-color: var(--st-brand-line);
-  color: var(--st-brand-text);
-  font-weight: 500;
+.sg-dyn-card .st-head-icon {
+  width: 24px;
+  height: 24px;
+  border-radius: var(--st-r-sm);
+}
+.sg-dyn-card .st-settings-block-desc {
+  margin-top: 4px;
+  font-size: 12px;
+}
+.sg-dyn-card + .sg-dyn-card {
+  border-top: 1px solid var(--st-line);
+  margin-top: 16px;
+  padding-top: 16px;
 }
 
-.sg-dyn-card {
-  border: 1px solid var(--st-line);
-  border-radius: var(--st-r-xl);
-  background: var(--st-bg);
-  padding: 14px;
+.sg-dyn-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+@container (min-width: 510px) {
+  .sg-dyn-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 .sg-preview-chip {
@@ -683,13 +697,22 @@ const toleranceValue = computed<string>({
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 10px 12px;
-  border-radius: var(--st-r-lg);
+  padding: 8px 10px;
+  border-radius: var(--st-r-md);
   border: 1px solid var(--st-line);
   background: var(--st-bg-soft);
+  transition: background-color var(--st-t), border-color var(--st-t);
 }
+.sg-dyn-switch-row:has(.is-checked:not(.is-disabled)) {
+  border-color: color-mix(in srgb, var(--st-brand) 14%, var(--st-line));
+  background: color-mix(in srgb, var(--st-brand) 4%, var(--st-bg));
+}
+.sg-toggle-caret { transition: transform var(--st-t-slow) var(--st-ease); }
+.sg-collapse-head[aria-expanded="true"] .sg-toggle-caret { transform: rotate(180deg); }
 
 .sg-toggle-chip {
+  max-width: 100%;
+  white-space: normal;
   display: inline-flex;
   align-items: center;
   min-height: 30px;
@@ -700,7 +723,7 @@ const toleranceValue = computed<string>({
   color: var(--st-ink-2);
   font-size: 12px;
   cursor: pointer;
-  transition: all var(--st-t-fast) var(--st-ease);
+  transition: color var(--st-t), border-color var(--st-t), background-color var(--st-t);
 }
 
 .sg-toggle-chip--sm {
@@ -811,5 +834,12 @@ const toleranceValue = computed<string>({
 }
 .sg-help-dot.is-warn {
   background: var(--st-warn);
+}
+
+@media (max-width: 1023px), (pointer: coarse) {
+  .sg-toggle-chip,
+  .sg-collapse-head {
+    min-height: 36px;
+  }
 }
 </style>

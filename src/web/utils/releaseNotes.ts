@@ -37,6 +37,7 @@ export interface MergedNoteItem {
   key: string;
   text: string;
   tokens: InlineToken[];
+  detailTokens?: InlineToken[];
   version: string;
   table?: MarkdownTableBlock;
   aloneTable?: boolean;
@@ -46,6 +47,7 @@ export interface MergedArea {
   id: string;
   key: ReleaseAreaKey;
   rawName: string;
+  itemCount: number;
   items: MergedNoteItem[];
 }
 
@@ -80,6 +82,7 @@ export interface ParsedSingleRelease {
   pending: boolean;
   hasBreaking: boolean;
   hasStructuredSections: boolean;
+  itemCount: number;
   sections: MergedSection[];
   fallbackBlocks: MarkdownBlock[];
 }
@@ -89,6 +92,7 @@ export interface UpdateSummaryItem {
   area: ReleaseAreaKey;
   text: string;
   tokens: InlineToken[];
+  detailTokens?: InlineToken[];
   version: string;
 }
 
@@ -129,6 +133,59 @@ export function normalizeRepoUrl(raw?: string | null): string {
   const safe = raw ? sanitizeHttpUrl(raw) : null;
   if (!safe) return DEFAULT_REPO_URL;
   return safe.replace(/\/+$/, "");
+}
+
+/** 判断两个发布版本号是否指向同一正式版本（开发构建 `+dev` 永不视为当前正式版）。 */
+export function sameReleaseVersion(a?: string | null, b?: string | null): boolean {
+  const left = (a ?? "").trim();
+  const right = (b ?? "").trim();
+  if (!left || !right) return false;
+  if (left.endsWith("+dev") || right.endsWith("+dev")) return false;
+  return left.replace(/^v/i, "") === right.replace(/^v/i, "");
+}
+
+/** 将破坏性变更条目的末尾全角括号长说明拆分为「主标题 + 补充说明」，保留末尾 PR 引用。 */
+export function splitBreakingItemDetail(text: string): { headline: string; detail: string | null } {
+  const trimmed = text.trim();
+  if (!trimmed) return { headline: trimmed, detail: null };
+  let body = trimmed;
+  let prRef = "";
+  const prMatch = /(\s*(?:\(#\d+\)|（#\d+）))\s*$/.exec(body);
+  if (prMatch) {
+    prRef = prMatch[1] ?? "";
+    body = body.slice(0, prMatch.index).trimEnd();
+  }
+  if (!body.endsWith("）")) {
+    return { headline: trimmed, detail: null };
+  }
+  let depth = 0;
+  let openIdx = -1;
+  for (let i = body.length - 1; i >= 0; i -= 1) {
+    const ch = body[i];
+    if (ch === "）") depth += 1;
+    else if (ch === "（") {
+      depth -= 1;
+      if (depth === 0) {
+        openIdx = i;
+        break;
+      }
+    }
+  }
+  if (openIdx <= 0) return { headline: trimmed, detail: null };
+  const headlineBase = body.slice(0, openIdx).trim();
+  const detail = body.slice(openIdx + 1, body.length - 1).trim();
+  if (!headlineBase || Array.from(detail).length < 8) {
+    return { headline: trimmed, detail: null };
+  }
+  return {
+    headline: prRef ? `${headlineBase}${prRef}` : headlineBase,
+    detail,
+  };
+}
+
+function countDisplayItems(items: readonly MergedNoteItem[]): number {
+  const nonTable = items.filter((item) => !item.aloneTable).length;
+  return nonTable > 0 ? nonTable : items.length;
 }
 
 function normalizeHeadingKey(raw: string): string {
@@ -459,10 +516,20 @@ function collectReleasesIntoSections(
         };
         section.areas.set(areaMapKey, areaAcc);
       }
+      let resolvedTokens = tokens;
+      let detailTokens: InlineToken[] | undefined;
+      if (section.key === "breaking" && !aloneTable) {
+        const split = splitBreakingItemDetail(dedupeKey);
+        if (split.detail) {
+          resolvedTokens = parseInlineMarkdown(split.headline, repoUrl);
+          detailTokens = parseInlineMarkdown(split.detail, repoUrl);
+        }
+      }
       const item: MergedNoteItem = {
         key: `${release.version}:${section.areas.size}:${areaAcc.items.length}:${dedupeKey.slice(0, 24)}`,
         text: dedupeKey,
-        tokens,
+        tokens: resolvedTokens,
+        detailTokens,
         version: release.version,
         table,
         aloneTable,
@@ -524,9 +591,16 @@ function collectReleasesIntoSections(
       .filter((area) => area.items.length > 0)
       .sort((a, b) => areaOrderIndex(a.key) - areaOrderIndex(b.key));
     const hasExplicitAreas = orderedAreas.some((area) => area.explicit);
-    const count = orderedAreas.reduce((sum, area) => sum + area.items.length, 0);
+    const mappedAreas: MergedArea[] = orderedAreas.map((area, areaIndex) => ({
+      id: `${prefixId}-sec-${secIndex}-${section.key}-area-${areaIndex}-${area.key}`,
+      key: area.key,
+      rawName: area.rawName,
+      itemCount: countDisplayItems(area.items),
+      items: area.items,
+    }));
+    const count = mappedAreas.reduce((sum, area) => sum + area.itemCount, 0);
     totalItems += count;
-    outlineCount += 1 + (hasExplicitAreas ? orderedAreas.length : 0);
+    outlineCount += 1 + (hasExplicitAreas ? mappedAreas.length : 0);
     const sectionId = `${prefixId}-sec-${secIndex}-${section.key}`;
     return {
       id: sectionId,
@@ -534,12 +608,7 @@ function collectReleasesIntoSections(
       rawTitle: section.rawTitle,
       count,
       hasExplicitAreas,
-      areas: orderedAreas.map((area, areaIndex) => ({
-        id: `${sectionId}-area-${areaIndex}-${area.key}`,
-        key: area.key,
-        rawName: area.rawName,
-        items: area.items,
-      })),
+      areas: mappedAreas,
     };
   });
 
@@ -588,7 +657,7 @@ export function parseSingleRelease(
   const blocks = parseMarkdownBlocks(release.notes, baseRepo);
   const hasGroupHeading = blocks.some((block) => block.type === "heading" && block.level <= 2);
   if (hasGroupHeading) {
-    const { sections } = collectReleasesIntoSections([release], baseRepo, `rn-v-${release.version}`);
+    const { sections, totalItems } = collectReleasesIntoSections([release], baseRepo, `rn-v-${release.version}`);
     return {
       version: release.version,
       title: release.title,
@@ -597,10 +666,15 @@ export function parseSingleRelease(
       pending: release.pending,
       hasBreaking: release.hasBreaking || sections.some((section) => section.key === "breaking"),
       hasStructuredSections: sections.length > 0,
+      itemCount: totalItems,
       sections,
       fallbackBlocks: [],
     };
   }
+  const fallbackCount = blocks.reduce(
+    (sum, block) => sum + (block.type === "list" ? block.items.length : block.type === "paragraph" ? 1 : 0),
+    0,
+  );
   return {
     version: release.version,
     title: release.title,
@@ -609,6 +683,7 @@ export function parseSingleRelease(
     pending: release.pending,
     hasBreaking: release.hasBreaking,
     hasStructuredSections: false,
+    itemCount: fallbackCount,
     sections: [],
     fallbackBlocks: blocks,
   };
@@ -631,6 +706,7 @@ export function buildUpdateSummary(
           area: area.key,
           text: item.text,
           tokens: item.tokens,
+          detailTokens: item.detailTokens,
           version: item.version,
         });
       }

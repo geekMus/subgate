@@ -1,94 +1,89 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
 import { t } from "@shared/i18n";
 import type { RuleParseResponse, RuleSourceOption } from "@shared/types";
+import { ArrowRight, FilePenLine, FolderOpen, Link2, Route, Search } from "lucide-vue-next";
+import { computed, ref, useId, watch } from "vue";
 import { api } from "../../api";
 import UiButton from "../ui/UiButton.vue";
 import UiDialog from "../ui/UiDialog.vue";
+import RuleTabs from "./RuleTabs.vue";
+import { vRuleReveal } from "./ruleMotion";
 
-const sourceDialogOpen = defineModel<boolean>("open", { required: true });
+const open = defineModel<boolean>("open", { required: true });
 const emit = defineEmits<{
   parsed: [response: RuleParseResponse];
   defaultGroup: [group: string];
 }>();
+const tabs = computed(() => [
+  { value: "manual", label: t("rules.writeRule"), icon: FilePenLine },
+  { value: "existing", label: t("rules.existingConfigs"), icon: FolderOpen },
+  { value: "remote", label: t("ruleHistory.remoteUrl"), icon: Link2 },
+] as const);
+const tab = ref<"manual" | "existing" | "remote">("manual");
+const inputId = useId();
+const name = ref("");
+const url = ref("");
+const query = ref("");
 const sources = ref<RuleSourceOption[]>([]);
-const sourcesLoading = ref(false);
-const sourcesError = ref("");
-const sourceError = ref("");
-const sourceSearch = ref("");
-const sourceUrlInput = ref("");
+const loading = ref(false);
+const loadError = ref("");
+const error = ref("");
 const parsingKey = ref("");
-
-function sourceKey(source: RuleSourceOption): string {
-  return `remote:${source.url}`;
-}
-
 const filteredSources = computed(() => {
-  const query = sourceSearch.value.trim().toLowerCase();
-  if (!query) return sources.value;
-  return sources.value.filter((source) =>
-    [source.label, source.group, source.url].join(" ").toLowerCase().includes(query),
-  );
+  const term = query.value.trim().toLowerCase();
+  return term ? sources.value.filter((source) =>
+    [source.label, source.group, source.url].join(" ").toLowerCase().includes(term),
+  ) : sources.value;
 });
 
 async function loadSources() {
-  sourcesLoading.value = true;
-  sourcesError.value = "";
+  if (loading.value) return;
+  loading.value = true;
+  loadError.value = "";
   try {
     const result = await api.ruleSources();
-    sources.value = Array.isArray(result.sources) ? result.sources : [];
+    sources.value = result.sources;
     if (result.defaultGroup) emit("defaultGroup", result.defaultGroup);
   } catch (err) {
-    sourcesError.value = err instanceof Error ? err.message : t("common.unknownError");
+    loadError.value = err instanceof Error ? err.message : t("common.unknownError");
   } finally {
-    sourcesLoading.value = false;
+    loading.value = false;
   }
 }
 
-watch(sourceDialogOpen, (open) => {
-  if (!open) return;
-  sourceError.value = "";
-  sourceSearch.value = "";
-  sourceUrlInput.value = "";
-  void loadSources();
+watch(open, (visible) => {
+  if (!visible) return;
+  tab.value = "manual";
+  name.value = "";
+  url.value = "";
+  query.value = "";
+  error.value = "";
 });
 
-async function startFromSource(source: RuleSourceOption) {
-  if (parsingKey.value) return;
-  parsingKey.value = sourceKey(source);
-  sourceError.value = "";
-  try {
-    const response = await api.parseRuleSource({
-      kind: source.kind,
-      label: source.label,
-      group: source.group,
-      url: source.url,
-    });
-    emit("parsed", response);
-    sourceDialogOpen.value = false;
-  } catch (err) {
-    sourceError.value = err instanceof Error ? err.message : t("common.unknownError");
-  } finally {
-    parsingKey.value = "";
-  }
-}
+watch(tab, (kind) => {
+  error.value = "";
+  if (kind === "existing") void loadSources();
+});
 
-async function startFromUrl() {
+async function startEditing(source?: RuleSourceOption) {
   if (parsingKey.value) return;
-  const url = sourceUrlInput.value.trim();
-  if (!url) {
-    sourceError.value = t("rules.enterSourceRuleUrl");
+  const manual = tab.value === "manual";
+  if (!source && !(manual ? name.value : url.value).trim()) {
+    error.value = manual ? t("inspection.enterRuleName") : t("rules.enterSourceRuleUrl");
     return;
   }
-  parsingKey.value = `url:${url}`;
-  sourceError.value = "";
+  parsingKey.value = source?.url || tab.value;
+  error.value = "";
   try {
-    const response = await api.parseRuleSource({ kind: "remote", url });
-    emit("parsed", response);
-    sourceDialogOpen.value = false;
-    sourceUrlInput.value = "";
+    // Parse the starter locally on the gateway so it inherits this installation's profile defaults.
+    const input = source ?? (manual
+      ? { kind: "manual", label: name.value.trim(), content: "[custom]\nruleset=DIRECT,[]FINAL" }
+      : { kind: "remote", url: url.value.trim() });
+    const result = await api.parseRuleSource(input);
+    emit("parsed", result);
+    open.value = false;
   } catch (err) {
-    sourceError.value = err instanceof Error ? err.message : t("common.unknownError");
+    error.value = err instanceof Error ? err.message : t("common.unknownError");
   } finally {
     parsingKey.value = "";
   }
@@ -97,107 +92,161 @@ async function startFromUrl() {
 
 <template>
   <UiDialog
-    :open="sourceDialogOpen"
-    size="lg"
-    :title="t('rules.newRuleChooseSource')"
-    :description="t('rules.pickSourceRemoteConfigsEnterExternal')"
-    @update:open="(value) => !value && !parsingKey && (sourceDialogOpen = false)"
+    :open="open"
+    size="md"
+    dialog-class="sg-source-dialog"
+    :title="t('rules.newRule')"
+    @update:open="(value) => !value && !parsingKey && (open = false)"
   >
-    <div class="space-y-3">
-      <el-input
-        v-model="sourceSearch"
-        :aria-label="t('rules.searchSourceRules')"
-        :placeholder="t('rules.searchNameGroupUrl')"
-        clearable
-      />
-      <p v-if="sourceError" class="st-field-error" role="alert">{{ sourceError }}</p>
-      <div v-if="sourcesLoading" class="py-8 text-center text-sm text-ink-3">
-        {{ t("rules.loadingRuleSourcesRuleConfigs") }}
-      </div>
-      <div v-else-if="sourcesError" class="flex flex-col items-center gap-3 py-8 text-center">
-        <p class="text-sm text-danger">{{ t("rules.failedLoadSourcesError", { error: sourcesError }) }}</p>
-        <UiButton type="button" variant="quiet" size="sm" @click="loadSources">{{ t("common.reload") }}</UiButton>
-      </div>
-      <p v-else-if="!filteredSources.length" class="py-8 text-center text-sm text-ink-3">
-        {{ t("rules.noMatchingSourceRules") }}
-      </p>
-      <div v-else class="space-y-2 max-h-64 overflow-y-auto">
-        <button
-          v-for="source in filteredSources"
-          :key="sourceKey(source)"
-          type="button"
-          class="sg-source-opt"
-          :disabled="Boolean(parsingKey)"
-          @click="startFromSource(source)"
-        >
-          <div class="flex min-w-0 flex-1 flex-col gap-0.5 text-left">
-            <div class="flex flex-wrap items-center gap-2">
-              <strong class="truncate text-sm text-ink">{{ source.label }}</strong>
-              <span v-if="source.group" class="st-rule-chip">{{ source.group }}</span>
-            </div>
-            <span class="truncate text-[11px] text-ink-3 mono">{{ source.url }}</span>
-          </div>
-          <span class="shrink-0 text-xs text-ink-3">
-            {{ parsingKey === sourceKey(source) ? t("rules.parsing") : t("rules.parse") }}
-          </span>
-        </button>
-      </div>
-      <div class="pt-3 border-t border-line space-y-2">
-        <label class="st-label">{{ t("rules.externalRuleUrl") }}</label>
-        <div class="flex flex-col gap-2 sm:flex-row">
+    <template #icon>
+      <span class="st-head-icon st-head-icon--blue" aria-hidden="true"><Route class="h-4 w-4" /></span>
+    </template>
+    <RuleTabs class="sg-source-tabs" :aria-label="t('rules.newRule')">
+      <button
+        v-for="item in tabs"
+        :key="item.value"
+        type="button"
+        role="tab"
+        :tabindex="tab === item.value ? 0 : -1"
+        :aria-selected="tab === item.value"
+        :disabled="Boolean(parsingKey)"
+        @click="tab = item.value"
+      >
+        <component :is="item.icon" class="h-4 w-4" aria-hidden="true" />{{ item.label }}
+      </button>
+    </RuleTabs>
+    <div v-rule-reveal="tab" class="sg-source-panel" role="tabpanel">
+      <template v-if="tab === 'manual'">
+        <div>
+          <label :for="inputId" class="st-label">{{ t("inspection.ruleName") }}</label>
           <el-input
-            v-model="sourceUrlInput"
-            class="mono min-w-0 flex-1"
-            :aria-label="t('rules.externalRuleUrl')"
-            placeholder="https://example.com/rules.ini"
+            :id="inputId"
+            v-model="name"
+            maxlength="200"
             clearable
+            :placeholder="t('inspection.enterRuleName')"
+            :disabled="Boolean(parsingKey)"
+            @input="error = ''"
+            @keydown.enter.prevent="startEditing()"
           />
-          <UiButton
-            type="button"
-            variant="quiet"
-            size="sm"
-            :loading="Boolean(parsingKey) && parsingKey === 'url:' + sourceUrlInput.trim()"
-            :disabled="Boolean(parsingKey) || !sourceUrlInput.trim()"
-            @click="startFromUrl"
-          >
-            {{ t("rules.parseUrl") }}
-          </UiButton>
         </div>
+        <div class="sg-starter">
+          <span>{{ t("admin.fallbackRule") }}</span>
+          <code class="mono">FINAL</code><ArrowRight class="h-3.5 w-3.5" /><strong>{{ t("common.direct") }}</strong>
+          <p>{{ t("rules.initialFallback") }}</p>
+        </div>
+      </template>
+      <template v-else-if="tab === 'existing'">
+        <el-input
+          v-model="query"
+          :aria-label="t('rules.searchSourceRules')"
+          :placeholder="t('rules.searchNameGroupUrl')"
+          :disabled="Boolean(parsingKey)"
+          clearable
+        >
+          <template #prefix><Search class="h-4 w-4" /></template>
+        </el-input>
+        <p v-if="loading" class="sg-source-state" role="status">{{ t("rules.loadingRuleSourcesRuleConfigs") }}</p>
+        <div v-else-if="loadError" class="sg-source-state">
+          <p class="st-field-error" role="alert">{{ t("rules.failedLoadSourcesError", { error: loadError }) }}</p>
+          <UiButton class="mt-2" size="sm" @click="loadSources">{{ t("common.reload") }}</UiButton>
+        </div>
+        <p v-else-if="!filteredSources.length" class="sg-source-state" role="status">{{ t("rules.noMatchingSourceRules") }}</p>
+        <div v-else class="sg-source-options">
+          <button
+            v-for="source in filteredSources"
+            :key="source.url"
+            type="button"
+            class="sg-source-opt"
+            :disabled="Boolean(parsingKey)"
+            @click="startEditing(source)"
+          >
+            <span class="min-w-0">
+              <strong>{{ source.label }}</strong>
+              <span v-if="source.group" class="sg-source-group">{{ source.group }}</span>
+              <span class="mono mt-1 block truncate text-xs text-ink-3" :title="source.url">{{ source.url }}</span>
+            </span>
+            <span class="shrink-0 text-xs text-brand-text">
+              {{ parsingKey === source.url ? t("rules.parsing") : t("rules.parse") }}
+            </span>
+          </button>
+        </div>
+      </template>
+      <div v-else>
+        <label :for="inputId" class="st-label">{{ t("rules.externalRuleUrl") }}</label>
+        <el-input
+          :id="inputId"
+          v-model="url"
+          class="mono"
+          inputmode="url"
+          placeholder="https://example.org/rules/streaming.ini"
+          :disabled="Boolean(parsingKey)"
+          clearable
+          @input="error = ''"
+          @keydown.enter.prevent="startEditing()"
+        />
       </div>
+      <p v-if="error" class="st-field-error" role="alert">{{ error }}</p>
     </div>
     <template #footer>
-      <UiButton type="button" variant="quiet" size="sm" :disabled="Boolean(parsingKey)" @click="sourceDialogOpen = false">
-        {{ t("common.cancel") }}
-      </UiButton>
+      <UiButton :disabled="Boolean(parsingKey)" @click="open = false">{{ t("common.cancel") }}</UiButton>
+      <UiButton
+        v-if="tab !== 'existing'"
+        variant="primary"
+        :loading="Boolean(parsingKey)"
+        :disabled="tab === 'manual' ? !name.trim() : !url.trim()"
+        @click="startEditing()"
+      >{{ tab === 'manual' ? t("rules.startEditing") : t("rules.parseUrl") }}</UiButton>
     </template>
   </UiDialog>
 </template>
 
 <style scoped>
-.st-rule-chip {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: var(--st-bg-soft);
-  color: var(--st-ink-3);
-  font-size: 11px;
+.sg-source-tabs.sg-rule-tabs button { min-height: 36px; }
+.sg-source-panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  padding-top: 16px;
 }
-
+.sg-starter,
 .sg-source-opt {
   display: flex;
   align-items: center;
-  gap: 10px;
-  width: 100%;
+  gap: 6px 8px;
   padding: 10px 12px;
   border-radius: var(--st-r-lg);
-  border: 1px solid var(--st-line);
-  background: var(--st-bg-soft);
-  cursor: pointer;
-  transition: border-color var(--st-t-fast) var(--st-ease);
+  color: var(--st-ink-2);
 }
-
-.sg-source-opt:hover:not(:disabled) {
-  border-color: var(--st-brand-line);
+.sg-starter {
+  flex-wrap: wrap;
+  font-size: 12px;
+  background: var(--st-bg-soft);
+}
+.sg-starter p { flex: 1 1 100%; }
+.sg-starter span,
+.sg-source-group {
+  border-radius: 5px;
+  padding: 2px 6px;
+  font-size: 11px;
+  font-weight: 550;
+}
+.sg-starter span { color: var(--st-warn); background: var(--st-warn-soft); }
+.sg-source-group { margin-left: 6px; color: var(--st-teal); background: var(--st-teal-soft); }
+.sg-source-state { padding-block: 20px; color: var(--st-ink-3); font-size: 13px; text-align: center; }
+.sg-source-options { max-height: min(40dvh, 340px); overflow: auto; }
+.sg-source-opt {
+  width: 100%;
+  justify-content: space-between;
+  text-align: left;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  transition: background-color var(--st-t-fast);
+}
+.sg-source-opt strong { color: var(--st-ink); font-weight: 600; }
+.sg-source-opt:hover:not(:disabled), .sg-source-opt:focus-visible { background: var(--st-brand-soft); }
+@media (max-width: 465px) {
+  .sg-source-tabs svg { display: none; }
+  .sg-source-tabs.sg-rule-tabs button { padding-inline: 2px; font-size: 12px; }
 }
 </style>

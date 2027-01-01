@@ -1399,6 +1399,11 @@
   word-break: break-word;
 }
 
+.ri-group-heading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
 .ri-group-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

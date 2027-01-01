@@ -1,4 +1,8 @@
 {
+  "mixedSubscription": "Mixed subscription",
+  "refreshPaused": "Paused",
+  "userAgentHelp": "The User-Agent header tells the source which client is fetching the subscription. Some sources use it to choose the response format.",
+  "nodeLinks": "Node links",
   "activeNodes": "Active nodes",
   "addBatchImportUpstreamUrlsInspect": "Add or batch-import upstream URLs to inspect nodes and combine them into groups.",
   "addSource": "Add Source",
@@ -41,7 +45,7 @@
   "failingSources": "Failing sources",
   "failuresOnly": "Failures only",
   "fetchFailed": "Fetch failed",
-  "fetchHint": "Supports http/https; fetches asynchronously after saving.",
+  "fetchHint": "HTTP and HTTPS are supported. Subgate fetches the subscription in the background after saving.",
   "fetchLogs": "Fetch logs",
   "fetchLogsName": "Fetch logs · {name}",
   "fetchSucceeded": "Fetch succeeded",
@@ -79,7 +83,7 @@
   "okOkFailedFailed": "{ok} ok · {failed} failed",
   "onePerLineSupportsName": "One per line; supports \"Name | URL\" or \"Name URL\"",
   "parseFailed": "Parse failed",
-  "pauseHint": "While paused, automatic and manual refreshes are skipped, but the source still contributes to aggregation output.",
+  "pauseHint": "Skip automatic and manual refreshes while keeping existing nodes in aggregate output.",
   "pauseUpdates": "Pause updates",
   "policyBlocked": "Policy blocked",
   "priceWebsiteEtcOptional": "Price, website, etc. (optional)",
@@ -96,7 +100,7 @@
   "searchNameDomainNote": "Search name, domain, or note",
   "searchSources": "Search sources",
   "setGlobalDefaultAutoRefreshInterval": "Set global default auto-refresh interval",
-  "sharedUserAgentOptional": "Shared User-Agent (optional)",
+  "sharedUserAgentOptional": "Shared client identifier (optional)",
   "showsUp200FetchRetryRecords": "Shows up to 200 fetch and retry records from the last 7 days.",
   "sourceName": "Source Name",
   "sourceNameAddedFetchingBackground": "Source \"{name}\" added, fetching in background",
@@ -118,6 +122,6 @@
   "updatesPaused": "Updates are paused; automatic and manual refreshes are skipped",
   "urlCopied": "URL copied",
   "usedCountGroup": "Used in {count} group|Used in {count} groups",
-  "userAgentOptional": "User-Agent (optional)",
+  "userAgentOptional": "Client identifier (optional)",
   "viewFetchLogs": "View fetch logs"
 }

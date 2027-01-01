@@ -3,7 +3,6 @@
   "addRulesQuicklyRequestLogsOverview": "可在请求日志、概览或订阅页快速加入黑名单，或点击「添加规则」。",
   "automatic": "自动",
   "blockCount": "拦截次数",
-  "clientUa": "客户端 UA",
   "confirmAdd": "确认添加",
   "confirmDelete": "确认删除规则「{pattern}」吗？删除后不再拦截对应请求。",
   "contentBlock": "要拦截的内容",

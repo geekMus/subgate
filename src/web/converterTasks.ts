@@ -1,6 +1,16 @@
 import { t } from "@shared/i18n";
 import type { ConverterTaskSummary } from "@shared/types";
 
+export function converterStatusMeta(status: string): { label: string; className: string } {
+  switch (status) {
+    case "running": return { label: t("admin.running"), className: "st-pill--ok" };
+    case "stopped": return { label: t("admin.stopped"), className: "" };
+    case "creating": return { label: t("converters.creating"), className: "st-pill--warn" };
+    case "error": return { label: t("admin.error"), className: "st-pill--danger" };
+    default: return { label: status || t("common.unknown"), className: "" };
+  }
+}
+
 export function converterTaskActionLabel(action: string): string {
   switch (action) {
     case "install":

@@ -1,0 +1,5 @@
+{
+  "name": "国内游戏与 CDN 直连",
+  "description": "国内游戏服务器和资源分发域名，适用于直连策略组。",
+  "behavior": "classical"
+}

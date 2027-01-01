@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { t } from "@shared/i18n";
+import { isEnglish, t } from "@shared/i18n";
 import type {
   AuthState,
   BackendListResponse,
@@ -798,7 +798,13 @@ onBeforeUnmount(() => {
           <Menu v-if="!drawerOpen" class="h-4 w-4" />
           <X v-else class="h-4 w-4" />
         </el-button>
-        <h1 class="st-topbar-title">{{ currentNav.label }}</h1>
+        <h1 class="st-topbar-title">
+          <template v-if="currentNav.key === 'rules' && isEnglish">
+            <span class="sm:hidden">{{ t("rules.mobileRules") }}</span>
+            <span class="hidden sm:inline">{{ currentNav.label }}</span>
+          </template>
+          <template v-else>{{ currentNav.label }}</template>
+        </h1>
         <div class="st-topbar-actions">
           <LocaleToggle />
           <ThemeToggle with-label />
@@ -1086,6 +1092,7 @@ onBeforeUnmount(() => {
       :current-version="versionCheckInfo?.current ?? appVersion"
       :latest-version="versionCheckInfo?.latest ?? null"
       :update-available="Boolean(versionCheckInfo?.updateAvailable)"
+      :has-breaking-changes="Boolean(versionCheckInfo?.hasBreakingChanges)"
       :upgraded-from="versionCheckInfo?.upgradedFrom ?? lastUpgradedFrom"
       :initial-mode="releaseNotesMode"
       :fallback-notes="versionCheckInfo?.releaseNotes ?? null"

@@ -27,6 +27,7 @@ const props = withDefaults(
     emptyText?: string;
     showHeader?: boolean;
     showLineNumbers?: boolean;
+    highlightLineLimit?: number;
     showWrapToggle?: boolean;
     showCopy?: boolean;
     wrapDefault?: boolean;
@@ -49,6 +50,7 @@ const props = withDefaults(
     emptyText: "",
     showHeader: true,
     showLineNumbers: true,
+    highlightLineLimit: 0,
     showWrapToggle: true,
     showCopy: true,
     wrapDefault: false,
@@ -117,8 +119,14 @@ const renderedLines = computed<RenderedCodeLine[]>(() =>
   })),
 );
 
-const codeLineCount = computed(
-  () => normalizedLines.value.filter((line) => line.kind !== "ellipsis").length,
+const codeLineCount = computed(() =>
+  props.lines
+    ? props.lines.filter((line) => line.kind !== "ellipsis").length
+    : normalizedLines.value.length,
+);
+// A large inline export can contain tens of thousands of lines. Render it as one text node.
+const plainText = computed(() =>
+  !props.lines && props.highlightLineLimit > 0 && codeLineCount.value > props.highlightLineLimit,
 );
 
 const gutterDigits = computed(() => {
@@ -207,6 +215,8 @@ function rowClass(kind: NonNullable<CodeViewerLine["kind"]>): string {
           type="button"
           class="st-cv-btn"
           :class="{ 'is-on': wrapLines }"
+          :title="t('admin.wrapLines')"
+          :aria-label="t('admin.wrapLines')"
           :aria-pressed="wrapLines"
           @click="wrapLines = !wrapLines"
         >
@@ -239,7 +249,8 @@ function rowClass(kind: NonNullable<CodeViewerLine["kind"]>): string {
       :class="{ 'is-wrap': wrapLines }"
       :style="bodyStyle"
     >
-      <p v-if="renderedLines.length === 0" class="st-cv-empty">
+      <pre v-if="plainText" class="st-cv-code mono">{{ code }}</pre>
+      <p v-else-if="renderedLines.length === 0" class="st-cv-empty">
         {{ emptyText || t("admin.noContent") }}
       </p>
       <div v-else class="st-cv-rows">

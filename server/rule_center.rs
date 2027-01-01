@@ -11,27 +11,37 @@ use crate::region_policy::RulePostprocessProfile;
 use crate::regions;
 
 pub const RULE_ROUTE_PREFIX: &str = "/__sg/rules/";
+pub const RAW_RULE_ROUTE_PREFIX: &str = "/rules/";
 #[cfg(test)]
 pub const RULE_CANONICAL_ORIGIN: &str = "https://rules.subgate.invalid";
 pub const DEFAULT_RULE_GROUP: &str = "内置规则";
-/// 项目自带的预设规则 id；它只是规则库中的一条普通已发布规则，可编辑、可删除，
-/// 删除后可通过「恢复预设规则」按内置基座重新生成。
-pub const DEFAULT_RULE_ID: &str = "subgate-default";
-/// 预设规则名称：以 CM_Online_Full_CF（ACL4SSR Online Full CF）为静态基座，
-/// 由网关做动态增强调整，名称直接体现来源，便于在规则库中辨认。
-pub const DEFAULT_RULE_NAME: &str = "基于 CM_Online_Full_CF 动态增强规则";
-pub const DEFAULT_RULE_DESCRIPTION: &str =
-    "CM_Online_Full_CF（ACL4SSR Online Full CF）静态基座加网关动态调整的预设规则，可自由修改、删除或随时恢复";
+pub fn default_rule_id() -> &'static str {
+    &crate::project_rules::default_item().id
+}
+
+pub fn default_rule_name() -> &'static str {
+    &crate::project_rules::default_item().label
+}
+
+pub fn default_rule_description() -> &'static str {
+    &crate::project_rules::default_item().description
+}
+
 /// 历史预设名称与描述，仅用于一次性数据迁移，避免覆盖用户自定义名称。
-pub const LEGACY_DEFAULT_RULE_NAMES: &[&str] = &["CM 动态增强规则", "Subgate 通用规则"];
+pub const LEGACY_DEFAULT_RULE_NAMES: &[&str] = &[
+    "CM 动态增强规则", "Subgate 通用规则", "基于 CM_Online_Full_CF 动态增强规则",
+];
 pub const LEGACY_DEFAULT_RULE_DESCRIPTIONS: &[&str] = &[
     "基于 CM 规则（ACL4SSR Online Full CF）做动态调整的预设规则，可自由修改、删除或随时恢复",
     "项目自带的默认规则，可自由修改或删除",
+    "CM_Online_Full_CF（ACL4SSR Online Full CF）静态基座加网关动态调整的预设规则，可自由修改、删除或随时恢复",
+    "CM_Online_Full_CF（ACL4SSR Online Full CF）静态基座加网关动态调整的预设规则",
 ];
 pub const MAX_DYNAMIC_RULES: usize = 100;
 pub const MAX_RULE_NAME_CHARS: usize = 200;
 pub const MAX_RULE_DESCRIPTION_CHARS: usize = 240;
-pub const MAX_RULE_ENTRIES: usize = 500;
+// The editor combines up to 500 existing entries and 200 legacy profile lines.
+pub const MAX_RULE_ENTRIES: usize = 500 + MAX_EXTRA_RULES;
 pub const MAX_RULE_GROUPS: usize = 200;
 pub const MAX_RULE_VALUE_CHARS: usize = 2048;
 pub const MAX_INLINE_RULE_CHARS: usize = 512;
@@ -150,6 +160,7 @@ pub struct DynamicRule {
     pub name: String,
     pub description: String,
     pub status: String,
+    pub public_enabled: bool,
     pub source: RuleSourceInfo,
     pub spec: RuleSpec,
     pub profile: RulePostprocessProfile,
@@ -165,6 +176,7 @@ impl Default for DynamicRule {
             name: String::new(),
             description: String::new(),
             status: "draft".into(),
+            public_enabled: false,
             source: RuleSourceInfo::default(),
             spec: RuleSpec::default(),
             profile: RulePostprocessProfile::default(),
@@ -320,6 +332,14 @@ pub fn dynamic_rule_id_from_config_url(config_url: &str) -> Option<String> {
     dynamic_rule_id_from_route_path(&path)
 }
 
+/// Exact IDs take precedence when an installation already used a new package ID.
+pub fn library_rule<'a>(settings: &'a RuntimeSettings, id: &str) -> Option<&'a DynamicRule> {
+    settings.dynamic_rules.iter().find(|rule| rule.id == id).or_else(|| {
+        let canonical = crate::project_rules::canonical_rule_id(id);
+        settings.dynamic_rules.iter().find(|rule| rule.id == canonical)
+    })
+}
+
 static RULE_ID_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// 项目自带的预设规则（基于 CM 规则静态基座生成），预置到规则库并默认加入规则配置。
@@ -327,31 +347,26 @@ static RULE_ID_COUNTER: AtomicU64 = AtomicU64::new(0);
 pub fn default_dynamic_rule() -> DynamicRule {
     static TEMPLATE: OnceLock<DynamicRule> = OnceLock::new();
     let template = TEMPLATE.get_or_init(|| {
-        let static_ini = crate::builtin_rules::all()
-            .first()
-            .map(|rule| rule.static_config)
-            .unwrap_or("");
+        let primary = crate::project_rules::default_item();
+        let static_ini = crate::project_rules::embedded_content(&primary.file)
+            .expect("missing primary routing preset");
         let spec = parse_ini_content(static_ini)
             .and_then(normalize_rule_spec)
-            .unwrap_or_default();
+            .expect("invalid primary routing preset");
         let profile = crate::region_policy::normalize_rule_postprocess(
             RulePostprocessProfile::default(),
         )
         .unwrap_or_default();
-        let default_url = crate::project_rules::embedded_catalog()
-            .items
-            .into_iter()
-            .find(|item| item.id == DEFAULT_RULE_ID)
-            .map(|item| crate::project_rules::default_public_rule_url(&item.file))
-            .unwrap_or_default();
+        let default_url = crate::project_rules::default_public_rule_url(&primary.file);
         DynamicRule {
-            id: DEFAULT_RULE_ID.into(),
-            name: DEFAULT_RULE_NAME.into(),
-            description: DEFAULT_RULE_DESCRIPTION.into(),
+            id: default_rule_id().into(),
+            name: default_rule_name().into(),
+            description: default_rule_description().into(),
             status: "published".into(),
+            public_enabled: false,
             source: RuleSourceInfo {
                 kind: "default".into(),
-                label: DEFAULT_RULE_NAME.into(),
+                label: default_rule_name().into(),
                 group: DEFAULT_RULE_GROUP.into(),
                 url: default_url,
                 builtin_id: None,
@@ -382,11 +397,12 @@ pub fn restore_preset_rule(settings: &mut RuntimeSettings) -> Result<DynamicRule
     let rule = match settings
         .dynamic_rules
         .iter()
-        .position(|rule| rule.id == DEFAULT_RULE_ID)
+        .position(|rule| rule.id == default_rule_id())
     {
         Some(index) => {
             let created_at = settings.dynamic_rules[index].created_at;
             let restored = DynamicRule {
+                public_enabled: settings.dynamic_rules[index].public_enabled,
                 created_at: if created_at == 0 {
                     preset.created_at
                 } else {
@@ -409,7 +425,7 @@ pub fn restore_preset_rule(settings: &mut RuntimeSettings) -> Result<DynamicRule
     let has_public_entry = settings
         .remote_configs
         .iter()
-        .any(|item| item.dynamic_rule_id.as_deref() == Some(DEFAULT_RULE_ID));
+        .any(|item| item.dynamic_rule_id.as_deref() == Some(default_rule_id()));
     if has_public_entry {
         sync_public_entry(settings, &rule, None)?;
     } else {
@@ -418,11 +434,11 @@ pub fn restore_preset_rule(settings: &mut RuntimeSettings) -> Result<DynamicRule
             crate::models::RemoteConfigItem {
                 group: DEFAULT_RULE_GROUP.to_string(),
                 label: rule.name.clone(),
-                url: dynamic_rule_route_path(DEFAULT_RULE_ID),
+                url: dynamic_rule_route_path(default_rule_id()),
                 tags: Vec::new(),
                 is_default: false,
                 builtin_id: None,
-                dynamic_rule_id: Some(DEFAULT_RULE_ID.to_string()),
+                dynamic_rule_id: Some(default_rule_id().to_string()),
             },
         );
     }
@@ -444,7 +460,7 @@ pub fn generate_rule_id(name: &str, existing: &HashSet<String>) -> String {
         let digest = hex::encode(hasher.finalize());
         let id = format!("dyn-{}", &digest[..10]);
         if !existing.contains(&id)
-            && id != DEFAULT_RULE_ID
+            && id != default_rule_id()
             && crate::builtin_rules::rule_by_id(&id).is_none()
         {
             return id;
@@ -556,15 +572,15 @@ pub fn parse_ini_content(content: &str) -> Result<RuleSpec, String> {
                 None => (rest, ""),
             };
             entry_counter += 1;
-            let kind = if tail.starts_with("http://") || tail.starts_with("https://") {
-                "url"
+            let (kind, value) = if tail.starts_with("http://") || tail.starts_with("https://") {
+                ("url", tail.to_string())
+            } else if let Some(rs_id) = tail.strip_prefix("ruleset:") {
+                ("ruleset", rs_id.trim().to_ascii_lowercase())
             } else {
-                "inline"
-            };
-            let value = if kind == "inline" {
-                tail.strip_prefix("[]").unwrap_or(tail).trim().to_string()
-            } else {
-                tail.to_string()
+                (
+                    "inline",
+                    tail.strip_prefix("[]").unwrap_or(tail).trim().to_string(),
+                )
             };
             spec.entries.push(RuleEntrySpec {
                 id: format!("e{entry_counter}"),
@@ -663,10 +679,10 @@ pub fn render_ini_from_spec(spec: &RuleSpec) -> String {
         }
         let target = entry.target.trim();
         let value = entry.value.trim();
-        let rendered_value = if entry.kind == "inline" {
-            format!("[]{}", value.strip_prefix("[]").unwrap_or(value).trim())
-        } else {
-            value.to_string()
+        let rendered_value = match entry.kind.as_str() {
+            "inline" => format!("[]{}", value.strip_prefix("[]").unwrap_or(value).trim()),
+            "ruleset" => format!("ruleset:{}", value.trim().to_ascii_lowercase()),
+            _ => value.to_string(),
         };
         out.push_str(&format!("ruleset={target},{rendered_value}\n"));
     }
@@ -706,6 +722,7 @@ pub fn rule_content_hash(rule: &DynamicRule) -> String {
     hex::encode(hasher.finalize())
 }
 
+#[cfg(test)]
 pub fn rule_ini_etag(rule: &DynamicRule) -> String {
     format!("\"{}\"", rule_content_hash(rule))
 }
@@ -773,10 +790,15 @@ pub fn normalize_rule_spec(mut spec: RuleSpec) -> Result<RuleSpec, String> {
     let mut entries = Vec::with_capacity(spec.entries.len());
     for (index, entry) in spec.entries.into_iter().enumerate() {
         let id = normalize_entry_id(&entry.id, index, &mut used_ids);
-        let kind = if entry.kind.trim().eq_ignore_ascii_case("inline") {
-            "inline".to_string()
-        } else {
-            "url".to_string()
+        let kind = {
+            let raw_kind = entry.kind.trim().to_ascii_lowercase();
+            if raw_kind == "inline" {
+                "inline".to_string()
+            } else if raw_kind == "ruleset" {
+                "ruleset".to_string()
+            } else {
+                "url".to_string()
+            }
         };
         let target = entry.target.trim().to_string();
         if target.chars().count() > 80 {
@@ -788,6 +810,8 @@ pub fn normalize_rule_spec(mut spec: RuleSpec) -> Result<RuleSpec, String> {
         let mut value = entry.value.trim().to_string();
         if kind == "inline" {
             value = value.strip_prefix("[]").unwrap_or(&value).trim().to_string();
+        } else if kind == "ruleset" {
+            value = value.strip_prefix("ruleset:").unwrap_or(&value).trim().to_ascii_lowercase();
         }
         if value.chars().count() > MAX_RULE_VALUE_CHARS {
             return Err("规则内容不能超过 2048 个字符".into());
@@ -894,6 +918,9 @@ pub fn normalize_dynamic_rule(
     rule.profile = crate::region_policy::normalize_rule_postprocess(std::mem::take(
         &mut rule.profile,
     ))?;
+    if rule.spec.entries.len() + rule.profile.extra_rules.len() > MAX_RULE_ENTRIES {
+        return Err(format!("规则条目不能超过 {MAX_RULE_ENTRIES} 条"));
+    }
     let now = now_ms_u64();
     if rule.created_at == 0 {
         rule.created_at = now;
@@ -911,6 +938,7 @@ pub fn normalize_dynamic_rule(
         }
     } else {
         rule.published_at = None;
+        rule.public_enabled = false;
     }
     Ok(rule)
 }
@@ -1363,7 +1391,11 @@ fn spec_stats(spec: &RuleSpec, profile: &RulePostprocessProfile) -> RuleStats {
         .iter()
         .filter(|entry| entry.enabled && entry.kind.trim().eq_ignore_ascii_case("url"))
         .count();
-    let inline_entries = enabled_entries.saturating_sub(url_entries);
+    let inline_entries = spec
+        .entries
+        .iter()
+        .filter(|entry| entry.enabled && entry.kind.trim().eq_ignore_ascii_case("inline"))
+        .count();
     let extra_rules = profile
         .extra_rules
         .iter()
@@ -1428,9 +1460,17 @@ fn parse_extra_rule_parts(raw: &str) -> (String, String, String, Vec<String>, bo
 }
 
 pub fn validate_spec(spec: &RuleSpec, profile: &RulePostprocessProfile) -> RuleValidation {
+    validate_spec_with_rule_sets(spec, profile, None)
+}
+
+pub fn validate_spec_with_rule_sets(
+    spec: &RuleSpec,
+    profile: &RulePostprocessProfile,
+    known_rule_sets: Option<&HashSet<String>>,
+) -> RuleValidation {
     let mut issues: Vec<RuleIssue> = Vec::new();
     let stats = spec_stats(spec, profile);
-    if spec.entries.len() > MAX_RULE_ENTRIES {
+    if spec.entries.len() + profile.extra_rules.len() > MAX_RULE_ENTRIES {
         issues.push(issue(
             "error",
             "spec.tooManyEntries",
@@ -1612,13 +1652,20 @@ pub fn validate_spec(spec: &RuleSpec, profile: &RulePostprocessProfile) -> RuleV
                 ],
             ));
         }
-        let kind = if entry.kind.trim().eq_ignore_ascii_case("inline") {
-            "inline"
-        } else {
-            "url"
+        let kind = {
+            let raw_kind = entry.kind.trim().to_ascii_lowercase();
+            if raw_kind == "inline" {
+                "inline"
+            } else if raw_kind == "ruleset" {
+                "ruleset"
+            } else {
+                "url"
+            }
         };
         let value = if kind == "inline" {
             value.strip_prefix("[]").unwrap_or(value).trim()
+        } else if kind == "ruleset" {
+            value.strip_prefix("ruleset:").unwrap_or(value).trim()
         } else {
             value
         };
@@ -1635,6 +1682,24 @@ pub fn validate_spec(spec: &RuleSpec, profile: &RulePostprocessProfile) -> RuleV
                     ("value", value.chars().take(120).collect::<String>()),
                 ],
             ));
+        }
+        if kind == "ruleset" {
+            let normalized_id = value.to_ascii_lowercase();
+            if !crate::rule_sets::is_valid_rule_set_id(&normalized_id)
+                || known_rule_sets.is_some_and(|known| !known.contains(&normalized_id))
+            {
+                issues.push(entry_issue(
+                    "error",
+                    "entry.unknownRuleSet",
+                    &entry_id,
+                    "entries",
+                    &[
+                        ("index", position.to_string()),
+                        ("value", value.chars().take(120).collect::<String>()),
+                    ],
+                ));
+            }
+            continue;
         }
         if kind == "url" {
             let valid_url = value.chars().count() <= MAX_RULE_VALUE_CHARS
@@ -2088,7 +2153,15 @@ pub fn build_preview(
         .iter()
         .enumerate()
         .map(|(index, entry)| {
-            let is_inline = entry.kind.trim().eq_ignore_ascii_case("inline");
+            let raw_kind = entry.kind.trim().to_ascii_lowercase();
+            let entry_kind = if raw_kind == "inline" {
+                "inline"
+            } else if raw_kind == "ruleset" {
+                "ruleset"
+            } else {
+                "url"
+            };
+            let is_inline = entry_kind == "inline";
             let mut rule_type = String::new();
             let mut is_final = false;
             if is_inline {
@@ -2103,7 +2176,7 @@ pub fn build_preview(
                 order: index + 1,
                 target: entry.target.trim().to_string(),
                 value: entry.value.trim().to_string(),
-                kind: if is_inline { "inline" } else { "url" }.to_string(),
+                kind: entry_kind.to_string(),
                 enabled: entry.enabled,
                 rule_type,
                 is_final,
@@ -2325,7 +2398,9 @@ fn build_spec_items(spec: &RuleSpec, profile: Option<&RulePostprocessProfile>) -
         } else {
             entry.id.trim().to_string()
         };
-        let is_inline = entry.kind.trim().eq_ignore_ascii_case("inline");
+        let raw_kind = entry.kind.trim().to_ascii_lowercase();
+        let is_inline = raw_kind == "inline";
+        let is_ruleset = raw_kind == "ruleset";
         let mut item = AnalysisItem {
             id,
             kind: if is_inline { "inline" } else { "ruleset" }.to_string(),
@@ -2345,6 +2420,10 @@ fn build_spec_items(spec: &RuleSpec, profile: Option<&RulePostprocessProfile>) -
             item.rule_type = rule_type;
             item.payload = payload;
             item.source_label = item.value.clone();
+        } else if is_ruleset {
+            item.rule_type = "RULE-SET".into();
+            item.payload = item.value.clone();
+            item.source_label = format!("ruleset:{}", item.value);
         } else {
             item.source_label = source_label_for_url(&item.value);
         }
@@ -3388,8 +3467,12 @@ pub struct RuleDetail {
     pub rule: DynamicRule,
     pub public_groups: Vec<String>,
     pub public_url: String,
+    pub raw_url: String,
+    pub rule_set_ids: Vec<String>,
     #[serde(default)]
     pub is_preset: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset_channel: Option<crate::project_rules::Channel>,
     #[serde(default)]
     pub preset_modified: bool,
 }
@@ -3401,14 +3484,19 @@ pub struct RuleSummary {
     pub name: String,
     pub description: String,
     pub status: String,
+    pub public_enabled: bool,
     pub source: RuleSourceInfo,
     pub stats: RuleStats,
     pub updated_at: u64,
     pub published_at: Option<u64>,
     pub public_groups: Vec<String>,
     pub public_url: String,
+    pub raw_url: String,
+    pub rule_set_ids: Vec<String>,
     #[serde(default)]
     pub is_preset: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset_channel: Option<crate::project_rules::Channel>,
     #[serde(default)]
     pub preset_modified: bool,
 }
@@ -3429,9 +3517,9 @@ fn resolve_rule_preset_target(
     settings: &RuntimeSettings,
     rule: &DynamicRule,
 ) -> Option<(String, crate::project_rules::Channel)> {
-    if rule.id == DEFAULT_RULE_ID {
+    if rule.id == default_rule_id() {
         return Some((
-            DEFAULT_RULE_ID.to_string(),
+            default_rule_id().to_string(),
             crate::project_rules::Channel::Stable,
         ));
     }
@@ -3455,85 +3543,88 @@ fn resolve_rule_preset_target(
     None
 }
 
+fn raw_rule_url(settings: &RuntimeSettings, id: &str) -> String {
+    let base = valid_public_base(settings).unwrap_or_default();
+    format!("{base}{RAW_RULE_ROUTE_PREFIX}{id}.ini")
+}
+
+fn enabled_rule_set_ids(spec: &RuleSpec) -> Vec<String> {
+    let mut seen = HashSet::new();
+    spec.entries.iter()
+        .filter(|entry| entry.enabled && entry.kind == "ruleset" && seen.insert(&entry.value))
+        .map(|entry| entry.value.clone())
+        .collect()
+}
+
 fn rule_detail(settings: &RuntimeSettings, rule: &DynamicRule) -> RuleDetail {
-    let is_preset = resolve_rule_preset_target(settings, rule).is_some();
+    let (preset_channel, preset_modified) = rule_preset_status(settings, rule);
     RuleDetail {
         rule: rule.clone(),
         public_groups: rule_public_groups(settings, &rule.id),
         public_url: dynamic_rule_public_url(&rule.id, settings),
-        is_preset,
-        preset_modified: is_preset && is_preset_rule_modified(settings, rule),
+        raw_url: raw_rule_url(settings, &rule.id),
+        rule_set_ids: enabled_rule_set_ids(&rule.spec),
+        is_preset: preset_channel.is_some(),
+        preset_channel,
+        preset_modified,
     }
 }
 
-fn is_preset_rule_modified(settings: &RuntimeSettings, rule: &DynamicRule) -> bool {
-    let Some((preset_id, channel)) = resolve_rule_preset_target(settings, rule) else {
+fn specs_semantically_equal(a: &RuleSpec, b: &RuleSpec) -> bool {
+    if a.options != b.options || a.groups != b.groups || a.entries.len() != b.entries.len() {
         return false;
-    };
-    if preset_id == DEFAULT_RULE_ID && channel == crate::project_rules::Channel::Stable {
-        let preset = default_dynamic_rule();
-        let catalog_desc = find_project_rule_meta(settings, &preset_id, channel)
-            .map(|item| item.description)
-            .unwrap_or_default();
-        let description_matches = rule.description == preset.description
-            || (!catalog_desc.is_empty() && rule.description == catalog_desc);
-        let content_modified = rule.name != preset.name
-            || !description_matches
-            || rule.spec != preset.spec
-            || rule.profile != preset.profile;
-        if content_modified {
-            return true;
-        }
-        return rule.id == DEFAULT_RULE_ID
-            && rule.status == "published"
-            && rule_public_groups(settings, &rule.id).is_empty();
     }
-    let route = crate::project_rules::route_id(&preset_id, channel);
-    let content = crate::project_rules::resolve_or_embedded(settings, &route)
-        .map(|resolved| resolved.content)
-        .or_else(|| crate::project_rules::embedded_item_content(&preset_id).map(str::to_string));
-    let Some(content) = content else {
-        return true;
+    a.entries.iter().zip(b.entries.iter()).all(|(left, right)| {
+        left.target == right.target
+            && left.value == right.value
+            && left.kind == right.kind
+            && left.enabled == right.enabled
+    })
+}
+
+fn rule_preset_status(
+    settings: &RuntimeSettings,
+    rule: &DynamicRule,
+) -> (Option<crate::project_rules::Channel>, bool) {
+    let Some((preset_id, channel)) = resolve_rule_preset_target(settings, rule) else {
+        return (None, false);
     };
-    let Ok(preset_spec) = parse_ini_content(&content).and_then(normalize_rule_spec) else {
-        return true;
+    let Some((item, content)) = crate::project_rules::preset_source(settings, &preset_id, channel) else {
+        return (Some(channel), false);
     };
-    let meta = find_project_rule_meta(settings, &preset_id, channel);
-    let base_label = meta
-        .as_ref()
-        .map(|item| item.label.clone())
-        .unwrap_or_else(|| preset_id.clone());
-    let expected_name = if channel == crate::project_rules::Channel::Test {
-        format!("{base_label}（测试版）")
-    } else {
-        base_label
+    let Ok(spec) = preset_spec(&content, channel) else {
+        return (Some(channel), true);
     };
-    let expected_desc = meta.map(|item| item.description).unwrap_or_default();
-    let default_profile = crate::region_policy::normalize_rule_postprocess(
-        RulePostprocessProfile::default(),
-    )
-    .unwrap_or_default();
-    rule.name != expected_name
-        || rule.description != expected_desc
-        || rule.spec != preset_spec
-        || rule.profile != default_profile
+    let baseline = crate::region_policy::normalize_rule_postprocess(RulePostprocessProfile::default())
+        .unwrap_or_default();
+    let legacy_description = preset_id == crate::project_rules::legacy::RULE
+        && LEGACY_DEFAULT_RULE_DESCRIPTIONS.contains(&rule.description.as_str());
+    let modified = rule.name != channel.display_name(&item.label)
+        || (rule.description != item.description && !legacy_description)
+        || !specs_semantically_equal(&rule.spec, &spec)
+        || rule.profile != baseline;
+    (Some(channel), modified)
 }
 
 fn rule_summary(settings: &RuntimeSettings, rule: &DynamicRule) -> RuleSummary {
-    let is_preset = resolve_rule_preset_target(settings, rule).is_some();
+    let (preset_channel, preset_modified) = rule_preset_status(settings, rule);
     RuleSummary {
         id: rule.id.clone(),
         name: rule.name.clone(),
         description: rule.description.clone(),
         status: rule.status.clone(),
+        public_enabled: rule.public_enabled,
         source: rule.source.clone(),
         stats: spec_stats(&rule.spec, &rule.profile),
         updated_at: rule.updated_at,
         published_at: rule.published_at,
         public_groups: rule_public_groups(settings, &rule.id),
         public_url: dynamic_rule_public_url(&rule.id, settings),
-        is_preset,
-        preset_modified: is_preset && is_preset_rule_modified(settings, rule),
+        raw_url: raw_rule_url(settings, &rule.id),
+        rule_set_ids: enabled_rule_set_ids(&rule.spec),
+        is_preset: preset_channel.is_some(),
+        preset_channel,
+        preset_modified,
     }
 }
 
@@ -3561,12 +3652,26 @@ fn initial_dynamic_profile(settings: &RuntimeSettings) -> RulePostprocessProfile
     crate::region_policy::normalize_rule_postprocess(profile).unwrap_or_default()
 }
 
+fn load_rule_set_ids(db: &crate::db::GuardDatabase) -> HashSet<String> {
+    db.rule_set_ids().unwrap_or_default()
+}
+
+#[cfg(test)]
 fn validation_with_name(
     spec: &RuleSpec,
     profile: &RulePostprocessProfile,
     name: Option<&str>,
 ) -> RuleValidation {
-    let mut validation = validate_spec(spec, profile);
+    validation_with_name_and_sets(spec, profile, name, None)
+}
+
+fn validation_with_name_and_sets(
+    spec: &RuleSpec,
+    profile: &RulePostprocessProfile,
+    name: Option<&str>,
+    known_rule_sets: Option<&HashSet<String>>,
+) -> RuleValidation {
+    let mut validation = validate_spec_with_rule_sets(spec, profile, known_rule_sets);
     if let Some(name) = name {
         let trimmed = name.trim();
         if trimmed.is_empty() {
@@ -3913,7 +4018,12 @@ pub async fn validate_rule_handler(
             let normalized_profile =
                 crate::region_policy::normalize_rule_postprocess(profile.clone())
                     .unwrap_or(profile);
-            validation_with_name(&spec, &normalized_profile, body.name.as_deref())
+            validation_with_name_and_sets(
+                &spec,
+                &normalized_profile,
+                body.name.as_deref(),
+                Some(&load_rule_set_ids(&state.db)),
+            )
         }
         Err(reason) => {
             let mut params = BTreeMap::new();
@@ -3956,10 +4066,19 @@ pub async fn preview_rule_handler(
     } else {
         body.profile
     };
-    let spec = normalize_rule_spec(body.spec).unwrap_or_default();
-    let profile = crate::region_policy::normalize_rule_postprocess(profile).unwrap_or_default();
+    let spec = match normalize_rule_spec(body.spec) {
+        Ok(spec) => spec,
+        Err(message) => return err_response(StatusCode::BAD_REQUEST, &message),
+    };
+    // The INI only needs the static spec. Keep invalid policies available for diagnostics.
+    let profile = crate::region_policy::normalize_rule_postprocess(profile.clone()).unwrap_or(profile);
     let mut preview = build_preview(&spec, &profile, body.route_test.as_deref());
-    preview.validation = validation_with_name(&spec, &profile, body.name.as_deref());
+    preview.validation = validation_with_name_and_sets(
+        &spec,
+        &profile,
+        body.name.as_deref(),
+        Some(&load_rule_set_ids(&state.db)),
+    );
     Json(preview).into_response()
 }
 
@@ -4010,6 +4129,7 @@ pub async fn create_rule_handler(
     if let Some(response) = crate::admin::require_auth(&headers, &state) {
         return response;
     }
+    let _guard = crate::project_rules::lock_settings();
     let mut settings = state.get_settings().as_ref().clone();
     if settings.dynamic_rules.len() >= MAX_DYNAMIC_RULES {
         return err_response(StatusCode::BAD_REQUEST, "规则数量已达上限");
@@ -4042,6 +4162,7 @@ pub async fn create_rule_handler(
         name,
         description,
         status: "draft".into(),
+        public_enabled: false,
         source: normalize_source(body.source),
         spec,
         profile,
@@ -4193,6 +4314,7 @@ fn create_draft_from_import(
         name: payload.name,
         description: payload.description,
         status: "draft".into(),
+        public_enabled: false,
         source: payload.source,
         spec: payload.spec,
         profile: payload.profile,
@@ -4205,10 +4327,828 @@ fn create_draft_from_import(
     Ok(rule)
 }
 
+#[derive(Debug, Default, Deserialize)]
+pub struct ExportRuleQuery {
+    #[serde(default)]
+    pub format: Option<String>,
+    #[serde(default)]
+    pub ruleset_mode: Option<String>,
+    #[serde(default)]
+    pub bake_static: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RuleExportPreviewRequest {
+    pub id: Option<String>,
+    pub name: String,
+    pub description: String,
+    pub spec: RuleSpec,
+    pub profile: RulePostprocessProfile,
+    pub format: String,
+    pub ruleset_mode: String,
+    pub bake_static: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuleExportPreviewResponse {
+    pub format: String,
+    pub filename: String,
+    pub content: String,
+    pub content_type: String,
+    pub inlined_rule_sets: usize,
+    pub baked_notes: Vec<String>,
+    pub omitted_dynamic_policies: Vec<String>,
+}
+
+fn export_safe_slug(id: &str) -> String {
+    let safe: String = id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    if safe.is_empty() { "rule".into() } else { safe }
+}
+
+fn removed_group_matches(patterns: &[String], name: &str) -> bool {
+    patterns.iter().any(|pattern| {
+        let pat = pattern.trim();
+        if pat.is_empty() {
+            return false;
+        }
+        let pat_chars: Vec<char> = pat.chars().collect();
+        let val_chars: Vec<char> = name.chars().collect();
+        let (mut pi, mut vi) = (0usize, 0usize);
+        let mut star: Option<usize> = None;
+        let mut star_match = 0usize;
+        while vi < val_chars.len() {
+            if pi < pat_chars.len() && pat_chars[pi] == val_chars[vi] {
+                pi += 1;
+                vi += 1;
+            } else if pi < pat_chars.len() && pat_chars[pi] == '*' {
+                star = Some(pi);
+                pi += 1;
+                star_match = vi;
+            } else if let Some(idx) = star {
+                pi = idx + 1;
+                star_match += 1;
+                vi = star_match;
+            } else {
+                return false;
+            }
+        }
+        while pi < pat_chars.len() && pat_chars[pi] == '*' {
+            pi += 1;
+        }
+        pi == pat_chars.len()
+    })
+}
+
+fn build_removed_group_map(groups: &[RuleGroupSpec], patterns: &[String]) -> HashMap<String, String> {
+    let mut removed: HashMap<String, String> = HashMap::new();
+    if patterns.is_empty() {
+        return removed;
+    }
+    for group in groups {
+        let name = group.name.trim();
+        if name.is_empty() || !removed_group_matches(patterns, name) {
+            continue;
+        }
+        let fallback = group
+            .members
+            .iter()
+            .filter_map(|m| m.trim().strip_prefix("[]"))
+            .find(|m| !removed_group_matches(patterns, m))
+            .unwrap_or("DIRECT")
+            .to_string();
+        removed.insert(name.to_string(), fallback);
+    }
+    let keys: Vec<String> = removed.keys().cloned().collect();
+    for key in keys {
+        let mut fallback = removed.get(&key).cloned().unwrap_or_else(|| "DIRECT".into());
+        let mut visited = HashSet::new();
+        while removed.contains_key(&fallback) && visited.insert(fallback.clone()) {
+            fallback = removed.get(&fallback).cloned().unwrap_or_else(|| "DIRECT".into());
+        }
+        if !visited.insert(fallback.clone()) {
+            fallback = "DIRECT".into();
+        }
+        removed.insert(key, fallback);
+    }
+    removed
+}
+
+pub(crate) fn valid_public_base(settings: &RuntimeSettings) -> Option<&str> {
+    let base = settings.public_base_url.trim().trim_end_matches('/');
+    (!base.is_empty()
+        && url::Url::parse(base)
+            .is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some()))
+    .then_some(base)
+}
+
+// The admin listener has a separate port. Match the base used by the rule editor and copy actions.
+fn export_public_base(settings: &RuntimeSettings, headers: &HeaderMap, public_port: u16) -> Option<String> {
+    if let Some(base) = valid_public_base(settings) {
+        return Some(base.to_owned());
+    }
+    let origin = headers
+        .get(header::ORIGIN)
+        .and_then(|value| value.to_str().ok())
+        .and_then(crate::proxy::extract_url_origin)
+        .or_else(|| crate::proxy::request_origin(headers, false))?;
+    let mut url = url::Url::parse(&origin).ok()?;
+    url.set_port(Some(public_port)).ok()?;
+    Some(url.origin().ascii_serialization())
+}
+
+fn append_no_resolve_if_needed(rule: &str) -> String {
+    let parts: Vec<&str> = rule.split(',').collect();
+    if parts.len() < 2 {
+        return rule.to_string();
+    }
+    let kind = parts[0].trim();
+    if !(kind.eq_ignore_ascii_case("IP-CIDR")
+        || kind.eq_ignore_ascii_case("IP-CIDR6")
+        || kind.eq_ignore_ascii_case("GEOIP")
+        || kind.eq_ignore_ascii_case("IP-ASN"))
+    {
+        return rule.to_string();
+    }
+    let has_nr = parts[2..]
+        .iter()
+        .any(|p| p.trim().eq_ignore_ascii_case("no-resolve"));
+    if has_nr {
+        rule.to_string()
+    } else {
+        format!("{},no-resolve", rule.trim_end())
+    }
+}
+
+fn rewrite_rule_target(rule: &str, removed: &HashMap<String, String>) -> String {
+    if removed.is_empty() {
+        return rule.to_string();
+    }
+    let mut parts: Vec<&str> = rule.split(',').collect();
+    if parts.len() < 2 {
+        return rule.to_string();
+    }
+    let idx = crate::region_policy::rule_target_index(&parts);
+    let target = parts[idx].trim();
+    if let Some(replacement) = removed.get(target) {
+        parts[idx] = replacement.as_str();
+        parts.join(",")
+    } else {
+        rule.to_string()
+    }
+}
+
+fn standalone_provider_name(raw_stem: &str, used_lower: &mut HashSet<String>) -> String {
+    let sanitized: String = raw_stem
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        .collect();
+    let trimmed = sanitized.trim_matches(['.', '-']);
+    let base = if trimmed.is_empty() {
+        "ruleset"
+    } else if trimmed.len() > 64 {
+        &trimmed[..64]
+    } else {
+        trimmed
+    };
+    let mut candidate = base.to_owned();
+    let mut suffix = 2usize;
+    while !used_lower.insert(candidate.to_ascii_lowercase()) {
+        candidate = format!("{base}_{suffix}");
+        suffix += 1;
+    }
+    candidate
+}
+
+pub(crate) fn rule_file_stem<'a>(name: &'a str, extensions: &[&str]) -> &'a str {
+    match name.rsplit_once('.') {
+        Some((stem, suffix)) if extensions.iter().any(|ext| suffix.eq_ignore_ascii_case(ext)) => stem,
+        _ => name,
+    }
+}
+
+fn url_provider_stem(raw_url: &str) -> &str {
+    let without_query = raw_url.split(['?', '#']).next().unwrap_or(raw_url);
+    let leaf = without_query.rsplit('/').next().unwrap_or("");
+    rule_file_stem(leaf, &["list", "txt"])
+}
+
+fn collect_omitted_dynamic_policies(
+    profile: &RulePostprocessProfile,
+    format: &str,
+) -> Vec<String> {
+    if format == "json" {
+        return Vec::new();
+    }
+    let mut omitted = Vec::new();
+    omitted.push("基于高可信服务器 IP 的动态地区分组（运行时自动生成）".into());
+    if profile.region_prune_unused {
+        omitted.push("自动裁剪无节点的空地区组".into());
+    }
+    if profile.region_fallback_enabled {
+        omitted.push(format!(
+            "兜底分组自动归集（{}）",
+            profile.region_fallback_name.trim()
+        ));
+    }
+    if profile.auto_rename_nodes {
+        omitted.push("按真实服务器 IP 自动重命名节点".into());
+    }
+    if profile.drop_direct_only_groups {
+        omitted.push("运行时自动折叠仅含 DIRECT 的策略组".into());
+    }
+    if format == "ini" && profile.prevent_dns_leak {
+        omitted.push("Clash fake-ip DNS 段注入与 RULE-SET no-resolve 运行时改写".into());
+    }
+    omitted
+}
+
+fn persist_imported_rule(
+    state: &AppState,
+    settings: &RuntimeSettings,
+    rule: &DynamicRule,
+) -> Result<(), (StatusCode, String)> {
+    let mut presets = Vec::new();
+    let mut seen = HashSet::new();
+    for entry in &rule.spec.entries {
+        if entry.kind != "ruleset" || !seen.insert(&entry.value) {
+            continue;
+        }
+        if let Some((id, channel)) = crate::rule_sets::resolve_rule_set_preset_target(settings, &entry.value)
+            && let Some(record) = crate::rule_sets::build_preset_baseline(settings, &id, channel)
+        {
+            presets.push(record);
+        }
+    }
+    let inserted = state.db.save_settings_with_presets(settings, &presets)
+        .map_err(|err| (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))?
+        .ok_or_else(|| (StatusCode::BAD_REQUEST, "规则集数量已达上限（最多 200 个）".to_string()))?;
+    state.set_settings(settings.clone());
+    if inserted > 0 { state.bump_rule_sets_revision(); }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn render_standalone_export(
+    rule_id: &str,
+    name: &str,
+    description: &str,
+    spec: &RuleSpec,
+    profile: &RulePostprocessProfile,
+    rule_sets: &HashMap<String, crate::rule_sets::RuleSetRecord>,
+    base_url: Option<&str>,
+    format: &str,
+    ruleset_mode: &str,
+    bake_static: bool,
+) -> RuleExportPreviewResponse {
+    let safe_id = export_safe_slug(rule_id);
+    let fmt = match format.trim().to_ascii_lowercase().as_str() {
+        "ini" => "ini",
+        "clash" | "yaml" | "mihomo" => "clash",
+        _ => "json",
+    };
+    let rs_mode = if ruleset_mode.trim().eq_ignore_ascii_case("url") {
+        "url"
+    } else {
+        "inline"
+    };
+    if fmt == "json" {
+        let now = now_ms_u64();
+        let temp = DynamicRule {
+            id: rule_id.to_string(),
+            name: name.to_string(),
+            description: description.to_string(),
+            status: "draft".into(),
+            public_enabled: false,
+            source: RuleSourceInfo::default(),
+            spec: spec.clone(),
+            profile: profile.clone(),
+            created_at: now,
+            updated_at: now,
+            published_at: None,
+        };
+        let payload = build_rule_export_payload(&temp);
+        let content = serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".into());
+        return RuleExportPreviewResponse {
+            format: "json".into(),
+            filename: format!("subgate-rule-{safe_id}.json"),
+            content,
+            content_type: "application/json; charset=utf-8".into(),
+            inlined_rule_sets: 0,
+            baked_notes: vec!["保留完整规则条目、策略组与 Subgate 动态策略配置".into()],
+            omitted_dynamic_policies: Vec::new(),
+        };
+    }
+
+    let mut baked_notes = Vec::new();
+    let omitted = collect_omitted_dynamic_policies(profile, fmt);
+    let removed_map = if bake_static {
+        build_removed_group_map(&spec.groups, &profile.removed_groups)
+    } else {
+        HashMap::new()
+    };
+    if bake_static && !removed_map.is_empty() {
+        baked_notes.push(format!("已静态剔除 {} 个指定隐藏策略组", removed_map.len()));
+    }
+    let extra_rules: Vec<String> = if bake_static {
+        profile
+            .extra_rules
+            .iter()
+            .map(|r| r.trim())
+            .filter(|r| !r.is_empty())
+            .map(str::to_owned)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    if !extra_rules.is_empty() {
+        baked_notes.push(format!("已写入 {} 条旧版内联规则", extra_rules.len()));
+    }
+    let mut inlined_sets = 0usize;
+    let mut linked_sets = 0usize;
+
+    if fmt == "ini" {
+        let mut out = format!(
+            "; Subgate standalone export: {}\n; Format: Subconverter INI\n[custom]\n",
+            name.replace('\n', " ")
+        );
+        for extra in &spec.options.extra_lines {
+            let line = extra.trim();
+            if !line.is_empty() {
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+        let mut extra_inserted = false;
+        let emit_extras = |buf: &mut String| {
+            for raw in &extra_rules {
+                let rewritten = rewrite_rule_target(raw, &removed_map);
+                let finalized = if bake_static && profile.prevent_dns_leak {
+                    append_no_resolve_if_needed(&rewritten)
+                } else {
+                    rewritten
+                };
+                let (rt, payload, tgt, opts, ok) = parse_extra_rule_parts(&finalized);
+                if ok && !tgt.is_empty() {
+                    let mut expr = if matches!(rt.as_str(), "MATCH" | "FINAL") {
+                        rt
+                    } else if opts.is_empty() {
+                        format!("{rt},{payload}")
+                    } else {
+                        format!("{rt},{payload},{}", opts.join(","))
+                    };
+                    if bake_static && profile.prevent_dns_leak {
+                        expr = append_no_resolve_if_needed(&expr);
+                    }
+                    buf.push_str(&format!("ruleset={tgt},[]{expr}\n"));
+                }
+            }
+        };
+        for entry in &spec.entries {
+            if !entry.enabled {
+                continue;
+            }
+            let raw_target = entry.target.trim();
+            let target = removed_map
+                .get(raw_target)
+                .map(String::as_str)
+                .unwrap_or(raw_target);
+            let value = entry.value.trim();
+            match entry.kind.trim().to_ascii_lowercase().as_str() {
+                "inline" => {
+                    let clean = value.strip_prefix("[]").unwrap_or(value).trim();
+                    let upper = clean.to_ascii_uppercase();
+                    if !extra_inserted
+                        && !extra_rules.is_empty()
+                        && (matches!(upper.as_str(), "MATCH" | "FINAL")
+                            || upper.starts_with("MATCH,")
+                            || upper.starts_with("FINAL,"))
+                    {
+                        emit_extras(&mut out);
+                        extra_inserted = true;
+                    }
+                    let line = if bake_static && profile.prevent_dns_leak {
+                        append_no_resolve_if_needed(clean)
+                    } else {
+                        clean.to_string()
+                    };
+                    out.push_str(&format!("ruleset={target},[]{line}\n"));
+                }
+                "ruleset" => {
+                    let id = value.to_ascii_lowercase();
+                    if let Some(rs) = rule_sets.get(&id) {
+                        if rs_mode == "url"
+                            && rs.public_enabled
+                            && let Some(base) = base_url
+                        {
+                            linked_sets += 1;
+                            let url = crate::rule_sets::ini_rule_set_url(base, &rs.id, &rs.behavior);
+                            out.push_str(&format!("ruleset={target},{url}\n"));
+                        } else {
+                            inlined_sets += 1;
+                            for mut line in crate::rule_sets::to_classical_lines(rs) {
+                                if bake_static && profile.prevent_dns_leak {
+                                    line = append_no_resolve_if_needed(&line);
+                                }
+                                out.push_str(&format!("ruleset={target},[]{line}\n"));
+                            }
+                        }
+                    }
+                }
+                _ => {
+                    out.push_str(&format!("ruleset={target},{value}\n"));
+                }
+            }
+        }
+        if !extra_inserted && !extra_rules.is_empty() {
+            emit_extras(&mut out);
+        }
+        out.push_str(&format!(
+            "enable_rule_generator={}\noverwrite_original_rules={}\n",
+            spec.options.enable_rule_generator, spec.options.overwrite_original_rules
+        ));
+        let clash_base = spec.options.clash_rule_base.trim();
+        if !clash_base.is_empty() {
+            out.push_str(&format!("clash_rule_base={clash_base}\n"));
+        }
+        for group in &spec.groups {
+            let gname = group.name.trim();
+            if removed_map.contains_key(gname) {
+                continue;
+            }
+            let mut filtered = group.clone();
+            filtered.members.retain(|m| {
+                let target = m.trim().strip_prefix("[]").unwrap_or("");
+                target.is_empty() || !removed_map.contains_key(target)
+            });
+            filtered.raw = serialize_group_raw(&filtered);
+            if !filtered.raw.is_empty() {
+                out.push_str(&format!("custom_proxy_group={}\n", filtered.raw));
+            }
+        }
+        if inlined_sets > 0 {
+            baked_notes.push(format!("已将 {} 个本地规则集全部内联展开", inlined_sets));
+        }
+        if linked_sets > 0 {
+            baked_notes.push(format!("已引用 {} 个公开本地规则集地址", linked_sets));
+        }
+        if bake_static && profile.prevent_dns_leak {
+            baked_notes.push("已为内联 IP/GEOIP/IP-ASN 规则补齐 no-resolve".into());
+        }
+        return RuleExportPreviewResponse {
+            format: "ini".into(),
+            filename: format!("subgate-rule-{safe_id}.ini"),
+            content: out,
+            content_type: "text/plain; charset=utf-8".into(),
+            inlined_rule_sets: inlined_sets,
+            baked_notes,
+            omitted_dynamic_policies: omitted,
+        };
+    }
+
+    // Clash / Mihomo standalone rule template YAML
+    let mut root = serde_yaml::Mapping::new();
+    if bake_static && profile.prevent_dns_leak {
+        root.insert(
+            serde_yaml::Value::String("dns".into()),
+            crate::region_policy::build_default_fake_ip_dns(),
+        );
+        baked_notes.push("已内置默认 fake-ip DNS 段（含微信/QQ 回环例外）".into());
+    }
+    let mut groups_yaml = Vec::new();
+    for group in &spec.groups {
+        let gname = group.name.trim();
+        if gname.is_empty() || removed_map.contains_key(gname) {
+            continue;
+        }
+        let mut gm = serde_yaml::Mapping::new();
+        gm.insert("name".into(), serde_yaml::Value::String(gname.to_string()));
+        let kind = if group.kind.trim().is_empty() {
+            "select"
+        } else {
+            group.kind.trim()
+        };
+        gm.insert("type".into(), serde_yaml::Value::String(kind.to_string()));
+        let mut members = Vec::new();
+        let mut regex_filters = Vec::new();
+        for m in &group.members {
+            let trimmed = m.trim();
+            if let Some(ref_name) = trimmed.strip_prefix("[]") {
+                if !removed_map.contains_key(ref_name) {
+                    members.push(serde_yaml::Value::String(ref_name.to_string()));
+                }
+            } else if !trimmed.is_empty() {
+                regex_filters.push(trimmed.to_string());
+            }
+        }
+        if !members.is_empty() {
+            gm.insert("proxies".into(), serde_yaml::Value::Sequence(members));
+        }
+        if !regex_filters.is_empty() {
+            gm.insert("include-all".into(), serde_yaml::Value::Bool(true));
+            gm.insert(
+                "filter".into(),
+                serde_yaml::Value::String(regex_filters.join("|")),
+            );
+        }
+        if kind != "select" {
+            let probe = if group.test_url.trim().is_empty() {
+                "http://www.gstatic.com/generate_204"
+            } else {
+                group.test_url.trim()
+            };
+            gm.insert("url".into(), serde_yaml::Value::String(probe.to_string()));
+            gm.insert(
+                "interval".into(),
+                serde_yaml::Value::Number(group.interval.unwrap_or(300).into()),
+            );
+            if let Some(timeout) = group.timeout.filter(|v| *v > 0) {
+                gm.insert("timeout".into(), serde_yaml::Value::Number(timeout.into()));
+            }
+            if let Some(tol) = group.tolerance {
+                gm.insert("tolerance".into(), serde_yaml::Value::Number(tol.into()));
+            }
+        }
+        groups_yaml.push(serde_yaml::Value::Mapping(gm));
+    }
+    root.insert("proxy-groups".into(), serde_yaml::Value::Sequence(groups_yaml));
+
+    let mut used_provider_names: HashSet<String> = HashSet::from(["geosite-cn".to_owned()]);
+    let mut url_provider_map: HashMap<String, String> = HashMap::new();
+    let mut local_provider_map: HashMap<String, String> = HashMap::new();
+    let mut providers_yaml = serde_yaml::Mapping::new();
+    let mut rules_yaml: Vec<serde_yaml::Value> = Vec::new();
+    let mut extra_inserted = false;
+    let mut geoip_cn_pos: Option<(usize, String)> = None;
+
+    let push_extras = |list: &mut Vec<serde_yaml::Value>| {
+        for raw in &extra_rules {
+            let rewritten = rewrite_rule_target(raw, &removed_map);
+            let finalized = if bake_static && profile.prevent_dns_leak {
+                append_no_resolve_if_needed(&rewritten)
+            } else {
+                rewritten
+            };
+            list.push(serde_yaml::Value::String(finalized));
+        }
+    };
+
+    for entry in &spec.entries {
+        if !entry.enabled {
+            continue;
+        }
+        let raw_target = entry.target.trim();
+        let target = removed_map
+            .get(raw_target)
+            .map(String::as_str)
+            .unwrap_or(raw_target);
+        let value = entry.value.trim();
+        match entry.kind.trim().to_ascii_lowercase().as_str() {
+            "inline" => {
+                let clean = value.strip_prefix("[]").unwrap_or(value).trim();
+                let upper = clean.to_ascii_uppercase();
+                if matches!(upper.as_str(), "MATCH" | "FINAL") {
+                    if !extra_inserted && !extra_rules.is_empty() {
+                        push_extras(&mut rules_yaml);
+                        extra_inserted = true;
+                    }
+                    rules_yaml.push(serde_yaml::Value::String(format!("MATCH,{target}")));
+                } else {
+                    if geoip_cn_pos.is_none()
+                        && let Some(rest) = upper.strip_prefix("GEOIP,")
+                        && rest.split(',').next().is_some_and(|c| c.trim() == "CN")
+                    {
+                        geoip_cn_pos = Some((rules_yaml.len(), target.to_string()));
+                    }
+                    let base_line = if let Some(prefix) = clean
+                        .strip_suffix(",no-resolve")
+                        .filter(|p| p.contains(','))
+                    {
+                        format!("{prefix},{target},no-resolve")
+                    } else {
+                        format!("{clean},{target}")
+                    };
+                    let final_line = if bake_static && profile.prevent_dns_leak {
+                        append_no_resolve_if_needed(&base_line)
+                    } else {
+                        base_line
+                    };
+                    rules_yaml.push(serde_yaml::Value::String(final_line));
+                }
+            }
+            "ruleset" => {
+                let id = value.to_ascii_lowercase();
+                if let Some(rs) = rule_sets.get(&id) {
+                    let pname = if let Some(existing) = local_provider_map.get(&id) {
+                        existing.clone()
+                    } else {
+                        let name = standalone_provider_name(&rs.id, &mut used_provider_names);
+                        let mut pm = serde_yaml::Mapping::new();
+                        if rs_mode == "url"
+                            && rs.public_enabled
+                            && let Some(base) = base_url
+                        {
+                            linked_sets += 1;
+                            pm.insert("type".into(), "http".into());
+                            pm.insert("behavior".into(), serde_yaml::Value::String(rs.behavior.clone()));
+                            pm.insert("format".into(), "text".into());
+                            pm.insert(
+                                "url".into(),
+                                serde_yaml::Value::String(format!("{base}/rulesets/{}.list", rs.id)),
+                            );
+                            pm.insert("interval".into(), 86_400u32.into());
+                        } else {
+                            inlined_sets += 1;
+                            let payload: Vec<serde_yaml::Value> =
+                                crate::rule_sets::clean_entries(&rs.content)
+                                    .into_iter()
+                                    .map(serde_yaml::Value::String)
+                                    .collect();
+                            pm.insert("type".into(), "inline".into());
+                            pm.insert("behavior".into(), serde_yaml::Value::String(rs.behavior.clone()));
+                            pm.insert("payload".into(), serde_yaml::Value::Sequence(payload));
+                        }
+                        providers_yaml.insert(
+                            serde_yaml::Value::String(name.clone()),
+                            serde_yaml::Value::Mapping(pm),
+                        );
+                        local_provider_map.insert(id, name.clone());
+                        name
+                    };
+                    let rule_line = if bake_static
+                        && profile.prevent_dns_leak
+                        && !rs.behavior.eq_ignore_ascii_case("domain")
+                    {
+                        format!("RULE-SET,{pname},{target},no-resolve")
+                    } else {
+                        format!("RULE-SET,{pname},{target}")
+                    };
+                    rules_yaml.push(serde_yaml::Value::String(rule_line));
+                }
+            }
+            _ => {
+                let pname = if let Some(existing) = url_provider_map.get(value) {
+                    existing.clone()
+                } else {
+                    let name = standalone_provider_name(
+                        url_provider_stem(value),
+                        &mut used_provider_names,
+                    );
+                    let mut pm = serde_yaml::Mapping::new();
+                    pm.insert("type".into(), "http".into());
+                    pm.insert("behavior".into(), "classical".into());
+                    pm.insert("format".into(), "text".into());
+                    pm.insert("url".into(), serde_yaml::Value::String(value.to_string()));
+                    pm.insert("interval".into(), 86_400u32.into());
+                    providers_yaml.insert(
+                        serde_yaml::Value::String(name.clone()),
+                        serde_yaml::Value::Mapping(pm),
+                    );
+                    url_provider_map.insert(value.to_string(), name.clone());
+                    name
+                };
+                let rule_line = if bake_static && profile.prevent_dns_leak {
+                    format!("RULE-SET,{pname},{target},no-resolve")
+                } else {
+                    format!("RULE-SET,{pname},{target}")
+                };
+                rules_yaml.push(serde_yaml::Value::String(rule_line));
+            }
+        }
+    }
+    if !extra_inserted && !extra_rules.is_empty() {
+        push_extras(&mut rules_yaml);
+    }
+    if bake_static
+        && profile.prevent_dns_leak
+        && let Some((pos, target)) = geoip_cn_pos
+    {
+        let mut gm = serde_yaml::Mapping::new();
+        gm.insert("type".into(), "http".into());
+        gm.insert("behavior".into(), "domain".into());
+        gm.insert("format".into(), "mrs".into());
+        gm.insert(
+            "url".into(),
+            "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/cn.mrs"
+                .into(),
+        );
+        gm.insert("interval".into(), 86_400u32.into());
+        providers_yaml.insert("geosite-cn".into(), serde_yaml::Value::Mapping(gm));
+        rules_yaml.insert(
+            pos,
+            serde_yaml::Value::String(format!("RULE-SET,geosite-cn,{target}")),
+        );
+        baked_notes.push("已在 GEOIP,CN 前注入 MetaCubeX geosite-cn（.mrs）规则提供者".into());
+    }
+    if !providers_yaml.is_empty() {
+        root.insert(
+            "rule-providers".into(),
+            serde_yaml::Value::Mapping(providers_yaml),
+        );
+    }
+    root.insert("rules".into(), serde_yaml::Value::Sequence(rules_yaml));
+    if inlined_sets > 0 {
+        baked_notes.push(format!("已将 {} 个本地规则集内联写入 rule-providers", inlined_sets));
+    }
+    if linked_sets > 0 {
+        baked_notes.push(format!("已引用 {} 个公开本地规则集链接", linked_sets));
+    }
+    let body = serde_yaml::to_string(&root).unwrap_or_default();
+    let content = format!(
+        "# Subgate standalone Clash/Mihomo template: {}\n{}",
+        name.replace('\n', " "),
+        body
+    );
+    RuleExportPreviewResponse {
+        format: "clash".into(),
+        filename: format!("subgate-rule-{safe_id}.yaml"),
+        content,
+        content_type: "text/yaml; charset=utf-8".into(),
+        inlined_rule_sets: inlined_sets,
+        baked_notes,
+        omitted_dynamic_policies: omitted,
+    }
+}
+
+// Backups retain local IDs. Static files must resolve every enabled dependency.
+fn load_export_rule_sets(
+    db: &crate::db::GuardDatabase,
+    spec: &RuleSpec,
+    format: &str,
+) -> Result<HashMap<String, crate::rule_sets::RuleSetRecord>, (StatusCode, String)> {
+    if format.trim().eq_ignore_ascii_case("json") {
+        return Ok(HashMap::new());
+    }
+    let ids = enabled_rule_set_ids(spec);
+    let sets = db.rule_sets_for_export(&ids)
+        .map_err(|err| (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))?;
+    if let Some(id) = ids.iter().find(|id| !sets.contains_key(*id)) {
+        return Err((StatusCode::CONFLICT, format!("请先替换或移除缺失的本地规则集：{}", id)));
+    }
+    Ok(sets)
+}
+
+pub async fn export_rule_preview_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<RuleExportPreviewRequest>,
+) -> Response {
+    if let Some(response) = crate::admin::require_auth(&headers, &state) {
+        return response;
+    }
+    let settings = state.get_settings();
+    let spec = match normalize_rule_spec(body.spec) {
+        Ok(spec) => spec,
+        Err(message) => return err_response(StatusCode::BAD_REQUEST, &message),
+    };
+    let profile = match crate::region_policy::normalize_rule_postprocess(body.profile) {
+        Ok(profile) => profile,
+        Err(message) => return err_response(StatusCode::BAD_REQUEST, &message),
+    };
+    let rs_map = match load_export_rule_sets(&state.db, &spec, &body.format) {
+        Ok(sets) => sets,
+        Err((status, message)) => return err_response(status, &message),
+    };
+    let id = body
+        .id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("draft");
+    let base = export_public_base(&settings, &headers, state.config.port);
+    let mut preview = render_standalone_export(
+        id,
+        body.name.trim(),
+        body.description.trim(),
+        &spec,
+        &profile,
+        &rs_map,
+        base.as_deref(),
+        &body.format,
+        &body.ruleset_mode,
+        body.bake_static.unwrap_or(true),
+    );
+    for note in preview.baked_notes.iter_mut().chain(&mut preview.omitted_dynamic_policies) {
+        *note = crate::i18n::localize(note);
+    }
+    Json(preview).into_response()
+}
+
 pub async fn export_rule_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
+    Query(query): Query<ExportRuleQuery>,
 ) -> Response {
     if let Some(response) = crate::admin::require_auth(&headers, &state) {
         return response;
@@ -4217,42 +5157,115 @@ pub async fn export_rule_handler(
     let Some(rule) = settings.dynamic_rules.iter().find(|rule| rule.id == id) else {
         return err_response(StatusCode::NOT_FOUND, "规则不存在");
     };
-    let payload = build_rule_export_payload(rule);
-    let safe_id: String = rule
-        .id
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
-        .collect();
-    let filename = format!(
-        "subgate-rule-{}.json",
-        if safe_id.is_empty() { "rule" } else { &safe_id }
-    );
-    let mut response = Json(payload).into_response();
-    if let Ok(value) = HeaderValue::from_str(&format!("attachment; filename=\"{filename}\"")) {
-        response
-            .headers_mut()
-            .insert(header::CONTENT_DISPOSITION, value);
+    let format = query.format.as_deref().unwrap_or("json");
+    if format.trim().is_empty() || format.eq_ignore_ascii_case("json") {
+        let payload = build_rule_export_payload(rule);
+        let safe_id = export_safe_slug(&rule.id);
+        let filename = format!("subgate-rule-{safe_id}.json");
+        let mut response = Json(payload).into_response();
+        if let Ok(value) = HeaderValue::from_str(&format!("attachment; filename=\"{filename}\"")) {
+            response
+                .headers_mut()
+                .insert(header::CONTENT_DISPOSITION, value);
+        }
+        return response;
     }
+    let rs_map = match load_export_rule_sets(&state.db, &rule.spec, format) {
+        Ok(sets) => sets,
+        Err((status, message)) => return err_response(status, &message),
+    };
+    let bake_static = !matches!(query.bake_static.as_deref(), Some("0" | "false"));
+    let base = export_public_base(&settings, &headers, state.config.port);
+    let exported = render_standalone_export(
+        &rule.id,
+        &rule.name,
+        &rule.description,
+        &rule.spec,
+        &rule.profile,
+        &rs_map,
+        base.as_deref(),
+        format,
+        query.ruleset_mode.as_deref().unwrap_or("inline"),
+        bake_static,
+    );
+    let mut response = Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, exported.content_type)
+        .header(
+            header::CONTENT_DISPOSITION,
+            format!("attachment; filename=\"{}\"", exported.filename),
+        )
+        .body(axum::body::Body::from(exported.content))
+        .unwrap();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
 }
 
-fn find_project_rule_meta(
-    settings: &RuntimeSettings,
-    preset_id: &str,
+fn preset_spec(content: &str, channel: crate::project_rules::Channel) -> Result<RuleSpec, String> {
+    let mut spec = parse_ini_content(content).and_then(normalize_rule_spec)?;
+    for entry in &mut spec.entries {
+        if entry.kind == "ruleset" {
+            let id = crate::project_rules::canonical_set_id(&entry.value);
+            entry.value = crate::project_rules::route_id(id, channel);
+        }
+    }
+    Ok(spec)
+}
+
+fn preset_payload(
+    item: crate::project_rules::CatalogItem,
     channel: crate::project_rules::Channel,
-) -> Option<crate::project_rules::CatalogItem> {
-    crate::project_rules::report(settings)
-        .into_iter()
-        .find(|snap| snap.channel == channel.as_str())
-        .and_then(|snap| snap.items.into_iter().find(|item| item.id == preset_id))
-        .or_else(|| {
-            let mut item = crate::project_rules::embedded_catalog()
-                .items
-                .into_iter()
-                .find(|item| item.id == preset_id)?;
-            item.url = crate::project_rules::public_rule_url(settings, channel, &item.file);
-            Some(item)
-        })
+    content: &str,
+) -> Result<RuleExportPayload, (StatusCode, String)> {
+    let bad_request = |message| (StatusCode::BAD_REQUEST, message);
+    let name = normalize_rule_name(&channel.display_name(&item.label)).map_err(bad_request)?;
+    let description = normalize_rule_description(&item.description).map_err(bad_request)?;
+    let spec = preset_spec(content, channel).map_err(bad_request)?;
+    Ok(RuleExportPayload {
+        format: RULE_EXPORT_FORMAT.into(),
+        version: RULE_EXPORT_VERSION,
+        exported_at: now_ms_u64(),
+        id: crate::project_rules::route_id(&item.id, channel),
+        name,
+        description,
+        tags: Vec::new(),
+        source: normalize_source(RuleSourceInfo {
+            kind: "remote".into(),
+            label: item.id,
+            group: "项目规则".into(),
+            url: item.url,
+            builtin_id: None,
+        }),
+        spec,
+        profile: RulePostprocessProfile::default(),
+    })
+}
+
+async fn load_preset(
+    state: &AppState,
+    settings: &RuntimeSettings,
+    id: &str,
+    channel: crate::project_rules::Channel,
+    refresh: bool,
+) -> Result<RuleExportPayload, (StatusCode, String)> {
+    if channel == crate::project_rules::Channel::Test && !settings.project_rules_include_test {
+        return Err((StatusCode::BAD_REQUEST, "当前未启用开发通道".into()));
+    }
+    if settings.project_rules_enabled {
+        let _ = crate::project_rules::ensure_fresh_channel(
+            &state.http.current(), settings, channel, refresh,
+        ).await;
+    }
+    let Some((item, content)) = crate::project_rules::preset_source(settings, id, channel) else {
+        return Err(if channel == crate::project_rules::Channel::Test {
+            (StatusCode::BAD_GATEWAY, "无法拉取开发版规则，请检查网络或点击刷新重试".into())
+        } else {
+            (StatusCode::NOT_FOUND, "项目规则不存在".into())
+        });
+    };
+    preset_payload(item, channel, &content)
 }
 
 fn derive_rule_name_from_url(raw_url: &str) -> String {
@@ -4263,13 +5276,7 @@ fn derive_rule_name_from_url(raw_url: &str) -> String {
         .unwrap_or(trimmed)
         .trim_end_matches('/');
     let segment = without_query.rsplit('/').next().unwrap_or("").trim();
-    let stem = segment
-        .strip_suffix(".ini")
-        .or_else(|| segment.strip_suffix(".INI"))
-        .or_else(|| segment.strip_suffix(".json"))
-        .or_else(|| segment.strip_suffix(".JSON"))
-        .unwrap_or(segment)
-        .trim();
+    let stem = rule_file_stem(segment, &["ini", "json"]).trim();
     if stem.is_empty() {
         "导入规则".into()
     } else {
@@ -4282,64 +5289,51 @@ fn parse_ini_import_payload(
     text: &str,
     settings: &RuntimeSettings,
 ) -> Result<RuleExportPayload, (StatusCode, String)> {
+    if let Some((item, channel, _)) = crate::project_rules::match_public_url(settings, raw_url) {
+        return preset_payload(item, channel, text);
+    }
+    imported_ini(text, raw_url, RuleSourceInfo {
+        kind: "remote".into(),
+        group: "远程规则".into(),
+        url: raw_url.trim().to_string(),
+        ..Default::default()
+    })
+}
+
+fn imported_ini(
+    text: &str,
+    name_hint: &str,
+    mut source: RuleSourceInfo,
+) -> Result<RuleExportPayload, (StatusCode, String)> {
     let spec = parse_ini_content(text)
         .and_then(normalize_rule_spec)
         .map_err(|m| (StatusCode::BAD_REQUEST, m))?;
-    if let Some((item, channel, canonical_url)) =
-        crate::project_rules::match_public_url(settings, raw_url)
-    {
-        let raw_name = if channel == crate::project_rules::Channel::Test {
-            format!("{}（测试版）", item.label)
-        } else {
-            item.label
-        };
-        let name = normalize_rule_name(&raw_name).map_err(|m| (StatusCode::BAD_REQUEST, m))?;
-        let description =
-            normalize_rule_description(&item.description).map_err(|m| (StatusCode::BAD_REQUEST, m))?;
-        return Ok(RuleExportPayload {
-            format: RULE_EXPORT_FORMAT.into(),
-            version: RULE_EXPORT_VERSION,
-            exported_at: now_ms_u64(),
-            id: item.id.clone(),
-            name,
-            description,
-            tags: Vec::new(),
-            source: normalize_source(RuleSourceInfo {
-                kind: "remote".into(),
-                label: item.id,
-                group: "项目规则".into(),
-                url: canonical_url,
-                builtin_id: None,
-            }),
-            spec,
-            profile: RulePostprocessProfile::default(),
-        });
-    }
-    let name = normalize_rule_name(&derive_rule_name_from_url(raw_url))
+    let name = normalize_rule_name(&derive_rule_name_from_url(name_hint))
         .map_err(|m| (StatusCode::BAD_REQUEST, m))?;
+    source.label.clone_from(&name);
     Ok(RuleExportPayload {
         format: RULE_EXPORT_FORMAT.into(),
         version: RULE_EXPORT_VERSION,
         exported_at: now_ms_u64(),
         id: String::new(),
-        name: name.clone(),
+        name,
         description: String::new(),
         tags: Vec::new(),
-        source: normalize_source(RuleSourceInfo {
-            kind: "remote".into(),
-            label: name,
-            group: "远程规则".into(),
-            url: raw_url.trim().to_string(),
-            builtin_id: None,
-        }),
+        source: normalize_source(source),
         spec,
         profile: RulePostprocessProfile::default(),
     })
 }
 
+#[derive(Deserialize)]
+pub struct RuleImportQuery {
+    filename: Option<String>,
+}
+
 pub async fn import_rule_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
+    Query(query): Query<RuleImportQuery>,
     body: Bytes,
 ) -> Response {
     if let Some(response) = crate::admin::require_auth(&headers, &state) {
@@ -4347,6 +5341,26 @@ pub async fn import_rule_handler(
     }
     if body.len() > MAX_RULE_IMPORT_BYTES {
         return err_response(StatusCode::PAYLOAD_TOO_LARGE, "导入规则文件不能超过 2 MB");
+    }
+    // Local files use the original bytes so JSON escaping cannot push a valid
+    // upload past the 2 MiB limit. A file is data, never an import command.
+    if let Some(filename) = query.filename {
+        let Ok(text) = std::str::from_utf8(&body) else {
+            return err_response(StatusCode::BAD_REQUEST, "请选择 UTF-8 编码的规则文件");
+        };
+        let text = text.trim_start_matches('\u{feff}');
+        let parsed = if text.trim_start().starts_with('{') || filename.to_ascii_lowercase().ends_with(".json") {
+            parse_rule_import_payload(text.as_bytes())
+        } else {
+            imported_ini(text, &filename, RuleSourceInfo {
+                kind: "manual".into(),
+                ..Default::default()
+            })
+        };
+        return match parsed {
+            Ok(payload) => finish_import(&state, &headers, payload, None),
+            Err((status, message)) => err_response(status, &message),
+        };
     }
     let raw_value: serde_json::Value = match serde_json::from_slice(&body) {
         Ok(value) => value,
@@ -4362,21 +5376,29 @@ pub async fn import_rule_handler(
         if url.is_empty() {
             return err_response(StatusCode::BAD_REQUEST, "请填写规则导入地址");
         }
+        let settings_snap = state.get_settings();
+        if let Some((item, channel, _)) = crate::project_rules::match_public_url(&settings_snap, url) {
+            match load_preset(&state, &settings_snap, &item.id, channel, false).await {
+                Ok(payload) => {
+                    let route = payload.id.clone();
+                    return finish_import(&state, &headers, payload, Some(&route));
+                }
+                Err((status, message)) => return err_response(status, &message),
+            }
+        }
         let fetched = match fetch_source_rule_text(&state, url).await {
             Ok(text) => text,
             Err(message) => return err_response(StatusCode::BAD_REQUEST, &message),
         };
+        let fetched = fetched.trim_start_matches('\u{feff}');
         if fetched.trim_start().starts_with('{') {
             match parse_rule_import_payload(fetched.as_bytes()) {
                 Ok(parsed) => (parsed, None),
                 Err((status, message)) => return err_response(status, &message),
             }
         } else {
-            let settings_snap = state.get_settings();
-            let preset_route = crate::project_rules::match_public_url(&settings_snap, url)
-                .map(|(item, ch, _)| crate::project_rules::route_id(&item.id, ch));
-            match parse_ini_import_payload(url, &fetched, &settings_snap) {
-                Ok(parsed) => (parsed, preset_route),
+            match parse_ini_import_payload(url, fetched, &settings_snap) {
+                Ok(parsed) => (parsed, None),
                 Err((status, message)) => return err_response(status, &message),
             }
         }
@@ -4398,89 +5420,14 @@ pub async fn import_rule_handler(
         let Some(channel) = crate::project_rules::Channel::parse(channel_raw) else {
             return err_response(StatusCode::BAD_REQUEST, "项目规则通道无效");
         };
-        let settings_snap = state.get_settings();
-        if channel == crate::project_rules::Channel::Test && !settings_snap.project_rules_include_test
-        {
-            return err_response(StatusCode::BAD_REQUEST, "当前未启用测试通道");
-        }
-        let route = crate::project_rules::route_id(preset_id, channel);
-        let meta = find_project_rule_meta(&settings_snap, preset_id, channel);
-        let public_url = meta
-            .as_ref()
-            .map(|item| {
-                if item.url.is_empty() {
-                    crate::project_rules::public_rule_url(&settings_snap, channel, &item.file)
-                } else {
-                    item.url.clone()
-                }
-            })
-            .unwrap_or_default();
-        let content = if !public_url.is_empty() {
-            match fetch_source_rule_text(&state, &public_url).await {
-                Ok(text) => Some(text),
-                Err(_) => crate::project_rules::resolve_or_embedded(&settings_snap, &route)
-                    .map(|resolved| resolved.content)
-                    .or_else(|| {
-                        crate::project_rules::embedded_item_content(preset_id).map(str::to_string)
-                    }),
+        let settings = state.get_settings();
+        match load_preset(&state, &settings, preset_id, channel, false).await {
+            Ok(payload) => {
+                let route = payload.id.clone();
+                (payload, Some(route))
             }
-        } else {
-            crate::project_rules::resolve_or_embedded(&settings_snap, &route)
-                .map(|resolved| resolved.content)
-                .or_else(|| {
-                    crate::project_rules::embedded_item_content(preset_id).map(str::to_string)
-                })
-        };
-        let Some(content) = content else {
-            return err_response(StatusCode::NOT_FOUND, "项目规则不存在");
-        };
-        let spec = match parse_ini_content(&content) {
-            Ok(spec) => spec,
-            Err(message) => return err_response(StatusCode::BAD_REQUEST, &message),
-        };
-        let base_label = meta
-            .as_ref()
-            .map(|item| item.label.clone())
-            .unwrap_or_else(|| preset_id.to_string());
-        let name = if channel == crate::project_rules::Channel::Test {
-            format!("{base_label}（测试版）")
-        } else {
-            base_label
-        };
-        let description = meta.map(|item| item.description).unwrap_or_default();
-        let name = match normalize_rule_name(&name) {
-            Ok(n) => n,
-            Err(m) => return err_response(StatusCode::BAD_REQUEST, &m),
-        };
-        let description = match normalize_rule_description(&description) {
-            Ok(d) => d,
-            Err(m) => return err_response(StatusCode::BAD_REQUEST, &m),
-        };
-        let spec = match normalize_rule_spec(spec) {
-            Ok(s) => s,
-            Err(m) => return err_response(StatusCode::BAD_REQUEST, &m),
-        };
-        (
-            RuleExportPayload {
-                format: RULE_EXPORT_FORMAT.into(),
-                version: RULE_EXPORT_VERSION,
-                exported_at: now_ms_u64(),
-                id: route.clone(),
-                name,
-                description,
-                tags: Vec::new(),
-                source: normalize_source(RuleSourceInfo {
-                    kind: "remote".into(),
-                    label: preset_id.to_string(),
-                    group: "项目规则".into(),
-                    url: public_url,
-                    builtin_id: None,
-                }),
-                spec,
-                profile: RulePostprocessProfile::default(),
-            },
-            Some(route),
-        )
+            Err((status, message)) => return err_response(status, &message),
+        }
     } else {
         match parse_rule_import_payload(&body) {
             Ok(parsed) => (parsed, None),
@@ -4488,23 +5435,91 @@ pub async fn import_rule_handler(
         }
     };
 
+    finish_import(&state, &headers, payload, preferred_id.as_deref())
+}
+
+fn finish_import(
+    state: &AppState,
+    headers: &HeaderMap,
+    mut payload: RuleExportPayload,
+    preferred_id: Option<&str>,
+) -> Response {
+    let _guard = crate::project_rules::lock_settings();
     let mut settings = state.get_settings().as_ref().clone();
-    let rule = match create_draft_from_import(&mut settings, payload, preferred_id.as_deref()) {
+    for entry in &mut payload.spec.entries {
+        if entry.kind == "ruleset" {
+            let id = crate::project_rules::canonical_set_id(&entry.value);
+            if id != entry.value && matches!(state.db.get_rule_set(&entry.value), Ok(None)) {
+                entry.value = id.to_string();
+            }
+        }
+    }
+    let rule = match create_draft_from_import(&mut settings, payload, preferred_id) {
         Ok(rule) => rule,
         Err((status, message)) => return err_response(status, &message),
     };
-    if let Err(error) = persist_rule_settings(&state, settings.clone()) {
-        return err_response(StatusCode::INTERNAL_SERVER_ERROR, &error);
+    if let Err((status, message)) = persist_imported_rule(state, &settings, &rule) {
+        return err_response(status, &message);
     }
     crate::admin::audit(
-        &state,
-        Some(&headers),
+        state,
+        Some(headers),
         "",
         "rule.import",
         &rule.id,
         &format!("entries={} groups={}", rule.spec.entries.len(), rule.spec.groups.len()),
     );
     Json(rule_detail(&settings, &rule)).into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SharingInput {
+    pub public_enabled: bool,
+}
+
+pub async fn set_rule_sharing_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(input): Json<SharingInput>,
+) -> Response {
+    if let Some(response) = crate::admin::require_auth(&headers, &state) {
+        return response;
+    }
+    let _guard = crate::project_rules::lock_settings();
+    let mut settings = state.get_settings().as_ref().clone();
+    let Some(rule) = settings.dynamic_rules.iter_mut().find(|rule| rule.id == id) else {
+        return err_response(StatusCode::NOT_FOUND, "规则不存在");
+    };
+    if input.public_enabled {
+        if rule.status != "published" {
+            return err_response(StatusCode::BAD_REQUEST, "请先发布分流规则再开启分享");
+        }
+        let ids = enabled_rule_set_ids(&rule.spec);
+        let sets = match state.db.public_rule_set_behaviors(&ids) {
+            Ok(sets) => sets,
+            Err(err) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+        };
+        if ids.iter().any(|id| !sets.contains_key(id)) {
+            return err_response(StatusCode::CONFLICT, "请先公开分流规则引用的所有规则集");
+        }
+    }
+    if rule.public_enabled != input.public_enabled {
+        rule.public_enabled = input.public_enabled;
+        if let Err(err) = persist_rule_settings(&state, settings) {
+            return err_response(StatusCode::INTERNAL_SERVER_ERROR, &err);
+        }
+        crate::admin::audit(
+            &state,
+            Some(&headers),
+            "",
+            "rule.sharing",
+            &id,
+            &format!("publicEnabled={}", input.public_enabled),
+        );
+    }
+    Json(serde_json::json!({ "publicEnabled": input.public_enabled })).into_response()
 }
 
 pub async fn update_rule_handler(
@@ -4516,6 +5531,7 @@ pub async fn update_rule_handler(
     if let Some(response) = crate::admin::require_auth(&headers, &state) {
         return response;
     }
+    let _guard = crate::project_rules::lock_settings();
     let mut settings = state.get_settings().as_ref().clone();
     let Some(index) = settings.dynamic_rules.iter().position(|rule| rule.id == id) else {
         return err_response(StatusCode::NOT_FOUND, "规则不存在");
@@ -4538,7 +5554,12 @@ pub async fn update_rule_handler(
         Err(message) => return err_response(StatusCode::BAD_REQUEST, &message),
     };
     if existing.status == "published" {
-        let validation = validation_with_name(&spec, &profile, Some(&name));
+        let validation = validation_with_name_and_sets(
+            &spec,
+            &profile,
+            Some(&name),
+            Some(&load_rule_set_ids(&state.db)),
+        );
         if !validation.ok {
             return err_response(StatusCode::BAD_REQUEST, "规则校验未通过，请先修复错误");
         }
@@ -4548,6 +5569,7 @@ pub async fn update_rule_handler(
         name,
         description,
         status: existing.status.clone(),
+        public_enabled: existing.public_enabled,
         source: normalize_source(body.source),
         spec,
         profile,
@@ -4604,6 +5626,7 @@ pub async fn publish_rule_handler(
     if let Some(response) = crate::admin::require_auth(&headers, &state) {
         return response;
     }
+    let _guard = crate::project_rules::lock_settings();
     let mut settings = state.get_settings().as_ref().clone();
     let Some(index) = settings.dynamic_rules.iter().position(|rule| rule.id == id) else {
         return err_response(StatusCode::NOT_FOUND, "规则不存在");
@@ -4648,6 +5671,15 @@ pub async fn publish_rule_handler(
             return err_response(StatusCode::BAD_REQUEST, &message);
         }
     };
+    let pub_validation = validation_with_name_and_sets(
+        &updated.spec,
+        &updated.profile,
+        Some(&updated.name),
+        Some(&load_rule_set_ids(&state.db)),
+    );
+    if !pub_validation.ok {
+        return err_response(StatusCode::BAD_REQUEST, "规则校验未通过，请先修复错误");
+    }
     settings.dynamic_rules[index] = updated.clone();
     let has_public = settings
         .remote_configs
@@ -4780,6 +5812,7 @@ pub async fn restore_rule_revision_handler(
     if let Some(response) = crate::admin::require_auth(&headers, &state) {
         return response;
     }
+    let _guard = crate::project_rules::lock_settings();
     let mut settings = state.get_settings().as_ref().clone();
     let Some(index) = settings.dynamic_rules.iter().position(|rule| rule.id == id) else {
         return err_response(StatusCode::NOT_FOUND, "规则不存在");
@@ -4804,6 +5837,7 @@ pub async fn restore_rule_revision_handler(
         name: snapshot.name,
         description: snapshot.description,
         status: "draft".into(),
+        public_enabled: false,
         source: snapshot.source,
         spec: snapshot.spec,
         profile: snapshot.profile,
@@ -4855,6 +5889,7 @@ pub async fn add_rule_public_handler(
     if let Some(response) = crate::admin::require_auth(&headers, &state) {
         return response;
     }
+    let _guard = crate::project_rules::lock_settings();
     let mut settings = state.get_settings().as_ref().clone();
     let Some(index) = settings.dynamic_rules.iter().position(|rule| rule.id == id) else {
         return err_response(StatusCode::NOT_FOUND, "规则不存在");
@@ -4901,6 +5936,7 @@ pub async fn remove_rule_public_handler(
     if let Some(response) = crate::admin::require_auth(&headers, &state) {
         return response;
     }
+    let _guard = crate::project_rules::lock_settings();
     let mut settings = state.get_settings().as_ref().clone();
     let before = settings.remote_configs.len();
     settings
@@ -4934,11 +5970,12 @@ pub async fn restore_preset_rule_handler(
     if let Some(response) = crate::admin::require_auth(&headers, &state) {
         return response;
     }
+    let _guard = crate::project_rules::lock_settings();
     let mut settings = state.get_settings().as_ref().clone();
     if let Some(existing) = settings
         .dynamic_rules
         .iter()
-        .find(|rule| rule.id == DEFAULT_RULE_ID)
+        .find(|rule| rule.id == default_rule_id())
         .cloned()
         && let Err(error) = save_rule_revision(&state, &existing, "restore")
     {
@@ -4948,8 +5985,8 @@ pub async fn restore_preset_rule_handler(
         Ok(rule) => rule,
         Err(message) => return err_response(StatusCode::BAD_REQUEST, &message),
     };
-    if let Err(error) = persist_rule_settings(&state, settings.clone()) {
-        return err_response(StatusCode::INTERNAL_SERVER_ERROR, &error);
+    if let Err((status, message)) = persist_imported_rule(&state, &settings, &rule) {
+        return err_response(status, &message);
     }
     crate::admin::audit(
         &state,
@@ -4985,105 +6022,33 @@ pub async fn reset_rule_handler(
     let Some((preset_id, channel)) = resolve_rule_preset_target(&settings_snap, &existing) else {
         return err_response(StatusCode::BAD_REQUEST, "仅仓库预设规则支持重置预设");
     };
-    if channel == crate::project_rules::Channel::Test && !settings_snap.project_rules_include_test {
-        return err_response(StatusCode::BAD_REQUEST, "当前未启用测试通道");
-    }
-
-    let meta = find_project_rule_meta(&settings_snap, &preset_id, channel);
-    let public_url = meta
-        .as_ref()
-        .map(|item| {
-            if item.url.is_empty() {
-                crate::project_rules::public_rule_url(&settings_snap, channel, &item.file)
-            } else {
-                item.url.clone()
-            }
-        })
-        .unwrap_or_default();
-    let route = crate::project_rules::route_id(&preset_id, channel);
-    let content = if !public_url.is_empty() {
-        match fetch_source_rule_text(&state, &public_url).await {
-            Ok(text) => Some(text),
-            Err(_) => crate::project_rules::resolve_or_embedded(&settings_snap, &route)
-                .map(|resolved| resolved.content)
-                .or_else(|| {
-                    crate::project_rules::embedded_item_content(&preset_id).map(str::to_string)
-                }),
-        }
-    } else {
-        crate::project_rules::resolve_or_embedded(&settings_snap, &route)
-            .map(|resolved| resolved.content)
-            .or_else(|| {
-                crate::project_rules::embedded_item_content(&preset_id).map(str::to_string)
-            })
+    let payload = match load_preset(&state, &settings_snap, &preset_id, channel, true).await {
+        Ok(payload) => payload,
+        Err((status, message)) => return err_response(status, &message),
     };
-    let Some(content) = content else {
-        return err_response(StatusCode::NOT_FOUND, "项目规则不存在");
-    };
-    let spec = match parse_ini_content(&content).and_then(normalize_rule_spec) {
-        Ok(spec) => spec,
-        Err(message) => return err_response(StatusCode::BAD_REQUEST, &message),
-    };
-
+    let _guard = crate::project_rules::lock_settings();
     let mut settings = state.get_settings().as_ref().clone();
     let Some(index) = settings.dynamic_rules.iter().position(|rule| rule.id == id) else {
         return err_response(StatusCode::NOT_FOUND, "规则不存在");
     };
     let current = settings.dynamic_rules[index].clone();
-    let is_default_seeded =
-        current.id == DEFAULT_RULE_ID && current.source.kind == "default";
-    let base_label = meta
-        .as_ref()
-        .map(|item| item.label.clone())
-        .unwrap_or_else(|| preset_id.clone());
-    let next_name = if is_default_seeded {
-        DEFAULT_RULE_NAME.to_string()
-    } else if channel == crate::project_rules::Channel::Test {
-        format!("{base_label}（测试版）")
-    } else {
-        base_label
-    };
-    let next_description = if is_default_seeded {
-        DEFAULT_RULE_DESCRIPTION.to_string()
-    } else {
-        meta.map(|item| item.description).unwrap_or_default()
-    };
-    let next_source = if is_default_seeded {
-        RuleSourceInfo {
-            kind: "default".into(),
-            label: DEFAULT_RULE_NAME.into(),
-            group: DEFAULT_RULE_GROUP.into(),
-            url: if public_url.is_empty() {
-                current.source.url.clone()
-            } else {
-                public_url
-            },
-            builtin_id: None,
-        }
-    } else {
-        normalize_source(RuleSourceInfo {
-            kind: "remote".into(),
-            label: preset_id.clone(),
-            group: "项目规则".into(),
-            url: if public_url.is_empty() {
-                current.source.url.clone()
-            } else {
-                public_url
-            },
-            builtin_id: None,
-        })
-    };
+    if current != existing {
+        return err_response(StatusCode::CONFLICT, "规则已更新，请刷新后重试");
+    }
+    let mut source = payload.source;
+    if current.id == default_rule_id() && current.source.kind == "default" {
+        source.kind = "default".into();
+        source.label.clone_from(&payload.name);
+        source.group = DEFAULT_RULE_GROUP.into();
+    }
     let candidate = DynamicRule {
-        id: current.id.clone(),
-        name: next_name,
-        description: next_description,
-        status: current.status.clone(),
-        source: next_source,
-        spec,
-        profile: RulePostprocessProfile::default(),
-        created_at: current.created_at,
+        name: payload.name,
+        description: payload.description,
+        source,
+        spec: payload.spec,
+        profile: payload.profile,
         updated_at: now_ms_u64(),
-        published_at: current.published_at,
+        ..current.clone()
     };
     let updated = match normalize_dynamic_rule(candidate, false) {
         Ok(rule) => rule,
@@ -5093,35 +6058,14 @@ pub async fn reset_rule_handler(
         return err_response(StatusCode::INTERNAL_SERVER_ERROR, &error);
     }
     settings.dynamic_rules[index] = updated.clone();
-    if updated.id == DEFAULT_RULE_ID && updated.status == "published" {
-        let has_public_entry = settings
-            .remote_configs
-            .iter()
-            .any(|item| item.dynamic_rule_id.as_deref() == Some(DEFAULT_RULE_ID));
-        if has_public_entry {
-            if let Err(message) = sync_public_entry(&mut settings, &updated, None) {
-                return err_response(StatusCode::BAD_REQUEST, &message);
-            }
-        } else {
-            settings.remote_configs.insert(
-                0,
-                crate::models::RemoteConfigItem {
-                    group: DEFAULT_RULE_GROUP.to_string(),
-                    label: updated.name.clone(),
-                    url: dynamic_rule_route_path(DEFAULT_RULE_ID),
-                    tags: Vec::new(),
-                    is_default: false,
-                    builtin_id: None,
-                    dynamic_rule_id: Some(DEFAULT_RULE_ID.to_string()),
-                },
-            );
-        }
-        if let Err(message) = finalize_remote_configs(&mut settings) {
-            return err_response(StatusCode::BAD_REQUEST, &message);
-        }
+    if settings.remote_configs.iter().any(|item| item.dynamic_rule_id.as_deref() == Some(updated.id.as_str()))
+        && let Err(message) = sync_public_entry(&mut settings, &updated, None)
+            .and_then(|_| finalize_remote_configs(&mut settings))
+    {
+        return err_response(StatusCode::BAD_REQUEST, &message);
     }
-    if let Err(error) = persist_rule_settings(&state, settings.clone()) {
-        return err_response(StatusCode::INTERNAL_SERVER_ERROR, &error);
+    if let Err((status, message)) = persist_imported_rule(&state, &settings, &updated) {
+        return err_response(status, &message);
     }
     crate::admin::audit(
         &state,
@@ -5142,6 +6086,7 @@ pub async fn delete_rule_handler(
     if let Some(response) = crate::admin::require_auth(&headers, &state) {
         return response;
     }
+    let _guard = crate::project_rules::lock_settings();
     let mut settings = state.get_settings().as_ref().clone();
     let Some(index) = settings.dynamic_rules.iter().position(|rule| rule.id == id) else {
         return err_response(StatusCode::NOT_FOUND, "规则不存在");
@@ -5410,7 +6355,8 @@ fn inspect_local_rule_url(
             Err(message) => err_response(StatusCode::BAD_REQUEST, &message),
         });
     }
-    let rule_id = dynamic_rule_id_from_config_url(raw_url)?;
+    let requested = dynamic_rule_id_from_config_url(raw_url)?;
+    let rule_id = library_rule(settings, &requested).map(|rule| rule.id.clone()).unwrap_or(requested);
     if public_only {
         let Some(item) = settings
             .remote_configs
@@ -5619,13 +6565,13 @@ mod tests {
         settings.remote_configs.clear();
 
         let restored = restore_preset_rule(&mut settings).expect("restore missing preset");
-        assert_eq!(restored.id, DEFAULT_RULE_ID);
-        assert_eq!(restored.name, DEFAULT_RULE_NAME);
-        assert_eq!(restored.description, DEFAULT_RULE_DESCRIPTION);
+        assert_eq!(restored.id, default_rule_id());
+        assert_eq!(restored.name, default_rule_name());
+        assert_eq!(restored.description, default_rule_description());
         assert!(settings
             .remote_configs
             .iter()
-            .any(|item| item.dynamic_rule_id.as_deref() == Some(DEFAULT_RULE_ID)));
+            .any(|item| item.dynamic_rule_id.as_deref() == Some(default_rule_id())));
         assert!(!rule_summary(&settings, &settings.dynamic_rules[0]).preset_modified);
 
         let created_at = settings.dynamic_rules[0].created_at;
@@ -5635,27 +6581,27 @@ mod tests {
         assert!(rule_summary(&settings, &settings.dynamic_rules[0]).preset_modified);
 
         let restored = restore_preset_rule(&mut settings).expect("restore existing preset");
-        assert_eq!(restored.name, DEFAULT_RULE_NAME);
-        assert_eq!(restored.description, DEFAULT_RULE_DESCRIPTION);
+        assert_eq!(restored.name, default_rule_name());
+        assert_eq!(restored.description, default_rule_description());
         assert_eq!(settings.dynamic_rules[0].created_at, created_at);
         assert!(settings
             .remote_configs
             .iter()
-            .any(|item| item.dynamic_rule_id.as_deref() == Some(DEFAULT_RULE_ID)));
+            .any(|item| item.dynamic_rule_id.as_deref() == Some(default_rule_id())));
         assert!(!rule_summary(&settings, &settings.dynamic_rules[0]).preset_modified);
     }
 
     #[test]
     fn default_dynamic_rule_is_seeded_and_valid() {
         let rule = default_dynamic_rule();
-        assert_eq!(rule.id, DEFAULT_RULE_ID);
-        assert_eq!(rule.name, DEFAULT_RULE_NAME);
+        assert_eq!(rule.id, default_rule_id());
+        assert_eq!(rule.name, default_rule_name());
         assert_eq!(rule.status, "published");
         assert!(rule.published_at.is_some());
         assert_eq!(rule.source.kind, "default");
         assert_eq!(
             rule.source.url,
-            "https://raw.githubusercontent.com/geekMus/subgate/main/rules/presets/subgate-online-full-cf.ini"
+            "https://raw.githubusercontent.com/geekMus/subgate/main/rules/presets/cm-online-full-cf/routing.ini"
         );
         assert!(rule.spec.entries.len() > 10);
         assert!(rule.spec.groups.iter().any(|group| group.name == "🚀 节点选择"));
@@ -5665,7 +6611,7 @@ mod tests {
         assert!(settings
             .dynamic_rules
             .iter()
-            .any(|item| item.id == DEFAULT_RULE_ID));
+            .any(|item| item.id == default_rule_id()));
     }
 
     #[test]
@@ -5675,19 +6621,19 @@ mod tests {
         assert_eq!(
             resolve_rule_preset_target(&settings, &default_rule),
             Some((
-                DEFAULT_RULE_ID.to_string(),
+                default_rule_id().to_string(),
                 crate::project_rules::Channel::Stable
             ))
         );
 
         let mut test_preset = default_rule.clone();
-        test_preset.id = "subgate-default--dev".into();
+        test_preset.id = "cm-online-full-cf--dev".into();
         test_preset.source.kind = "remote".into();
         test_preset.source.url = String::new();
         assert_eq!(
             resolve_rule_preset_target(&settings, &test_preset),
             Some((
-                DEFAULT_RULE_ID.to_string(),
+                default_rule_id().to_string(),
                 crate::project_rules::Channel::Test
             ))
         );
@@ -5698,7 +6644,7 @@ mod tests {
         assert_eq!(
             resolve_rule_preset_target(&settings, &preset_public),
             Some((
-                DEFAULT_RULE_ID.to_string(),
+                default_rule_id().to_string(),
                 crate::project_rules::Channel::Stable
             ))
         );
@@ -5709,9 +6655,15 @@ mod tests {
         assert_eq!(
             resolve_rule_preset_target(&settings, &preset_legacy),
             Some((
-                DEFAULT_RULE_ID.to_string(),
+                default_rule_id().to_string(),
                 crate::project_rules::Channel::Stable
             ))
+        );
+
+        preset_legacy.source.url = "/__sg/rules/subgate-default--dev.ini".into();
+        assert_eq!(
+            rule_summary(&settings, &preset_legacy).preset_channel,
+            Some(crate::project_rules::Channel::Test)
         );
 
         let mut remote_rule = default_rule.clone();
@@ -5727,12 +6679,13 @@ mod tests {
 
         let summary = rule_summary(&settings, &remote_rule);
         assert!(!summary.is_preset);
+        assert_eq!(summary.preset_channel, None);
         assert!(!summary.preset_modified);
         let detail = rule_detail(&settings, &manual_rule);
         assert!(!detail.is_preset);
         assert!(!detail.preset_modified);
 
-        // 刚导入的草稿版 subgate-default 未修改时不应被误标为已修改
+        // 刚导入的草稿版 cm-online-full-cf 未修改时不应被误标为已修改
         let mut imported_draft = default_rule.clone();
         imported_draft.status = "draft".into();
         imported_draft.published_at = None;
@@ -5741,6 +6694,20 @@ mod tests {
         let draft_summary = rule_summary(&settings, &imported_draft);
         assert!(draft_summary.is_preset);
         assert!(!draft_summary.preset_modified);
+
+        // 忽略迁移造成的 entry.id 差异：语义相同不应误报 preset_modified
+        let mut migrated_ids = default_rule.clone();
+        if let Some(first) = migrated_ids.spec.entries.first_mut() {
+            first.id = "migrated-entry-id".into();
+        }
+        assert!(!rule_summary(&settings, &migrated_ids).preset_modified);
+
+        // 关闭开发通道时，开发版预设不可重置
+        let mut no_test = settings.clone();
+        no_test.project_rules_include_test = false;
+        let detail = rule_detail(&no_test, &test_preset);
+        assert_eq!(detail.preset_channel, Some(crate::project_rules::Channel::Test));
+        assert!(!detail.preset_modified);
     }
 
     #[test]
@@ -5749,16 +6716,16 @@ mod tests {
         settings.dynamic_rules.clear();
         let sample_ini = crate::builtin_rules::all()[0].static_config;
         let preset_url =
-            "https://raw.githubusercontent.com/geekMus/subgate/main/rules/presets/subgate-online-full-cf.ini";
+            "https://raw.githubusercontent.com/geekMus/subgate/main/rules/presets/cm-online-full-cf/routing.ini";
         let payload = parse_ini_import_payload(preset_url, sample_ini, &settings)
             .expect("preset ini should parse");
 
-        let imported = create_draft_from_import(&mut settings, payload.clone(), Some("subgate-default"))
+        let imported = create_draft_from_import(&mut settings, payload.clone(), Some("cm-online-full-cf"))
             .expect("should import with exact preset id");
-        assert_eq!(imported.id, "subgate-default");
+        assert_eq!(imported.id, "cm-online-full-cf");
         assert_eq!(imported.status, "draft");
 
-        let dup = create_draft_from_import(&mut settings, payload.clone(), Some("subgate-default"));
+        let dup = create_draft_from_import(&mut settings, payload.clone(), Some("cm-online-full-cf"));
         assert_eq!(dup.unwrap_err().0, StatusCode::CONFLICT);
 
         let custom = create_draft_from_import(&mut settings, payload, None)
@@ -5771,13 +6738,13 @@ mod tests {
         let settings = crate::models::RuntimeSettings::default();
         let sample_ini = crate::builtin_rules::all()[0].static_config;
         let preset_url =
-            "https://raw.githubusercontent.com/geekMus/subgate/main/rules/presets/subgate-online-full-cf.ini";
+            "https://raw.githubusercontent.com/geekMus/subgate/main/rules/presets/cm-online-full-cf/routing.ini";
         let payload = parse_ini_import_payload(preset_url, sample_ini, &settings)
             .expect("preset ini should parse");
         assert_eq!(payload.source.kind, "remote");
         assert_eq!(payload.source.group, "项目规则");
         assert_eq!(payload.source.url, preset_url);
-        assert_eq!(payload.id, "subgate-default");
+        assert_eq!(payload.id, "cm-online-full-cf");
 
         let custom_url = "https://example.com/lists/my-rules.ini?token=1";
         let custom_payload = parse_ini_import_payload(custom_url, sample_ini, &settings)
@@ -5810,7 +6777,7 @@ mod tests {
         let mut rule = settings
             .dynamic_rules
             .iter()
-            .find(|rule| rule.id == DEFAULT_RULE_ID)
+            .find(|rule| rule.id == default_rule_id())
             .cloned()
             .expect("default rule");
         rule.name = name.clone();
@@ -5821,7 +6788,7 @@ mod tests {
         let normalized_items =
             normalize_remote_configs_with_rules(items, &settings.dynamic_rules).unwrap();
         assert!(normalized_items.iter().any(|item| {
-            item.dynamic_rule_id.as_deref() == Some(DEFAULT_RULE_ID) && item.label == name
+            item.dynamic_rule_id.as_deref() == Some(default_rule_id()) && item.label == name
         }));
     }
 
@@ -5840,7 +6807,7 @@ mod tests {
         let targets = collect_inspect_targets(&settings);
         assert!(targets
             .iter()
-            .any(|target| target.kind == "rule" && target.rule_id.as_deref() == Some(DEFAULT_RULE_ID)));
+            .any(|target| target.kind == "rule" && target.rule_id.as_deref() == Some(default_rule_id())));
         assert!(targets.iter().any(|target| {
             target.kind == "public"
                 && target
@@ -6272,6 +7239,7 @@ custom_proxy_group=Proxy`select`.*
             name: "测试导出规则".into(),
             description: "用于校验导出与导入无损".into(),
             status: "published".into(),
+            public_enabled: false,
             source: RuleSourceInfo {
                 kind: "manual".into(),
                 label: "手动编写".into(),
@@ -6390,6 +7358,152 @@ custom_proxy_group=Proxy`select`.*
             parse_rule_import_payload(&oversized).unwrap_err().0,
             StatusCode::PAYLOAD_TOO_LARGE
         );
+    }
+
+    #[test]
+    fn standalone_export_renders_ini_clash_and_json_with_ruleset_modes() {
+        let settings = RuntimeSettings {
+            public_base_url: "https://sub.example.com".into(),
+            ..RuntimeSettings::default()
+        };
+        let mut rs_map = HashMap::new();
+        rs_map.insert(
+            "cn-games".to_string(),
+            crate::rule_sets::RuleSetRecord {
+                id: "cn-games".into(),
+                name: "CN Games".into(),
+                description: String::new(),
+                behavior: "domain".into(),
+                content: "+.aki-game.com\n".into(),
+                public_enabled: true,
+                created_at: 1,
+                updated_at: 1,
+            },
+        );
+        let spec = RuleSpec {
+            entries: vec![
+                RuleEntrySpec {
+                    id: "e1".into(),
+                    target: "HiddenGroup".into(),
+                    value: "cn-games".into(),
+                    kind: "ruleset".into(),
+                    enabled: true,
+                },
+                RuleEntrySpec {
+                    id: "e2".into(),
+                    target: "DIRECT".into(),
+                    value: "GEOIP,CN".into(),
+                    kind: "inline".into(),
+                    enabled: true,
+                },
+                RuleEntrySpec {
+                    id: "e3".into(),
+                    target: "Proxy".into(),
+                    value: "FINAL".into(),
+                    kind: "inline".into(),
+                    enabled: true,
+                },
+            ],
+            groups: vec![
+                RuleGroupSpec {
+                    name: "Proxy".into(),
+                    kind: "select".into(),
+                    members: vec!["[]DIRECT".into(), "[]HiddenGroup".into()],
+                    ..Default::default()
+                },
+                RuleGroupSpec {
+                    name: "HiddenGroup".into(),
+                    kind: "select".into(),
+                    members: vec!["[]DIRECT".into()],
+                    ..Default::default()
+                },
+            ],
+            options: RuleOptionsSpec::default(),
+        };
+        let profile = RulePostprocessProfile {
+            removed_groups: vec!["HiddenGroup".into()],
+            extra_rules: vec!["DOMAIN-SUFFIX,extra.test,DIRECT".into()],
+            prevent_dns_leak: true,
+            auto_rename_nodes: true,
+            ..RulePostprocessProfile::default()
+        };
+
+        let headers = HeaderMap::from_iter([(
+            header::ORIGIN,
+            HeaderValue::from_static("https://admin.example.org:8080"),
+        )]);
+        let base = export_public_base(&settings, &headers, 8443);
+        assert_eq!(base.as_deref(), Some("https://sub.example.com"));
+        assert_eq!(
+            export_public_base(&RuntimeSettings::default(), &headers, 8443).as_deref(),
+            Some("https://admin.example.org:8443")
+        );
+        let ini_inline = render_standalone_export(
+            "demo",
+            "Demo Rule",
+            "",
+            &spec,
+            &profile,
+            &rs_map,
+            base.as_deref(),
+            "ini",
+            "inline",
+            true,
+        );
+        assert_eq!(ini_inline.inlined_rule_sets, 1);
+        assert!(ini_inline.content.contains("ruleset=DIRECT,[]DOMAIN-SUFFIX,aki-game.com"));
+        assert!(ini_inline.content.contains("ruleset=DIRECT,[]GEOIP,CN,no-resolve"));
+        assert!(ini_inline.content.contains("ruleset=DIRECT,[]DOMAIN-SUFFIX,extra.test"));
+        assert!(!ini_inline.content.contains("custom_proxy_group=HiddenGroup`"));
+        assert!(ini_inline.omitted_dynamic_policies.iter().any(|m| m.contains("重命名")));
+
+        let ini_url = render_standalone_export(
+            "demo",
+            "Demo Rule",
+            "",
+            &spec,
+            &profile,
+            &rs_map,
+            base.as_deref(),
+            "ini",
+            "url",
+            true,
+        );
+        assert_eq!(ini_url.inlined_rule_sets, 0);
+        assert!(ini_url.content.contains("https://sub.example.com/rulesets/cn-games.classical.list"));
+
+        let clash_inline = render_standalone_export(
+            "demo",
+            "Demo Rule",
+            "",
+            &spec,
+            &profile,
+            &rs_map,
+            base.as_deref(),
+            "clash",
+            "inline",
+            true,
+        );
+        assert!(clash_inline.content.contains("geosite-cn:"));
+        assert!(clash_inline.content.contains("RULE-SET,geosite-cn,DIRECT"));
+        assert!(clash_inline.content.contains("type: inline"));
+        assert!(clash_inline.content.contains("dns:"));
+        assert!(clash_inline.content.contains("DOMAIN-SUFFIX,extra.test,DIRECT"));
+
+        let json_out = render_standalone_export(
+            "demo",
+            "Demo Rule",
+            "",
+            &spec,
+            &profile,
+            &rs_map,
+            base.as_deref(),
+            "json",
+            "inline",
+            true,
+        );
+        assert_eq!(json_out.format, "json");
+        assert!(json_out.omitted_dynamic_policies.is_empty());
     }
 }
 

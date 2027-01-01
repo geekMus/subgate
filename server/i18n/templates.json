@@ -219,7 +219,7 @@
   { "zh": "地区组命名格式包含不支持的占位符（支持 {flag}、{name}、{name_en}、{iso}）", "en": "Region group naming format contains unsupported placeholders (supported: {flag}, {name}, {name_en}, {iso})" },
   { "zh": "偏好地区代码无效：{code}", "en": "Invalid preferred region code: {code}" },
   { "zh": "自定义识别词「{token}」的地区代码无效", "en": "Invalid region code for custom alias {token}" },
-  { "zh": "追加规则格式无效：{rule}", "en": "Invalid extra rule format: {rule}" },
+  { "zh": "旧版内联规则格式无效：{rule}", "en": "Invalid legacy inline rule format: {rule}" },
   { "zh": "规则配置第 {number} 项，内置规则与规则库规则不能同时指定", "en": "Rule config item {number}: a built-in rule and a rule-library rule cannot be specified together" },
   { "zh": "规则配置第 {number} 项，规则标识无效", "en": "Rule config item {number}: invalid rule ID" },
   { "zh": "规则配置第 {number} 项，规则不能重复添加", "en": "Rule config item {number}: a rule cannot be added more than once" },

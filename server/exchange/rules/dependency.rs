@@ -98,6 +98,16 @@ pub(super) fn public_client(state: &AppState) -> Result<OutboundClient, Failure>
     Ok(client)
 }
 
+pub(super) async fn fetch_base(state: &AppState, url: &Url) -> Result<String, Failure> {
+    let client = public_client(state)?;
+    tokio::time::timeout(
+        Duration::from_secs(7),
+        download(client, url.clone(), MAX_BASE_BYTES),
+    )
+    .await
+    .map_err(|_| Failure::TIMEOUT)?
+}
+
 pub(super) async fn fetch(state: &AppState, plan: &Plan) -> Result<Vec<String>, Failure> {
     let client = public_client(state)?;
     let mut urls = plan.lists.iter().chain(&plan.base).enumerate();
