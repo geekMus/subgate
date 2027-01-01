@@ -1937,7 +1937,7 @@ html.dark .ri-report-dialog.el-dialog {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 10px;
   padding: 10px 16px;
 }
@@ -1945,9 +1945,17 @@ html.dark .ri-report-dialog.el-dialog {
 .ri-report-foot-note {
   flex: 1 1 220px;
   min-width: 0;
+  text-align: left;
   color: var(--ri-muted);
   font-size: 11.5px;
   line-height: 1.5;
+}
+
+.ri-report-foot-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
 }
 
 .ri-report-foot .ri-btn {
@@ -2033,7 +2041,6 @@ html.dark .ri-report-dialog.el-dialog {
   }
 
   .ri-report-foot .ri-btn {
-    width: 100%;
     min-height: 42px;
   }
 }

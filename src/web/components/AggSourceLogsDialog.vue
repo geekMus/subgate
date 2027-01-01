@@ -1119,7 +1119,7 @@ watch(failedOnly, () => {
   flex-wrap: wrap;
   width: 100%;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 8px;
 }
 
@@ -1128,5 +1128,6 @@ watch(failedOnly, () => {
   align-items: center;
   gap: 8px;
   min-width: 0;
+  margin-right: auto;
 }
 </style>

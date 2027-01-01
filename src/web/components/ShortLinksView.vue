@@ -1099,7 +1099,6 @@ onBeforeUnmount(() => {
             <Trash2 class="h-3.5 w-3.5" /> {{ t("admin.delete") }}
           </UiButton>
           <span class="st-dialog-foot-divider" aria-hidden="true"></span>
-          <UiButton variant="quiet" size="sm" :disabled="savingEdit || renewing" @click="closeDetail">{{ t("common.close") }}</UiButton>
           <UiButton variant="quiet" size="sm" :disabled="!selected || renewing || savingEdit" @click="renewSelected">
             <RotateCcw class="h-3.5 w-3.5" :class="{ 'animate-spin': renewing }" />
             {{ t("shortLinks.renewDaysDays", { days: selected?.ttlDays ?? 90 }) }}
@@ -1107,6 +1106,7 @@ onBeforeUnmount(() => {
           <UiButton variant="primary" size="sm" :loading="savingEdit" :disabled="renewing" @click="saveEdit">
             {{ t("admin.saveChanges") }}
           </UiButton>
+          <UiButton variant="quiet" size="sm" :disabled="savingEdit || renewing" @click="closeDetail">{{ t("common.close") }}</UiButton>
         </template>
       </UiDialog>
 

@@ -445,7 +445,6 @@ onMounted(() => run("load"));
     </div>
 
     <template #footer>
-      <UiButton variant="quiet" @click="close">{{ t("common.close") }}</UiButton>
       <UiButton
         v-if="canEditSettings"
         variant="primary"
@@ -455,6 +454,7 @@ onMounted(() => run("load"));
       >
         {{ t("common.save") }}
       </UiButton>
+      <UiButton variant="quiet" @click="close">{{ t("common.close") }}</UiButton>
     </template>
   </UiDialog>
 </template>

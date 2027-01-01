@@ -607,12 +607,12 @@ onBeforeUnmount(() => {
       <p class="st-token-guide">{{ t("exchange.tokenGuide") }}</p>
     </div>
     <template #footer>
-      <UiButton @click="token = ''">{{ t("common.close") }}</UiButton>
       <UiButton variant="primary" @click="copy">
         <Check v-if="copied" class="h-4 w-4" />
         <Copy v-else class="h-4 w-4" />
         {{ copied ? t("common.copied") : t("common.copy") }}
       </UiButton>
+      <UiButton @click="token = ''">{{ t("common.close") }}</UiButton>
     </template>
   </UiDialog>
 </template>
