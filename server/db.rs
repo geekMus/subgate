@@ -4704,13 +4704,22 @@ impl GuardDatabase {
         &self,
         ids: &[String],
     ) -> rusqlite::Result<HashMap<String, String>> {
+        self.rule_set_behaviors(ids, true)
+    }
+
+    pub fn rule_set_behaviors(
+        &self,
+        ids: &[String],
+        public_only: bool,
+    ) -> rusqlite::Result<HashMap<String, String>> {
         if ids.is_empty() {
             return Ok(HashMap::new());
         }
         let placeholders = std::iter::repeat_n("?", ids.len()).collect::<Vec<_>>().join(",");
+        let visibility = if public_only { "AND public_enabled = 1" } else { "" };
         let conn = self.read_guard();
         let mut stmt = conn.prepare(&format!(
-            "SELECT id, behavior FROM rule_sets WHERE public_enabled = 1 AND id IN ({placeholders})"
+            "SELECT id, behavior FROM rule_sets WHERE id IN ({placeholders}) {visibility}"
         ))?;
         stmt.query_map(params_from_iter(ids), |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect()

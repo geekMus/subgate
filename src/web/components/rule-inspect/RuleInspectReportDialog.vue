@@ -89,7 +89,7 @@ function handleOpened() {
     <template #footer>
       <footer class="ri-report-foot">
         <span class="ri-report-foot-note">{{ t("inspection.reportGeneratedCurrentRuleContentReal") }}</span>
-        <div class="flex flex-wrap items-center gap-2">
+        <div class="ri-report-foot-actions">
           <button
             v-if="props.variant === 'admin' && props.showFork && props.report"
             type="button"

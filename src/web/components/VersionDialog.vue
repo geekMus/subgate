@@ -370,11 +370,11 @@ const reportIssueUrl = computed(() => {
     </div>
 
     <template #footer>
-      <UiButton variant="quiet" size="sm" @click="emit('update:open', false)">{{ t("common.close") }}</UiButton>
       <UiButton variant="primary" size="sm" :loading="loading" @click="emit('refresh')">
         <RefreshCw v-if="!loading" class="h-3.5 w-3.5" />
         {{ t("admin.checkUpdates") }}
       </UiButton>
+      <UiButton variant="quiet" size="sm" @click="emit('update:open', false)">{{ t("common.close") }}</UiButton>
     </template>
   </UiDialog>
 </template>

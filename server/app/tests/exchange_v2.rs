@@ -385,6 +385,19 @@ async fn preview_and_short_link_apply_filters_tags_and_rules_only_at_origin() {
 #[tokio::test]
 async fn aggregation_uses_local_dynamic_rule_over_restored_nodes() {
     let app = Gateways::new(Mode::V2("clash"), false).await;
+    let feed = serve(Router::new().route(
+        "/feed",
+        axum_get(|| async {
+            concat!(
+                "proxies:\n",
+                "- {name: Vault-A, type: hysteria2, server: alpha.example.test, port: 443, ",
+                "pass", "word: fixture-only, sni: '', obfs: ''}\n",
+                "- {name: Vault-B, type: vless, server: beta.example.test, port: 8443, ",
+                "uuid: fixture-only, flow: '', encryption: '', servername: '', tls: true}\n"
+            )
+        }),
+    ))
+    .await;
     let create = |path: &str| {
         admin(
             &app.a,
@@ -392,8 +405,10 @@ async fn aggregation_uses_local_dynamic_rule_over_restored_nodes() {
                 .post(format!("{}/api/admin/aggregation/{path}", app.admin)),
         )
     };
-    let source =
-        ok_json(create("sources").json(&json!({"name":"PrivateTag", "url":app.source}))).await;
+    let source = ok_json(
+        create("sources").json(&json!({"name":"PrivateTag", "url":format!("{feed}/feed")})),
+    )
+    .await;
     let profile = ok_json(
         create("profiles")
             .json(&json!({"name":"Offline", "sourceIds":[source["id"]], "ruleConfigUrl":CONFIG})),
@@ -413,15 +428,24 @@ async fn aggregation_uses_local_dynamic_rule_over_restored_nodes() {
     assert!(!text.contains("PrivateTag") && !text.contains("private-feed"));
     assert!(!text.contains("sgmask-") && !text.contains("/__sg/"));
     assert_rule(&doc, "Vault-B");
-    assert_eq!(doc["proxies"].as_array().unwrap().len(), 2);
-    assert!(
-        doc["proxies"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|p| p["name"] == "Vault-B" && p["server"] == "beta.example.test")
-    );
+    let nodes = doc["proxies"].as_array().unwrap();
+    assert_eq!(nodes.len(), 2);
+    let vless = nodes.iter().find(|p| p["name"] == "Vault-B").unwrap();
+    assert_eq!(vless["server"], "beta.example.test");
+    assert_eq!(vless["flow"], "");
+    assert_eq!(vless["encryption"], "");
+    assert_eq!(vless["servername"], "");
+    assert_eq!(vless["tls"], true);
+    let hy2 = nodes.iter().find(|p| p["name"] == "Vault-A").unwrap();
+    assert_eq!(hy2[concat!("pass", "word")], "fixture-only");
+    assert_eq!(hy2["sni"], "");
+    assert_eq!(hy2["obfs"], "");
     app.assert_callbacks(1);
+    let seen = app.seen.lock().unwrap();
+    assert!(crate::node_mask::validate_v2_body(seen[0].as_bytes()));
+    for field in ["flow:", "encryption:", "servername:", "sni:", "obfs:"] {
+        assert!(!seen[0].contains(field));
+    }
 }
 
 #[tokio::test]

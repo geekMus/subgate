@@ -233,9 +233,6 @@ function downloadFile() {
     </div>
 
     <template #footer>
-      <UiButton type="button" class="sg-exp-close" variant="quiet" size="sm" @click="emit('update:open', false)">
-        {{ t("common.close") }}
-      </UiButton>
       <UiButton type="button" variant="quiet" size="sm" :disabled="loading || !preview" @click="copyContent">
         <Check v-if="copied" class="h-3.5 w-3.5" />
         <Copy v-else class="h-3.5 w-3.5" />
@@ -244,6 +241,9 @@ function downloadFile() {
       <UiButton type="button" variant="primary" size="sm" :disabled="loading || !preview" @click="downloadFile">
         <Download class="h-3.5 w-3.5" />
         {{ t("rules.downloadFile") }}
+      </UiButton>
+      <UiButton type="button" class="sg-exp-close" variant="quiet" size="sm" @click="emit('update:open', false)">
+        {{ t("common.close") }}
       </UiButton>
     </template>
   </UiDialog>
