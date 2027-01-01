@@ -29,13 +29,16 @@ pub fn default_rule_description() -> &'static str {
 
 /// 历史预设名称与描述，仅用于一次性数据迁移，避免覆盖用户自定义名称。
 pub const LEGACY_DEFAULT_RULE_NAMES: &[&str] = &[
-    "CM 动态增强规则", "Subgate 通用规则", "基于 CM_Online_Full_CF 动态增强规则",
+    "CM 动态增强规则",
+    "Subgate 通用规则",
+    "CM_Online_Full_CF",
+    "基于 CM_Online_Full_CF 动态增强规则",
 ];
 pub const LEGACY_DEFAULT_RULE_DESCRIPTIONS: &[&str] = &[
     "基于 CM 规则（ACL4SSR Online Full CF）做动态调整的预设规则，可自由修改、删除或随时恢复",
     "项目自带的默认规则，可自由修改或删除",
+    "基于 ACL4SSR Online Full CF，覆盖常用服务、国内直连和海外代理分流。",
     "CM_Online_Full_CF（ACL4SSR Online Full CF）静态基座加网关动态调整的预设规则，可自由修改、删除或随时恢复",
-    "CM_Online_Full_CF（ACL4SSR Online Full CF）静态基座加网关动态调整的预设规则",
 ];
 pub const MAX_DYNAMIC_RULES: usize = 100;
 pub const MAX_RULE_NAME_CHARS: usize = 200;

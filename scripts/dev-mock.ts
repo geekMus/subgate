@@ -331,8 +331,8 @@ const server = Bun.serve({
             items: [
               {
                 id: "cm-online-full-cf",
-                label: "CM_Online_Full_CF",
-                description: "CM_Online_Full_CF 静态基座加网关动态调整的预设规则",
+                label: "基于 CM_Online_Full_CF 动态增强规则",
+                description: "CM_Online_Full_CF（ACL4SSR Online Full CF）静态基座加网关动态调整的预设规则",
                 file: "presets/cm-online-full-cf/routing.ini",
                 sha256: "ad0357e67855234eafafe30e3afe693b34ba22879709cc65179b99a835789d3d",
                 kind: "full",
@@ -349,8 +349,8 @@ const server = Bun.serve({
             items: [
               {
                 id: "cm-online-full-cf",
-                label: "CM_Online_Full_CF（开发版）",
-                description: "dev 分支最新规则，用于线上环境验证",
+                label: "基于 CM_Online_Full_CF 动态增强规则",
+                description: "CM_Online_Full_CF（ACL4SSR Online Full CF）静态基座加网关动态调整的预设规则",
                 file: "presets/cm-online-full-cf/routing.ini",
                 sha256: "9f2c11aa77b0c4d73e5f8a0b1c2d3e4f5061728394a5b6c7d8e9f0011223344",
                 kind: "full",
