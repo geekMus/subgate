@@ -49,17 +49,24 @@ struct Inline<'a> {
 /// their download URLs, credentials or private aggregation labels. Keep groups
 /// bound to their explicit members, not `use`, which would undo group filters.
 pub(crate) fn render_clash(
-    root: &Mapping,
+    root: &mut Mapping,
     provider: Option<&str>,
 ) -> Result<String, serde_yaml::Error> {
-    let mut yaml = serde_yaml::to_string(root)?;
-    let Some(label) = provider else {
-        return Ok(yaml);
+    let Some(label) = provider.filter(|_| !root.contains_key("proxy-providers")) else {
+        return serde_yaml::to_string(root);
     };
+    // Mihomo rejects null fields (e.g. flow: null) in inline payload entries.
+    // Omit unset options before serializing either copy of the node.
+    if let Some(nodes) = root.get_mut("proxies").and_then(Value::as_sequence_mut) {
+        for node in nodes.iter_mut().filter_map(Value::as_mapping_mut) {
+            node.retain(|_, value| !value.is_null());
+        }
+    }
+    let mut yaml = serde_yaml::to_string(root)?;
     let Some(nodes) = root.get("proxies").and_then(Value::as_sequence) else {
         return Ok(yaml);
     };
-    if nodes.is_empty() || root.contains_key("proxy-providers") || yaml.len() >= MAX_OUTPUT_BYTES {
+    if nodes.is_empty() || yaml.len() >= MAX_OUTPUT_BYTES {
         return Ok(yaml);
     }
     let groups = root.get("proxy-groups").and_then(Value::as_sequence);
@@ -95,17 +102,40 @@ mod tests {
 
     #[test]
     fn mihomo_provider_avoids_group_collisions_and_preserves_existing_providers() {
-        let root: Mapping = serde_yaml::from_str(
+        let mut root: Mapping = serde_yaml::from_str(
             "proxies: [{name: A}]\nproxy-groups: [{name: Subgate, type: select, proxies: [A]}]\n",
         )
         .unwrap();
-        let yaml = render_clash(&root, Some("default")).unwrap();
-        let doc: Mapping = serde_yaml::from_str(&yaml).unwrap();
+        let yaml = render_clash(&mut root, Some("default")).unwrap();
+        let mut doc: Mapping = serde_yaml::from_str(&yaml).unwrap();
         assert_eq!(
             doc["proxy-providers"]["Subgate_"]["payload"],
             root["proxies"]
         );
-        assert_eq!(render_clash(&doc, Some("Other")).unwrap(), yaml);
+        assert_eq!(render_clash(&mut doc, Some("Other")).unwrap(), yaml);
+    }
+
+    #[test]
+    fn mihomo_inline_payload_omits_only_unset_node_options() {
+        let mut root: Mapping = serde_yaml::from_str(
+            "proxies:
+  - {name: A, type: vless, flow: xtls-rprx-vision}
+  - {name: B, type: vless, flow: ''}
+  - {name: C, udp: false}
+  - {name: D, alterId: 0}
+  - {name: E, ws-opts: {path: /ws}}
+  - {name: F, type: vless, flow: null, servername: null}
+",
+        )
+        .unwrap();
+        let mut expected = root["proxies"].clone();
+        let last = expected[5].as_mapping_mut().unwrap();
+        last.remove("flow");
+        last.remove("servername");
+        let yaml = render_clash(&mut root, Some("Test")).unwrap();
+        let doc: Value = serde_yaml::from_str(&yaml).unwrap();
+        assert_eq!(doc["proxies"], expected);
+        assert_eq!(doc["proxy-providers"]["Test"]["payload"], expected);
     }
 
     #[test]
