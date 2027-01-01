@@ -8,11 +8,11 @@ import {
   CircleAlert,
   ClipboardCheck,
   FileText,
+  FileUp,
   RefreshCw,
   ScanSearch,
   Sparkles,
   Split,
-  Upload,
 } from "lucide-vue-next";
 import { computed, nextTick, onMounted, ref } from "vue";
 import { POPUP_OFFSET } from "../web/popupOffset";
@@ -466,7 +466,7 @@ onMounted(async () => {
             @drop="onDropzoneDrop"
           >
             <span class="pub-dropzone__icon" aria-hidden="true">
-              <Upload />
+              <FileUp />
             </span>
             <div class="pub-dropzone__copy">
               <strong class="pub-dropzone__title">
@@ -479,7 +479,7 @@ onMounted(async () => {
             <el-button
               native-type="button"
               class="pub-dropzone__btn"
-              :icon="Upload"
+              :icon="FileUp"
               :disabled="inspecting"
               @click="chooseExternalFile"
             >

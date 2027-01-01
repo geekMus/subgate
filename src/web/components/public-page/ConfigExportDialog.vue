@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { CheckCheck, ChevronDown, ChevronsDownUp, ChevronsUpDown, Download, Info, PackageOpen, X } from "lucide-vue-next";
+import { CheckCheck, ChevronDown, ChevronsDownUp, ChevronsUpDown, FileOutput, Info, PackageOpen, X } from "lucide-vue-next";
 import UiDialog from "../ui/UiDialog.vue";
 import UiButton from "../ui/UiButton.vue";
 import UiCollapse from "../ui/UiCollapse.vue";
@@ -181,7 +181,7 @@ defineExpose({ open: openExportDialog, close: () => { exportDialogOpen.value = f
     @update:open="(value) => !value && (exportDialogOpen = false)"
   >
     <template #icon>
-      <span class="st-transfer-dialog-icon st-transfer-dialog-icon--export"><Download class="h-4 w-4" /></span>
+      <span class="st-transfer-dialog-icon st-transfer-dialog-icon--export" aria-hidden="true"><FileOutput class="h-4 w-4" /></span>
     </template>
     <div class="st-transfer-shell st-transfer-shell--export st-export-shell">
       <section class="st-export-hero" aria-labelledby="export-hero-title">
@@ -346,12 +346,12 @@ defineExpose({ open: openExportDialog, close: () => { exportDialogOpen.value = f
     </div>
     <template #footer>
       <span class="st-transfer-foot-summary st-export-foot-summary">
-        <span class="st-export-foot-icon" aria-hidden="true"><Download class="h-3.5 w-3.5" /></span>
+        <span class="st-export-foot-icon" aria-hidden="true"><FileOutput class="h-3.5 w-3.5" /></span>
         <span>{{ t("configTransfer.exportGroupsGroupItemsRuleConfig", { groups: exportSelectedGroupCount, items: exportSelected.length }) }}</span>
       </span>
       <UiButton type="button" variant="quiet" size="sm" @click="exportDialogOpen = false">{{ t("common.cancel") }}</UiButton>
       <UiButton type="button" variant="primary" size="sm" :disabled="exportSelected.length === 0" @click="exportSelectedConfigs">
-        <Download class="h-3.5 w-3.5" />
+        <FileOutput class="h-3.5 w-3.5" aria-hidden="true" />
         {{ t("configTransfer.exportSelectedCount", { count: exportSelected.length }) }}
       </UiButton>
     </template>

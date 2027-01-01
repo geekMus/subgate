@@ -13,7 +13,7 @@ import {
   Check,
   Clock,
   Copy,
-  Download,
+  FileOutput,
   Globe,
   Layers,
   Link2,
@@ -834,7 +834,7 @@ function exportLogs(): void {
                 :title="t('statistics.exportCurrentPageAccessLogsJson')"
                 @click="exportLogs"
               >
-                <Download class="h-3.5 w-3.5" />
+                <FileOutput class="h-3.5 w-3.5" aria-hidden="true" />
                 {{ t("statistics.exportPage") }}
               </UiButton>
               <UiButton

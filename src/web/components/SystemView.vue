@@ -2,7 +2,7 @@
 import { t } from "@shared/i18n";
 import type { AuditLogRecord, SelfCheckLevel, SelfCheckResponse } from "@shared/types";
 import type { UploadFile } from "element-plus";
-import { Activity, AlertTriangle, Check, CheckCircle2, Copy, Download, FileJson, MinusCircle, RefreshCw, ShieldAlert, ShieldCheck, Upload, XCircle } from "lucide-vue-next";
+import { Activity, AlertTriangle, Check, CheckCircle2, Copy, FileInput, FileJson, FileOutput, MinusCircle, RefreshCw, ShieldAlert, ShieldCheck, XCircle } from "lucide-vue-next";
 import { computed, nextTick, onMounted, reactive, ref, watch } from "vue";
 import { api } from "../api";
 import { copyToClipboard } from "../clipboard";
@@ -781,7 +781,7 @@ onMounted(() => {
             </label>
             <div class="ml-auto flex flex-wrap items-center gap-2">
               <UiButton :disabled="exporting" @click="exportConfig" variant="quiet" size="sm">
-                <Download class="h-3.5 w-3.5" />
+                <FileOutput class="h-3.5 w-3.5" aria-hidden="true" />
                 {{ exporting ? t("system.exporting") : t("admin.exportConfiguration") }}
               </UiButton>
               <el-upload
@@ -791,7 +791,7 @@ onMounted(() => {
                 :on-change="handleImportChange"
               >
                 <UiButton :disabled="importing" variant="primary" size="sm">
-                  <Upload class="h-3.5 w-3.5" />
+                  <FileInput class="h-3.5 w-3.5" aria-hidden="true" />
                   {{ importing ? t("admin.importing") : t("admin.importConfiguration") }}
                 </UiButton>
               </el-upload>

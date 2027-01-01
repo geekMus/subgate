@@ -6,10 +6,11 @@ import { isInternalRuleUrl, sameRuleConfigUrl } from "@shared/remoteConfig";
 import type { AggOutputFormat, AggProfileView, RemoteConfigItem } from "@shared/types";
 import {
   ExternalLink,
+  FileInput,
+  FileOutput,
   Globe,
   Link2,
   QrCode,
-  Share2,
   Smartphone,
   Sparkles,
 } from "lucide-vue-next";
@@ -243,7 +244,7 @@ function goConfigureBaseUrl() {
   >
     <template #icon>
       <span class="st-head-icon st-head-icon--blue" aria-hidden="true">
-        <Share2 class="h-4 w-4" />
+        <FileOutput class="h-4 w-4" />
       </span>
     </template>
 
@@ -382,7 +383,7 @@ function goConfigureBaseUrl() {
                   class="st-exp-import-btn"
                   @click="handleClientImportClick($event, 'Clash / Verge', importLinks.clash)"
                 >
-                  <ExternalLink class="h-3.5 w-3.5 shrink-0" />
+                  <FileInput class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                   <span>Clash / Verge</span>
                 </a>
                 <a
@@ -391,7 +392,7 @@ function goConfigureBaseUrl() {
                   class="st-exp-import-btn"
                   @click="handleClientImportClick($event, 'Shadowrocket', importLinks.shadowrocket)"
                 >
-                  <ExternalLink class="h-3.5 w-3.5 shrink-0" />
+                  <FileInput class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                   <span>Shadowrocket</span>
                 </a>
                 <a
@@ -400,7 +401,7 @@ function goConfigureBaseUrl() {
                   class="st-exp-import-btn"
                   @click="handleClientImportClick($event, 'Sing-Box', importLinks.singbox)"
                 >
-                  <ExternalLink class="h-3.5 w-3.5 shrink-0" />
+                  <FileInput class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                   <span>Sing-Box</span>
                 </a>
                 <a :href="importLinks.open" target="_blank" rel="noopener noreferrer" class="st-exp-import-btn">
@@ -410,15 +411,15 @@ function goConfigureBaseUrl() {
               </template>
               <template v-else>
                 <button type="button" disabled class="st-exp-import-btn is-disabled">
-                  <ExternalLink class="h-3.5 w-3.5 shrink-0" />
+                  <FileInput class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                   <span>Clash / Verge</span>
                 </button>
                 <button type="button" disabled class="st-exp-import-btn is-disabled">
-                  <ExternalLink class="h-3.5 w-3.5 shrink-0" />
+                  <FileInput class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                   <span>Shadowrocket</span>
                 </button>
                 <button type="button" disabled class="st-exp-import-btn is-disabled">
-                  <ExternalLink class="h-3.5 w-3.5 shrink-0" />
+                  <FileInput class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                   <span>Sing-Box</span>
                 </button>
                 <button type="button" disabled class="st-exp-import-btn is-disabled">

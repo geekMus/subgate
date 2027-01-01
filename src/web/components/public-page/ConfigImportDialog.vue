@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ArrowLeft, Check, ChevronDown, FileJson, FileUp, FolderInput, Layers, Link2, Loader2, Upload } from "lucide-vue-next";
+import { ArrowLeft, Check, ChevronDown, FileInput, FileJson, FileUp, FolderInput, Layers, Link2, Loader2 } from "lucide-vue-next";
 import UiDialog from "../ui/UiDialog.vue";
 import UiButton from "../ui/UiButton.vue";
 import UiSelect from "../ui/UiSelect.vue";
@@ -571,7 +571,7 @@ defineExpose({ open: openImportDialog, close: closeImportDialog });
     @update:open="(value) => !value && closeImportDialog()"
   >
     <template #icon>
-      <span class="st-transfer-dialog-icon st-transfer-dialog-icon--import"><Upload class="h-4 w-4" /></span>
+      <span class="st-transfer-dialog-icon st-transfer-dialog-icon--import" aria-hidden="true"><FileInput class="h-4 w-4" /></span>
     </template>
     <div class="st-transfer-shell st-transfer-shell--import" :class="{ 'is-preview': importStep === 'preview' }">
       <div
@@ -771,7 +771,7 @@ defineExpose({ open: openImportDialog, close: closeImportDialog });
               <p class="st-transfer-drop-title">{{ t("configTransfer.dropJsonFileHereClickChoose") }}</p>
               <p class="st-transfer-drop-desc">{{ t("configTransfer.supportsJsonBackupsGeneratedExportConfig") }}</p>
               <span class="st-transfer-drop-action">
-                <Upload class="h-3.5 w-3.5" aria-hidden="true" />
+                <FileUp class="h-3.5 w-3.5" aria-hidden="true" />
                 {{ t("admin.chooseJsonFile") }}
               </span>
               <input ref="importFileInput" id="remote-config-import-file" class="hidden" type="file" accept=".json,application/json" @change="onImportFileChange" />
@@ -1013,7 +1013,7 @@ defineExpose({ open: openImportDialog, close: closeImportDialog });
           {{ t("configTransfer.fetchParse") }}
         </UiButton>
         <UiButton v-else type="button" variant="primary" size="sm" @click="triggerImportFile">
-          <Upload class="h-3.5 w-3.5" />
+          <FileUp class="h-3.5 w-3.5" aria-hidden="true" />
           {{ t("admin.chooseJsonFile") }}
         </UiButton>
       </template>
@@ -1029,6 +1029,7 @@ defineExpose({ open: openImportDialog, close: closeImportDialog });
           :disabled="importPlan.imported <= 0 || importPlan.projected > REMOTE_CONFIG_MAX_ITEMS"
           @click="applyImport"
         >
+          <FileInput class="h-3.5 w-3.5" aria-hidden="true" />
           {{ t("configTransfer.importSelectedCount", { count: importPlan.imported }) }}
         </UiButton>
       </template>

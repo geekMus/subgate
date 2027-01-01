@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { localeTag, t } from "@shared/i18n";
 import type { RuleSetSummary, RuleSummary } from "@shared/types";
-import { CircleAlert, Layers, Plus, RefreshCw, Route, Search, SlidersHorizontal, Upload } from "lucide-vue-next";
+import { CircleAlert, FileInput, Layers, Plus, RefreshCw, Route, Search, SlidersHorizontal } from "lucide-vue-next";
 import { computed, reactive, ref, useTemplateRef, watch } from "vue";
 import { TABLE_PAGE_SIZES, useTablePageSize } from "../../tablePageSize";
 import EmptyState from "../ui/EmptyState.vue";
@@ -185,7 +185,7 @@ function runAction(command: LibraryAction, item: LibraryItem) {
         </RuleTabs>
         <div class="st-page-intro-actions">
           <UiButton size="sm" @click="routing ? emit('importRule') : setDialogs?.openImport()">
-            <Upload class="h-4 w-4" />{{ t("ruleHistory.import") }}
+            <FileInput class="h-4 w-4" aria-hidden="true" />{{ t("ruleHistory.import") }}
           </UiButton>
           <UiButton size="sm" variant="primary" @click="routing ? emit('createRule') : setDialogs?.openCreate()">
             <Plus class="h-4 w-4 shrink-0" />{{ routing ? t("rules.newRule") : t("rules.newRuleSet") }}
@@ -455,8 +455,7 @@ function runAction(command: LibraryAction, item: LibraryItem) {
     font-size: 12px;
     gap: 4px;
   }
-  .sg-center-tab svg,
-  .st-page-intro-actions :deep(svg) {
+  .sg-center-tab svg {
     display: none;
   }
 }

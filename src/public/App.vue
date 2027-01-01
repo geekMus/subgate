@@ -12,6 +12,7 @@ import {
   ClipboardPaste,
   Copy,
   ExternalLink,
+  FileInput,
   Info,
   Link2,
   Monitor,
@@ -2036,7 +2037,8 @@ onMounted(async () => {
                             :class="{ 'is-matched': item.matched }"
                             @click="handleQuickImportClick(item)"
                           >
-                            <ExternalLink class="pub-import-btn__icon" aria-hidden="true" />
+                            <ExternalLink v-if="item.external" class="pub-import-btn__icon" aria-hidden="true" />
+                            <FileInput v-else class="pub-import-btn__icon" aria-hidden="true" />
                             <span>{{ item.label }}</span>
                           </button>
                         </div>

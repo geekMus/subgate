@@ -21,8 +21,9 @@ import {
   Activity,
   ArrowLeft,
   Braces,
-  Download,
   Eye,
+  FileInput,
+  FileOutput,
   FileText,
   Globe,
   History,
@@ -40,7 +41,6 @@ import {
   Send,
   Share2,
   Trash2,
-  Upload,
   Waypoints,
   Zap,
 } from "lucide-vue-next";
@@ -1748,10 +1748,10 @@ onBeforeUnmount(() => {
                       <span class="sg-rule-menu-item"><Share2 class="h-3.5 w-3.5" />{{ t("rules.shareRouting") }}</span>
                     </el-dropdown-item>
                     <el-dropdown-item command="export" :disabled="exportingRule">
-                      <span class="sg-rule-menu-item"><Download class="h-3.5 w-3.5" />{{ t("rules.exportRule") }}</span>
+                      <span class="sg-rule-menu-item"><FileOutput class="h-3.5 w-3.5" aria-hidden="true" />{{ t("rules.exportRule") }}</span>
                     </el-dropdown-item>
                     <el-dropdown-item command="import">
-                      <span class="sg-rule-menu-item"><Upload class="h-3.5 w-3.5" />{{ t("admin.importRule") }}</span>
+                      <span class="sg-rule-menu-item"><FileInput class="h-3.5 w-3.5" aria-hidden="true" />{{ t("admin.importRule") }}</span>
                     </el-dropdown-item>
                     <el-dropdown-item
                       command="reset"
