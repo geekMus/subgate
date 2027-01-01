@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { t } from "@shared/i18n";
-import { Check, Copy, Download, Layers, LoaderCircle, Pencil, RefreshCw, Route } from "lucide-vue-next";
+import { Check, CircleAlert, Copy, Import, Layers, List, LoaderCircle, Pencil, Route } from "lucide-vue-next";
 import { computed, reactive } from "vue";
 import { copyToClipboard } from "../../clipboard";
 import { useCopyFeedback } from "../../composables/useCopyFeedback";
 import RuleTabs from "./RuleTabs.vue";
+import RuleSetType from "./RuleSetType.vue";
 import UiButton from "../ui/UiButton.vue";
 import { presetName, type MergedPresetCard, type PresetChannel, type PresetReport } from "./presetMatch";
-import { ruleSetBehaviorLabel } from "./ruleLibrary";
 
 const props = defineProps<{
   report: PresetReport | null;
@@ -16,7 +16,6 @@ const props = defineProps<{
   busyKey: string;
 }>();
 const emit = defineEmits<{
-  refresh: [];
   import: [id: string, channel: PresetChannel];
   openExisting: [id: string];
   copyError: [];
@@ -24,7 +23,7 @@ const emit = defineEmits<{
 }>();
 const selected = reactive(new Map<string, PresetChannel>());
 const { isCopied, markCopied } = useCopyFeedback();
-const stale = computed(() => props.report?.channels.some((entry) => entry.stale || entry.error));
+const stale = computed(() => props.report?.enabled && props.report.channels.some((entry) => entry.stale || entry.error));
 const versions = computed(() => [
   { value: "stable", label: t("remoteConfig.stableChannel") },
   { value: "test", label: t("admin.testChannel") },
@@ -61,57 +60,32 @@ async function copySource(url: string) {
       <LoaderCircle class="h-4 w-4 animate-spin" />{{ t("rules.loadingPresets") }}
     </div>
     <template v-else>
-      <div v-if="report?.enabled || !report" class="sg-preset-tools">
-        <p v-if="stale" class="sg-preset-warning">{{ t("rules.usingCachedPresets") }}</p>
-        <UiButton
-          variant="ghost"
-          size="sm"
-          :loading="loading"
-          :disabled="Boolean(busyKey)"
-          @click="emit('refresh')"
-        >
-          <RefreshCw v-if="!loading" class="h-3.5 w-3.5" />{{ t("rules.refreshPresets") }}
-        </UiButton>
-      </div>
+      <p v-if="stale" class="sg-preset-warning" role="status">
+        <CircleAlert class="h-4 w-4 shrink-0" aria-hidden="true" />{{ t("rules.usingCachedPresets") }}
+      </p>
       <p v-if="report && !rows.length" class="sg-preset-empty">{{ t("rules.noPresets") }}</p>
-      <ul v-else class="sg-preset-list">
+      <ul v-if="rows.length" class="sg-preset-list">
         <li v-for="row in rows" :key="row.id">
           <article v-if="row.item" class="sg-preset-card">
             <div class="sg-preset-head">
-              <span class="st-head-icon" :class="'behavior' in row.item ? 'st-head-icon--violet' : 'st-head-icon--blue'">
+              <span class="st-head-icon" :class="'behavior' in row.item ? 'st-head-icon--violet' : 'st-head-icon--blue'" aria-hidden="true">
                 <Layers v-if="'behavior' in row.item" class="h-4 w-4" />
                 <Route v-else class="h-4 w-4" />
               </span>
-              <div class="min-w-0">
-                <h3>{{ presetName(row.item) }}</h3>
-                <code class="mono">{{ row.routeId }}</code>
+              <div class="sg-preset-identity">
+                <div class="sg-preset-title">
+                  <h3>{{ presetName(row.item) }}</h3>
+                  <span v-if="row.existingId" class="sg-preset-present">
+                    <Check class="h-3 w-3" aria-hidden="true" />{{ t("rules.inLibrary") }}
+                  </span>
+                </div>
+                <div class="sg-preset-id">
+                  <code class="mono">{{ row.routeId }}</code>
+                  <span v-if="!row.hasChoice" class="sg-edition" :class="{ 'is-dev': row.channel === 'test' }">
+                    {{ row.channel === "test" ? t("admin.testChannel") : t("remoteConfig.stableChannel") }}
+                  </span>
+                </div>
               </div>
-              <UiButton
-                v-if="row.sourceUrl"
-                variant="ghost"
-                icon-only
-                class="sg-preset-source"
-                :title="isCopied(row.sourceUrl) ? t('common.copied') : t('rules.copyPresetSource')"
-                :aria-label="t('rules.copyPresetSource')"
-                @click="copySource(row.sourceUrl)"
-              >
-                <Check v-if="isCopied(row.sourceUrl)" class="h-4 w-4 text-ok" />
-                <Copy v-else class="h-4 w-4" />
-              </UiButton>
-            </div>
-            <p v-if="row.item.description" class="sg-preset-description">{{ row.item.description }}</p>
-            <div class="sg-preset-meta">
-              <span v-if="'behavior' in row.item">
-                {{ ruleSetBehaviorLabel(row.item.behavior) }} · {{ t("rules.ruleSetEntriesCount", { count: row.item.ruleCount }) }}
-              </span>
-              <span v-else-if="row.item.dependencies?.length">
-                {{ t("rules.setCount", { count: row.item.dependencies.length }) }}
-              </span>
-              <span v-if="row.existingId" class="sg-preset-present">
-                <Check class="h-3.5 w-3.5" />{{ t("rules.inLibrary") }}
-              </span>
-            </div>
-            <div class="sg-preset-actions">
               <RuleTabs v-if="row.hasChoice" class="sg-versions" role="group" :aria-label="t('rules.presetEdition')">
                 <button
                   v-for="version in versions"
@@ -122,24 +96,47 @@ async function copySource(url: string) {
                   @click="selected.set(row.id, version.value); emit('select')"
                 >{{ version.label }}</button>
               </RuleTabs>
-              <span v-else class="sg-edition" :class="{ 'is-dev': row.channel === 'test' }">{{ row.channel === "test" ? t("admin.testChannel") : t("remoteConfig.stableChannel") }}</span>
-              <UiButton
-                v-if="row.existingId"
-                variant="quiet"
-                :disabled="Boolean(busyKey) || loading"
-                @click="emit('openExisting', row.existingId)"
-              >
-                <Pencil class="h-4 w-4" />{{ t("admin.edit") }}
-              </UiButton>
-              <UiButton
-                v-else
-                variant="primary"
-                :loading="busyKey === row.id"
-                :disabled="Boolean(busyKey) || loading"
-                @click="emit('import', row.id, row.channel)"
-              >
-                <Download v-if="busyKey !== row.id" class="h-4 w-4" />{{ t("ruleHistory.import") }}
-              </UiButton>
+            </div>
+            <p v-if="row.item.description" class="sg-preset-description">{{ row.item.description }}</p>
+            <div class="sg-preset-bottom">
+              <div v-if="'behavior' in row.item" class="sg-preset-meta">
+                <RuleSetType :behavior="row.item.behavior" />
+                <span><List class="h-3.5 w-3.5" aria-hidden="true" />{{ t("rules.ruleSetEntriesCount", { count: row.item.ruleCount }) }}</span>
+              </div>
+              <div v-else-if="row.item.dependencies?.length" class="sg-preset-meta">
+                <span><Layers class="h-3.5 w-3.5 text-violet" aria-hidden="true" />{{ t("rules.setCount", { count: row.item.dependencies.length }) }}</span>
+              </div>
+              <div class="sg-preset-actions">
+                <UiButton
+                  v-if="row.sourceUrl"
+                  variant="ghost"
+                  class="sg-preset-source"
+                  :class="{ 'is-copied': isCopied(row.sourceUrl) }"
+                  :title="row.sourceUrl"
+                  @click="copySource(row.sourceUrl)"
+                >
+                  <Check v-if="isCopied(row.sourceUrl)" class="h-3.5 w-3.5" aria-hidden="true" />
+                  <Copy v-else class="h-3.5 w-3.5" aria-hidden="true" />
+                  {{ isCopied(row.sourceUrl) ? t("common.copied") : t("rules.copyPresetSource") }}
+                </UiButton>
+                <UiButton
+                  v-if="row.existingId"
+                  variant="quiet"
+                  :disabled="Boolean(busyKey) || loading"
+                  @click="emit('openExisting', row.existingId)"
+                >
+                  <Pencil class="h-3.5 w-3.5" aria-hidden="true" />{{ t("admin.edit") }}
+                </UiButton>
+                <UiButton
+                  v-else
+                  variant="primary"
+                  :loading="busyKey === row.id"
+                  :disabled="Boolean(busyKey) || loading"
+                  @click="emit('import', row.id, row.channel)"
+                >
+                  <Import v-if="busyKey !== row.id" class="h-3.5 w-3.5" aria-hidden="true" />{{ t("ruleHistory.import") }}
+                </UiButton>
+              </div>
             </div>
           </article>
         </li>
@@ -155,22 +152,24 @@ async function copySource(url: string) {
   line-height: 1.6;
   overflow-wrap: anywhere;
 }
-.sg-preset-tools,
+.sg-preset-warning,
 .sg-preset-head,
+.sg-preset-title,
+.sg-preset-id,
+.sg-preset-bottom,
 .sg-preset-actions,
 .sg-preset-loading,
 .sg-preset-meta,
-.sg-preset-present {
+.sg-preset-meta > span {
   display: flex;
   align-items: center;
   gap: 8px;
 }
-.sg-preset-tools {
-  margin-bottom: 4px;
-  justify-content: flex-end;
-}
 .sg-preset-warning {
-  flex: 1;
+  margin-bottom: 14px;
+  padding: 8px 10px;
+  border-radius: var(--st-r-md);
+  background: var(--st-warn-soft);
   color: var(--st-warn);
   font-size: 12px;
 }
@@ -183,65 +182,88 @@ async function copySource(url: string) {
 }
 .sg-preset-list li + li {
   border-top: 1px solid var(--st-line);
-  margin-top: 16px;
-  padding-top: 16px;
+  margin-top: 14px;
+  padding-top: 14px;
 }
 .sg-preset-card {
   display: grid;
-  gap: 9px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
 }
 .sg-preset-head {
   gap: 10px;
 }
-.sg-preset-head h3 {
-  color: var(--st-ink);
-  font-size: 14px;
-  font-weight: 650;
-}
-.sg-preset-head code {
-  font-size: 12px;
-  color: var(--st-ink-3);
-}
-.sg-preset-head .sg-preset-source {
-  margin-left: auto;
+.sg-preset-head .st-head-icon {
+  width: 34px;
+  height: 34px;
   flex: none;
 }
-.sg-preset-meta {
+.sg-preset-identity {
+  flex: 1;
+  min-width: 0;
+}
+.sg-preset-title,
+.sg-preset-id {
   flex-wrap: wrap;
-  color: var(--st-ink-3);
+  row-gap: 4px;
+}
+.sg-preset-title h3 {
+  color: var(--st-ink);
+  font-size: 14px;
+  line-height: 1.5;
+  font-weight: 650;
+}
+.sg-preset-id {
+  margin-top: 3px;
   font-size: 12px;
-  column-gap: 14px;
+  color: var(--st-ink-3);
 }
-.sg-preset-meta:empty {
-  display: none;
-}
-.sg-preset-present {
-  color: var(--st-ok);
-  gap: 3px;
-}
-.sg-preset-actions {
-  justify-content: space-between;
-  flex-wrap: wrap;
-  padding-top: 4px;
-}
+.sg-versions { flex: none; }
 .sg-versions.sg-rule-tabs button {
   font-size: 12px;
   min-height: 30px;
   padding-inline: 10px;
 }
-.sg-versions:has(:last-child[aria-pressed="true"]) { --tab-color: var(--st-warn); }
+.sg-versions.sg-rule-tabs:has(:last-child[aria-pressed="true"]) { --tab-color: var(--st-warn); }
+.sg-preset-present,
 .sg-edition {
-  font-size: 11.5px;
-  line-height: 1.4;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  line-height: 16px;
   border-radius: 5px;
   font-weight: 550;
-  padding: 3px 7px;
+  padding: 2px 7px;
+  white-space: nowrap;
+}
+.sg-preset-present {
+  color: var(--st-ok);
+  background: var(--st-ok-soft);
+}
+.sg-edition {
   color: var(--st-brand-text);
   background: var(--st-brand-soft);
 }
 .sg-edition.is-dev {
   color: var(--st-warn);
   background: var(--st-warn-soft);
+}
+.sg-preset-description {
+  text-wrap: pretty;
+}
+.sg-preset-bottom {
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.sg-preset-meta {
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--st-ink-2);
+}
+.sg-preset-meta > span { gap: 5px; }
+.sg-preset-actions {
+  margin-left: auto;
 }
 @media (max-width: 1023px), (pointer: coarse) {
   .sg-presets :deep(.el-button),
@@ -250,10 +272,21 @@ async function copySource(url: string) {
     min-width: 36px;
   }
 }
-@media (max-width: 399px) {
-  .sg-versions,
-  .sg-versions + :deep(.el-button) {
-    width: 100%;
+@media (max-width: 519px) {
+  .sg-preset-head { flex-wrap: wrap; align-items: flex-start; }
+  .sg-preset-head .st-head-icon { margin-top: 4px; }
+  .sg-versions { flex-basis: 100%; }
+  .sg-preset-actions {
+    flex-basis: 100%;
+    gap: 8px;
+  }
+  .sg-preset-actions :deep(.el-button.st-btn) {
+    flex: 1 0 auto;
+    padding-inline: 8px;
+    min-height: 38px;
+  }
+  .sg-preset-actions .sg-preset-source.el-button {
+    background: var(--st-bg-soft);
   }
 }
 </style>

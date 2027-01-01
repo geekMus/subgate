@@ -118,6 +118,10 @@ const mobileTabs = computed(() => [
 ] as const);
 const revisionDialogOpen = ref(false);
 const selectedGroupFilter = ref<GroupFilterKey>("__all__");
+const groupFilterLabel = computed(() => {
+  if (selectedGroupFilter.value === "__all__") return "";
+  return selectedGroupFilter.value === "__final__" ? t("admin.fallbackRule") : selectedGroupFilter.value;
+});
 const highlightedEntryId = ref("");
 const pendingFocusEntryId = ref("");
 
@@ -1780,6 +1784,8 @@ onBeforeUnmount(() => {
           role="tab"
           :tabindex="mobilePane === tab.value ? 0 : -1"
           :aria-selected="mobilePane === tab.value"
+          :class="{ 'is-filtered': tab.value === 'groups' && groupFilterLabel }"
+          :aria-label="tab.value === 'groups' && groupFilterLabel ? [tab.label, groupFilterLabel].join(' · ') : undefined"
           @click="mobilePane = tab.value"
         >
           <component :is="tab.icon" class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />{{ tab.label }}
@@ -1845,7 +1851,6 @@ onBeforeUnmount(() => {
             :focus-entry-id="pendingFocusEntryId"
             :disabled="readOnlyMode"
             @copy-error="emit('notify', t('common.copyFailed'), 'err')"
-            @clear-group="selectedGroupFilter = '__all__'"
             @add-entry="onAddEntry"
             @remove-entry="onRemoveEntry"
             @move-entry="onMoveEntry"
@@ -2425,11 +2430,12 @@ onBeforeUnmount(() => {
 }
 
 .sg-studio-grid {
+  --group-width: clamp(244px, 19vw, 288px);
   flex: 1 0 460px;
   min-height: 460px;
   display: grid;
   grid-template-rows: minmax(0, 1fr);
-  grid-template-columns: 248px minmax(0, 1fr);
+  grid-template-columns: var(--group-width) minmax(0, 1fr);
   gap: 12px;
   align-items: stretch;
   width: 100%;
@@ -2437,7 +2443,7 @@ onBeforeUnmount(() => {
 }
 
 .sg-studio-grid.has-diag {
-  grid-template-columns: 248px minmax(0, 1fr) 316px;
+  grid-template-columns: var(--group-width) minmax(0, 1fr) 316px;
 }
 
 .sg-studio-sidebar,
@@ -2533,19 +2539,15 @@ onBeforeUnmount(() => {
 }
 
 @media (max-width: 1360px) {
-  .sg-studio-grid {
-    grid-template-columns: 224px minmax(0, 1fr);
-  }
-
   .sg-studio-grid.has-diag {
-    grid-template-columns: 216px minmax(0, 1fr) 276px;
+    grid-template-columns: 244px minmax(0, 1fr) 276px;
   }
 }
 
-@media (min-width: 1024px) and (max-width: 1159px) {
+@media (min-width: 1024px) and (max-width: 1199px) {
   .sg-studio-grid.has-diag {
     flex-basis: auto;
-    grid-template-columns: 220px minmax(0, 1fr);
+    grid-template-columns: var(--group-width) minmax(0, 1fr);
     grid-template-rows: minmax(460px, calc(100dvh - 350px)) auto;
   }
 
@@ -2578,6 +2580,21 @@ onBeforeUnmount(() => {
     display: grid;
     box-shadow: var(--st-shadow-1), inset 0 0 0 1px var(--st-line);
     padding: 4px;
+  }
+
+  .sg-mobile-tabs .is-filtered::after {
+    content: "";
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--st-brand);
+  }
+
+  .sg-mobile-tabs .is-filtered[aria-selected="true"]::after {
+    background: var(--st-brand-ink);
   }
 
   .sg-kind-tabs.is-dynamic,

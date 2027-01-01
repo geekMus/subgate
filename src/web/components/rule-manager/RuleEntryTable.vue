@@ -8,7 +8,6 @@ import {
   Check,
   ChevronDown,
   ClipboardPaste,
-  GripVertical,
   Layers,
   LayoutTemplate,
   Link2,
@@ -68,7 +67,6 @@ const props = withDefaults(
 );
 
 const emit = defineEmits<{
-  clearGroup: [];
   addEntry: [entry: RuleEntrySpec];
   copyError: [];
   removeEntry: [index: number];
@@ -628,30 +626,16 @@ function handleRestoreAllPresets() {
       </div>
     </div>
 
-    <div v-if="selectedFilter !== '__all__' || (!disabled && filteredEntries.length)" class="sg-entry-subbar">
-      <label v-if="!disabled && filteredEntries.length" class="sg-select-all">
+    <div v-if="!disabled && filteredEntries.length" class="sg-entry-subbar">
+      <label class="sg-select-all">
         <input
           type="checkbox"
           :checked="allVisibleSelected"
           :indeterminate="selectedIds.length > 0 && !allVisibleSelected"
           @change="toggleSelectAll"
         />
-        <span>{{ t("admin.selectAll") }} ({{ filteredEntries.length }})</span>
+        {{ t("admin.selectAll") }}<span class="sg-select-count">({{ filteredEntries.length }})</span>
       </label>
-      <button
-        v-if="selectedFilter !== '__all__'"
-        type="button"
-        class="sg-active-filter"
-        :title="t('ruleEditor.clearGroupFilter')"
-        :aria-label="t('ruleEditor.clearGroupFilter')"
-        @click="emit('clearGroup')"
-      >
-        <span class="truncate">{{ isFinalView ? t("admin.fallbackRule") : selectedFilter }}</span>
-        <X class="h-3.5 w-3.5 shrink-0" />
-      </button>
-      <span v-else-if="filteredEntries.length > 1" class="sg-drag-hint">
-        <GripVertical class="h-3.5 w-3.5" />{{ t("ruleEditor.dragTopLeftHandleReorder") }}
-      </span>
     </div>
 
     <div v-if="!disabled && selectedIds.length" class="sg-batch-bar">
@@ -1011,7 +995,6 @@ function handleRestoreAllPresets() {
 .sg-entry-toolbar,
 .sg-entry-actions,
 .sg-entry-subbar,
-.sg-active-filter,
 .sg-select-all {
   display: flex;
   align-items: center;
@@ -1036,8 +1019,6 @@ function handleRestoreAllPresets() {
 
 .sg-entry-subbar {
   flex: none;
-  justify-content: space-between;
-  gap: 8px;
   padding: 0 12px;
   min-height: 32px;
   border-bottom: 1px solid var(--st-line);
@@ -1045,27 +1026,23 @@ function handleRestoreAllPresets() {
   font-size: 12px;
 }
 
-.sg-active-filter {
-  min-width: 0;
-  min-height: 30px;
-  gap: 5px;
-  color: var(--st-brand-text);
-}
-
 .sg-select-all {
-  flex: none;
-  gap: 7px;
+  /* Match the 24px (36px on touch) handle, its -6px inset and the 3px gap. */
+  margin-left: 21px;
+  gap: 6px;
   min-height: 30px;
   color: var(--st-ink-2);
   cursor: pointer;
 }
 
-.sg-drag-hint {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  font-size: 11.5px;
-  font-weight: 450;
+.sg-select-all input {
+  width: 14px;
+  height: 14px;
+  accent-color: var(--st-brand);
+}
+
+.sg-select-count {
+  font-variant-numeric: tabular-nums;
   color: var(--st-ink-3);
 }
 
@@ -1287,9 +1264,12 @@ function handleRestoreAllPresets() {
   }
 }
 
-@container (max-width: 449px) {
-  .sg-entry-toolbar,
+@container (max-width: 569.99px) {
   .sg-entry-subbar { padding-inline: 10px; }
+}
+
+@container (max-width: 449px) {
+  .sg-entry-toolbar { padding-inline: 10px; }
 }
 
 @container (max-width: 359px) {
@@ -1304,10 +1284,10 @@ function handleRestoreAllPresets() {
   .sg-entry-toolbar :deep(.el-input__wrapper),
   .sg-batch-bar :deep(.el-button),
   .sg-clear-btn,
-  .sg-select-all,
-  .sg-active-filter {
+  .sg-select-all {
     min-height: 36px;
   }
+  .sg-select-all { margin-left: 33px; }
   .sg-entry-actions .sg-action-template,
   .sg-entry-actions .sg-action-paste { min-width: 36px; }
 }
