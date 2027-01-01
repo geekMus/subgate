@@ -7,7 +7,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::region_policy::{NodeRenameStyle, RulePostprocessProfile};
+use crate::region_policy::{
+    NodeRenameStyle, PolicyInspection, RegionPolicyConfig, RulePostprocessProfile,
+};
 use crate::regions;
 
 pub const RULE_ROUTE_PREFIX: &str = "/__sg/rules/";
@@ -2345,6 +2347,8 @@ pub struct InspectionSummary {
     pub final_role: String,
     #[serde(default)]
     pub dynamic_features: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dynamic_policy: Option<PolicyInspection>,
     pub entries_truncated: bool,
 }
 
@@ -2378,12 +2382,30 @@ struct AnalysisItem {
     is_final: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Default)]
 struct AnalysisData {
     format: String,
     items: Vec<AnalysisItem>,
     groups: Vec<RuleGroupSpec>,
-    profile: Option<RulePostprocessProfile>,
+    dynamic_names: HashSet<String>,
+    policy: Option<RegionPolicyConfig>,
+}
+
+impl AnalysisData {
+    fn managed(
+        spec: &RuleSpec,
+        profile: &RulePostprocessProfile,
+        settings: &RuntimeSettings,
+        items: Vec<AnalysisItem>,
+    ) -> Self {
+        Self {
+            format: "ini".into(),
+            items,
+            groups: spec.groups.clone(),
+            dynamic_names: possible_dynamic_region_names(profile),
+            policy: Some(RegionPolicyConfig::from_profile(profile, settings)),
+        }
+    }
 }
 
 fn source_label_for_url(raw: &str) -> String {
@@ -2967,17 +2989,14 @@ fn analyze_data(
         format,
         items,
         groups,
-        profile,
+        dynamic_names,
+        policy,
     } = data;
     let group_map: HashMap<&str, &RuleGroupSpec> = groups
         .iter()
         .filter(|group| !group.name.trim().is_empty())
         .map(|group| (group.name.trim(), group))
         .collect();
-    let dynamic_names = profile
-        .as_ref()
-        .map(possible_dynamic_region_names)
-        .unwrap_or_default();
     let mut role_cache: HashMap<String, &'static str> = HashMap::new();
     let mut resolve_role = |target: &str| -> &'static str {
         let key = target.trim().to_string();
@@ -3036,8 +3055,13 @@ fn analyze_data(
             }
         }
     }
-    if let Some(profile) = profile.as_ref().filter(|p| p.region_groups_enabled) {
-        for (selector, codes) in &profile.region_selectors.preferred {
+    let dynamic_policy = policy.map(|policy| {
+        let selectors = policy.configured_selectors(
+            groups
+                .iter()
+                .map(|group| (group.name.as_str(), group.kind.as_str())),
+        );
+        for (selector, codes) in &selectors {
             for code in codes {
                 if let Some(region) = regions::region_by_iso2(code) {
                     add_region_evidence(
@@ -3045,18 +3069,19 @@ fn analyze_data(
                         region,
                         EvidenceItem {
                             kind: "selector".into(),
-                            label: selector.clone(),
+                            label: selector.to_string(),
                             target: region.name_zh.clone(),
                             detail: String::new(),
                         },
                         None,
-                        Some(selector.clone()),
+                        Some(selector.to_string()),
                         false,
                     );
                 }
             }
         }
-    }
+        policy.inspect(selectors.len())
+    });
 
     for (index, item) in items.iter().enumerate() {
         if !item.enabled {
@@ -3278,32 +3303,12 @@ fn analyze_data(
     });
     region_splits.truncate(MAX_REGION_SPLITS);
 
-    let mut dynamic_features: Vec<String> = Vec::new();
-    if let Some(profile) = &profile {
-        if profile.region_groups_enabled {
-            dynamic_features.push("regionGroups".into());
-            let selectors = &profile.region_selectors;
-            if !selectors.all.is_empty()
-                || !selectors.regions.is_empty()
-                || !selectors.append.is_empty()
-                || !selectors.keep.is_empty()
-                || !selectors.none.is_empty()
-                || !selectors.preferred.is_empty()
-            {
-                dynamic_features.push("selectorPolicy".into());
-            }
-        }
-        if profile.auto_rename_nodes {
-            let feature = match profile.node_rename_style {
-                NodeRenameStyle::Numbered => "autoRenameNodes",
-                NodeRenameStyle::EntryPrefix => "nodeEntryPrefix",
-            };
-            dynamic_features.push(feature.into());
-        }
-        if !profile.extra_rules.is_empty() {
-            dynamic_features.push("extraRules".into());
-        }
-    }
+    // Keep legacy clients in sync without a second list of feature conditions.
+    let dynamic_features = dynamic_policy
+        .iter()
+        .flat_map(|policy| &policy.items)
+        .map(|item| item.id.clone())
+        .collect();
 
     let entries_truncated = items.len() > MAX_INSPECTION_ENTRIES;
     let entries: Vec<InspectedEntry> = items
@@ -3350,6 +3355,7 @@ fn analyze_data(
         final_target: final_target.clone(),
         final_role: final_role.clone(),
         dynamic_features,
+        dynamic_policy,
         entries_truncated,
     };
 
@@ -3375,13 +3381,17 @@ fn analyze_data(
     }
 }
 
-fn inspect_dynamic_rule(rule: &DynamicRule, links: Option<&InspectionLinks<'_>>) -> RuleInspection {
-    let data = AnalysisData {
-        format: "ini".into(),
-        items: build_spec_items(&rule.spec, Some(&rule.profile), links),
-        groups: rule.spec.groups.clone(),
-        profile: Some(rule.profile.clone()),
-    };
+fn inspect_dynamic_rule(
+    rule: &DynamicRule,
+    settings: &RuntimeSettings,
+    links: Option<&InspectionLinks<'_>>,
+) -> RuleInspection {
+    let data = AnalysisData::managed(
+        &rule.spec,
+        &rule.profile,
+        settings,
+        build_spec_items(&rule.spec, Some(&rule.profile), links),
+    );
     analyze_data(
         data,
         "internal",
@@ -3416,7 +3426,7 @@ fn inspect_external_content(
                 format: "clashYaml".into(),
                 items,
                 groups,
-                profile: None,
+                ..Default::default()
             },
             "external",
             display_name,
@@ -3437,7 +3447,7 @@ fn inspect_external_content(
             format: "ini".into(),
             items: build_spec_items(&spec, None, links),
             groups,
-            profile: None,
+            ..Default::default()
         };
         return Ok(analyze_data(
             data,
@@ -3460,8 +3470,7 @@ fn inspect_external_content(
         AnalysisData {
             format: "ruleList".into(),
             items,
-            groups: Vec::new(),
-            profile: None,
+            ..Default::default()
         },
         "external",
         display_name,
@@ -6208,6 +6217,13 @@ pub struct InspectRuleRequest {
     pub name: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct AdminInspectRuleRequest {
+    #[serde(flatten)]
+    source: InspectRuleRequest,
+    draft: Option<RuleDraftRequest>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct RuleInspectTarget {
@@ -6433,6 +6449,28 @@ fn inspect_local_rule_url(
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .unwrap_or(builtin.label);
+        if settings.builtin_rules_enabled && builtin.has_region_policy() {
+            let spec = match parse_ini_content(builtin.static_config) {
+                Ok(spec) => spec,
+                Err(message) => return Some(err_response(StatusCode::BAD_REQUEST, &message)),
+            };
+            // The legacy route uses the site profile. Only the embedded INI is public;
+            // describe the global policy without exposing its extra rule contents.
+            let data = AnalysisData::managed(
+                &spec,
+                &settings.rule_postprocess,
+                settings,
+                build_spec_items(&spec, None, Some(links)),
+            );
+            let report = analyze_data(
+                data,
+                "builtin",
+                label.into(),
+                "published".into(),
+                builtin.id.into(),
+            );
+            return Some(Json(report).into_response());
+        }
         return Some(match inspect_external_content(builtin.static_config, Some(label), Some(links)) {
             Ok(report) => Json(report).into_response(),
             Err(message) => err_response(StatusCode::BAD_REQUEST, &message),
@@ -6455,7 +6493,7 @@ fn inspect_local_rule_url(
         else {
             return Some(err_response(StatusCode::NOT_FOUND, "规则不存在"));
         };
-        let mut report = inspect_dynamic_rule(rule, Some(links));
+        let mut report = inspect_dynamic_rule(rule, settings, Some(links));
         if !item.label.trim().is_empty() {
             report.name = item.label.trim().to_string();
         }
@@ -6464,13 +6502,13 @@ fn inspect_local_rule_url(
     let Some(rule) = settings.dynamic_rules.iter().find(|rule| rule.id == rule_id) else {
         return Some(err_response(StatusCode::NOT_FOUND, "规则不存在"));
     };
-    Some(Json(inspect_dynamic_rule(rule, Some(links))).into_response())
+    Some(Json(inspect_dynamic_rule(rule, settings, Some(links))).into_response())
 }
 
 pub async fn inspect_rule_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(body): Json<InspectRuleRequest>,
+    Json(input): Json<AdminInspectRuleRequest>,
 ) -> Response {
     if let Some(response) = crate::admin::require_auth(&headers, &state) {
         return response;
@@ -6481,6 +6519,24 @@ pub async fn inspect_rule_handler(
         base: export_public_base(&settings, &headers, state.config.port).unwrap_or_default(),
         public_only: false,
     };
+    if let Some(draft) = input.draft {
+        let spec = match normalize_rule_spec(draft.spec) {
+            Ok(spec) => spec,
+            Err(message) => return err_response(StatusCode::BAD_REQUEST, &message),
+        };
+        let profile = match crate::region_policy::normalize_rule_postprocess(draft.profile) {
+            Ok(profile) => profile,
+            Err(message) => return err_response(StatusCode::BAD_REQUEST, &message),
+        };
+        let rule = DynamicRule {
+            name: draft.name.trim().to_string(),
+            spec,
+            profile,
+            ..Default::default()
+        };
+        return Json(inspect_dynamic_rule(&rule, &settings, Some(&links))).into_response();
+    }
+    let body = input.source;
     if let Some(rule_id) = body
         .rule_id
         .as_deref()
@@ -6490,7 +6546,7 @@ pub async fn inspect_rule_handler(
         let Some(rule) = settings.dynamic_rules.iter().find(|rule| rule.id == rule_id) else {
             return err_response(StatusCode::NOT_FOUND, "规则不存在");
         };
-        return Json(inspect_dynamic_rule(rule, Some(&links))).into_response();
+        return Json(inspect_dynamic_rule(rule, &settings, Some(&links))).into_response();
     }
     if let Some(url) = body.url.as_deref()
         && let Some(response) = inspect_local_rule_url(&settings, url, body.name.as_deref(), &links)
@@ -6586,7 +6642,7 @@ pub async fn inspect_public_rule_handler(
                 None,
             );
         };
-        let mut report = inspect_dynamic_rule(rule, Some(&links));
+        let mut report = inspect_dynamic_rule(rule, &settings, Some(&links));
         if !item.label.trim().is_empty() {
             report.name = item.label.trim().to_string();
         }
@@ -6952,8 +7008,11 @@ mod tests {
         rule.profile.auto_rename_nodes = true;
         let preview = build_preview(&rule.spec, &rule.profile, None);
         assert!(preview.dynamic_groups_hint.is_empty());
-        let report = inspect_dynamic_rule(&rule, None);
-        assert_eq!(report.summary.dynamic_features, ["autoRenameNodes"]);
+        let report = inspect_dynamic_rule(&rule, &settings, None);
+        assert_eq!(
+            report.summary.dynamic_features,
+            ["autoRenameNodes", "dropDirectOnlyGroups", "preventDnsLeak"]
+        );
         assert!(report.routing.region_splits.is_empty());
         let omitted = collect_omitted_dynamic_policies(&rule.profile, "ini");
         assert!(omitted.iter().any(|s| s.contains("重命名")));
@@ -6979,6 +7038,91 @@ mod tests {
             ..Default::default()
         });
         assert!(validate_spec(&rule.spec, &rule.profile).ok);
+    }
+
+    #[test]
+    fn inspection_uses_the_effective_policy_and_only_declared_selectors() {
+        let mut rule = DynamicRule {
+            spec: parse_ini_content(
+                "[custom]\nruleset=☑ Main,[]FINAL\ncustom_proxy_group=☑ Main`select`.*\n",
+            )
+            .unwrap(),
+            ..Default::default()
+        };
+        let mut settings = RuntimeSettings {
+            region_policy_geo_fallback: true,
+            geo_mode: "local".into(),
+            ..Default::default()
+        };
+        rule.spec.groups.push(RuleGroupSpec {
+            name: "Chain".into(),
+            kind: "relay".into(),
+            ..Default::default()
+        });
+        let profile = &mut rule.profile;
+        profile.region_group_template.kind = "fallback".into();
+        profile.region_group_template.url = "https://private.example.test/probe".into();
+        profile.upstream_url = "https://private.example.test/source".into();
+        profile.region_fallback_name = "🌐 节点".into();
+        profile.region_selectors.all = vec!["☑ Main".into(), "Missing".into()];
+        profile.region_selectors.preferred = BTreeMap::from([
+            ("☑️ Main".into(), vec!["TW".into()]),
+            ("Chain".into(), vec!["GB".into()]),
+            ("Missing".into(), vec!["CA".into()]),
+        ]);
+        profile.removed_groups = vec!["private-pattern-*".into()];
+        profile.extra_rules = vec!["DOMAIN,extra.test,DIRECT".into()];
+        let report = inspect_dynamic_rule(&rule, &settings, None);
+        assert_eq!(report.routing.region_splits.len(), 1);
+        assert_eq!(report.routing.region_splits[0].iso2, "TW");
+        assert_eq!(report.routing.region_splits[0].selectors, ["☑ Main"]);
+        assert!(!serde_json::to_string(&report).unwrap().contains("private"));
+        let policy = report.summary.dynamic_policy.unwrap();
+        assert_eq!(
+            report.summary.dynamic_features,
+            [
+                "regionGroups",
+                "selectorPolicy",
+                "regionFallback",
+                "regionPruneUnused",
+                "extraRules",
+                "dropDirectOnlyGroups",
+                "removedGroups",
+                "preventDnsLeak",
+            ]
+        );
+        assert_eq!(
+            policy.items.iter().map(|item| &item.id).collect::<Vec<_>>(),
+            report.summary.dynamic_features.iter().collect::<Vec<_>>()
+        );
+        assert!(policy.notices.is_empty());
+        for item in &policy.items {
+            assert_ne!(item.title.zh, item.title.en, "{}", item.id);
+            assert_ne!(item.description.zh, item.description.en, "{}", item.id);
+            assert!(!item.description.en.contains('{'), "{}", item.id);
+        }
+        assert!(policy.items[0].description.en.contains("failover"));
+        assert!(policy.items[0].description.zh.contains("保留原名"));
+        assert!(policy.items[1].description.en.contains('1'));
+        assert!(policy.items[2].description.en.contains("🌐 节点"));
+
+        settings.geo_mode = "off".into();
+        rule.profile.region_groups_enabled = false;
+        rule.profile.extra_rules.clear();
+        rule.profile.removed_groups.clear();
+        rule.profile.drop_direct_only_groups = false;
+        rule.profile.prevent_dns_leak = false;
+        rule.profile.auto_rename_nodes = true;
+        rule.profile.node_rename_style = NodeRenameStyle::EntryPrefix;
+        let report = inspect_dynamic_rule(&rule, &settings, None);
+        assert!(report.routing.region_splits.is_empty());
+        assert_eq!(report.summary.dynamic_features, ["nodeEntryPrefix"]);
+        assert_eq!(report.summary.dynamic_policy.unwrap().notices.len(), 1);
+
+        rule.profile.auto_rename_nodes = false;
+        let summary = inspect_dynamic_rule(&rule, &settings, None).summary;
+        assert!(summary.dynamic_features.is_empty());
+        assert_eq!(summary.dynamic_policy, Some(PolicyInspection::default()));
     }
 
     #[test]
@@ -7215,7 +7359,7 @@ rules:
             profile,
             ..Default::default()
         };
-        let report = inspect_dynamic_rule(&rule, None);
+        let report = inspect_dynamic_rule(&rule, &RuntimeSettings::default(), None);
         assert_eq!(report.target_kind, "internal");
         assert_eq!(report.rule_id, "dyn-test");
         assert_eq!(report.summary.final_target, "🐟 漏网之鱼");

@@ -1594,24 +1594,7 @@ async fn apply_region_policy_with_profile(
 ) -> bool {
     if !is_clash_family_target(target) { return true; }
     if response.body.is_empty() { return false; }
-    let config = crate::region_policy::RegionPolicyConfig {
-        priority: settings.region_priority.clone(),
-        geo_enabled: settings.region_policy_geo_fallback && !settings.geo_mode.trim().eq_ignore_ascii_case("off"),
-        region_groups_enabled: profile.region_groups_enabled,
-        naming_format: profile.region_naming_format.clone(),
-        fallback_name: profile.region_fallback_name.clone(),
-        fallback_enabled: profile.region_fallback_enabled,
-        prune_unused: profile.region_prune_unused,
-        group_template: Some(profile.region_group_template.clone()),
-        selectors: Some(profile.region_selectors.clone()),
-        extra_rules: profile.extra_rules.clone(),
-        removed_groups: profile.removed_groups.clone(),
-        drop_direct_only_groups: profile.drop_direct_only_groups,
-        prevent_dns_leak: profile.prevent_dns_leak,
-        auto_rename_nodes: profile.auto_rename_nodes,
-        node_rename_style: profile.node_rename_style,
-        node_rename_keep_traits: profile.node_rename_keep_traits,
-    };
+    let config = crate::region_policy::RegionPolicyConfig::from_profile(profile, settings);
     let prepared = crate::region_policy::parse_clash_document(&response.body);
     let mut enrichment = crate::node_geo::GeoEnrichment::default();
     if let Ok(doc) = &prepared

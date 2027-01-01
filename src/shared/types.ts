@@ -645,6 +645,24 @@ export interface InspectedGroup {
   testUrl: string;
 }
 
+export interface PolicyText {
+  zh: string;
+  en: string;
+}
+
+export interface InspectedDynamicPolicy {
+  items: Array<{
+    id: string;
+    title: PolicyText;
+    description: PolicyText;
+  }>;
+  notices: PolicyText[];
+  example?: {
+    context: PolicyText;
+    results: PolicyText[];
+  };
+}
+
 export interface InspectionSummary {
   format: string;
   totalEntries: number;
@@ -656,11 +674,12 @@ export interface InspectionSummary {
   finalTarget: string;
   finalRole: string;
   dynamicFeatures: string[];
+  dynamicPolicy?: InspectedDynamicPolicy;
   entriesTruncated: boolean;
 }
 
 export interface RuleInspection {
-  targetKind: "internal" | "external" | string;
+  targetKind: "internal" | "builtin" | "external" | string;
   name: string;
   status: string;
   ruleId: string;

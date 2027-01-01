@@ -19,6 +19,10 @@ const DNS_CONCURRENCY: usize = 8;
 const ONLINE_MAX_HOSTS_PER_REQUEST: usize = 12;
 const LOCAL_MAX_HOSTS_PER_REQUEST: usize = 64;
 
+pub(crate) fn lookup_enabled(settings: &RuntimeSettings) -> bool {
+    settings.region_policy_geo_fallback && !settings.geo_mode.trim().eq_ignore_ascii_case("off")
+}
+
 /// ASNs of CDN / Anycast networks whose IP geolocation does not identify the
 /// node exit region.
 const CDN_ASNS: &[u32] = &[
@@ -88,9 +92,7 @@ impl NodeGeoResolver {
         geo: &IpGeoResolver,
         settings: &RuntimeSettings,
     ) -> GeoEnrichment {
-        if !settings.region_policy_geo_fallback
-            || settings.geo_mode.trim().eq_ignore_ascii_case("off")
-        {
+        if !lookup_enabled(settings) {
             return GeoEnrichment::default();
         }
         let deadline = tokio::time::Instant::now() + Duration::from_millis(ENRICH_TIMEOUT_MS);

@@ -7,11 +7,9 @@ import {
   ChevronDown,
   ChevronUp,
   Clapperboard,
-  ClipboardCheck,
   Cloud,
   Download,
   FileText,
-  Flag,
   Gamepad2,
   Globe,
   ListPlus,
@@ -30,7 +28,6 @@ import { computed, ref, watch } from "vue";
 import type { Component } from "vue";
 import {
   capabilityLabel,
-  dynamicFeatureLabel,
   evidenceText,
   formatLabel,
   groupKindLabel,
@@ -43,39 +40,28 @@ import RuleGroupHelp from "../rule-manager/RuleGroupHelp.vue";
 import RuleGroupType from "../rule-manager/RuleGroupType.vue";
 import UiCollapse from "../ui/UiCollapse.vue";
 import { tokenizeRuleLine } from "../ui/logCodeHighlight";
+import RuleDynamicPolicy from "./RuleDynamicPolicy.vue";
 import "./rule-inspect.css";
 
 const props = defineProps<{
   report: RuleInspection;
 }>();
 
-const summary = computed(() => {
-  const report = props.report.summary;
-  return {
-    ...report,
-    inlineCount: report.inlineCount + report.extraCount,
-    dynamicFeatures: report.dynamicFeatures.filter((feature) => feature !== "extraRules"),
-  };
-});
+const summary = computed(() => props.report.summary);
+const inlineCount = computed(() => summary.value.inlineCount + summary.value.extraCount);
 const routing = computed(() => props.report.routing);
-const isInternal = computed(() => props.report.targetKind === "internal");
+const isManaged = computed(() => props.report.targetKind === "internal" || !!summary.value.dynamicPolicy);
+const hasPolicy = computed(() => (summary.value.dynamicPolicy?.items ?? summary.value.dynamicFeatures).length > 0);
 
 const formatLine = computed(() => {
   const format = formatLabel(summary.value.format);
-  if (isInternal.value) {
+  if (isManaged.value) {
     return t("inspection.formatFormatStatusStatus", {
       format,
       status: ruleStatusLabel(props.report.status),
     });
   }
   return t("inspection.formatFormat", { format });
-});
-
-const capabilitiesSummaryText = computed(() => {
-  const list = props.report.capabilities ?? [];
-  if (!list.length) return t("inspection.noCommonFunctionalFeaturesDetected");
-  const items = list.map((item) => `${capabilityLabel(item.id)} × ${item.count}`).join(isEnglish.value ? ", " : "、");
-  return t("inspection.detectedCountFeatureCategoriesItems", { count: list.length, items });
 });
 
 const trafficSummary = computed(() => {
@@ -96,15 +82,6 @@ const trafficSummary = computed(() => {
 function targetDetail(target: string, role: string) {
   return ruleTargetLabel(target) === target ? roleLabel(role) : target;
 }
-
-const finalRuleSummary = computed(() => {
-  const value = routing.value;
-  if (!value || !value.finalTarget) return "";
-  return t("inspection.defaultFallbackRulePointsTargetRole", {
-    target: ruleTargetLabel(value.finalTarget),
-    role: targetDetail(value.finalTarget, value.finalRole),
-  });
-});
 
 const chinaModeLabel = computed(() => {
   switch (routing.value?.chinaMode) {
@@ -218,27 +195,6 @@ const targetSummary = computed(() => {
   });
 });
 
-const analysisNote = computed(() => {
-  const value = summary.value;
-  if (!value) return "";
-  return t(
-    "inspection.analysisBasisEnabledEnabledRuleEntries",
-    {
-      enabled: value.enabledEntries,
-      inline: value.inlineCount,
-      rulesets: value.rulesetCount,
-      groups: value.groupCount,
-    },
-  );
-});
-
-const dynamicFeatureNote = computed(() => {
-  if (!isInternal.value) return t("inspection.staticRuleAnalysisBasedActualRule");
-  return summary.value.dynamicFeatures.length
-    ? t("inspection.subgateManagedRuleDuringConversionSubgate")
-    : t("inspection.subgateManagedRuleNoExtraGateway");
-});
-
 const entriesSummary = computed(() => {
   const value = summary.value;
   if (!value) return "";
@@ -246,7 +202,7 @@ const entriesSummary = computed(() => {
     total: value.totalEntries,
     enabled: value.enabledEntries,
     rulesets: value.rulesetCount,
-    inline: value.inlineCount,
+    inline: inlineCount.value,
   });
 });
 
@@ -354,109 +310,68 @@ function entryTags(tags?: string[]): string[] {
 <template>
   <article class="ri-report" aria-live="polite">
     <header class="ri-report-hero">
-      <div class="ri-report-hero-inner">
-        <div class="ri-report-hero-top">
-          <span class="ri-report-icon" aria-hidden="true">
-            <ClipboardCheck />
+      <div class="ri-report-hero-top">
+        <h2 class="ri-report-title">{{ report.name || t("inspection.unnamedRule") }}</h2>
+        <p class="ri-report-meta">
+          <span class="ri-badge" :class="isManaged ? 'ri-badge--brand' : 'ri-badge--teal'">
+            {{ isManaged ? t("inspection.managedRule") : t("inspection.staticRule") }}
           </span>
-          <div class="ri-report-copy">
-            <span class="ri-report-eyebrow">{{ t("inspection.ruleInspectionReport") }}</span>
-            <h2 class="ri-report-title">{{ report.name || t("inspection.unnamedRule") }}</h2>
-            <p class="ri-report-meta">{{ formatLine }}</p>
-          </div>
-          <div class="ri-report-badges">
-            <span class="ri-badge" :class="isInternal ? 'ri-badge--brand' : 'ri-badge--teal'">
-              {{ isInternal ? t("inspection.managedRule") : t("inspection.staticRule") }}
-            </span>
-            <span class="ri-badge">{{ t("inspection.countEnabledRuleEntries", { count: summary.enabledEntries }) }}</span>
-            <span class="ri-badge">{{ t("inspection.countPolicyGroups", { count: summary.groupCount }) }}</span>
-          </div>
-        </div>
+          {{ formatLine }}
+        </p>
+      </div>
 
-        <div class="ri-hero-conclusions">
-          <div class="ri-conclusion">
-            <span class="ri-conclusion-label">{{ t("inspection.routingMode") }}</span>
-            <strong class="ri-conclusion-value">{{ chinaModeLabel }}</strong>
-          </div>
-          <div class="ri-conclusion">
-            <span class="ri-conclusion-label">{{ t("inspection.defaultFallback") }}</span>
-            <strong class="ri-conclusion-value">
-              {{ ruleTargetLabel(report.routing.finalTarget) || t("inspection.notSet") }}
-              <template v-if="report.routing.finalTarget">
-                · {{ targetDetail(report.routing.finalTarget, report.routing.finalRole) }}
-              </template>
-            </strong>
-          </div>
+      <div class="ri-hero-conclusions">
+        <div class="ri-conclusion">
+          <span class="ri-conclusion-label">{{ t("inspection.routingMode") }}</span>
+          <strong class="ri-conclusion-value">{{ chinaModeLabel }}</strong>
+        </div>
+        <div class="ri-conclusion">
+          <span class="ri-conclusion-label">{{ t("inspection.defaultFallback") }}</span>
+          <strong v-if="routing.finalTarget" class="ri-conclusion-value">
+            {{ ruleTargetLabel(routing.finalTarget) }} · {{ targetDetail(routing.finalTarget, routing.finalRole) }}
+          </strong>
+          <strong v-else class="ri-conclusion-value ri-conclusion-value--warn">
+            {{ t("inspection.noMatchFinalFallbackRuleDetected") }}
+          </strong>
         </div>
       </div>
-    </header>
-
-    <section class="ri-panel" aria-labelledby="ri-report-summary-title">
-      <header class="ri-panel-head">
-        <div class="ri-panel-title-wrap">
-          <span class="ri-section-icon ri-tone--brand" aria-hidden="true">
-            <ClipboardCheck />
-          </span>
-          <div>
-            <h3 id="ri-report-summary-title" class="ri-panel-title">{{ t("inspection.inspectionOverview") }}</h3>
-            <p class="ri-panel-desc">{{ analysisNote }}</p>
-          </div>
-        </div>
-      </header>
 
       <div class="ri-metrics">
         <div class="ri-metric ri-tone--brand">
           <span class="ri-metric-icon" aria-hidden="true"><FileText /></span>
           <div class="ri-metric-copy">
             <span class="ri-metric-label">{{ t("inspection.enabledEntries") }}</span>
-            <strong class="ri-metric-value">
-              {{ summary.enabledEntries }} / {{ summary.totalEntries }}
-            </strong>
+            <strong class="ri-metric-value">{{ summary.enabledEntries }} / {{ summary.totalEntries }}</strong>
           </div>
         </div>
         <div class="ri-metric ri-tone--teal">
+          <span class="ri-metric-icon" aria-hidden="true"><Network /></span>
+          <div class="ri-metric-copy">
+            <span class="ri-metric-label">{{ t("common.policyGroups") }}</span>
+            <strong class="ri-metric-value">{{ summary.groupCount }}</strong>
+          </div>
+        </div>
+        <div class="ri-metric ri-tone--amber">
           <span class="ri-metric-icon" aria-hidden="true"><BookOpenCheck /></span>
           <div class="ri-metric-copy">
             <span class="ri-metric-label">{{ t("inspection.rulesetReferences") }}</span>
             <strong class="ri-metric-value">{{ summary.rulesetCount }}</strong>
           </div>
         </div>
-        <div class="ri-metric ri-tone--amber">
-          <span class="ri-metric-icon" aria-hidden="true"><Flag /></span>
-          <div class="ri-metric-copy">
-            <span class="ri-metric-label">{{ t("inspection.defaultFallback") }}</span>
-            <strong class="ri-metric-value" :title="report.routing.finalTarget || t('inspection.notSet')">
-              {{ ruleTargetLabel(report.routing.finalTarget) || t("inspection.notSet") }}
-            </strong>
-            <span class="ri-metric-sub">{{ targetDetail(report.routing.finalTarget, report.routing.finalRole) }}</span>
-          </div>
-        </div>
         <div class="ri-metric ri-tone--green">
           <span class="ri-metric-icon" aria-hidden="true"><ListPlus /></span>
           <div class="ri-metric-copy">
             <span class="ri-metric-label">{{ t("common.inlineRules") }}</span>
-            <strong class="ri-metric-value">{{ summary.inlineCount }}</strong>
+            <strong class="ri-metric-value">{{ inlineCount }}</strong>
           </div>
         </div>
       </div>
+      <p v-if="!hasPolicy" class="ri-panel-desc">
+        {{ isManaged ? t("inspection.noDynamicPolicy") : t("inspection.staticRuleAnalysisBasedActualRule") }}
+      </p>
+    </header>
 
-      <div class="ri-insight">
-        <div v-if="summary.dynamicFeatures.length" class="ri-insight-row">
-          <span class="ri-insight-label">{{ t("inspection.runtimeDynamicCapabilities") }}</span>
-          <span
-            v-for="feature in summary.dynamicFeatures"
-            :key="feature"
-            class="ri-badge ri-badge--violet"
-          >
-            {{ dynamicFeatureLabel(feature) }}
-          </span>
-        </div>
-        <p class="ri-insight-note">{{ dynamicFeatureNote }}</p>
-        <p class="ri-final-line" :class="{ 'ri-final-line--warn': !report.routing.finalTarget }">
-          {{ report.routing.finalTarget ? finalRuleSummary : t("inspection.noMatchFinalFallbackRuleDetected") }}
-        </p>
-      </div>
-    </section>
+    <RuleDynamicPolicy v-if="hasPolicy" :summary="summary" />
 
     <section class="ri-panel" aria-labelledby="ri-report-capabilities-title">
       <header class="ri-panel-head">
@@ -464,7 +379,7 @@ function entryTags(tags?: string[]): string[] {
           <span class="ri-section-icon ri-tone--brand" aria-hidden="true"><Sparkles /></span>
           <div>
             <h3 id="ri-report-capabilities-title" class="ri-panel-title">{{ t("inspection.featureProfile") }}</h3>
-            <p class="ri-panel-desc">{{ capabilitiesSummaryText }}</p>
+            <p v-if="report.capabilities.length" class="ri-panel-desc">{{ t("inspection.coverageHint") }}</p>
           </div>
         </div>
       </header>

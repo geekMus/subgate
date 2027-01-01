@@ -234,7 +234,8 @@ export function formatLabel(format: string): string {
   }
 }
 
-export function dynamicFeatureLabel(feature: string): string {
+// Older inspection responses contain only IDs. New reports supply their own display text.
+export function legacyPolicyLabel(feature: string): string {
   switch (feature) {
     case "regionGroups":
       return t("inspection.dynamicRegionGroups");

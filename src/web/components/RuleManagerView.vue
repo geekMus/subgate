@@ -1361,15 +1361,8 @@ async function inspectCurrent() {
     if (currentRuleId.value && !workspaceDirty.value) {
       inspectReport.value = await api.inspectRule({ ruleId: currentRuleId.value });
     } else {
-      const prev = await api.previewRule({
-        name: draft.value.name,
-        spec: cloneData(draft.value.spec),
-        profile: cloneData(draft.value.profile),
-      });
-      inspectReport.value = await api.inspectRule({
-        content: prev.renderedIni,
-        name: draft.value.name.trim() || undefined,
-      });
+      const { name, spec, profile } = draftPayload();
+      inspectReport.value = await api.inspectRule({ draft: { name, spec, profile } });
     }
     inspectReportOpen.value = true;
   } catch (err) {

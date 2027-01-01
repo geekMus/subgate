@@ -10,6 +10,9 @@ use crate::region_groups::{
 };
 use crate::regions::{self, RegionDef};
 
+mod inspection;
+pub(crate) use inspection::PolicyInspection;
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SelectorPolicyProfile {
@@ -66,7 +69,9 @@ fn node_trait_rules() -> &'static [NodeTraitRule] {
     DATA.get_or_init(|| serde_json::from_str(include_str!("node_traits.json")).unwrap_or_default())
 }
 
-/// 从原始节点名提取至多两个优质关键词（按词表优先级）。
+const MAX_NODE_TRAITS: usize = 2;
+
+/// 从原始节点名提取优质关键词（按词表优先级）。
 pub(crate) fn extract_node_traits(name: &str) -> Vec<&'static str> {
     let lower = name.to_lowercase();
     let mut hits: Vec<&'static str> = Vec::new();
@@ -79,7 +84,7 @@ pub(crate) fn extract_node_traits(name: &str) -> Vec<&'static str> {
             hits.push(rule.label.as_str());
         }
     }
-    hits.truncate(2);
+    hits.truncate(MAX_NODE_TRAITS);
     hits
 }
 
@@ -328,6 +333,33 @@ impl Default for RegionPolicyConfig {
             auto_rename_nodes: false,
             node_rename_style: NodeRenameStyle::Numbered,
             node_rename_keep_traits: true,
+        }
+    }
+}
+
+impl RegionPolicyConfig {
+    /// Conversion and inspection resolve the same per-rule and site-wide settings.
+    pub(crate) fn from_profile(
+        profile: &RulePostprocessProfile,
+        settings: &crate::models::RuntimeSettings,
+    ) -> Self {
+        Self {
+            priority: settings.region_priority.clone(),
+            geo_enabled: crate::node_geo::lookup_enabled(settings),
+            region_groups_enabled: profile.region_groups_enabled,
+            naming_format: profile.region_naming_format.clone(),
+            fallback_name: profile.region_fallback_name.clone(),
+            fallback_enabled: profile.region_fallback_enabled,
+            prune_unused: profile.region_prune_unused,
+            group_template: Some(profile.region_group_template.clone()),
+            selectors: Some(profile.region_selectors.clone()),
+            extra_rules: profile.extra_rules.clone(),
+            removed_groups: profile.removed_groups.clone(),
+            drop_direct_only_groups: profile.drop_direct_only_groups,
+            prevent_dns_leak: profile.prevent_dns_leak,
+            auto_rename_nodes: profile.auto_rename_nodes,
+            node_rename_style: profile.node_rename_style,
+            node_rename_keep_traits: profile.node_rename_keep_traits,
         }
     }
 }
@@ -3445,24 +3477,11 @@ rules:
             "默认应开启「移除仅含 DIRECT 的策略组」"
         );
         // 与请求路径一致地把 profile 映射为运行配置，验证默认开启会真实清理输出。
-        let cfg = RegionPolicyConfig {
-            priority: Vec::new(),
-            geo_enabled: false,
-            region_groups_enabled: profile.region_groups_enabled,
-            naming_format: profile.region_naming_format.clone(),
-            fallback_name: profile.region_fallback_name.clone(),
-            fallback_enabled: profile.region_fallback_enabled,
-            prune_unused: profile.region_prune_unused,
-            group_template: Some(profile.region_group_template.clone()),
-            selectors: Some(profile.region_selectors.clone()),
-            extra_rules: profile.extra_rules.clone(),
-            removed_groups: profile.removed_groups.clone(),
-            drop_direct_only_groups: profile.drop_direct_only_groups,
-            prevent_dns_leak: profile.prevent_dns_leak,
-            auto_rename_nodes: profile.auto_rename_nodes,
-            node_rename_style: profile.node_rename_style,
-            node_rename_keep_traits: profile.node_rename_keep_traits,
+        let settings = crate::models::RuntimeSettings {
+            geo_mode: "off".into(),
+            ..Default::default()
         };
+        let cfg = RegionPolicyConfig::from_profile(&profile, &settings);
         let yaml = r#"
 proxies:
   - { name: HK-01, type: ss, server: 1.1.1.1, port: 443 }

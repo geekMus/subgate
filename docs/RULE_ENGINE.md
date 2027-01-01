@@ -118,6 +118,10 @@ Subgate 采用「基础规则 + 静态编排 + 动态后处理」的分层模型
 工作台生成 INI 前校验静态结构。结构无效时，`POST /api/admin/rules/preview` 返回 400 与具体原因，修复后即可重新预览、复制和展开。动态策略的配置错误保留在诊断面板，静态部分仍可预览。
 
 - 发布或恢复前自动保存最多 20 份版本快照，支持差异对比与回滚为草稿。
-- 后台「规则管理」与公开页共用结构化规则检验报告（支持公开配置、外部地址或 ≤1 MB 本地文件），输出能力画像、中国大陆分流、地区分流、目标角色与逐条明细；公开检验接口每分钟限流 20 次。
+- 后台「规则管理」与公开页共用规则检验报告，支持公开配置、外部地址或 ≤1 MB 本地文件。报告展示分流模式、兜底去向、规则统计、动态策略、功能画像与逐条明细。外部规则按静态内容分析。公开检验接口每分钟限流 20 次。
+- 检验托管规则时，转换与检验共用同一份运行配置。服务端按顺序生成 `summary.dynamicPolicy.items`，每项含稳定 `id` 及中英双语 `title`、`description`。`notices` 提示影响策略执行的站点设置。界面直接渲染这些数据，`summary.dynamicFeatures` 从同一清单提取 ID，供旧客户端使用。
+- 启用 IP 分组或节点命名时，`summary.dynamicPolicy.example` 提供示例条件 `context` 和结果列表 `results`。服务端用示例节点和转换时的命名函数演示当前模板，检验时无需提交真实订阅或查询 IP。实际生成结果由订阅中的节点和输出格式决定。
+- 新增运行选项时，在 `server/region_policy/inspection.rs` 的完整字段匹配中确定公开范围。启用条件、参数说明和提示由引擎维护，双语文案登记在 `server/i18n/rules.json`。上游地址、动态测速地址和隐藏组的匹配词留在服务端。
+- `POST /api/admin/rules/inspect` 可传 `draft: { name, spec, profile }` 检验未保存的改动，结果标记为草稿，检验过程只读。公开接口 `POST /api/public/rules/inspect` 通过 `ruleId` 或本站规则地址读取公开版本，也可分析外部 `url` 或 `content`。
 - 检验报告中的本地规则集沿用编辑器的 INI 地址。普通规则集使用 `/rulesets/<id>.list`，域名和 IP 规则集使用 `/rulesets/<id>.classical.list`。检验接口的 `entries[].value` 和 `sourceLabel` 返回解析出的地址，`payload` 保留原 ID，供分流分析使用。公开页仅解析已分享的规则集，未分享或缺失的引用保留原 ID。
 - 受保护的转换按目标支持的子集渲染，不保证跨客户端等价。例如 Surge 无法表达 Clash Fake-IP，预检会拒绝该组合。普通传统转发的动态后处理仍限支持的 Clash 系结果。

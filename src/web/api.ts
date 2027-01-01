@@ -486,7 +486,10 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
-  inspectRule: (input: { ruleId?: string; url?: string; content?: string; name?: string }) =>
+  inspectRule: (
+    input: { ruleId?: string; url?: string; content?: string; name?: string }
+      | { draft: Pick<RuleDraftInput, "name" | "spec" | "profile"> },
+  ) =>
     request<RuleInspection>("/api/admin/rules/inspect", {
       method: "POST",
       body: JSON.stringify(input),
