@@ -15,7 +15,7 @@
   { "zh": "端口映射数量不能超过 32 个", "en": "Port mappings cannot exceed 32" },
   { "zh": "DNS 地址数量不能超过 8 个", "en": "DNS servers cannot exceed 8" },
   { "zh": "额外 Hosts 数量不能超过 16 个", "en": "Extra hosts cannot exceed 16" },
-  { "zh": "重启策略仅支持 no、on-failure、always、unless-stopped", "en": "Restart policy supports only no, on-failure, always, unless-stopped" },
+  { "zh": "请选择有效的重启策略", "en": "Choose a valid restart policy" },
   { "zh": "Docker 默认 bridge 网络不支持固定容器 IP，请选择自定义网络，或留空容器 IP 由 Docker 自动分配", "en": "Docker's default bridge network does not support a fixed container IP; choose a custom network or leave the container IP blank for Docker to assign one" },
   { "zh": "订阅转换引擎，内置 asdlokj1qpi23 社区增强版镜像，支持 Clash / Sing-box / Surge / QuanX 等格式与 anytls、mieru、hysteria2、tuic 等新协议。", "en": "Subscription conversion engine with the community-enhanced asdlokj1qpi23 image, supporting Clash / Sing-box / Surge / QuanX formats and protocols such as anytls, mieru, hysteria2, and tuic." },
   { "zh": "社区增强版", "en": "Community Enhanced" },

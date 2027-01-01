@@ -35,23 +35,49 @@ export interface EnvParseResult {
   error: string | null;
 }
 
+const DEFAULT_RESTART_POLICY = "unless-stopped";
+
+export const restartPolicies = [
+  {
+    value: DEFAULT_RESTART_POLICY,
+    get label() { return t("docker.restartUnlessStopped"); },
+    get hint() { return t("docker.restartUnlessStoppedHint"); },
+  },
+  {
+    value: "on-failure",
+    get label() { return t("docker.restartOnFailure"); },
+    get hint() { return t("docker.restartOnFailureHint"); },
+  },
+  {
+    value: "always",
+    get label() { return t("docker.restartAlways"); },
+    get hint() { return t("docker.restartAlwaysHint"); },
+  },
+  {
+    value: "no",
+    get label() { return t("docker.restartNever"); },
+    get hint() { return t("docker.restartNeverHint"); },
+  },
+];
+
+function restartPolicyValue(raw?: string): string {
+  return raw?.trim().toLowerCase() || DEFAULT_RESTART_POLICY;
+}
+
+export function restartPolicyOption(raw?: string) {
+  const value = restartPolicyValue(raw);
+  return restartPolicies.find((policy) => policy.value === value);
+}
+
 export function emptyDockerForm(): DockerFormState {
-  return {
-    network: "",
-    ipAddress: "",
-    restartPolicy: "",
-    mounts: [],
-    ports: [],
-    dnsText: "",
-    extraHostsText: "",
-  };
+  return dockerFormFromConfig();
 }
 
 export function dockerFormFromConfig(cfg?: Partial<DockerContainerConfig> | null): DockerFormState {
   return {
     network: cfg?.network ?? "",
     ipAddress: cfg?.ipAddress ?? "",
-    restartPolicy: cfg?.restartPolicy ?? "",
+    restartPolicy: restartPolicyValue(cfg?.restartPolicy),
     mounts: (cfg?.mounts ?? []).map((mount) => ({
       source: mount.source,
       target: mount.target,
@@ -178,9 +204,9 @@ export function validateDockerForm(form: DockerFormState): DockerFormValidation 
     addError("ipAddress", t("docker.containerIpMustValidIpv4Address"));
   }
 
-  const restartPolicy = form.restartPolicy.trim();
-  if (!["", "no", "on-failure", "always", "unless-stopped"].includes(restartPolicy)) {
-    addError("restartPolicy", t("docker.restartPolicySupportsOnlyNoFailure"));
+  const restartPolicy = restartPolicyOption(form.restartPolicy)?.value;
+  if (!restartPolicy) {
+    addError("restartPolicy", t("docker.invalidRestartPolicy"));
   }
 
   const mounts: DockerMountConfig[] = [];
@@ -286,7 +312,7 @@ export function validateDockerForm(form: DockerFormState): DockerFormValidation 
     extraHosts.push({ host, ip });
   }
 
-  if (Object.keys(errors).length > 0) {
+  if (!restartPolicy || Object.keys(errors).length > 0) {
     return { config: null, errors };
   }
   return {

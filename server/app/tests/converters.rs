@@ -257,6 +257,8 @@ async fn managed_docker_converters_update_rollback_autoupdate_and_suggestions() 
         .send().await.unwrap().json().await.unwrap();
     assert_eq!(updated["updated"], true, "update failed: {updated}");
     assert_eq!(updated["instance"]["currentDigest"], "sha256:digest02");
+    assert_eq!(updated["instance"]["dockerConfig"]["restartPolicy"], "always");
+    assert_eq!(mock_single_container_body(&docker_state)["HostConfig"]["RestartPolicy"]["Name"], "always");
     assert_eq!(updated["instance"]["hasPreviousVersion"], true);
     let dock_url2 = updated["instance"]["url"].as_str().unwrap().to_string();
     assert_ne!(dock_url1, dock_url2);
@@ -293,6 +295,7 @@ async fn managed_docker_converters_update_rollback_autoupdate_and_suggestions() 
         .send().await.unwrap().json().await.unwrap();
     assert_eq!(rolled["ok"], true, "rollback failed: {rolled}");
     assert_eq!(rolled["instance"]["currentDigest"], "sha256:digest01");
+    assert_eq!(rolled["instance"]["dockerConfig"]["restartPolicy"], "always");
     assert_eq!(rolled["instance"]["imageId"], "sha256:image01");
     assert_eq!(rolled["instance"]["hasPreviousVersion"], true);
     assert_eq!(mock_container_count(&docker_state), 1);
@@ -432,7 +435,7 @@ async fn managed_docker_converters_update_rollback_autoupdate_and_suggestions() 
             "driver": "docker",
             "image": "asdlokj1qpi23/subconverter:latest",
             "port": conv_port,
-            "dockerConfig": { "network": "bridge", "mounts": [], "ports": [], "dns": [], "extraHosts": [], "restartPolicy": "no" }
+            "dockerConfig": { "network": "bridge", "mounts": [], "ports": [], "dns": [], "extraHosts": [] }
         }))
         .send().await.unwrap();
     assert_eq!(async_install.status(), StatusCode::ACCEPTED);
@@ -455,6 +458,9 @@ async fn managed_docker_converters_update_rollback_autoupdate_and_suggestions() 
     let dock2 = installed_async["items"].as_array().unwrap().iter()
         .find(|item| item["name"] == "dock2").expect("dock2 installed");
     assert_eq!(dock2["status"], "running");
+    assert_eq!(dock2["dockerConfig"]["restartPolicy"], "unless-stopped");
+    let created = mock_single_container_body(&docker_state);
+    assert_eq!(created["HostConfig"]["RestartPolicy"]["Name"], "unless-stopped");
     let dock2_id = dock2["id"].as_i64().unwrap();
     let async_delete = auth(client
         .delete(format!("{admin_base}/api/admin/converters/{dock2_id}?async=1")))

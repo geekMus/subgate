@@ -43,6 +43,7 @@ import {
   imageMatchesEngine,
   parseEnvTextChecked,
   resolveEngineImage,
+  restartPolicyOption,
   validateDockerForm,
   type DockerFormErrors,
   type DockerFormState,
@@ -199,7 +200,6 @@ function dockerConfigSummary(inst: ConverterInstanceView): string {
   if (cfg.ports.length > 0) parts.push(t("converters.portsCount", { count: cfg.ports.length }));
   if (cfg.dns.length > 0) parts.push("DNS " + cfg.dns.length);
   if (cfg.extraHosts.length > 0) parts.push("Hosts " + cfg.extraHosts.length);
-  if (cfg.restartPolicy && cfg.restartPolicy !== "no") parts.push(cfg.restartPolicy);
   return parts.join(" · ");
 }
 
@@ -573,7 +573,7 @@ function serverFieldError(message: string, mode: "install" | "config"): string |
   if (/端口映射/.test(message)) return "ports";
   if (/挂载/.test(message)) return "mounts";
   if (/Docker 网络|网络名称|host 或 none/.test(message)) return "network";
-  if (/重启策略/.test(message)) return "restartPolicy";
+  if (/重启策略|restart policy/i.test(message)) return "restartPolicy";
   return null;
 }
 
@@ -971,6 +971,12 @@ const configModal = reactive({
 });
 const configDockerForm = reactive<DockerFormState>(emptyDockerForm());
 const configErrors = reactive<DockerFormErrors>({});
+const configHint = computed(() => {
+  const instance = instances.value.find((item) => item.id === configModal.id);
+  return instance?.containerId && instance.status !== "stopped"
+    ? t("converters.recreateHint")
+    : t("converters.nextStartHint");
+});
 
 watch(
   configDockerForm,
@@ -1296,6 +1302,17 @@ onBeforeUnmount(() => {
               <div class="min-w-0">
                 <dt>{{ t("converters.lastChecked") }}</dt>
                 <dd class="mt-0.5 truncate text-ink-2">{{ inst.lastCheckedAt ? formatTime(inst.lastCheckedAt) : t("admin.notCheckedYet") }}</dd>
+              </div>
+              <div v-if="inst.driver === 'docker'" class="col-span-2 flex flex-wrap items-center gap-x-2 gap-y-1 border-t border-line pt-2">
+                <dt class="inline-flex items-center gap-1">
+                  <RefreshCw class="h-3 w-3" aria-hidden="true" />{{ t("docker.restartPolicy") }}
+                </dt>
+                <dd class="flex flex-wrap items-center gap-x-2 text-ink-2">
+                  <span>{{ restartPolicyOption(inst.dockerConfig?.restartPolicy)?.label ?? t("common.unknown") }}</span>
+                  <span v-if="inst.containerId && !inst.dockerConfig?.restartPolicy?.trim()" class="text-ink-3">
+                    {{ t("docker.restartOnRecreate") }}
+                  </span>
+                </dd>
               </div>
             </dl>
 
@@ -1798,7 +1815,7 @@ onBeforeUnmount(() => {
     <UiDialog
       :open="configModal.open"
       :title="t('converters.containerConfigurationName', { name: configModal.name })"
-      :description="t('converters.recreateHint')"
+      :description="configHint"
       size="lg"
       @update:open="(value) => !value && (configModal.open = false)"
     >
