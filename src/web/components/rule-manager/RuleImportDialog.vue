@@ -2,7 +2,7 @@
 import { t } from "@shared/i18n";
 import type { RuleDetail, RuleSetImportInput, RuleSetImportResponse, RuleSummary } from "@shared/types";
 import { CircleAlert, FileCheck2, FileUp, Import, Link2, Package, RefreshCw, Upload } from "lucide-vue-next";
-import { computed, nextTick, ref, useId, useTemplateRef, watch } from "vue";
+import { computed, nextTick, ref, shallowRef, useId, useTemplateRef, watch } from "vue";
 import { api } from "../../api";
 import { formatBytes } from "../../format";
 import UiButton from "../ui/UiButton.vue";
@@ -61,8 +61,14 @@ const presetCards = computed(() => buildMergedPresetCards(
   true,
 ));
 
+const resizeAnimation = shallowRef<Animation>();
+
+function stopResize() {
+  resizeAnimation.value?.cancel();
+  resizeAnimation.value = undefined;
+}
+
 let requestId = 0;
-let resizeAnimation: Animation | undefined;
 async function loadPresets(refresh = false) {
   const request = ++requestId;
   loading.value = true;
@@ -87,8 +93,7 @@ async function loadPresets(refresh = false) {
 watch(() => props.open, (open) => {
   if (!open) {
     requestId++;
-    resizeAnimation?.cancel();
-    resizeAnimation = undefined;
+    stopResize();
     return;
   }
   activeTab.value = "preset";
@@ -110,7 +115,7 @@ async function selectTab(tab: ImportTab) {
   if (tab === activeTab.value) return;
   const dialog = panel.value?.closest<HTMLElement>(".sg-import-dialog");
   const previousHeight = dialog?.offsetHeight;
-  resizeAnimation?.cancel();
+  stopResize();
   panel.value?.closest(".st-dialog-body")?.scrollTo({ top: 0 });
   activeTab.value = tab;
   error.value = "";
@@ -118,11 +123,17 @@ async function selectTab(tab: ImportTab) {
 
   if (!previousHeight || !dialog?.animate || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
   await nextTick();
-  if (dialog.offsetHeight === previousHeight) return;
-  resizeAnimation = dialog.animate(
-    [{ height: previousHeight + "px" }, { height: dialog.offsetHeight + "px" }],
+  if (!props.open || tab !== activeTab.value) return;
+  const nextHeight = dialog.offsetHeight;
+  if (nextHeight === previousHeight) return;
+  const animation = dialog.animate(
+    [{ height: previousHeight + "px" }, { height: nextHeight + "px" }],
     { duration: 240, easing: "cubic-bezier(.22, 1, .36, 1)" },
   );
+  resizeAnimation.value = animation;
+  animation.onfinish = animation.oncancel = () => {
+    if (resizeAnimation.value === animation) resizeAnimation.value = undefined;
+  };
 }
 
 function selectFile(input?: File) {
@@ -195,7 +206,7 @@ async function submit(presetId?: string, channel?: PresetChannel) {
   <UiDialog
     :open="open"
     size="md"
-    dialog-class="sg-import-dialog"
+    :dialog-class="resizeAnimation ? 'sg-import-dialog is-resizing' : 'sg-import-dialog'"
     :title="ruleSet ? t('rules.importRuleSet') : t('rules.importRouting')"
     @update:open="(value) => !value && !busyKey && emit('update:open', false)"
   >
@@ -344,6 +355,10 @@ async function submit(presetId?: string, channel?: PresetChannel) {
   padding-top: 0;
   scroll-padding-top: 80px;
 }
+/* The new panel is at full height before the dialog has finished growing. */
+:global(.sg-import-dialog.is-resizing .st-dialog-body) {
+  overflow-y: hidden;
+}
 .sg-preset-tools :deep(.el-button.st-btn) {
   padding-inline: 6px;
   color: var(--st-brand-text);
@@ -475,7 +490,17 @@ async function submit(presetId?: string, channel?: PresetChannel) {
   :global(.sg-import-dialog .st-dialog-title) { font-size: 15px; }
 }
 @media (max-height: 620px) {
+  :global(.sg-import-dialog.st-el-dialog .st-dialog-head),
+  :global(.sg-import-dialog.st-el-dialog .st-dialog-foot) { padding-block: 8px; }
+  :global(.sg-import-dialog.st-el-dialog .st-dialog-body) { padding-bottom: 8px; }
   .sg-imp-methods { padding-block: 8px; }
+  .sg-imp-panel { gap: 10px; }
+  .sg-imp-options { padding-top: 10px; row-gap: 8px; }
   .sg-imp-drop { min-height: 56px; padding: 8px 10px; }
+}
+@media (min-width: 520px) and (max-height: 440px) {
+  .sg-imp-panel { gap: 8px; }
+  .sg-imp-formats { margin-top: 4px; }
+  .sg-imp-options { padding-top: 0; border-top: 0; row-gap: 4px; }
 }
 </style>
