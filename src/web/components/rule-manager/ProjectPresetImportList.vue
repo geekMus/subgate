@@ -66,7 +66,12 @@ async function copySource(url: string) {
       <p v-if="report && !rows.length" class="sg-preset-empty">{{ t("rules.noPresets") }}</p>
       <ul v-if="rows.length" class="sg-preset-list">
         <li v-for="row in rows" :key="row.id">
-          <article v-if="row.item" class="sg-preset-card">
+          <article
+            v-if="row.item"
+            class="st-card sg-preset-card"
+            :class="{ 'is-set': 'behavior' in row.item }"
+            :aria-label="presetName(row.item)"
+          >
             <div class="sg-preset-head">
               <span class="st-head-icon" :class="'behavior' in row.item ? 'st-head-icon--violet' : 'st-head-icon--blue'" aria-hidden="true">
                 <Layers v-if="'behavior' in row.item" class="h-4 w-4" />
@@ -98,18 +103,18 @@ async function copySource(url: string) {
               </RuleTabs>
             </div>
             <p v-if="row.item.description" class="sg-preset-description">{{ row.item.description }}</p>
-            <div class="sg-preset-bottom">
+            <footer class="sg-preset-bottom">
               <div v-if="'behavior' in row.item" class="sg-preset-meta">
                 <RuleSetType :behavior="row.item.behavior" />
                 <span><List class="h-3.5 w-3.5" aria-hidden="true" />{{ t("rules.ruleSetEntriesCount", { count: row.item.ruleCount }) }}</span>
               </div>
               <div v-else-if="row.item.dependencies?.length" class="sg-preset-meta">
-                <span><Layers class="h-3.5 w-3.5 text-violet" aria-hidden="true" />{{ t("rules.setCount", { count: row.item.dependencies.length }) }}</span>
+                <span><Layers class="h-3.5 w-3.5" aria-hidden="true" />{{ t("rules.setCount", { count: row.item.dependencies.length }) }}</span>
               </div>
               <div class="sg-preset-actions">
                 <UiButton
                   v-if="row.sourceUrl"
-                  variant="ghost"
+                  variant="quiet"
                   class="sg-preset-source"
                   :class="{ 'is-copied': isCopied(row.sourceUrl) }"
                   :title="row.sourceUrl"
@@ -121,7 +126,7 @@ async function copySource(url: string) {
                 </UiButton>
                 <UiButton
                   v-if="row.existingId"
-                  variant="quiet"
+                  variant="soft"
                   :disabled="Boolean(busyKey) || loading"
                   @click="emit('openExisting', row.existingId)"
                 >
@@ -137,7 +142,7 @@ async function copySource(url: string) {
                   <Import v-if="busyKey !== row.id" class="h-3.5 w-3.5" aria-hidden="true" />{{ t("ruleHistory.import") }}
                 </UiButton>
               </div>
-            </div>
+            </footer>
           </article>
         </li>
       </ul>
@@ -180,15 +185,37 @@ async function copySource(url: string) {
   text-align: center;
   color: var(--st-ink-3);
 }
-.sg-preset-list li + li {
-  border-top: 1px solid var(--st-line);
-  margin-top: 14px;
-  padding-top: 14px;
+.sg-preset-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
 }
 .sg-preset-card {
+  --preset-accent: var(--st-brand-text);
+  --preset-inset: 14px;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 10px;
+  overflow: hidden;
+  padding-top: var(--preset-inset);
+  border-radius: var(--st-r-xl);
+  border-color: color-mix(in srgb, var(--preset-accent) 12%, var(--st-line));
+  box-shadow: var(--st-shadow-1);
+  transition: border-color var(--st-t), box-shadow var(--st-t);
+}
+.sg-preset-card.is-set { --preset-accent: var(--st-violet); }
+.sg-preset-card:focus-within {
+  border-color: var(--preset-accent);
+}
+@media (hover: hover) {
+  .sg-preset-card:hover {
+    border-color: color-mix(in srgb, var(--preset-accent) 45%, var(--st-line));
+    box-shadow: var(--st-shadow-2);
+  }
+}
+.sg-preset-head,
+.sg-preset-description {
+  padding-inline: var(--preset-inset);
 }
 .sg-preset-head {
   gap: 10px;
@@ -250,11 +277,15 @@ async function copySource(url: string) {
   background: var(--st-warn-soft);
 }
 .sg-preset-description {
+  font-size: 12.5px;
   text-wrap: pretty;
 }
 .sg-preset-bottom {
   flex-wrap: wrap;
   gap: 10px;
+  padding: 9px var(--preset-inset);
+  border-top: 1px solid var(--st-line);
+  background: color-mix(in srgb, var(--preset-accent) 3%, var(--st-bg));
 }
 .sg-preset-meta {
   flex-wrap: wrap;
@@ -262,6 +293,7 @@ async function copySource(url: string) {
   color: var(--st-ink-2);
 }
 .sg-preset-meta > span { gap: 5px; }
+.sg-preset-meta svg { color: var(--st-violet); }
 .sg-preset-actions {
   margin-left: auto;
 }
@@ -273,8 +305,11 @@ async function copySource(url: string) {
   }
 }
 @media (max-width: 519px) {
+  .sg-preset-list { gap: 10px; }
+  .sg-preset-card { --preset-inset: 12px; }
   .sg-preset-head { flex-wrap: wrap; align-items: flex-start; }
   .sg-preset-head .st-head-icon { margin-top: 4px; }
+  .sg-preset-description { text-wrap: balance; }
   .sg-versions { flex-basis: 100%; }
   .sg-preset-actions {
     flex-basis: 100%;
@@ -285,8 +320,14 @@ async function copySource(url: string) {
     padding-inline: 8px;
     min-height: 38px;
   }
-  .sg-preset-actions .sg-preset-source.el-button {
-    background: var(--st-bg-soft);
+}
+@media (max-width: 359px) {
+  .sg-preset-card { --preset-inset: 10px; }
+  .sg-preset-head { gap: 8px; }
+  .sg-preset-head .st-head-icon { width: 28px; height: 28px; }
+  .sg-preset-actions :deep(.el-button.st-btn) {
+    padding-inline: 5px;
+    font-size: 12.5px;
   }
 }
 </style>
