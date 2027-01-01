@@ -13,8 +13,8 @@ import ConfirmDialog from "../ui/ConfirmDialog.vue";
 import UiButton from "../ui/UiButton.vue";
 import UiDialog from "../ui/UiDialog.vue";
 import UiPageLoading from "../ui/UiPageLoading.vue";
-import UiSelect from "../ui/UiSelect.vue";
-import { ruleSetBehaviorLabel, ruleSetBehaviors } from "./ruleLibrary";
+import { ruleSetBehaviorLabel } from "./ruleLibrary";
+import RuleSetBehaviorField from "./RuleSetBehaviorField.vue";
 import RuleSetCodeEditor from "./RuleSetCodeEditor.vue";
 import RuleImportDialog from "./RuleImportDialog.vue";
 
@@ -22,8 +22,6 @@ const emit = defineEmits<{
   changed: [];
   notify: [msg: string, tone?: "ok" | "err"];
 }>();
-
-const editBehaviorOptions = computed(ruleSetBehaviors);
 
 // Import dialog state
 const importOpen = ref(false);
@@ -284,10 +282,7 @@ defineExpose({ openCreate, openImport, openEditById, requestReset, requestDelete
             :placeholder="t('rules.ruleSetNamePlaceholder')"
           />
         </div>
-        <div>
-          <label class="st-label">{{ t("rules.ruleSetBehavior") }}</label>
-          <UiSelect v-model="form.behavior" :options="editBehaviorOptions" :aria-label="t('rules.ruleSetBehavior')" />
-        </div>
+        <RuleSetBehaviorField v-model="form.behavior" />
       </div>
       <div class="sg-rs-editor-meta sg-rs-fields">
         <div>

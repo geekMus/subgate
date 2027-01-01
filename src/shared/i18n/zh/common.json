@@ -1,4 +1,7 @@
 {
+  "helpFor": "查看「{title}」说明",
+  "viewHelp": "查看说明",
+  "example": "示例",
   "aiServices": "AI 服务",
   "apply": "应用",
   "attributionHint": "控制台输入 __SUBGATE_ATTRIBUTION__ 查看结构化项目信息。",

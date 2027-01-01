@@ -1660,6 +1660,21 @@ html.pub-textarea-resizing body {
   min-width: 0;
 }
 
+/* The inspection report shares its contextual help with the admin editor. */
+.st-help-tip-btn,
+.st-help-popper {
+  --st-bg: var(--pub-popper-bg);
+  --st-bg-soft: var(--pub-panel-bg);
+  --st-ink: var(--pub-ink);
+  --st-ink-2: var(--pub-ink-2);
+  --st-ink-3: var(--pub-muted);
+  --st-line: var(--pub-line);
+  --st-line-2: var(--pub-line-strong);
+  --st-brand: var(--pub-accent);
+  --st-brand-text: var(--pub-accent-strong);
+  --st-brand-soft: var(--pub-accent-fog);
+  --st-brand-line: color-mix(in srgb, var(--pub-accent) 30%, transparent);
+}
 .pub-help-btn.el-button {
   display: inline-flex;
   flex: none;

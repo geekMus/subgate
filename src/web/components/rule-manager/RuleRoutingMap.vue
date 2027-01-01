@@ -3,13 +3,14 @@ import { t } from "@shared/i18n";
 import type { RuleSetSummary, RuleSpec } from "@shared/types";
 import { ArrowRight, ListEnd, ListOrdered, Network, Search, Waypoints } from "lucide-vue-next";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch } from "vue";
+import { groupKindLabel, groupMemberLabel, ruleTargetLabel } from "../../ruleCenterUi";
 import UiScrollArea from "../ui/UiScrollArea.vue";
 import RuleGroupType from "./RuleGroupType.vue";
 import RuleRoutingDiagram from "./RuleRoutingDiagram.vue";
 import RuleTabs from "./RuleTabs.vue";
 import { vRuleReveal } from "./ruleMotion";
 import {
-  buildRoutingMap, groupKindLabel, pathToGroup, ruleKindLabel,
+  buildRoutingMap, pathToGroup, ruleKindLabel,
   type RoutingPath, type RoutingRule,
 } from "./ruleRouting";
 
@@ -32,14 +33,19 @@ const selectedGroup = computed(() => path.value.targets.at(-1));
 const list = useTemplateRef("list");
 const query = ref("");
 const search = computed(() => query.value.trim().toLowerCase());
+function matchesSearch(text: string) {
+  return text.toLowerCase().includes(search.value);
+}
+
 const visibleRules = computed(() => map.rules.filter((rule) =>
-  !search.value || [rule.name, rule.source, rule.target, ruleKindLabel(rule.kind)]
-    .some((text) => text.toLowerCase().includes(search.value)),
+  !search.value || [rule.name, rule.source, rule.target, ruleTargetLabel(rule.target), ruleKindLabel(rule.kind)].some(matchesSearch),
 ));
-const visibleGroups = computed(() => [...map.groups.values()].filter(({ spec, members }) =>
-  !search.value || [spec.name, spec.kind, groupKindLabel(spec.kind), ...members.map((member) => member.name)]
-    .some((text) => text.toLowerCase().includes(search.value)),
-));
+const visibleGroups = computed(() => [...map.groups.values()].filter(({ spec, members }) => {
+  if (!search.value || [spec.name, spec.kind, groupKindLabel(spec.kind)].some(matchesSearch)) return true;
+  return members.some(({ name, pattern }) =>
+    matchesSearch(name) || matchesSearch(pattern ? groupMemberLabel(name) : ruleTargetLabel(name)),
+  );
+}));
 
 const narrow = window.matchMedia("(max-width: 799px)");
 const compact = ref(narrow.matches);
@@ -142,7 +148,7 @@ onBeforeUnmount(() => narrow.removeEventListener("change", resize));
               <strong class="truncate">{{ rule.name }}</strong>
               <span class="sg-map-meta">
                 <span class="sg-map-kind" :data-kind="rule.kind">{{ ruleKindLabel(rule.kind) }}</span>
-                <ArrowRight aria-hidden="true" /><span class="truncate">{{ rule.target }}</span>
+                <ArrowRight aria-hidden="true" /><span class="truncate">{{ ruleTargetLabel(rule.target) }}</span>
               </span>
             </span>
           </button>

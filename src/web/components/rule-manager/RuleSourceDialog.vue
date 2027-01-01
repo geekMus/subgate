@@ -132,7 +132,7 @@ async function startEditing(source?: RuleSourceOption) {
         </div>
         <div class="sg-starter">
           <span>{{ t("admin.fallbackRule") }}</span>
-          <code class="mono">FINAL</code><ArrowRight class="h-3.5 w-3.5" /><code class="mono">DIRECT</code>
+          <code class="mono">FINAL</code><ArrowRight class="h-3.5 w-3.5" /><strong>{{ t("common.direct") }}</strong>
           <p>{{ t("rules.initialFallback") }}</p>
         </div>
       </template>

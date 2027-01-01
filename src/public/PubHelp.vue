@@ -17,7 +17,7 @@ const {
   pinned,
   open,
   onTriggerPointerDown,
-  onTriggerPointerEnter,
+  onTriggerPointerMove,
   onTriggerPointerLeave,
   onPopperPointerEnter,
   onPopperPointerLeave,
@@ -57,7 +57,7 @@ const hintText = computed(() =>
         :aria-expanded="open"
         :aria-pressed="pinned"
         @pointerdown="onTriggerPointerDown"
-        @pointerenter="onTriggerPointerEnter"
+        @pointermove="onTriggerPointerMove"
         @pointerleave="onTriggerPointerLeave"
         @click.stop="onTriggerClick"
       >

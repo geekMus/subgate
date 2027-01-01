@@ -20,7 +20,7 @@ import {
 } from "lucide-vue-next";
 import { computed, ref } from "vue";
 import { POPUP_OFFSET } from "../../popupOffset";
-import { ruleFieldLabel, ruleIssueText } from "../../ruleCenterUi";
+import { ruleFieldLabel, ruleIssueText, ruleTargetLabel } from "../../ruleCenterUi";
 import RuleTabs from "./RuleTabs.vue";
 import { vRuleReveal } from "./ruleMotion";
 import type { RuleDiffItem, RuleDiffSummary } from "./ruleStudio";
@@ -227,7 +227,7 @@ function openIniDialog() {
               <span class="sg-route-kind-pill">{{ routeKindLabel }}</span>
               <ArrowRight class="h-3 w-3 shrink-0 text-ink-3" aria-hidden="true" />
               <span class="sg-route-target-name" :title="preview.routeTest.target ?? ''">
-                {{ preview.routeTest.target }}
+                {{ ruleTargetLabel(preview.routeTest.target ?? "") }}
               </span>
               <button
                 v-if="preview.routeTest.entryId"

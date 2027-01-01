@@ -8,12 +8,11 @@ import { formatBytes } from "../../format";
 import UiButton from "../ui/UiButton.vue";
 import UiCheckbox from "../ui/UiCheckbox.vue";
 import UiDialog from "../ui/UiDialog.vue";
-import UiSelect from "../ui/UiSelect.vue";
+import RuleSetBehaviorField from "./RuleSetBehaviorField.vue";
 import RuleTabs from "./RuleTabs.vue";
 import { vRuleReveal } from "./ruleMotion";
 import ProjectPresetImportList from "./ProjectPresetImportList.vue";
 import { buildMergedPresetCards, findExistingPresetRule, type PresetChannel, type PresetReport } from "./presetMatch";
-import { ruleSetBehaviors } from "./ruleLibrary";
 
 type ImportTab = "preset" | "url" | "file";
 const props = withDefaults(defineProps<{
@@ -56,10 +55,6 @@ const dragging = ref(false);
 const sizeLimitMb = computed(() => props.ruleSet ? 1 : 2);
 const accepted = computed(() => props.ruleSet ? ".list,.txt,.yaml,.yml,.json" : ".ini,.json");
 const formats = computed(() => props.ruleSet ? t("rules.setImportFormats") : t("rules.ruleImportFormats"));
-const behaviorOptions = computed(() => [
-  { value: "auto", label: t("admin.autoDetect") },
-  ...ruleSetBehaviors(),
-]);
 const presetCards = computed(() => buildMergedPresetCards(
   report.value,
   (id, channel, sourceUrl) => findExistingPresetRule(props.existingRules, id, channel, sourceUrl)?.id ?? null,
@@ -320,15 +315,7 @@ async function submit(presetId?: string, channel?: PresetChannel) {
             :placeholder="t('rules.automaticName')"
           />
         </div>
-        <div>
-          <label class="st-label">{{ t("rules.ruleSetBehavior") }}</label>
-          <UiSelect
-            v-model="behavior"
-            :options="behaviorOptions"
-            :disabled="Boolean(busyKey)"
-            :aria-label="t('rules.ruleSetBehavior')"
-          />
-        </div>
+        <RuleSetBehaviorField v-model="behavior" auto-detect :disabled="Boolean(busyKey)" />
         <UiCheckbox v-model="skipInvalid" :label="t('rules.ruleSetSkipInvalid')" :disabled="Boolean(busyKey)" />
       </div>
     </div>

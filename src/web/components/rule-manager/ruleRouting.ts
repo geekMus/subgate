@@ -1,6 +1,7 @@
 import { t } from "@shared/i18n";
 import type { RuleGroupSpec, RuleSetSummary, RuleSpec } from "@shared/types";
 import { groupReference, isFinalEntry } from "../../ruleGroups";
+import { ruleTargetLabel } from "../../ruleCenterUi";
 import { remoteRuleSetName } from "./ruleStudio";
 
 export interface RoutingRule {
@@ -21,16 +22,6 @@ interface RoutingGroup {
 export interface RoutingPath {
   rule?: RoutingRule;
   targets: string[];
-}
-
-export function groupKindLabel(kind: string): string {
-  switch (kind) {
-    case "select": return t("ruleEditor.manualSelection");
-    case "url-test": return t("ruleEditor.speedTest");
-    case "fallback": return t("ruleEditor.failover");
-    case "load-balance": return t("ruleEditor.loadBalancing");
-    default: return kind;
-  }
 }
 
 export function ruleKindLabel(kind: string): string {
@@ -95,10 +86,15 @@ export function buildRoutingMap(spec: RuleSpec, localSets: ReadonlyMap<string, R
     rules.push(rule);
     groups.get(target)?.rules.push(rule);
   }
-  let fallbackLabel = fallback?.target || t("inspection.notSet");
-  if (!fallback && hasDisabledFallback) fallbackLabel = t("common.disabled");
-  if (!fallback && hasInvalidFallback) fallbackLabel = t("ruleEditor.invalidFallback");
-  return { rules, groups, fallback, fallbackLabel };
+  return {
+    rules, groups, fallback,
+    get fallbackLabel() {
+      if (fallback) return ruleTargetLabel(fallback.target) || t("inspection.notSet");
+      if (hasInvalidFallback) return t("ruleEditor.invalidFallback");
+      if (hasDisabledFallback) return t("common.disabled");
+      return t("inspection.notSet");
+    },
+  };
 }
 
 export type RoutingMap = ReturnType<typeof buildRoutingMap>;

@@ -13,10 +13,9 @@ import {
 } from "lucide-vue-next";
 import { computed, reactive, ref } from "vue";
 import { isFinalEntry } from "../../ruleGroups";
-import { groupMemberLabel } from "../../ruleCenterUi";
+import { groupKindLabel, groupMemberLabel, ruleTargetLabel } from "../../ruleCenterUi";
 import {
   BUILTIN_GROUP_TARGETS,
-  GROUP_KIND_OPTIONS,
   createEmptyGroup,
   serializeGroupRaw,
 } from "./ruleStudio";
@@ -24,7 +23,10 @@ import { moveItemForPreview, useSortableDrag } from "../../composables/useSortab
 import UiButton from "../ui/UiButton.vue";
 import UiDialog from "../ui/UiDialog.vue";
 import UiScrollArea from "../ui/UiScrollArea.vue";
-import UiSelect from "../ui/UiSelect.vue";
+import UiHelpTip from "../ui/UiHelpTip.vue";
+import RuleGroupHelp from "./RuleGroupHelp.vue";
+import RuleGroupMethod from "./RuleGroupMethod.vue";
+import RuleGroupType from "./RuleGroupType.vue";
 
 export type GroupFilterKey = "__all__" | "__final__" | string;
 
@@ -66,8 +68,8 @@ const filteredGroups = computed(() => {
   return props.groups
     .map((group, index) => ({ group, index }))
     .filter(
-      ({ group }) =>
-        group.name.toLowerCase().includes(q) || group.kind.toLowerCase().includes(q),
+      ({ group }) => [group.name, group.kind, groupKindLabel(group.kind)]
+        .some((value) => value.toLowerCase().includes(q)),
     );
 });
 
@@ -165,7 +167,7 @@ const availableMemberOptions = computed(() => {
     const val = `[]${builtin}`;
     if (seen.has(val)) continue;
     seen.add(val);
-    items.push({ label: builtin, value: val });
+    items.push({ label: ruleTargetLabel(builtin), value: val });
   }
   for (const g of props.groups) {
     const name = g.name.trim();
@@ -285,8 +287,9 @@ function selectFilter(key: GroupFilterKey) {
     <div class="sg-sidebar-head">
       <div class="sg-sidebar-title">
         <span class="st-head-icon st-head-icon--teal"><Network class="h-3.5 w-3.5" /></span>
-        <span>{{ t("common.policyGroups") }}</span>
+        <span>{{ t("rules.mobileGroups") }}</span>
         <span class="sg-chip-count">{{ groups.length }}</span>
+        <RuleGroupHelp :include-relay="groups.some(group => group.kind === 'relay')" />
       </div>
       <UiButton
         v-if="!disabled"
@@ -372,7 +375,7 @@ function selectFilter(key: GroupFilterKey) {
           @click="selectFilter(group.name)"
         >
           <span class="sg-group-card-name">{{ group.name }}</span>
-          <span class="sg-group-type mono" :data-kind="group.kind">{{ group.kind }}</span>
+          <RuleGroupType :kind="group.kind" />
         </button>
         <div class="sg-group-card-foot">
           <span class="sg-group-card-meta">{{ t("rules.ruleSetEntriesCount", { count: groupCounts.get(group.name) ?? 0 }) }}</span>
@@ -417,18 +420,14 @@ function selectFilter(key: GroupFilterKey) {
               maxlength="60"
             />
           </div>
-          <div>
-            <label class="st-label st-label--required">{{ t("ruleEditor.groupType") }}</label>
-            <UiSelect
-              v-model="form.kind"
-              :options="GROUP_KIND_OPTIONS"
-              :aria-label="t('ruleEditor.groupType')"
-            />
-          </div>
+          <RuleGroupMethod v-model="form.kind" required />
         </div>
 
         <div>
-          <label class="st-label">{{ t("ruleEditor.quickAddMembers") }}</label>
+          <div class="st-label st-label--help">
+            {{ t("ruleEditor.quickAddMembers") }}
+            <UiHelpTip :title="t('ruleEditor.builtinAction')" :text="t('ruleEditor.builtinActionsHelp')" />
+          </div>
           <div class="flex flex-wrap gap-1.5">
             <button
               v-for="opt in availableMemberOptions"
@@ -444,7 +443,14 @@ function selectFilter(key: GroupFilterKey) {
         </div>
 
         <div>
-          <label class="st-label">{{ t("ruleEditor.customMemberNodeRegex") }}</label>
+          <div class="st-label st-label--help">
+            {{ t("ruleEditor.customMemberNodeRegex") }}
+            <UiHelpTip
+              :title="t('ruleEditor.memberFilterTitle')"
+              :text="t('ruleEditor.memberFilterHelp')"
+              :example="t('ruleEditor.memberFilterExample')"
+            />
+          </div>
           <div class="flex gap-2">
             <el-input
               v-model="memberDraft"
@@ -462,9 +468,12 @@ function selectFilter(key: GroupFilterKey) {
         <div>
           <label class="st-label">{{ t("ruleEditor.memberOrder") }} ({{ form.members.length }})</label>
           <p v-if="!form.members.length" class="st-hint">
-            {{ t("ruleEditor.noMembersYetDynamicRegionPolicies") }}
+            {{ form.kind === "select" ? t("ruleEditor.addMemberHint") : t("ruleEditor.defaultAllNodes") }}
           </p>
-          <div v-else ref="memberListRef" class="sg-member-list">
+          <p v-if="form.kind !== 'select' && form.members.length > 1" class="st-hint mb-1">
+            {{ t("ruleEditor.firstMemberOnly") }}
+          </p>
+          <div v-if="form.members.length" ref="memberListRef" class="sg-member-list">
             <div
               v-for="item in displayedMembers"
               :key="item.value + '-' + item.index"
@@ -479,7 +488,7 @@ function selectFilter(key: GroupFilterKey) {
               >
                 <GripVertical class="h-3.5 w-3.5" />
               </span>
-              <span class="mono text-xs truncate flex-1">{{ groupMemberLabel(item.value) }}</span>
+              <span class="text-xs truncate flex-1" :title="item.value">{{ groupMemberLabel(item.value) }}</span>
               <button
                 type="button"
                 class="sg-card-action sg-card-action--danger"
@@ -497,7 +506,10 @@ function selectFilter(key: GroupFilterKey) {
           class="grid grid-cols-1 gap-3 sm:grid-cols-2 pt-2 sg-divider-top"
         >
           <div class="sm:col-span-2">
-            <label class="st-label">{{ t("ruleEditor.testUrl") }}</label>
+            <div class="st-label st-label--help">
+              {{ t("ruleEditor.testUrl") }}
+              <UiHelpTip :title="t('ruleEditor.testUrl')" :text="t('ruleEditor.healthCheckHelp')" />
+            </div>
             <el-input
               v-model="form.testUrl"
               class="mono"
@@ -510,7 +522,10 @@ function selectFilter(key: GroupFilterKey) {
             <el-input v-model="form.interval" class="mono" :aria-label="t('ruleEditor.testIntervalSeconds')" placeholder="300" />
           </div>
           <div v-if="form.kind === 'url-test'">
-            <label class="st-label">{{ t("ruleEditor.toleranceMs") }}</label>
+            <div class="st-label st-label--help">
+              {{ t("ruleEditor.toleranceMs") }}
+              <UiHelpTip :title="t('ruleEditor.toleranceMs')" :text="t('ruleEditor.toleranceHelp')" />
+            </div>
             <el-input v-model="form.tolerance" class="mono" :aria-label="t('ruleEditor.toleranceMs')" placeholder="50" />
           </div>
           <div>
@@ -737,20 +752,6 @@ function selectFilter(key: GroupFilterKey) {
   font-variant-numeric: tabular-nums;
   line-height: 1.45;
 }
-
-.sg-group-type {
-  flex: none;
-  max-width: 60%;
-  font-size: 11px;
-  line-height: 18px;
-  padding: 0 6px;
-  border-radius: 4px;
-  background: var(--st-bg-sink);
-  color: var(--st-ink-2);
-}
-.sg-group-type[data-kind="url-test"] { background: var(--st-teal-soft); color: var(--st-teal); }
-.sg-group-type[data-kind="load-balance"] { background: var(--st-violet-soft); color: var(--st-violet); }
-.sg-group-type[data-kind="fallback"] { background: var(--st-warn-soft); color: var(--st-warn); }
 
 .sg-card-action {
   position: relative;

@@ -1,10 +1,11 @@
 import { computed, onBeforeUnmount, ref, watch, type ComponentPublicInstance } from "vue";
 
-/** 帮助气泡统一弹出层参数：视口四周保留 16px，空间不足时自动翻转。 */
+export const HELP_VIEWPORT_MARGIN = 16;
+
 export const HELP_POPPER_OPTIONS = {
   modifiers: [
-    { name: "preventOverflow", options: { padding: 16, altAxis: true } },
-    { name: "flip", options: { padding: 16 } },
+    { name: "preventOverflow", options: { padding: HELP_VIEWPORT_MARGIN, altAxis: true } },
+    { name: "flip", options: { padding: HELP_VIEWPORT_MARGIN } },
   ],
 };
 
@@ -56,8 +57,10 @@ export function useHelpTip() {
     lastPointerType = event.pointerType || "mouse";
   }
 
-  function onTriggerPointerEnter(event: PointerEvent) {
-    if (event.pointerType === "touch") return;
+  // A layout change can move another trigger under a stationary pointer.
+  // Only a real pointer move should start a hover preview.
+  function onTriggerPointerMove(event: PointerEvent) {
+    if (event.pointerType === "touch" || event.buttons || pinned.value) return;
     clearHoverCloseTimer();
     hovered.value = true;
   }
@@ -68,7 +71,8 @@ export function useHelpTip() {
   }
 
   function onPopperPointerEnter(event: PointerEvent) {
-    if (event.pointerType === "touch") return;
+    // Hiding the close button can send pointerenter to the fading popper underneath it.
+    if (!open.value || event.pointerType === "touch") return;
     clearHoverCloseTimer();
     hovered.value = true;
   }
@@ -117,6 +121,7 @@ export function useHelpTip() {
     if (!open.value) return;
     if (event.key !== "Escape") return;
     // 气泡打开时 Esc 只收起气泡，不再向下传递给弹窗/抽屉的关闭逻辑。
+    event.preventDefault();
     event.stopPropagation();
     closeAll();
   }
@@ -184,7 +189,7 @@ export function useHelpTip() {
     openedByTouch,
     open,
     onTriggerPointerDown,
-    onTriggerPointerEnter,
+    onTriggerPointerMove,
     onTriggerPointerLeave,
     onPopperPointerEnter,
     onPopperPointerLeave,

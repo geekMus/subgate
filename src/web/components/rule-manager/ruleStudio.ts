@@ -7,6 +7,7 @@ import type {
   RuleSpec,
 } from "@shared/types";
 import { buildAbsolutePublicUrl } from "@shared/urlScheme";
+import { groupKindLabel, ruleTargetLabel } from "../../ruleCenterUi";
 import { groupReference, isFinalEntry } from "../../ruleGroups";
 
 export type RuleKindFilter = "all" | "inline" | "ruleset";
@@ -102,25 +103,6 @@ export interface RuleForkPayload {
   content?: string;
   name?: string;
 }
-
-export const RULE_TYPE_OPTIONS = [
-  { value: "DOMAIN-SUFFIX", label: "DOMAIN-SUFFIX" },
-  { value: "DOMAIN", label: "DOMAIN" },
-  { value: "DOMAIN-KEYWORD", label: "DOMAIN-KEYWORD" },
-  { value: "IP-CIDR", label: "IP-CIDR" },
-  { value: "IP-CIDR6", label: "IP-CIDR6" },
-  { value: "GEOIP", label: "GEOIP" },
-  { value: "DST-PORT", label: "DST-PORT" },
-  { value: "PROCESS-NAME", label: "PROCESS-NAME" },
-  { value: "FINAL", label: "FINAL" },
-];
-
-export const GROUP_KIND_OPTIONS = [
-  { value: "select", label: "select" },
-  { value: "url-test", label: "url-test" },
-  { value: "fallback", label: "fallback" },
-  { value: "load-balance", label: "load-balance" },
-];
 
 export const BUILTIN_GROUP_TARGETS = ["DIRECT", "REJECT", "PASS"];
 
@@ -558,15 +540,18 @@ export function computeRuleDiff(
         kind: "added",
         section: "entry",
         label: entry.value || t("ruleEditor.emptyRule"),
-        detail: `→ ${entry.target}`,
+        detail: `→ ${ruleTargetLabel(entry.target)}`,
         revertTarget: { type: "entry", entryId: entry.id },
       });
     } else if (!sameEntry(prev, entry)) {
+      const target = ruleTargetLabel(entry.target);
+      const change = prev.target === entry.target ? target : `${ruleTargetLabel(prev.target)} → ${target}`;
+      const state = entry.enabled ? t("admin.enable") : t("admin.disable");
       items.push({
         kind: "modified",
         section: "entry",
         label: entry.value || prev.value || t("ruleEditor.emptyRule"),
-        detail: `${prev.target} → ${entry.target}${prev.enabled !== entry.enabled ? (entry.enabled ? ` (${t("admin.enable")})` : ` (${t("admin.disable")})`) : ""}`,
+        detail: prev.enabled === entry.enabled ? change : `${change} · ${state}`,
         revertTarget: { type: "entry", entryId: entry.id },
       });
     }
@@ -577,7 +562,7 @@ export function computeRuleDiff(
         kind: "removed",
         section: "entry",
         label: prev.value || t("ruleEditor.emptyRule"),
-        detail: `→ ${prev.target}`,
+        detail: `→ ${ruleTargetLabel(prev.target)}`,
         revertTarget: { type: "entry", entryId: prev.id },
       });
     }
@@ -605,7 +590,7 @@ export function computeRuleDiff(
         kind: "added",
         section: "group",
         label: group.name,
-        detail: group.kind,
+        detail: groupKindLabel(group.kind),
         revertTarget: { type: "group", groupName: group.name },
       });
     } else if (!sameGroup(prev, group)) {
@@ -613,7 +598,9 @@ export function computeRuleDiff(
         kind: "modified",
         section: "group",
         label: group.name,
-        detail: `${prev.kind} → ${group.kind}`,
+        detail: prev.kind === group.kind
+          ? t("ruleEditor.groupSettingsChanged")
+          : `${groupKindLabel(prev.kind)} → ${groupKindLabel(group.kind)}`,
         revertTarget: { type: "group", groupName: group.name },
       });
     }
@@ -624,7 +611,7 @@ export function computeRuleDiff(
         kind: "removed",
         section: "group",
         label: prev.name,
-        detail: prev.kind,
+        detail: groupKindLabel(prev.kind),
         revertTarget: { type: "group", groupName: prev.name },
       });
     }

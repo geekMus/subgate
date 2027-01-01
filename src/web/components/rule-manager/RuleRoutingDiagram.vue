@@ -5,9 +5,11 @@ import {
   GitFork, Link2Off, ListOrdered, Network, Regex, Route, Server, Unplug,
 } from "lucide-vue-next";
 import { computed, nextTick, ref, useId, useTemplateRef, watch } from "vue";
+import { ruleTargetLabel } from "../../ruleCenterUi";
 import UiCollapse from "../ui/UiCollapse.vue";
 import UiScrollArea from "../ui/UiScrollArea.vue";
 import RuleGroupType from "./RuleGroupType.vue";
+import RuleGroupHelp from "./RuleGroupHelp.vue";
 import { vRuleReveal } from "./ruleMotion";
 import { pathToGroup, ruleKindLabel, type RoutingMap, type RoutingPath, type RoutingRule } from "./ruleRouting";
 
@@ -40,16 +42,8 @@ function toggleReferences(key: "rules" | "parents") {
   detail.value = key;
 }
 
-function terminalLabel(name: string) {
-  switch (name) {
-    case "DIRECT": return t("common.direct");
-    case "REJECT":
-    case "REJECT-DROP": return t("ruleEditor.flowReject");
-    case "PASS":
-    case "RETURN":
-    case "COMPATIBLE": return t("ruleEditor.builtinAction");
-    default: return t("ruleEditor.noStaticGroup");
-  }
+function terminalDetail(name: string) {
+  return ruleTargetLabel(name) === name ? t("ruleEditor.noStaticGroup") : name;
 }
 
 watch(() => props.path, async (path) => {
@@ -135,6 +129,7 @@ watch(() => props.path, async (path) => {
             <span class="st-head-icon st-head-icon--blue"><Network aria-hidden="true" /></span>
             <strong>{{ current }}</strong>
             <RuleGroupType :kind="group.spec.kind" />
+            <RuleGroupHelp :include-relay="group.spec.kind === 'relay'" />
             <span v-if="group.spec.kind === 'select'" class="sg-route-option-count">
               {{ t("ruleEditor.groupMembers", { count: members.length }) }}
             </span>
@@ -158,14 +153,14 @@ watch(() => props.path, async (path) => {
               <div v-else-if="member.pattern" class="sg-route-leaf is-pattern">
                 <Server v-if="member.name === '.*'" aria-hidden="true" />
                 <Regex v-else aria-hidden="true" />
-                <span>{{ member.name === ".*" ? t("ruleEditor.allNodes") : t("ruleEditor.nodeFilter") }}</span>
+                <span>{{ member.name === ".*" ? t("inspection.allNodes") : t("ruleEditor.nodeFilter") }}</span>
                 <code class="mono">{{ member.name }}</code>
               </div>
               <div v-else class="sg-route-leaf" :data-target="member.name">
                 <Ban v-if="member.name === 'REJECT' || member.name === 'REJECT-DROP'" aria-hidden="true" />
                 <ArrowUpRight v-else aria-hidden="true" />
-                <strong>{{ member.name }}</strong>
-                <span>{{ member.cycle ? t("ruleEditor.cycle") : terminalLabel(member.name) }}</span>
+                <strong>{{ member.cycle ? member.name : ruleTargetLabel(member.name) }}</strong>
+                <span>{{ member.cycle ? t("ruleEditor.cycle") : terminalDetail(member.name) }}</span>
               </div>
             </li>
           </ul>
@@ -205,7 +200,7 @@ watch(() => props.path, async (path) => {
           </UiCollapse>
         </div>
         <div v-else-if="current" class="sg-route-leaf is-terminal" :data-target="current">
-          <ArrowUpRight aria-hidden="true" /><strong>{{ current }}</strong><span>{{ terminalLabel(current) }}</span>
+          <ArrowUpRight aria-hidden="true" /><strong>{{ ruleTargetLabel(current) }}</strong><span>{{ terminalDetail(current) }}</span>
         </div>
         <div v-else-if="path.rule" class="sg-route-detached">{{ t("inspection.notSet") }}</div>
       </div>

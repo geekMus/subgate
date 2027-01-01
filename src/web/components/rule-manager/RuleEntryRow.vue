@@ -3,7 +3,7 @@ import { t } from "@shared/i18n";
 import type { RuleEntrySpec, RuleIssue, RuleSetSummary } from "@shared/types";
 import { ArrowRight, Check, ChevronDown, Copy, GripVertical, Lock, Pencil, Trash2 } from "lucide-vue-next";
 import { computed } from "vue";
-import { ruleIssueText } from "../../ruleCenterUi";
+import { ruleIssueText, ruleTargetLabel } from "../../ruleCenterUi";
 import { isFinalEntry } from "../../ruleGroups";
 
 const props = defineProps<{
@@ -31,7 +31,7 @@ const emit = defineEmits<{
 const isLocal = computed(() => props.entry.kind === "ruleset");
 const isRemote = computed(() => props.entry.kind === "url");
 const fieldLabel = computed(() => isRemote.value ? t("ruleEditor.rulesetUrl") : t("ruleEditor.ruleMatchValue"));
-const target = computed(() => props.entry.target || "DIRECT");
+const target = computed(() => ruleTargetLabel(props.entry.target || "DIRECT"));
 
 function onValueBlur(event: FocusEvent) {
   const input = event.target as HTMLInputElement;
@@ -148,7 +148,7 @@ function onValueBlur(event: FocusEvent) {
         class="sg-target-trigger sg-rule-target"
         :class="{ 'is-open': targetOpen }"
         :disabled="disabled"
-        :title="target"
+        :title="entry.target || target"
         :aria-label="[t('admin.destinationGroup'), target].join(' ')"
         aria-haspopup="listbox"
         :aria-expanded="targetOpen"

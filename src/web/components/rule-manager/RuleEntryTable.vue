@@ -21,6 +21,7 @@ import {
 } from "lucide-vue-next";
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from "vue";
 import { POPUP_OFFSET } from "../../popupOffset";
+import { ruleTargetLabel } from "../../ruleCenterUi";
 import { isFinalEntry } from "../../ruleGroups";
 import { copyToClipboard } from "../../clipboard";
 import { useCopyFeedback } from "../../composables/useCopyFeedback";
@@ -43,6 +44,7 @@ import type { GroupFilterKey } from "./RuleGroupSidebar.vue";
 import UiButton from "../ui/UiButton.vue";
 import UiConfirmPopover from "../ui/UiConfirmPopover.vue";
 import UiDialog from "../ui/UiDialog.vue";
+import UiHelpTip from "../ui/UiHelpTip.vue";
 import UiScrollArea from "../ui/UiScrollArea.vue";
 import UiSelect from "../ui/UiSelect.vue";
 
@@ -277,7 +279,7 @@ const filteredEntries = computed(() => {
     if (!matchesRuleGroup(entry, props.selectedFilter) || !matchesRuleKind(entry, props.kindFilter)) continue;
     const local = entry.kind === "ruleset" ? props.localSets.get(entry.value.trim().toLowerCase()) : undefined;
     const file = entry.kind === "url" ? remoteRuleSetName(entry.value) : "";
-    if (q && ![entry.value, entry.target, local?.name, local?.iniUrl, file]
+    if (q && ![entry.value, entry.target, ruleTargetLabel(entry.target), local?.name, local?.iniUrl, file]
       .some((text) => text?.toLowerCase().includes(q))) continue;
     out.push({ entry, index, local, file });
   }
@@ -773,7 +775,10 @@ function handleRestoreAllPresets() {
     >
       <div class="space-y-3">
         <div class="flex flex-wrap items-center gap-3">
-          <label class="st-label mb-0">{{ t("ruleEditor.defaultTargetGroup") }}</label>
+          <div class="st-label st-label--help mb-0">
+            {{ t("ruleEditor.defaultTargetGroup") }}
+            <UiHelpTip :title="t('ruleEditor.pasteRuleLines')" :text="t('ruleEditor.pasteHelp')" example="ruleset:subgate-direct" />
+          </div>
           <UiSelect
             v-model="bulkDefaultTarget"
             :options="targetOptions"

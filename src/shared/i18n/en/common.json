@@ -1,4 +1,7 @@
 {
+  "helpFor": "Help for {title}",
+  "viewHelp": "View help",
+  "example": "Example",
   "aiServices": "AI Services",
   "apply": "Apply",
   "attributionHint": "Run __SUBGATE_ATTRIBUTION__ in the console to inspect structured project information.",

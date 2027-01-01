@@ -10,6 +10,7 @@ export function useDialogFullscreen(isOpen: () => boolean) {
 
   function onKeydown(event: KeyboardEvent) {
     if (event.key !== "Escape" || event.isComposing) return;
+    if (activeDialog.value?.querySelector(".st-help-tip-btn.is-open")) return;
     const dialog = event.target instanceof Element && event.target.closest(".el-dialog");
     if (dialog && dialog !== activeDialog.value) return;
     event.preventDefault();

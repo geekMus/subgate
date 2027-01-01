@@ -7,6 +7,7 @@ import type {
 import { ChevronDown, EyeOff, Gauge, MapPin, Network, Plus, Trash2, Zap } from "lucide-vue-next";
 import { computed, ref } from "vue";
 import { formatRegionPreview } from "./ruleStudio";
+import RuleGroupMethod from "./RuleGroupMethod.vue";
 import UiButton from "../ui/UiButton.vue";
 import UiCollapse from "../ui/UiCollapse.vue";
 import UiSelect from "../ui/UiSelect.vue";
@@ -32,13 +33,6 @@ const emit = defineEmits<{
 const selectorsOpen = ref(false);
 const templateOpen = ref(false);
 const advancedRemovedOpen = ref(false);
-
-const TEMPLATE_TYPE_OPTIONS = computed(() => [
-  { value: "url-test", label: t("ruleEditor.autoSpeedTestUrlTest") },
-  { value: "fallback", label: t("ruleEditor.failoverFallback") },
-  { value: "load-balance", label: t("ruleEditor.loadBalancingLoadBalance") },
-  { value: "select", label: t("ruleEditor.manualSelectSelect") },
-]);
 
 const regionPreviewList = computed(() =>
   formatRegionPreview(
@@ -307,7 +301,7 @@ const toleranceValue = computed<string>({
           <UiSwitch
             v-model="modelValue.regionPruneUnused"
             :disabled="disabled"
-            :label="t('ruleEditor.pruneEmptyRegions')"
+            :label="t('ruleEditor.pruneEmptyRegionGroups')"
             @update:model-value="emit('validate')"
           />
         </div>
@@ -326,7 +320,7 @@ const toleranceValue = computed<string>({
           <UiSwitch
             v-model="modelValue.regionFallbackEnabled"
             :disabled="disabled"
-            :label="t('ruleEditor.enableFallbackGroup')"
+            :label="t('ruleEditor.generateFallbackGroup')"
             @update:model-value="emit('validate')"
           />
         </div>
@@ -592,7 +586,7 @@ const toleranceValue = computed<string>({
       </UiCollapse>
     </section>
 
-    <!-- 5. Advanced: speed test template (collapsed by default) -->
+    <!-- 5. Selection method for generated region groups -->
     <section class="sg-dyn-card">
       <button type="button" class="sg-collapse-head" :aria-expanded="templateOpen" @click="templateOpen = !templateOpen">
         <div>
@@ -606,18 +600,16 @@ const toleranceValue = computed<string>({
       </button>
       <UiCollapse :open="templateOpen">
         <div class="sg-dyn-grid gap-3 pt-3">
-          <div>
-            <label class="st-label">{{ t("ruleEditor.testType") }}</label>
-            <UiSelect
-              v-model="modelValue.regionGroupTemplate.type"
-              :options="TEMPLATE_TYPE_OPTIONS"
-              :disabled="disabled"
-              :aria-label="t('ruleEditor.testType')"
-              @update:model-value="emit('validate')"
-            />
-          </div>
+          <RuleGroupMethod
+            v-model="modelValue.regionGroupTemplate.type"
+            :disabled="disabled"
+            @update:model-value="emit('validate')"
+          />
           <div v-if="modelValue.regionGroupTemplate.type !== 'select'">
-            <label class="st-label">{{ t("ruleEditor.testUrl") }}</label>
+            <div class="st-label st-label--help">
+              {{ t("ruleEditor.testUrl") }}
+              <UiHelpTip :title="t('ruleEditor.testUrl')" :text="t('ruleEditor.healthCheckHelp')" />
+            </div>
             <el-input
               v-model="modelValue.regionGroupTemplate.url"
               :disabled="disabled"
@@ -632,7 +624,10 @@ const toleranceValue = computed<string>({
             <el-input v-model="intervalValue" :disabled="disabled" class="mono" :aria-label="t('ruleEditor.testIntervalSeconds')" @blur="emit('validate')" />
           </div>
           <div v-if="modelValue.regionGroupTemplate.type === 'url-test'">
-            <label class="st-label">{{ t("ruleEditor.toleranceMs") }}</label>
+            <div class="st-label st-label--help">
+              {{ t("ruleEditor.toleranceMs") }}
+              <UiHelpTip :title="t('ruleEditor.toleranceMs')" :text="t('ruleEditor.toleranceHelp')" />
+            </div>
             <el-input v-model="toleranceValue" :disabled="disabled" class="mono" :aria-label="t('ruleEditor.toleranceMs')" @blur="emit('validate')" />
           </div>
           <div v-if="modelValue.regionGroupTemplate.type !== 'select'">

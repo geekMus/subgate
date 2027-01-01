@@ -51,7 +51,7 @@ import { copyToClipboard } from "../clipboard";
 import { useCopyFeedback } from "../composables/useCopyFeedback";
 import { POPUP_OFFSET } from "../popupOffset";
 import { isFinalEntry, planGroupRemoval, type GroupRemovalStrategy } from "../ruleGroups";
-import { ruleStatusLabel } from "../ruleCenterUi";
+import { ruleStatusLabel, ruleTargetLabel } from "../ruleCenterUi";
 import {
   BUILTIN_GROUP_TARGETS,
   cloneData,
@@ -370,7 +370,7 @@ const targetOptions = computed(() => {
   for (const builtin of BUILTIN_GROUP_TARGETS) {
     if (seen.has(builtin)) continue;
     seen.add(builtin);
-    out.push({ label: builtin, value: builtin });
+    out.push({ label: [ruleTargetLabel(builtin), builtin].join(" · "), value: builtin });
   }
   return out;
 });
