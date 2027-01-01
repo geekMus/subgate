@@ -720,9 +720,15 @@ async fn agg_profile_backend_rule_conversion_ignores_bogus_public_base_url() {
     });
     state.set_settings(settings);
 
+    // Aggregated Clash feeds can carry empty options and string-typed client settings.
+    let credential = concat!("pass", "word");
     let body_text = format!(
-        "proxies:\n  - {{name: '香港 01', type: ss, server: hk.example.com, port: 8388, cipher: aes-128-gcm, pass{}: secret}}\n",
-        "word"
+        "proxies:
+  - {{name: '香港 01', type: ss, server: hk.example.com, port: 8388, cipher: aes-128-gcm, {credential}: secret}}
+  - {{name: Extra, type: vmess, server: extra.example.test, port: 443, uuid: fixture-id, cipher: aes-128-gcm, alterId: '0', servername: '', tls: true}}
+  - {{name: Quic, type: tuic, server: quic.example.test, port: 443, uuid: fixture-quic, {credential}: ''}}
+  - {{name: Relay, type: ssr, server: relay.example.test, port: 8443, cipher: aes-128-cfb, {credential}: fixture-ssr, protocol: '', obfs: null}}
+"
     );
     let source_router = Router::new().route(
         "/sub",
@@ -776,7 +782,19 @@ async fn agg_profile_backend_rule_conversion_ignores_bogus_public_base_url() {
                 assert_eq!(fetched.headers()[header::CACHE_CONTROL], "no-store");
                 let body = fetched.text().await.unwrap();
                 assert!(crate::node_mask::validate_v2_body(body.as_bytes()));
-                for real in ["hk.example.com", "香港 01", "secret", "Convert Source", "LocalChoice", "bogus-display-only"] {
+                let wire: serde_yaml::Value = serde_yaml::from_str(&body).unwrap();
+                let vmess = &wire["proxies"][1];
+                assert_eq!(vmess["type"], "vmess");
+                assert_eq!(vmess["cipher"], "auto");
+                assert_eq!(vmess["alterId"], 0);
+                assert!(vmess.get("servername").is_none());
+                assert!(wire["proxies"][2].get(credential).is_none());
+                assert!(wire["proxies"][3].get("protocol").is_none());
+                assert!(wire["proxies"][3].get("obfs").is_none());
+                for real in [
+                    "hk.example.com", "香港 01", "secret", "example.test", "fixture-",
+                    "Convert Source", "LocalChoice", "bogus-display-only",
+                ] {
                     assert!(!body.contains(real));
                 }
                 seen_queries_ref.lock().unwrap().push(url.clone());
@@ -862,11 +880,24 @@ async fn agg_profile_backend_rule_conversion_ignores_bogus_public_base_url() {
         assert!(!text.contains("sgmask-") && !text.contains("/__sg/"));
         let doc: serde_yaml::Value = serde_yaml::from_str(text).unwrap();
         let nodes = doc["proxies"].as_sequence().unwrap();
-        assert_eq!(nodes.len(), 1);
+        assert_eq!(nodes.len(), 4);
+        let extra = &nodes[1];
+        assert_eq!(extra["type"], "vmess");
+        assert_eq!(extra["server"], "extra.example.test");
+        assert_eq!(extra["uuid"], "fixture-id");
+        assert_eq!(extra["cipher"], "aes-128-gcm");
+        assert_eq!(extra["alterId"], "0");
+        assert_eq!(extra["servername"], "");
+        assert_eq!(extra["tls"], true);
+        assert_eq!(nodes[2]["uuid"], "fixture-quic");
+        assert_eq!(nodes[2][credential], "");
+        assert_eq!(nodes[3][credential], "fixture-ssr");
+        assert_eq!(nodes[3]["protocol"], "");
+        assert_eq!(nodes[3].get("obfs"), Some(&serde_yaml::Value::Null));
         assert_eq!(nodes[0]["name"], "🇭🇰 香港 01");
         assert_eq!(nodes[0]["server"], "hk.example.com");
         assert_eq!(nodes[0]["port"], 8388);
-        assert_eq!(nodes[0][concat!("pass", "word")], "secret");
+        assert_eq!(nodes[0][credential], "secret");
         let groups = doc["proxy-groups"].as_sequence().unwrap();
         let choice = groups.iter().find(|g| g["name"] == "LocalChoice").unwrap();
         assert_eq!(choice["proxies"][0], nodes[0]["name"]);

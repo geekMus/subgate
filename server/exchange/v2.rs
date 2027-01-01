@@ -75,34 +75,39 @@ impl NodeIndex {
 /// Keep optional, client-specific attributes on A. Project only masked identity and
 /// protocol fields needed to normalize a node. A reattaches its own typed fields.
 fn project(body: &[u8]) -> Result<String, Failure> {
+    const PASSWORD: &str = concat!("pass", "word");
     let mut doc: Value = serde_yaml::from_slice(body).map_err(|_| Failure::INVALID)?;
     let proxies = doc["proxies"].as_sequence_mut().ok_or(Failure::INVALID)?;
     for node in proxies {
+        // The executor only orders identities. Client options such as empty
+        // SNI and flow values stay in the origin's snapshot.
+        let protocol_fields: &[&str] = match node["type"].as_str() {
+            Some("ss") => &["cipher", PASSWORD],
+            Some("ssr") => &["cipher", PASSWORD, "protocol", "obfs"],
+            Some("vmess") => {
+                // Give Clash parsers a complete VMess identity even when the
+                // source omits these options or supplies a string alterId.
+                node["cipher"] = Value::from("auto");
+                node["alterId"] = Value::from(0);
+                &["uuid", "cipher", "alterId"]
+            }
+            Some("vless") => &["uuid"],
+            Some("tuic") => &["uuid", PASSWORD],
+            Some("trojan" | "hysteria2" | "anytls") => &[PASSWORD],
+            Some("hysteria") => &["auth-str"],
+            Some("socks5" | "http") => &[],
+            _ => return Err(Failure::UNSUPPORTED),
+        };
         let fields = node.as_mapping_mut().ok_or(Failure::INVALID)?;
-        fields.retain(|key, _| {
-            matches!(
-                key.as_str(),
-                Some(
-                    "name"
-                        | "type"
-                        | "server"
-                        | "port"
-                        | "uuid"
-                        | "username"
-                        | "cipher"
-                        | "protocol"
-                        | "protocol-param"
-                        | "obfs"
-                        | "obfs-param"
-                        | "auth-str"
-                        | "alterId"
-                        | "tls"
-                        | "sni"
-                        | "servername"
-                        | "flow"
-                        | "encryption"
-                )
-            ) || key.as_str() == Some(concat!("pass", "word"))
+        fields.retain(|key, value| {
+            let Some(name) = key.as_str() else {
+                return false;
+            };
+            // Treat blank optional fields as absent. The wire schema still
+            // checks every required field after projection.
+            let keep = matches!(name, "name" | "type" | "server" | "port")
+                || protocol_fields.contains(&name);
+            keep && !value.is_null() && value.as_str().is_none_or(|s| !s.trim().is_empty())
         });
     }
     serde_yaml::to_string(&doc).map_err(|_| Failure::INVALID)

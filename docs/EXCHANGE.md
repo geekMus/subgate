@@ -71,6 +71,8 @@
 - 末端网关用固定的 Clash 节点列表参数调用自己的私有执行器。任何一级都不接受客户端文件路径、脚本、任意下载地址或指定下一跳。核验节点身份后仅返回 `200 application/json`、`Cache-Control: no-store` 和 `{version, requestId, target, order}`。`order` 是本次匿名节点 ID 的完整排列，不是订阅。每级最多读取 512 KiB 回执；版本、请求 ID、目标不匹配，或 ID 缺失、重复、未知均拒绝。A 只用本地节点生成结果；显式 `sort` 时保留本地排序。
 - 在途正文总预算 32 MiB；未声明长度按 16 MiB 预留，读取预算 10 秒。接收上限为 `maxSources=16`、`maxNodes=3000`、`maxSourceBytes=8 MiB`、`maxBytes=16 MiB`；提交还受协商出的 `protocols` 和更低的对端上限限制。当前声明的传输协议为 `ss`、`ssr`、`vmess`、`vless`、`trojan`、`hysteria`、`hysteria2`、`tuic`、`anytls`、`socks5`、`http`。**输入能解析、可经 B 传输、目标可表示是三项独立条件。**
 
+聚合分组订阅和普通受保护订阅共用匿名节点校验。A 提交匿名节点标识和解析协议所需的最少字段。匿名 VMess 节点统一使用 `cipher: auto` 和 `alterId: 0`。原始加密方式、字符串形式的 `alterId` 和空的 `servername` 等客户端选项保存在 A 的本地快照中，A 核验回执后按目标格式输出。
+
 ### A 本地规则与输出子集
 
 A 按请求选择本地已发布规则，或下载受保护的公网 HTTPS `config`（不接受 URL 用户信息、片段或转向其他地址）。仅解析受限 `[custom]` 数据和下述白名单依赖；策略组可使用 `[]` 引用、受限正则和 `!!GROUP=来源表达式!!名称表达式`。不执行脚本、任意模板或客户端指定的本地文件。A 在本地规范化配置上应用适用的地区分组、策略组清理、附加规则和 DNS 策略，再转换为目标格式。不能等价表达时会报错，不承诺其他客户端拥有全部 Clash 功能。
