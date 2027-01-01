@@ -44,7 +44,7 @@ import {
   Waypoints,
   Zap,
 } from "lucide-vue-next";
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from "vue";
 import RuleSourceDialog from "./rule-manager/RuleSourceDialog.vue";
 import { api } from "../api";
 import { copyToClipboard } from "../clipboard";
@@ -76,7 +76,7 @@ import RuleExportDialog from "./rule-manager/RuleExportDialog.vue";
 import RuleGroupSidebar, { type GroupFilterKey } from "./rule-manager/RuleGroupSidebar.vue";
 import RuleImportDialog from "./rule-manager/RuleImportDialog.vue";
 import RuleRevisionDialog from "./rule-manager/RuleRevisionDialog.vue";
-import RuleRoutingMap from "./rule-manager/RuleRoutingMap.vue";
+import RuleRoutingDialog from "./rule-manager/RuleRoutingDialog.vue";
 import RuleTabs from "./rule-manager/RuleTabs.vue";
 import RuleLibrary from "./rule-manager/RuleLibrary.vue";
 import RuleShareDialog from "./rule-manager/RuleShareDialog.vue";
@@ -119,7 +119,7 @@ const mobileTabs = computed(() => [
   { value: "diag", label: t("rules.diagnosticsLabel"), icon: Activity },
 ] as const);
 const revisionDialogOpen = ref(false);
-const routingMapOpen = ref(false);
+const routingMapRule = shallowRef<RuleSummary | DynamicRule>();
 const selectedGroupFilter = ref<GroupFilterKey>("__all__");
 const groupFilterLabel = computed(() => {
   if (selectedGroupFilter.value === "__all__") return "";
@@ -1391,6 +1391,9 @@ function handleRuleCommand(command: LibraryAction, rule: RuleSummary) {
     case "inspect":
       void inspectRule(rule);
       break;
+    case "routing-map":
+      routingMapRule.value = rule;
+      break;
     case "export":
       void exportRuleBySummary(rule);
       break;
@@ -1473,6 +1476,7 @@ function onKeydown(event: KeyboardEvent) {
   if (view.value !== "workspace" || readOnlyMode.value) return;
   if (
     (event.target instanceof Element && event.target.closest(".el-dialog")) ||
+    routingMapRule.value ||
     importDialogOpen.value ||
     publishDialogOpen.value ||
     publicDialogOpen.value ||
@@ -1551,7 +1555,7 @@ onBeforeUnmount(() => {
 
     <template v-if="view === 'workspace'">
       <DraftSaveBar
-        :dirty="workspaceDirty && !readOnlyMode"
+        :dirty="workspaceDirty && !readOnlyMode && !routingMapRule"
         :dirty-count="diffSummary.addedCount + diffSummary.removedCount + diffSummary.modifiedCount || 1"
         :saving="savingDraft"
         :hint="t('admin.takesEffectImmediatelyAfterSavingPress')"
@@ -1625,7 +1629,7 @@ onBeforeUnmount(() => {
                 class="sg-head-routing"
                 aria-haspopup="dialog"
                 :title="t('ruleEditor.routingMap')"
-                @click="routingMapOpen = true"
+                @click="routingMapRule = draft"
               >
                 <Waypoints class="h-3.5 w-3.5" aria-hidden="true" />
                 <span>{{ t("ruleEditor.viewFlow") }}</span>
@@ -1927,26 +1931,13 @@ onBeforeUnmount(() => {
           @copy-ini="copyRenderedIni"
         />
       </div>
-
-      <UiDialog
-        v-model:open="routingMapOpen"
-        size="xl"
-        fullscreenable
-        fill-height
-        dialog-class="sg-routing-dialog"
-        :title="t('ruleEditor.routingMap')"
-        :description="t('ruleEditor.routingSource', { name: draft.name || t('inspection.unnamedRule') })"
-      >
-        <template #icon>
-          <span class="st-head-icon st-head-icon--blue"><Waypoints class="h-4 w-4" aria-hidden="true" /></span>
-        </template>
-        <RuleRoutingMap
-          :spec="draft.spec"
-          :local-sets="localSets"
-          :initial-filter="selectedGroupFilter"
-        />
-      </UiDialog>
     </template>
+
+    <RuleRoutingDialog
+      v-model:rule="routingMapRule"
+      :local-sets="localSets"
+      :initial-filter="view === 'workspace' ? selectedGroupFilter : '__all__'"
+    />
 
     <RuleShareDialog
       :item="shareTarget"

@@ -201,23 +201,6 @@ onBeforeUnmount(() => narrow.removeEventListener("change", resize));
 </template>
 
 <style scoped>
-:global(.sg-routing-dialog.st-el-dialog.el-dialog:not(.is-fullscreen)) {
-  width: min(1080px, 100vw - 24px);
-  height: min(86dvh, 820px);
-}
-:global(.sg-routing-dialog.st-el-dialog .st-dialog-body.st-dialog-body--fill) {
-  display: flex;
-  flex-direction: column;
-  padding: 0;
-  overflow: hidden;
-  scrollbar-gutter: auto;
-}
-:global(.sg-routing-dialog .st-dialog-description) {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-:global(.sg-routing-dialog .st-dialog-actions .st-dialog-close) { margin-right: 0; }
 .sg-map {
   display: grid;
   grid-template-columns: clamp(296px, 32%, 390px) minmax(0, 1fr);
@@ -316,15 +299,9 @@ onBeforeUnmount(() => narrow.removeEventListener("change", resize));
 .sg-map-fallback:disabled { cursor: default; }
 .sg-map.is-compact { grid-template-columns: minmax(0, 1fr); }
 @media (max-width: 1023px), (pointer: coarse) {
-  :global(.sg-routing-dialog .st-dialog-actions .st-el-icon-btn.el-button) { min-width: 36px; min-height: 36px; }
   .sg-map-search :deep(.el-input__wrapper), .sg-map-fallback { min-height: 36px; }
 }
 @media (max-width: 799px), (max-height: 579px) {
-  :global(.sg-routing-dialog.st-el-dialog.el-dialog:not(.is-fullscreen)) {
-    height: calc(100dvh - 24px);
-    max-height: calc(100dvh - 24px);
-  }
-  :global(.sg-routing-dialog.st-el-dialog .st-dialog-head) { padding-block: 12px; }
   .sg-map-tabs { margin: 10px; }
   .sg-map-search { margin-inline: 10px; }
   .sg-map-fallback { margin: 8px 10px; }
@@ -334,10 +311,6 @@ onBeforeUnmount(() => narrow.removeEventListener("change", resize));
 }
 @media (max-width: 389px) {
   .sg-map-count { display: none; }
-}
-@media (max-height: 479px) {
-  :global(.sg-routing-dialog .st-dialog-description) { display: none; }
-  :global(.sg-routing-dialog.st-el-dialog .st-dialog-head) { padding-block: 8px; align-items: center; }
 }
 @media (prefers-reduced-motion: reduce) {
   .sg-map-row, .sg-map-fallback { transition: none; }

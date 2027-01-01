@@ -2,9 +2,9 @@
 import { t } from "@shared/i18n";
 import {
   CircleAlert, Clock3, Download, Eye, Files, Globe, Layers, Link2, List, MoreHorizontal,
-  Network, Package, Pencil, RotateCcw, Route, ScanSearch, Send, Share2, Trash2,
+  Network, Package, Pencil, RotateCcw, Route, ScanSearch, Send, Share2, Trash2, Waypoints,
 } from "lucide-vue-next";
-import { computed } from "vue";
+import { computed, useTemplateRef } from "vue";
 import { formatFullTime, formatShortTime } from "../../format";
 import { ruleStatusLabel } from "../../ruleCenterUi";
 import { POPUP_OFFSET } from "../../popupOffset";
@@ -26,6 +26,21 @@ const emit = defineEmits<{
   action: [command: LibraryAction];
   copyError: [];
 }>();
+const moreButton = useTemplateRef("moreButton");
+const menuOptions = {
+  modifiers: [
+    { name: "offset", options: { offset: [0, POPUP_OFFSET] } },
+    { name: "flip", options: { padding: POPUP_OFFSET, fallbackPlacements: ["top-end", "left"] } },
+    { name: "preventOverflow", options: { padding: POPUP_OFFSET } },
+  ],
+};
+
+function runMenuAction(command: LibraryAction) {
+  // Give the dialog a focus target that survives the dropdown closing.
+  if (command === "routing-map") moreButton.value?.$el.focus({ preventScroll: true });
+  emit("action", command);
+}
+
 const rule = computed(() => isRoutingRule(props.item) ? props.item : null);
 const ruleSet = computed(() => isRoutingRule(props.item) ? null : props.item);
 const draft = computed(() => rule.value?.status === "draft");
@@ -132,10 +147,18 @@ const shareLabel = computed(() => {
         popper-class="sg-rule-menu-popper"
         trigger="click"
         placement="bottom-end"
-        :popper-options="{ modifiers: [{ name: 'offset', options: { offset: [0, POPUP_OFFSET] } }] }"
-        @command="(command: LibraryAction) => emit('action', command)"
+        :popper-options="menuOptions"
+        max-height="calc(100dvh - 2 * var(--st-popup-offset) - 2px)"
+        @command="runMenuAction"
       >
-        <UiButton size="sm" icon-only class="sg-rule-more-btn" :title="t('admin.moreActions')" :aria-label="t('admin.moreActions')">
+        <UiButton
+          ref="moreButton"
+          size="sm"
+          icon-only
+          class="sg-rule-more-btn"
+          :title="t('admin.moreActions')"
+          :aria-label="t('admin.moreActions')"
+        >
           <MoreHorizontal class="h-4 w-4" />
         </UiButton>
         <template #dropdown>
@@ -146,6 +169,9 @@ const shareLabel = computed(() => {
               </el-dropdown-item>
               <el-dropdown-item command="inspect" :disabled="inspecting">
                 <ScanSearch class="h-4 w-4" />{{ t("common.ruleInspector") }}
+              </el-dropdown-item>
+              <el-dropdown-item command="routing-map" aria-haspopup="dialog" :title="t('ruleEditor.routingMap')">
+                <Waypoints class="h-4 w-4" aria-hidden="true" />{{ t("ruleEditor.viewFlow") }}
               </el-dropdown-item>
               <el-dropdown-item v-if="!draft" command="public-config">
                 <Globe class="h-4 w-4" />{{ t("rules.publicPageGroup") }}

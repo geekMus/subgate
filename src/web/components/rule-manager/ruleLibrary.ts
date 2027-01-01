@@ -3,7 +3,7 @@ import type { RuleSetSummary, RuleSummary } from "@shared/types";
 
 export type LibraryItem = RuleSummary | RuleSetSummary;
 export type LibraryAction =
-  | "edit" | "share" | "publish" | "readonly" | "inspect"
+  | "edit" | "share" | "publish" | "readonly" | "inspect" | "routing-map"
   | "public-config" | "export" | "reset" | "delete";
 
 export function isRoutingRule(item: LibraryItem): item is RuleSummary {
