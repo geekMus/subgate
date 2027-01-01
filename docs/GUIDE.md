@@ -69,7 +69,7 @@
 | | `SUB_ID_RATE_LIMIT_ENABLED` / `MAX` / `WINDOW_SEC` | `false` / `120` / `60` | 按订阅 ID 限流 |
 | | `LOG_RETENTION_DAYS` / `LOG_MAX_ROWS` | `30` / `200000` | 日志保留天数与行数上限 |
 | 规则与地区 | `GEO_MODE` / `GEO_LOCAL_DB_PATH` | `online` / 空 | 归属地模式（`online`/`local`/`auto`/`off`）与 MMDB 路径 |
-| | `REGION_POLICY_GEO_FALLBACK` | `true` | 是否查询服务器 IP 归属地。动态分组关闭查询或 `GEO_MODE=off` 时不按名称推断，按兜底设置处理 |
+| | `REGION_POLICY_GEO_FALLBACK` | `true` | 是否查询服务器 IP 归属地。关闭查询或设置 `GEO_MODE=off` 时，IP 分组采用兜底设置，标注入口保留原名，地区编号使用通用名称 |
 | | `REGION_PRIORITY` | 空 | 动态地区组 ISO2 优先级列表 |
 | | `PROJECT_RULES_ENABLED` / `SOURCE` / `CUSTOM_BASE_URL` | `true` / `auto` / 空 | 项目规则目录开关、来源（`auto`/`custom`；兼容旧值 `mirror`/`self_hosted` 归一为 `auto`）与自定义基址 |
 | | `PROJECT_RULES_INCLUDE_TEST` / `TTL_SECS` | `true` / `1800` | 是否拉取 `dev` 开发通道与清单缓存 TTL（秒，60–86400） |
@@ -146,4 +146,5 @@
 - 规则检验为静态分析，不发真实代理请求。公开页仅可见已发布且被引用的规则。展开「规则明细」可查看和搜索已分享的本地规则集地址，地址与分流规则编辑器一致。
 - 受保护的转换在 A 的本地规范化配置上执行适用的地区分组、清理、附加规则和 DNS 策略，再渲染目标格式；无法完整表示的策略或节点会报错，不执行任意脚本或模板。传统转发的动态后处理仍限支持的 Clash 系结果。
 - 「防 DNS 泄露」与「移除仅含 DIRECT 的策略组」默认开启，可在「规则管理 → 编辑 → 动态」按规则调整。
+- 在「动态 → 节点分组与命名」选择「沿用规则」或「按服务器 IP」。例如，原名「日本 01」的节点入口在香港，选择「按服务器 IP」会将它放进香港组。「保留原名」显示原始线路名，「标注入口」显示「🇭🇰 香港入口 · 日本 01」，「地区编号」显示「🇭🇰 香港 01」。保存已发布规则后，刷新客户端订阅即可看到结果。
 - 「系统代理」读取进程环境变量代理，不读取 Windows 注册表 / WinHTTP 设置。

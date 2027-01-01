@@ -4,12 +4,13 @@ import type {
   RuleGroupSpec,
   RulePostprocessProfile,
 } from "@shared/types";
-import { ChevronDown, EyeOff, Gauge, MapPin, Network, Plus, Trash2, Zap } from "lucide-vue-next";
+import { ChevronDown, EyeOff, Gauge, MapPin, Network, Plus, Tags, Trash2, Zap } from "lucide-vue-next";
 import { computed, ref } from "vue";
 import { formatRegionPreview } from "./ruleStudio";
 import RuleGroupMethod from "./RuleGroupMethod.vue";
 import UiButton from "../ui/UiButton.vue";
 import UiCollapse from "../ui/UiCollapse.vue";
+import UiSegmented from "../ui/UiSegmented.vue";
 import UiSelect from "../ui/UiSelect.vue";
 import UiHelpTip from "../ui/UiHelpTip.vue";
 import UiSwitch from "../ui/UiSwitch.vue";
@@ -21,6 +22,7 @@ const props = withDefaults(
   defineProps<{
     modelValue: RulePostprocessProfile;
     groups: RuleGroupSpec[];
+    geoDisabled: boolean;
     disabled?: boolean;
   }>(),
   { disabled: false },
@@ -34,6 +36,57 @@ const selectorsOpen = ref(false);
 const templateOpen = ref(false);
 const advancedRemovedOpen = ref(false);
 
+const groupingOptions = computed(() => [
+  { value: "static", label: t("ruleEditor.keepStaticGroups") },
+  { value: "ip", label: t("ruleEditor.groupByIp") },
+]);
+const namingOptions = computed(() => [
+  { value: "original", label: t("ruleEditor.keepOriginalName") },
+  { value: "entryPrefix", label: t("ruleEditor.showEntryRegion") },
+  { value: "numbered", label: t("ruleEditor.numberByRegion") },
+]);
+const namingMode = computed(() =>
+  props.modelValue.autoRenameNodes ? props.modelValue.nodeRenameStyle : "original",
+);
+
+function setGrouping(value: string) {
+  props.modelValue.regionGroupsEnabled = value === "ip";
+  emit("validate");
+}
+
+function setNaming(value: string) {
+  props.modelValue.autoRenameNodes = value !== "original";
+  props.modelValue.nodeRenameStyle = value === "entryPrefix" ? "entryPrefix" : "numbered";
+  emit("validate");
+}
+
+// Match the names the gateway writes to the subscription, even in the English editor.
+const original = literalMessage("ruleEditor.originalNodeExample", "zh");
+const unknownNode = literalMessage("ruleEditor.unknownNode", "zh");
+const exampleContext = computed(() => {
+  if (!props.modelValue.regionGroupsEnabled && namingMode.value === "original") {
+    return t("ruleEditor.staticNodeExampleContext", { original });
+  }
+  return props.geoDisabled
+    ? t("ruleEditor.noGeoExampleContext", { original })
+    : t("ruleEditor.nodeExampleContext", { original });
+});
+const exampleName = computed(() => {
+  if (props.geoDisabled) {
+    if (namingMode.value !== "numbered") return original;
+    return props.modelValue.nodeRenameKeepTraits
+      ? literalMessage("ruleEditor.unknownNodeWithTraits", "zh")
+      : unknownNode;
+  }
+  if (namingMode.value === "original") return original;
+  if (namingMode.value === "entryPrefix") {
+    return literalMessage("ruleEditor.entryPrefixExample", "zh") + " · " + original;
+  }
+  return props.modelValue.nodeRenameKeepTraits
+    ? literalMessage("ruleEditor.autoRenameExample", "zh")
+    : literalMessage("ruleEditor.autoRenamePlainExample", "zh");
+});
+
 const regionPreviewList = computed(() =>
   formatRegionPreview(
     props.modelValue.regionNamingFormat,
@@ -41,6 +94,14 @@ const regionPreviewList = computed(() =>
     props.modelValue.regionFallbackEnabled,
   ),
 );
+
+const exampleGroup = computed(() => {
+  if (!props.modelValue.regionGroupsEnabled) return t("ruleEditor.keepStaticGroups");
+  if (!props.geoDisabled) return regionPreviewList.value[0];
+  return props.modelValue.regionFallbackEnabled
+    ? props.modelValue.regionFallbackName.trim() || literalMessage("ruleEditor.otherNodes", "zh")
+    : t("ruleEditor.noRegionGroup");
+});
 
 const groupNames = computed(() => props.groups.map((g) => g.name.trim()).filter(Boolean));
 const groupOptions = computed(() => groupNames.value.map((name) => ({ label: name, value: name })));
@@ -286,84 +347,113 @@ const toleranceValue = computed<string>({
             @update:model-value="emit('validate')"
           />
         </div>
-        <div class="sg-dyn-switch-row">
-          <div class="min-w-0">
-            <div class="flex items-center gap-1">
-              <p class="text-xs font-medium text-ink">{{ t("ruleEditor.pruneEmptyRegionGroups") }}</p>
-              <UiHelpTip
-                :title="t('ruleEditor.pruneEmptyRegionGroups')"
-                :label="t('ruleEditor.emptyRegionGroupPruningDetails')"
-                :text="t('ruleEditor.keepsOnlyRegionGroupsMatchActual')"
-              />
-            </div>
-            <p class="text-[11px] text-ink-3">{{ t("ruleEditor.autoPruneEmptyRegionGroupsSubscription") }}</p>
-          </div>
-          <UiSwitch
-            v-model="modelValue.regionPruneUnused"
-            :disabled="disabled"
-            :label="t('ruleEditor.pruneEmptyRegionGroups')"
-            @update:model-value="emit('validate')"
-          />
-        </div>
-        <div class="sg-dyn-switch-row">
-          <div class="min-w-0">
-            <div class="flex items-center gap-1">
-              <p class="text-xs font-medium text-ink">{{ t("ruleEditor.generateFallbackGroup") }}</p>
-              <UiHelpTip
-                :title="t('ruleEditor.generateFallbackGroup')"
-                :label="t('ruleEditor.fallbackGroupDetails')"
-                :text="t('ruleEditor.fallbackHint')"
-              />
-            </div>
-            <p class="text-[11px] text-ink-3">{{ t("ruleEditor.collectUnmatchedNodesIntoFallbackGroup") }}</p>
-          </div>
-          <UiSwitch
-            v-model="modelValue.regionFallbackEnabled"
-            :disabled="disabled"
-            :label="t('ruleEditor.generateFallbackGroup')"
-            @update:model-value="emit('validate')"
-          />
-        </div>
-        <div class="sg-dyn-switch-row">
-          <div class="min-w-0">
-            <div class="flex items-center gap-1">
-              <p class="text-xs font-medium text-ink">{{ t("ruleEditor.autoRenameNodes") }}</p>
-              <UiHelpTip
-                :title="t('ruleEditor.autoRenameNodes')"
-                :label="t('ruleEditor.autoRenameNodes')"
-                :text="t('ruleEditor.autoRenameNodesHelp')"
-              />
-            </div>
-            <p class="text-[11px] text-ink-3">{{ t("ruleEditor.autoRenameNodesDesc") }}</p>
-          </div>
-          <UiSwitch
-            v-model="modelValue.autoRenameNodes"
-            :disabled="disabled"
-            :label="t('ruleEditor.autoRenameNodes')"
-            @update:model-value="emit('validate')"
-          />
-        </div>
-        <div class="sg-dyn-switch-row">
+      </div>
+    </section>
+
+    <section class="sg-dyn-card sg-node-policy">
+      <h4 class="st-settings-block-title">
+        <span class="st-head-icon st-head-icon--blue"><MapPin class="h-3.5 w-3.5" /></span>
+        {{ t("ruleEditor.nodePolicy") }}
+        <UiHelpTip
+          :title="t('ruleEditor.nodePolicy')"
+          :label="t('ruleEditor.nodePolicy')"
+          :text="t('ruleEditor.regionGroupsHelp', { unknownNode })"
+        />
+      </h4>
+      <p class="st-settings-block-desc">{{ t("ruleEditor.serverGeoOnly") }}</p>
+      <div class="sg-node-modes">
+        <span class="st-label">{{ t("ruleEditor.groupingMethod") }}</span>
+        <UiSegmented
+          class="sg-group-mode"
+          :model-value="modelValue.regionGroupsEnabled ? 'ip' : 'static'"
+          :options="groupingOptions"
+          :aria-label="t('ruleEditor.groupingMethod')"
+          :disabled="disabled"
+          block
+          @update:model-value="setGrouping"
+        />
+        <span class="st-label">{{ t("ruleEditor.nodeDisplayName") }}</span>
+        <UiSegmented
+          class="sg-name-mode"
+          :model-value="namingMode"
+          :options="namingOptions"
+          :aria-label="t('ruleEditor.nodeDisplayName')"
+          :disabled="disabled"
+          block
+          @update:model-value="setNaming"
+        />
+      </div>
+      <UiCollapse :open="namingMode === 'numbered'">
+        <div class="sg-dyn-switch-row mt-2">
           <div class="min-w-0">
             <p class="text-xs font-medium text-ink">{{ t("ruleEditor.keepNodeTraits") }}</p>
             <p class="text-[11px] text-ink-3">{{ t("ruleEditor.keepNodeTraitsDesc") }}</p>
           </div>
           <UiSwitch
             v-model="modelValue.nodeRenameKeepTraits"
-            :disabled="disabled || !modelValue.autoRenameNodes"
+            :disabled="disabled || namingMode !== 'numbered'"
             :label="t('ruleEditor.keepNodeTraits')"
             @update:model-value="emit('validate')"
           />
         </div>
+      </UiCollapse>
+      <div class="sg-node-example" aria-live="polite" aria-atomic="true">
+        <p>{{ exampleContext }}</p>
+        <dl>
+          <dt>{{ t("ruleEditor.exampleGroup") }}</dt>
+          <dd>{{ exampleGroup }}</dd>
+          <dt>{{ t("ruleEditor.exampleName") }}</dt>
+          <dd>{{ exampleName }}</dd>
+        </dl>
+        <p v-if="!geoDisabled && modelValue.regionGroupsEnabled && namingMode === 'original'" class="sg-name-hint">
+          {{ t("ruleEditor.originalNameHint") }}
+        </p>
       </div>
-      <div v-if="modelValue.autoRenameNodes" class="mt-2.5 flex flex-wrap items-center gap-1.5 text-[11px] text-ink-3">
-        <span>{{ t("ruleEditor.livePreview") }}</span>
-        <span class="sg-preview-chip">{{ t("ruleEditor.autoRenameExample") }}</span>
-        <span class="sg-preview-chip">{{ t("ruleEditor.autoRenameFallbackExample") }}</span>
-      </div>
+      <UiCollapse :open="modelValue.regionGroupsEnabled">
+        <div class="sg-dyn-grid mt-3 gap-2">
+          <div class="sg-dyn-switch-row">
+            <div class="min-w-0">
+              <div class="flex items-center gap-1">
+                <p class="text-xs font-medium text-ink">{{ t("ruleEditor.pruneEmptyRegionGroups") }}</p>
+                <UiHelpTip
+                  :title="t('ruleEditor.pruneEmptyRegionGroups')"
+                  :label="t('ruleEditor.emptyRegionGroupPruningDetails')"
+                  :text="t('ruleEditor.keepsOnlyRegionGroupsMatchActual')"
+                />
+              </div>
+              <p class="text-[11px] text-ink-3">{{ t("ruleEditor.autoPruneEmptyRegionGroupsSubscription") }}</p>
+            </div>
+            <UiSwitch
+              v-model="modelValue.regionPruneUnused"
+              :disabled="disabled || !modelValue.regionGroupsEnabled"
+              :label="t('ruleEditor.pruneEmptyRegionGroups')"
+              @update:model-value="emit('validate')"
+            />
+          </div>
+          <div class="sg-dyn-switch-row">
+            <div class="min-w-0">
+              <div class="flex items-center gap-1">
+                <p class="text-xs font-medium text-ink">{{ t("ruleEditor.generateFallbackGroup") }}</p>
+                <UiHelpTip
+                  :title="t('ruleEditor.generateFallbackGroup')"
+                  :label="t('ruleEditor.fallbackGroupDetails')"
+                  :text="t('ruleEditor.fallbackHint')"
+                />
+              </div>
+              <p class="text-[11px] text-ink-3">{{ t("ruleEditor.collectUnmatchedNodesIntoFallbackGroup") }}</p>
+            </div>
+            <UiSwitch
+              v-model="modelValue.regionFallbackEnabled"
+              :disabled="disabled || !modelValue.regionGroupsEnabled"
+              :label="t('ruleEditor.generateFallbackGroup')"
+              @update:model-value="emit('validate')"
+            />
+          </div>
+        </div>
+      </UiCollapse>
     </section>
 
-    <!-- 2. Hide / remove specific proxy groups -->
+    <!-- Hide / remove specific proxy groups -->
     <section class="sg-dyn-card">
       <div class="flex items-start justify-between gap-2">
         <div>
@@ -441,202 +531,199 @@ const toleranceValue = computed<string>({
       </div>
     </section>
 
-    <!-- 3. Region naming & preview -->
-    <section class="sg-dyn-card">
-      <div>
+    <UiCollapse :open="modelValue.regionGroupsEnabled" class="sg-region-options">
+      <!-- Region naming & preview -->
+      <section class="sg-dyn-card">
         <h4 class="st-settings-block-title">
-          <span class="st-head-icon st-head-icon--blue"><MapPin class="h-3.5 w-3.5" /></span>
+          <span class="st-head-icon st-head-icon--blue"><Tags class="h-3.5 w-3.5" /></span>
           {{ t("ruleEditor.regionGroupNamingPreview") }}
         </h4>
-        <p class="st-settings-block-desc">
-          {{ t("ruleEditor.serverGeoOnly") }}
-        </p>
-      </div>
 
-      <div class="sg-dyn-grid gap-3 mt-3">
-        <div>
-          <label class="st-label">{{ t("ruleEditor.regionGroupNamingFormat") }}</label>
-          <el-input
-            v-model="modelValue.regionNamingFormat"
-            :disabled="disabled"
-            class="mono"
-            :aria-label="t('ruleEditor.regionGroupNamingFormat')"
-            placeholder="{flag} {name}"
-            @blur="emit('validate')"
-          />
-          <p class="st-hint mt-1">{{ literalMessage("ruleEditor.regionTemplateHint") }}</p>
-        </div>
-        <div>
-          <label class="st-label">{{ t("ruleEditor.fallbackGroupName") }}</label>
-          <el-input
-            v-model="modelValue.regionFallbackName"
-            :disabled="disabled"
-            :aria-label="t('ruleEditor.fallbackGroupName')"
-            @blur="emit('validate')"
-          />
-          <p class="st-hint mt-1">{{ t("ruleEditor.nodesUnrecognizedRegionsPlacedIntoGroup") }}</p>
-        </div>
-      </div>
-
-      <div class="mt-2.5 flex flex-wrap items-center gap-1.5">
-        <span class="text-[11px] text-ink-3 mr-1">{{ t("ruleEditor.livePreview") }}</span>
-        <span v-for="chip in regionPreviewList" :key="chip" class="sg-preview-chip">
-          {{ chip }}
-        </span>
-      </div>
-    </section>
-
-    <!-- 4. Advanced: selector region assignment (collapsed by default) -->
-    <section class="sg-dyn-card">
-      <button
-        type="button"
-        class="sg-collapse-head"
-        :aria-expanded="selectorsOpen"
-        @click="selectorsOpen = !selectorsOpen"
-      >
-        <div class="min-w-0">
-          <div class="flex flex-wrap items-center gap-2">
-            <h4 class="st-settings-block-title">
-              <span class="st-head-icon st-head-icon--violet"><Network class="h-3.5 w-3.5" /></span>
-              {{ t("ruleEditor.advancedRegionGroupAssignment") }}
-            </h4>
-            <span v-if="configuredSelectorCount" class="st-pill st-pill--compact">
-              {{ t("ruleEditor.countCustomized", { count: configuredSelectorCount }) }}
-            </span>
+        <div class="sg-dyn-grid gap-3 mt-3">
+          <div>
+            <label class="st-label">{{ t("ruleEditor.regionGroupNamingFormat") }}</label>
+            <el-input
+              v-model="modelValue.regionNamingFormat"
+              :disabled="disabled"
+              class="mono"
+              :aria-label="t('ruleEditor.regionGroupNamingFormat')"
+              :placeholder="literalMessage('ruleEditor.defaultGroupFormat', 'zh')"
+              @blur="emit('validate')"
+            />
+            <p class="st-hint mt-1">{{ literalMessage("ruleEditor.regionTemplateHint") }}</p>
           </div>
-          <p class="st-settings-block-desc">
-            {{ t("ruleEditor.controlWhichProxyGroupsReceiveDynamic") }}
-          </p>
-        </div>
-        <ChevronDown class="sg-toggle-caret h-4 w-4 shrink-0 text-ink-3" />
-      </button>
-
-      <UiCollapse :open="selectorsOpen">
-        <div class="mt-3 space-y-3">
-          <div v-for="key in SELECTOR_KEYS" :key="key" class="sg-selector-bucket">
-            <div class="flex items-center justify-between gap-2">
-              <span class="text-xs font-semibold text-ink">{{ selectorLabel(key) }}</span>
-              <span class="text-[11px] text-ink-3">{{ modelValue.regionSelectors[key].length }}</span>
-            </div>
-            <p class="text-[11px] text-ink-3 mt-0.5">{{ selectorHint(key) }}</p>
-            <div v-if="groupNames.length" class="mt-2 flex flex-wrap gap-1.5">
-              <button
-                v-for="name in groupNames"
-                :key="key + '-' + name"
-                type="button"
-                class="sg-toggle-chip sg-toggle-chip--sm"
-                :class="{
-                  'is-active': modelValue.regionSelectors[key].includes(name),
-                  'is-muted': assignedSelectorFor(name) !== null && assignedSelectorFor(name) !== key,
-                }"
-                :disabled="disabled"
-                @click="toggleSelectorGroup(key, name)"
-              >
-                {{ name }}
-              </button>
-            </div>
+          <div>
+            <label class="st-label">{{ t("ruleEditor.fallbackGroupName") }}</label>
+            <el-input
+              v-model="modelValue.regionFallbackName"
+              :disabled="disabled || !modelValue.regionFallbackEnabled"
+              :aria-label="t('ruleEditor.fallbackGroupName')"
+              @blur="emit('validate')"
+            />
+            <p class="st-hint mt-1">{{ t("ruleEditor.nodesUnrecognizedRegionsPlacedIntoGroup") }}</p>
           </div>
+        </div>
 
-          <div class="pt-3 border-t border-line space-y-2">
-            <div>
-              <span class="text-xs font-semibold text-ink">{{ t("ruleEditor.preferredRegionOrderPerGroup") }}</span>
-              <p class="text-[11px] text-ink-3 mt-0.5">
-                {{ t("ruleEditor.optionalEGPrioritizeUsJp") }}
-              </p>
+        <div class="mt-2.5 flex flex-wrap items-center gap-1.5">
+          <span class="text-[11px] text-ink-3 mr-1">{{ t("ruleEditor.livePreview") }}</span>
+          <span v-for="chip in regionPreviewList" :key="chip" class="sg-preview-chip">
+            {{ chip }}
+          </span>
+        </div>
+      </section>
+
+      <!-- Advanced: selector region assignment (collapsed by default) -->
+      <section class="sg-dyn-card">
+        <button
+          type="button"
+          class="sg-collapse-head"
+          :aria-expanded="selectorsOpen"
+          @click="selectorsOpen = !selectorsOpen"
+        >
+          <div class="min-w-0">
+            <div class="flex flex-wrap items-center gap-2">
+              <h4 class="st-settings-block-title">
+                <span class="st-head-icon st-head-icon--violet"><Network class="h-3.5 w-3.5" /></span>
+                {{ t("ruleEditor.advancedRegionGroupAssignment") }}
+              </h4>
+              <span v-if="configuredSelectorCount" class="st-pill st-pill--compact">
+                {{ t("ruleEditor.countCustomized", { count: configuredSelectorCount }) }}
+              </span>
             </div>
-            <div v-if="!disabled" class="flex flex-wrap gap-2">
-              <UiSelect
-                v-model="newPreferredSelector"
-                :options="groupOptions"
-                :placeholder="t('ruleEditor.selectProxyGroup')"
-                class="w-40"
-                :aria-label="t('ruleEditor.selectorName')"
-              />
-              <el-input
-                v-model="newPreferredRegions"
-                size="small"
-                class="mono flex-1 min-w-[140px]"
-                :aria-label="t('ruleEditor.regionCodes')"
-                placeholder="HK, SG, JP, US"
-                @keyup.enter="addPreferred"
-              />
-              <UiButton type="button" variant="quiet" size="sm" @click="addPreferred">
-                <Plus class="h-3.5 w-3.5" />
-                {{ t("admin.add") }}
-              </UiButton>
-            </div>
-            <div v-if="preferredEntries.length" class="space-y-1.5">
-              <div v-for="row in preferredEntries" :key="row.selector" class="sg-pref-row">
-                <span class="text-xs font-medium text-ink truncate">{{ row.selector }}</span>
-                <span class="mono text-xs text-ink-3 flex-1 truncate">{{ row.regions }}</span>
+            <p class="st-settings-block-desc">
+              {{ t("ruleEditor.controlWhichProxyGroupsReceiveDynamic") }}
+            </p>
+          </div>
+          <ChevronDown class="sg-toggle-caret h-4 w-4 shrink-0 text-ink-3" />
+        </button>
+
+        <UiCollapse :open="selectorsOpen">
+          <div class="mt-3 space-y-3">
+            <div v-for="key in SELECTOR_KEYS" :key="key" class="sg-selector-bucket">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-xs font-semibold text-ink">{{ selectorLabel(key) }}</span>
+                <span class="text-[11px] text-ink-3">{{ modelValue.regionSelectors[key].length }}</span>
+              </div>
+              <p class="text-[11px] text-ink-3 mt-0.5">{{ selectorHint(key) }}</p>
+              <div v-if="groupNames.length" class="mt-2 flex flex-wrap gap-1.5">
                 <button
-                  v-if="!disabled"
+                  v-for="name in groupNames"
+                  :key="key + '-' + name"
                   type="button"
-                  class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-ink-3 hover:text-danger"
-                  :aria-label="t('admin.remove')"
-                  @click="removePreferred(row.selector)"
+                  class="sg-toggle-chip sg-toggle-chip--sm"
+                  :class="{
+                    'is-active': modelValue.regionSelectors[key].includes(name),
+                    'is-muted': assignedSelectorFor(name) !== null && assignedSelectorFor(name) !== key,
+                  }"
+                  :disabled="disabled"
+                  @click="toggleSelectorGroup(key, name)"
                 >
-                  <Trash2 class="h-3.5 w-3.5" />
-                  <span>{{ t("admin.remove") }}</span>
+                  {{ name }}
                 </button>
               </div>
             </div>
-          </div>
-        </div>
-      </UiCollapse>
-    </section>
 
-    <!-- 5. Selection method for generated region groups -->
-    <section class="sg-dyn-card">
-      <button type="button" class="sg-collapse-head" :aria-expanded="templateOpen" @click="templateOpen = !templateOpen">
-        <div>
-          <h4 class="st-settings-block-title">
-            <span class="st-head-icon st-head-icon--amber"><Gauge class="h-3.5 w-3.5" /></span>
-            {{ t("ruleEditor.advancedRegionGroupSpeedTestTemplate") }}
-          </h4>
-          <p class="st-settings-block-desc">{{ t("ruleEditor.configureTestTypeUrlIntervalDynamic") }}</p>
-        </div>
-        <ChevronDown class="sg-toggle-caret h-4 w-4 shrink-0 text-ink-3" />
-      </button>
-      <UiCollapse :open="templateOpen">
-        <div class="sg-dyn-grid gap-3 pt-3">
-          <RuleGroupMethod
-            v-model="modelValue.regionGroupTemplate.type"
-            :disabled="disabled"
-            @update:model-value="emit('validate')"
-          />
-          <div v-if="modelValue.regionGroupTemplate.type !== 'select'">
-            <div class="st-label st-label--help">
-              {{ t("ruleEditor.testUrl") }}
-              <UiHelpTip :title="t('ruleEditor.testUrl')" :text="t('ruleEditor.healthCheckHelp')" />
+            <div class="pt-3 border-t border-line space-y-2">
+              <div>
+                <span class="text-xs font-semibold text-ink">{{ t("ruleEditor.preferredRegionOrderPerGroup") }}</span>
+                <p class="text-[11px] text-ink-3 mt-0.5">
+                  {{ t("ruleEditor.optionalEGPrioritizeUsJp") }}
+                </p>
+              </div>
+              <div v-if="!disabled" class="flex flex-wrap gap-2">
+                <UiSelect
+                  v-model="newPreferredSelector"
+                  :options="groupOptions"
+                  :placeholder="t('ruleEditor.selectProxyGroup')"
+                  class="w-40"
+                  :aria-label="t('ruleEditor.selectorName')"
+                />
+                <el-input
+                  v-model="newPreferredRegions"
+                  size="small"
+                  class="mono flex-1 min-w-[140px]"
+                  :aria-label="t('ruleEditor.regionCodes')"
+                  placeholder="HK, SG, JP, US"
+                  @keyup.enter="addPreferred"
+                />
+                <UiButton type="button" variant="quiet" size="sm" @click="addPreferred">
+                  <Plus class="h-3.5 w-3.5" />
+                  {{ t("admin.add") }}
+                </UiButton>
+              </div>
+              <div v-if="preferredEntries.length" class="space-y-1.5">
+                <div v-for="row in preferredEntries" :key="row.selector" class="sg-pref-row">
+                  <span class="text-xs font-medium text-ink truncate">{{ row.selector }}</span>
+                  <span class="mono text-xs text-ink-3 flex-1 truncate">{{ row.regions }}</span>
+                  <button
+                    v-if="!disabled"
+                    type="button"
+                    class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-ink-3 hover:text-danger"
+                    :aria-label="t('admin.remove')"
+                    @click="removePreferred(row.selector)"
+                  >
+                    <Trash2 class="h-3.5 w-3.5" />
+                    <span>{{ t("admin.remove") }}</span>
+                  </button>
+                </div>
+              </div>
             </div>
-            <el-input
-              v-model="modelValue.regionGroupTemplate.url"
+          </div>
+        </UiCollapse>
+      </section>
+
+      <!-- Selection method for generated region groups -->
+      <section class="sg-dyn-card">
+        <button type="button" class="sg-collapse-head" :aria-expanded="templateOpen" @click="templateOpen = !templateOpen">
+          <div>
+            <h4 class="st-settings-block-title">
+              <span class="st-head-icon st-head-icon--amber"><Gauge class="h-3.5 w-3.5" /></span>
+              {{ t("ruleEditor.advancedRegionGroupSpeedTestTemplate") }}
+            </h4>
+            <p class="st-settings-block-desc">{{ t("ruleEditor.configureTestTypeUrlIntervalDynamic") }}</p>
+          </div>
+          <ChevronDown class="sg-toggle-caret h-4 w-4 shrink-0 text-ink-3" />
+        </button>
+        <UiCollapse :open="templateOpen">
+          <div class="sg-dyn-grid gap-3 pt-3">
+            <RuleGroupMethod
+              v-model="modelValue.regionGroupTemplate.type"
               :disabled="disabled"
-              class="mono"
-              :aria-label="t('ruleEditor.testUrl')"
-              placeholder="http://www.gstatic.com/generate_204"
-              @blur="emit('validate')"
+              @update:model-value="emit('validate')"
             />
-          </div>
-          <div v-if="modelValue.regionGroupTemplate.type !== 'select'">
-            <label class="st-label">{{ t("ruleEditor.testIntervalSeconds") }}</label>
-            <el-input v-model="intervalValue" :disabled="disabled" class="mono" :aria-label="t('ruleEditor.testIntervalSeconds')" @blur="emit('validate')" />
-          </div>
-          <div v-if="modelValue.regionGroupTemplate.type === 'url-test'">
-            <div class="st-label st-label--help">
-              {{ t("ruleEditor.toleranceMs") }}
-              <UiHelpTip :title="t('ruleEditor.toleranceMs')" :text="t('ruleEditor.toleranceHelp')" />
+            <div v-if="modelValue.regionGroupTemplate.type !== 'select'">
+              <div class="st-label st-label--help">
+                {{ t("ruleEditor.testUrl") }}
+                <UiHelpTip :title="t('ruleEditor.testUrl')" :text="t('ruleEditor.healthCheckHelp')" />
+              </div>
+              <el-input
+                v-model="modelValue.regionGroupTemplate.url"
+                :disabled="disabled"
+                class="mono"
+                :aria-label="t('ruleEditor.testUrl')"
+                placeholder="http://www.gstatic.com/generate_204"
+                @blur="emit('validate')"
+              />
             </div>
-            <el-input v-model="toleranceValue" :disabled="disabled" class="mono" :aria-label="t('ruleEditor.toleranceMs')" @blur="emit('validate')" />
+            <div v-if="modelValue.regionGroupTemplate.type !== 'select'">
+              <label class="st-label">{{ t("ruleEditor.testIntervalSeconds") }}</label>
+              <el-input v-model="intervalValue" :disabled="disabled" class="mono" :aria-label="t('ruleEditor.testIntervalSeconds')" @blur="emit('validate')" />
+            </div>
+            <div v-if="modelValue.regionGroupTemplate.type === 'url-test'">
+              <div class="st-label st-label--help">
+                {{ t("ruleEditor.toleranceMs") }}
+                <UiHelpTip :title="t('ruleEditor.toleranceMs')" :text="t('ruleEditor.toleranceHelp')" />
+              </div>
+              <el-input v-model="toleranceValue" :disabled="disabled" class="mono" :aria-label="t('ruleEditor.toleranceMs')" @blur="emit('validate')" />
+            </div>
+            <div v-if="modelValue.regionGroupTemplate.type !== 'select'">
+              <label class="st-label">{{ t("ruleEditor.testTimeoutSeconds") }}</label>
+              <el-input v-model="timeoutValue" :disabled="disabled" class="mono" :aria-label="t('ruleEditor.testTimeoutSeconds')" placeholder="5" @blur="emit('validate')" />
+            </div>
           </div>
-          <div v-if="modelValue.regionGroupTemplate.type !== 'select'">
-            <label class="st-label">{{ t("ruleEditor.testTimeoutSeconds") }}</label>
-            <el-input v-model="timeoutValue" :disabled="disabled" class="mono" :aria-label="t('ruleEditor.testTimeoutSeconds')" placeholder="5" @blur="emit('validate')" />
-          </div>
-        </div>
-      </UiCollapse>
-    </section>
+        </UiCollapse>
+      </section>
+    </UiCollapse>
 
   </div>
 </template>
@@ -664,7 +751,8 @@ const toleranceValue = computed<string>({
   margin-top: 4px;
   font-size: 12px;
 }
-.sg-dyn-card + .sg-dyn-card {
+.sg-dyn-card + .sg-dyn-card,
+.sg-region-options .sg-dyn-card:first-child {
   border-top: 1px solid var(--st-line);
   margin-top: 16px;
   padding-top: 16px;
@@ -673,6 +761,53 @@ const toleranceValue = computed<string>({
 .sg-dyn-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
+}
+
+.sg-node-modes,
+.sg-node-example dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 8px 12px;
+}
+.sg-node-modes { margin-top: 12px; }
+.sg-node-modes .st-label { margin: 0; }
+.sg-node-modes :deep(.el-segmented__item-label) { justify-content: center; }
+.sg-node-modes :deep(.el-segmented__item-selected) {
+  box-shadow: var(--st-shadow-1), inset 0 0 0 1px var(--st-brand-line);
+}
+.sg-node-modes :deep(.el-segmented__item.is-selected) {
+  color: var(--st-brand-text);
+  font-weight: 650;
+}
+.sg-node-modes :deep(.el-segmented__item) {
+  min-height: 32px;
+  padding-inline: 6px;
+}
+.sg-node-example {
+  margin-top: 10px;
+  padding: 10px 12px;
+  background: var(--st-bg-soft);
+  border: 1px solid var(--st-line);
+  border-radius: var(--st-r-md);
+  color: var(--st-ink-2);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.sg-node-example dl { margin: 8px 0 0; row-gap: 4px; }
+.sg-node-example dt { color: var(--st-ink-3); }
+.sg-node-example dd { margin: 0; font-weight: 550; color: var(--st-ink); }
+.sg-name-hint { margin-top: 8px; color: var(--st-brand-text); }
+
+@container (max-width: 430px) {
+  .sg-node-modes { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .sg-node-modes :deep(.el-segmented__item) { padding-inline: 3px; }
+  .sg-node-modes :deep(.el-segmented__item-label) {
+    font-size: 12px;
+    white-space: normal;
+    text-align: center;
+    line-height: 1.3;
+  }
 }
 
 @container (min-width: 510px) {
@@ -837,6 +972,7 @@ const toleranceValue = computed<string>({
 }
 
 @media (max-width: 1023px), (pointer: coarse) {
+  .sg-node-modes :deep(.el-segmented__item),
   .sg-toggle-chip,
   .sg-collapse-head {
     min-height: 36px;

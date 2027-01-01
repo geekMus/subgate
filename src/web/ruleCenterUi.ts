@@ -238,6 +238,10 @@ export function dynamicFeatureLabel(feature: string): string {
   switch (feature) {
     case "regionGroups":
       return t("inspection.dynamicRegionGroups");
+    case "autoRenameNodes":
+      return t("inspection.autoRenameNodes");
+    case "nodeEntryPrefix":
+      return t("inspection.nodeEntryPrefix");
     case "selectorPolicy":
       return t("inspection.selectorPolicy");
     case "extraRules":

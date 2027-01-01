@@ -157,6 +157,8 @@
   { "zh": "自动裁剪无节点的空地区组", "en": "Automatic pruning of empty region groups" },
   { "zh": "兜底分组自动归集（{}）", "en": "Fallback group collection ({})" },
   { "zh": "按真实服务器 IP 自动重命名节点", "en": "Automatic node renaming by real server IP" },
+  { "zh": "在原节点名前标注服务器入口地区", "en": "Prefix original node names with the server entry region" },
+  { "zh": "{} {}入口 · ", "en": "{} {} entry · " },
   { "zh": "运行时自动折叠仅含 DIRECT 的策略组", "en": "Runtime folding of DIRECT-only proxy groups" },
   { "zh": "Clash fake-ip DNS 段注入与 RULE-SET no-resolve 运行时改写", "en": "Runtime Clash fake-ip DNS injection and RULE-SET no-resolve rewriting" },
   { "zh": "保留完整规则条目、策略组与 Subgate 动态策略配置", "en": "Preserves all rule entries, proxy groups, and Subgate dynamic policy settings" },

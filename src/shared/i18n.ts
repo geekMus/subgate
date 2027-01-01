@@ -63,11 +63,11 @@ function selectPlural(message: string, count: number | undefined): string {
 }
 
 /** Verbatim help text can describe user-facing syntax such as {date} without interpolating it. */
-export function literalMessage(key: MessageKey): string {
+export function literalMessage(key: MessageKey, language: Locale = localeRef.value): string {
   const dot = key.indexOf(".");
   const domain = key.slice(0, dot);
   const id = key.slice(dot + 1);
-  const translated = localeRef.value === "en" ? english?.[domain]?.[id] : undefined;
+  const translated = language === "en" ? english?.[domain]?.[id] : undefined;
   return translated ?? chinese[domain]?.[id] ?? key;
 }
 

@@ -995,11 +995,8 @@ async fn dynamic_rule_uses_restored_server_geo_not_name_flag_or_legacy_alias() {
     let feed = serve(Router::new().route("/private-feed", axum_get(|| async {
         "proxies:\n- {name: '🇯🇵 日本', type: socks5, server: 81.2.69.142, port: 1080}\n- {name: Vault-B, type: socks5, server: 81.2.69.142, port: 1081}\n- {name: '🇩🇪 德国', type: socks5, server: 127.0.0.1, port: 1080}\n"
     }))).await;
-    let doc = app
-        .get(&format!(
-            "/sub?target=clash&url={feed}/private-feed&config={CONFIG}"
-        ))
-        .await;
+    let path = format!("/sub?target=clash&url={feed}/private-feed&config={CONFIG}");
+    let doc = app.get(&path).await;
     let groups = doc["proxy-groups"].as_array().unwrap();
     let members = |name: &str| {
         groups
@@ -1019,6 +1016,37 @@ async fn dynamic_rule_uses_restored_server_geo_not_name_flag_or_legacy_alias() {
     );
     app.assert_callbacks(1);
     assert!(!app.seen.lock().unwrap()[0].contains("81.2.69.142"));
+
+    // A policy change must take effect on the same subscription URL.
+    let mut settings = (*app.a.get_settings()).clone();
+    let rule = settings
+        .dynamic_rules
+        .iter_mut()
+        .find(|rule| rule.id == "dyn-offline")
+        .unwrap();
+    rule.profile.region_groups_enabled = false;
+    rule.profile.auto_rename_nodes = true;
+    rule.profile.node_rename_style = crate::region_policy::NodeRenameStyle::EntryPrefix;
+    app.a.set_settings(settings);
+    let updated = app.get(&path).await;
+    let names: Vec<_> = updated["proxies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|proxy| proxy["name"].as_str().unwrap())
+        .collect();
+    assert!(names.contains(&"🇬🇧 英国入口 · 🇯🇵 日本"));
+    assert!(names.contains(&"🇬🇧 英国入口 · Vault-B"));
+    assert!(names.contains(&"🇩🇪 德国"));
+    assert!(
+        updated["proxy-groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|group| {
+                group["name"] != "🇬🇧 英国节点" && group["name"] != "🌐 其他节点"
+            })
+    );
 }
 
 #[tokio::test]

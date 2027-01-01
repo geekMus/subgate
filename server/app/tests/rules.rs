@@ -605,6 +605,9 @@ async fn rule_postprocess_defaults_and_settings_validation_persist() {
     .unwrap();
     let profile = &defaults["defaults"];
     assert_eq!(profile["baseSource"], "builtin");
+    assert_eq!(profile["regionGroupsEnabled"], true);
+    assert_eq!(profile["autoRenameNodes"], false);
+    assert_eq!(profile["nodeRenameStyle"], "numbered");
     assert!(profile["regionNamingFormat"]
         .as_str()
         .unwrap()
@@ -628,6 +631,9 @@ async fn rule_postprocess_defaults_and_settings_validation_persist() {
     .await
     .unwrap();
     settings["rulePostprocess"]["baseSource"] = json!("upstream");
+    settings["rulePostprocess"]["regionGroupsEnabled"] = json!(false);
+    settings["rulePostprocess"]["autoRenameNodes"] = json!(true);
+    settings["rulePostprocess"]["nodeRenameStyle"] = json!("entryPrefix");
     settings["rulePostprocess"]["upstreamUrl"] =
         json!(" https://rules.example.com/custom.ini ");
     settings["rulePostprocess"]["regionNamingFormat"] = json!(" [{iso}] {name_en} ");
@@ -661,6 +667,9 @@ async fn rule_postprocess_defaults_and_settings_validation_persist() {
     .await
     .unwrap();
     assert_eq!(saved["rulePostprocess"]["baseSource"], "upstream");
+    assert_eq!(saved["rulePostprocess"]["regionGroupsEnabled"], false);
+    assert_eq!(saved["rulePostprocess"]["autoRenameNodes"], true);
+    assert_eq!(saved["rulePostprocess"]["nodeRenameStyle"], "entryPrefix");
     assert_eq!(
         saved["rulePostprocess"]["upstreamUrl"],
         "https://rules.example.com/custom.ini"

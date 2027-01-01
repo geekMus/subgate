@@ -1597,6 +1597,7 @@ async fn apply_region_policy_with_profile(
     let config = crate::region_policy::RegionPolicyConfig {
         priority: settings.region_priority.clone(),
         geo_enabled: settings.region_policy_geo_fallback && !settings.geo_mode.trim().eq_ignore_ascii_case("off"),
+        region_groups_enabled: profile.region_groups_enabled,
         naming_format: profile.region_naming_format.clone(),
         fallback_name: profile.region_fallback_name.clone(),
         fallback_enabled: profile.region_fallback_enabled,
@@ -1608,6 +1609,7 @@ async fn apply_region_policy_with_profile(
         drop_direct_only_groups: profile.drop_direct_only_groups,
         prevent_dns_leak: profile.prevent_dns_leak,
         auto_rename_nodes: profile.auto_rename_nodes,
+        node_rename_style: profile.node_rename_style,
         node_rename_keep_traits: profile.node_rename_keep_traits,
     };
     let prepared = crate::region_policy::parse_clash_document(&response.body);
@@ -3381,7 +3383,14 @@ pub async fn handle_agg_rule_conversion(
         {
             ser.append_pair("expand", &expand);
         }
-        ser.append_pair("emoji", "true");
+        // Managed rules control naming themselves. Inferring a flag here would
+        // alter original names before the independent geo policies run.
+        let managed = dynamic_config_rule.is_some()
+            || (settings.builtin_rules_enabled
+                && builtin_config_rule.is_some_and(|r| r.has_region_policy()));
+        if !managed || crate::exchange::formats::flag(origin_query, "emoji") {
+            ser.append_pair("emoji", "true");
+        }
         ser.append_pair("new_name", "true");
         ser.finish()
     };

@@ -1,4 +1,4 @@
-import { t } from "@shared/i18n";
+import { literalMessage, t } from "@shared/i18n";
 import type {
   RuleEntrySpec,
   RuleGroupSpec,
@@ -448,13 +448,14 @@ export function formatRegionPreview(
   fallbackName: string,
   fallbackEnabled: boolean,
 ): string[] {
+  // The subscription's {name} always uses the Chinese label, independent of the UI locale.
   const samples = [
-    { flag: "🇭🇰", name: t("ruleEditor.hongKong"), name_en: "Hong Kong", iso: "HK" },
-    { flag: "🇯🇵", name: t("ruleEditor.japan"), name_en: "Japan", iso: "JP" },
-    { flag: "🇸🇬", name: t("ruleEditor.singapore"), name_en: "Singapore", iso: "SG" },
-    { flag: "🇺🇸", name: t("ruleEditor.unitedStates"), name_en: "United States", iso: "US" },
+    { flag: "🇭🇰", name: literalMessage("ruleEditor.hongKong", "zh"), name_en: "Hong Kong", iso: "HK" },
+    { flag: "🇯🇵", name: literalMessage("ruleEditor.japan", "zh"), name_en: "Japan", iso: "JP" },
+    { flag: "🇸🇬", name: literalMessage("ruleEditor.singapore", "zh"), name_en: "Singapore", iso: "SG" },
+    { flag: "🇺🇸", name: literalMessage("ruleEditor.unitedStates", "zh"), name_en: "United States", iso: "US" },
   ];
-  const template = format.trim() || "{flag} {name}";
+  const template = format.trim() || literalMessage("ruleEditor.defaultGroupFormat", "zh");
   const list = samples.map((item) =>
     template
       .replaceAll("{flag}", item.flag)
@@ -464,9 +465,9 @@ export function formatRegionPreview(
       .trim(),
   ).filter(Boolean);
   if (fallbackEnabled) {
-    list.push(fallbackName.trim() || t("ruleEditor.otherNodes"));
+    list.push(fallbackName.trim() || literalMessage("ruleEditor.otherNodes", "zh"));
   }
-  return list;
+  return [...new Set(list)];
 }
 
 function sameEntry(a: RuleEntrySpec, b: RuleEntrySpec) {

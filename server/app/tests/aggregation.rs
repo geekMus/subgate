@@ -893,7 +893,7 @@ async fn agg_profile_backend_rule_conversion_ignores_bogus_public_base_url() {
         assert_eq!(nodes[2][credential], "");
         assert_eq!(nodes[3][credential], "fixture-ssr");
         assert_eq!(nodes[3]["protocol"], "");
-        assert_eq!(nodes[0]["name"], "🇭🇰 香港 01");
+        assert_eq!(nodes[0]["name"], "香港 01");
         assert_eq!(nodes[0]["server"], "hk.example.com");
         assert_eq!(nodes[0]["port"], 8388);
         assert_eq!(nodes[0][credential], "secret");

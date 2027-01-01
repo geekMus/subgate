@@ -135,6 +135,7 @@ const pendingFocusEntryId = ref("");
 const rules = ref<RuleSummary[]>([]);
 const ruleSets = ref<RuleSetSummary[]>([]);
 const publicBaseUrl = ref("");
+const geoDisabled = ref(false);
 const localSets = computed(() => editorRuleSets(ruleSets.value, publicBaseUrl.value));
 const defaultRuleGroup = ref("");
 const loadingLibrary = ref(true);
@@ -256,6 +257,7 @@ function emptyDraft(): DynamicRule {
     profile: {
       baseSource: "builtin",
       upstreamUrl: "",
+      regionGroupsEnabled: true,
       regionNamingFormat: "",
       regionFallbackName: "",
       regionFallbackEnabled: true,
@@ -268,6 +270,7 @@ function emptyDraft(): DynamicRule {
       dropDirectOnlyGroups: true,
       preventDnsLeak: true,
       autoRenameNodes: false,
+      nodeRenameStyle: "numbered",
       nodeRenameKeepTraits: true,
     },
     createdAt: 0,
@@ -1507,6 +1510,7 @@ async function loadLinkBaseUrl() {
   try {
     const links = await api.getLinkSettings();
     publicBaseUrl.value = links.baseUrl;
+    geoDisabled.value = links.settings.regionPolicyGeoFallback === false || links.settings.geoMode === "off";
   } catch {
     publicBaseUrl.value = "";
     emit("notify", t("rules.publicAddressUnavailable"), "err");
@@ -1896,6 +1900,7 @@ onBeforeUnmount(() => {
               <RuleDynamicPanel
                 :model-value="draft.profile"
                 :groups="draft.spec.groups"
+                :geo-disabled="geoDisabled"
                 :disabled="readOnlyMode"
                 @validate="scheduleValidate(180)"
               />

@@ -211,6 +211,27 @@ custom_proxy_group=🐟 漏网之鱼`select`[]🚀 节点选择`[]DIRECT
     assert_eq!(preview["routeTest"]["kind"], "final");
     assert_eq!(preview["routeTest"]["target"], "🐟 漏网之鱼");
 
+    // Clearing both naming fields must not reset the selected grouping mode.
+    let static_preview: serde_json::Value = auth(
+        client
+            .post(format!("{admin_base}/api/admin/rules/preview"))
+            .json(&json!({
+                "spec": spec,
+                "profile": {
+                    "regionNamingFormat": "",
+                    "regionFallbackName": "",
+                    "regionGroupsEnabled": false
+                }
+            })),
+    )
+    .send()
+    .await
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
+    assert_eq!(static_preview["dynamicGroupsHint"], json!([]));
+
     let created: serde_json::Value = auth(
         client
             .post(format!("{admin_base}/api/admin/rules"))

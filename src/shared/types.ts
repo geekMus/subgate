@@ -222,6 +222,7 @@ export interface RegionAliasRule {
 export interface RulePostprocessProfile {
   baseSource: "builtin" | "upstream" | string;
   upstreamUrl: string;
+  regionGroupsEnabled: boolean;
   regionNamingFormat: string;
   regionFallbackName: string;
   regionFallbackEnabled: boolean;
@@ -235,6 +236,7 @@ export interface RulePostprocessProfile {
   dropDirectOnlyGroups: boolean;
   preventDnsLeak: boolean;
   autoRenameNodes: boolean;
+  nodeRenameStyle: "numbered" | "entryPrefix";
   nodeRenameKeepTraits: boolean;
 }
 

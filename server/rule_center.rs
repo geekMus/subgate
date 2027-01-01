@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::region_policy::RulePostprocessProfile;
+use crate::region_policy::{NodeRenameStyle, RulePostprocessProfile};
 use crate::regions;
 
 pub const RULE_ROUTE_PREFIX: &str = "/__sg/rules/";
@@ -1350,8 +1350,11 @@ fn effective_naming_format(profile: &RulePostprocessProfile) -> String {
 }
 
 fn possible_dynamic_region_names(profile: &RulePostprocessProfile) -> HashSet<String> {
-    let format = effective_naming_format(profile);
     let mut names = HashSet::new();
+    if !profile.region_groups_enabled {
+        return names;
+    }
+    let format = effective_naming_format(profile);
     for region in regions::all_regions() {
         names.insert(
             format
@@ -1361,11 +1364,13 @@ fn possible_dynamic_region_names(profile: &RulePostprocessProfile) -> HashSet<St
                 .replace("{iso}", &region.iso2),
         );
     }
-    let fallback = profile.region_fallback_name.trim();
-    if !fallback.is_empty() {
-        names.insert(fallback.to_string());
-    } else {
-        names.insert(RulePostprocessProfile::default().region_fallback_name);
+    if profile.region_fallback_enabled {
+        let fallback = profile.region_fallback_name.trim();
+        names.insert(if fallback.is_empty() {
+            RulePostprocessProfile::default().region_fallback_name
+        } else {
+            fallback.to_string()
+        });
     }
     names
 }
@@ -1381,8 +1386,8 @@ fn known_targets(spec: &RuleSpec, profile: &RulePostprocessProfile) -> HashSet<S
             targets.insert(name.to_string());
         }
     }
-    for region in regions::all_regions() {
-        targets.insert(regions::group_name(region));
+    if profile.region_groups_enabled {
+        targets.extend(regions::all_regions().iter().map(regions::group_name));
     }
     targets
 }
@@ -2199,7 +2204,8 @@ pub fn build_preview(
     let format = effective_naming_format(profile);
     let mut dynamic_groups_hint: Vec<String> = regions::all_regions()
         .iter()
-        .filter(|region| region.priority <= 3)
+        .filter(|region| profile.region_groups_enabled && region.priority <= 3)
+        .take(12)
         .map(|region| {
             format
                 .replace("{flag}", &region.flag)
@@ -2208,8 +2214,7 @@ pub fn build_preview(
                 .replace("{iso}", &region.iso2)
         })
         .collect();
-    dynamic_groups_hint.truncate(12);
-    if profile.region_fallback_enabled {
+    if profile.region_groups_enabled && profile.region_fallback_enabled {
         let fallback = profile.region_fallback_name.trim();
         if !fallback.is_empty() {
             dynamic_groups_hint.push(fallback.to_string());
@@ -3031,7 +3036,7 @@ fn analyze_data(
             }
         }
     }
-    if let Some(profile) = &profile {
+    if let Some(profile) = profile.as_ref().filter(|p| p.region_groups_enabled) {
         for (selector, codes) in &profile.region_selectors.preferred {
             for code in codes {
                 if let Some(region) = regions::region_by_iso2(code) {
@@ -3274,9 +3279,9 @@ fn analyze_data(
     region_splits.truncate(MAX_REGION_SPLITS);
 
     let mut dynamic_features: Vec<String> = Vec::new();
-    if target_kind == "internal" {
-        dynamic_features.push("regionGroups".into());
-        if let Some(profile) = &profile {
+    if let Some(profile) = &profile {
+        if profile.region_groups_enabled {
+            dynamic_features.push("regionGroups".into());
             let selectors = &profile.region_selectors;
             if !selectors.all.is_empty()
                 || !selectors.regions.is_empty()
@@ -3287,9 +3292,16 @@ fn analyze_data(
             {
                 dynamic_features.push("selectorPolicy".into());
             }
-            if !profile.extra_rules.is_empty() {
-                dynamic_features.push("extraRules".into());
-            }
+        }
+        if profile.auto_rename_nodes {
+            let feature = match profile.node_rename_style {
+                NodeRenameStyle::Numbered => "autoRenameNodes",
+                NodeRenameStyle::EntryPrefix => "nodeEntryPrefix",
+            };
+            dynamic_features.push(feature.into());
+        }
+        if !profile.extra_rules.is_empty() {
+            dynamic_features.push("extraRules".into());
         }
     }
 
@@ -4050,7 +4062,7 @@ pub async fn parse_rule_source_handler(
 pub struct RuleCheckRequest {
     pub name: Option<String>,
     pub spec: RuleSpec,
-    pub profile: RulePostprocessProfile,
+    pub profile: Option<RulePostprocessProfile>,
     pub route_test: Option<String>,
 }
 
@@ -4062,13 +4074,9 @@ pub async fn validate_rule_handler(
     if let Some(response) = crate::admin::require_auth(&headers, &state) {
         return response;
     }
-    let profile = if body.profile.region_naming_format.trim().is_empty()
-        && body.profile.region_fallback_name.trim().is_empty()
-    {
-        initial_dynamic_profile(&state.get_settings())
-    } else {
-        body.profile
-    };
+    let profile = body
+        .profile
+        .unwrap_or_else(|| initial_dynamic_profile(&state.get_settings()));
     let validation = match normalize_rule_spec(body.spec) {
         Ok(spec) => {
             let normalized_profile =
@@ -4115,13 +4123,9 @@ pub async fn preview_rule_handler(
     if let Some(response) = crate::admin::require_auth(&headers, &state) {
         return response;
     }
-    let profile = if body.profile.region_naming_format.trim().is_empty()
-        && body.profile.region_fallback_name.trim().is_empty()
-    {
-        initial_dynamic_profile(&state.get_settings())
-    } else {
-        body.profile
-    };
+    let profile = body
+        .profile
+        .unwrap_or_else(|| initial_dynamic_profile(&state.get_settings()));
     let spec = match normalize_rule_spec(body.spec) {
         Ok(spec) => spec,
         Err(message) => return err_response(StatusCode::BAD_REQUEST, &message),
@@ -4620,18 +4624,24 @@ fn collect_omitted_dynamic_policies(
         return Vec::new();
     }
     let mut omitted = Vec::new();
-    omitted.push("基于高可信服务器 IP 的动态地区分组（运行时自动生成）".into());
-    if profile.region_prune_unused {
-        omitted.push("自动裁剪无节点的空地区组".into());
-    }
-    if profile.region_fallback_enabled {
-        omitted.push(format!(
-            "兜底分组自动归集（{}）",
-            profile.region_fallback_name.trim()
-        ));
+    if profile.region_groups_enabled {
+        omitted.push("基于高可信服务器 IP 的动态地区分组（运行时自动生成）".into());
+        if profile.region_prune_unused {
+            omitted.push("自动裁剪无节点的空地区组".into());
+        }
+        if profile.region_fallback_enabled {
+            omitted.push(format!(
+                "兜底分组自动归集（{}）",
+                profile.region_fallback_name.trim()
+            ));
+        }
     }
     if profile.auto_rename_nodes {
-        omitted.push("按真实服务器 IP 自动重命名节点".into());
+        let naming = match profile.node_rename_style {
+            NodeRenameStyle::Numbered => "按真实服务器 IP 自动重命名节点",
+            NodeRenameStyle::EntryPrefix => "在原节点名前标注服务器入口地区",
+        };
+        omitted.push(naming.into());
     }
     if profile.drop_direct_only_groups {
         omitted.push("运行时自动折叠仅含 DIRECT 的策略组".into());
@@ -6923,6 +6933,55 @@ mod tests {
     }
 
     #[test]
+    fn disabled_region_groups_leave_only_static_targets_and_active_policy_hints() {
+        let spec = parse_ini_content("[custom]\nruleset=DIRECT,[]FINAL\n").unwrap();
+        let mut rule = DynamicRule {
+            spec,
+            ..Default::default()
+        };
+        let before = build_preview(&rule.spec, &rule.profile, None);
+        assert!(!before.dynamic_groups_hint.is_empty());
+        let settings = RuntimeSettings::default();
+        let fingerprint = dynamic_rule_cache_fingerprint(&rule, &settings);
+
+        rule.profile.region_groups_enabled = false;
+        assert_ne!(
+            fingerprint,
+            dynamic_rule_cache_fingerprint(&rule, &settings)
+        );
+        rule.profile.auto_rename_nodes = true;
+        let preview = build_preview(&rule.spec, &rule.profile, None);
+        assert!(preview.dynamic_groups_hint.is_empty());
+        let report = inspect_dynamic_rule(&rule, None);
+        assert_eq!(report.summary.dynamic_features, ["autoRenameNodes"]);
+        assert!(report.routing.region_splits.is_empty());
+        let omitted = collect_omitted_dynamic_policies(&rule.profile, "ini");
+        assert!(omitted.iter().any(|s| s.contains("重命名")));
+        assert!(
+            !omitted
+                .iter()
+                .any(|s| s.contains("地区") || s.contains("兜底"))
+        );
+
+        let name = &before.dynamic_groups_hint[0];
+        rule.spec.entries[0].target = name.clone();
+        let validation = validate_spec(&rule.spec, &rule.profile);
+        assert!(
+            validation
+                .issues
+                .iter()
+                .any(|i| i.code == "entry.unknownTarget")
+        );
+        rule.spec.groups.push(RuleGroupSpec {
+            name: name.clone(),
+            kind: "select".into(),
+            members: vec!["[]DIRECT".into()],
+            ..Default::default()
+        });
+        assert!(validate_spec(&rule.spec, &rule.profile).ok);
+    }
+
+    #[test]
     fn edits_render_validation_and_route_preview() {
         let content = "[custom]
 ruleset=Direct,[]GEOIP,CN
@@ -7343,7 +7402,12 @@ custom_proxy_group=Proxy`select`.*
                 }],
                 options: RuleOptionsSpec::default(),
             },
-            profile: RulePostprocessProfile::default(),
+            profile: RulePostprocessProfile {
+                region_groups_enabled: false,
+                auto_rename_nodes: true,
+                node_rename_style: NodeRenameStyle::EntryPrefix,
+                ..Default::default()
+            },
             created_at: 1000,
             updated_at: 2000,
             published_at: Some(2000),
