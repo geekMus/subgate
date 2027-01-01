@@ -25,7 +25,7 @@ function clone<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
 }
 
-function groupReference(member: string): string | null {
+export function groupReference(member: string): string | null {
   const value = member.trim();
   if (!value.startsWith("[]")) return null;
   const name = value.slice(2).trim();
@@ -34,7 +34,7 @@ function groupReference(member: string): string | null {
 
 export function isFinalEntry(entry: Pick<RuleEntrySpec, "value" | "kind">): boolean {
   if (entry.kind !== "inline") return false;
-  const value = entry.value.trim().replace(/^\[\]/, "");
+  const value = entry.value.trim().replace(/^\[\]\s*/, "");
   return /^(FINAL|MATCH)(?:\s|,|$)/i.test(value);
 }
 

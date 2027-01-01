@@ -41,6 +41,7 @@ import {
   Share2,
   Trash2,
   Upload,
+  Waypoints,
   Zap,
 } from "lucide-vue-next";
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
@@ -75,6 +76,7 @@ import RuleExportDialog from "./rule-manager/RuleExportDialog.vue";
 import RuleGroupSidebar, { type GroupFilterKey } from "./rule-manager/RuleGroupSidebar.vue";
 import RuleImportDialog from "./rule-manager/RuleImportDialog.vue";
 import RuleRevisionDialog from "./rule-manager/RuleRevisionDialog.vue";
+import RuleRoutingMap from "./rule-manager/RuleRoutingMap.vue";
 import RuleTabs from "./rule-manager/RuleTabs.vue";
 import RuleLibrary from "./rule-manager/RuleLibrary.vue";
 import RuleShareDialog from "./rule-manager/RuleShareDialog.vue";
@@ -117,6 +119,7 @@ const mobileTabs = computed(() => [
   { value: "diag", label: t("rules.diagnosticsLabel"), icon: Activity },
 ] as const);
 const revisionDialogOpen = ref(false);
+const routingMapOpen = ref(false);
 const selectedGroupFilter = ref<GroupFilterKey>("__all__");
 const groupFilterLabel = computed(() => {
   if (selectedGroupFilter.value === "__all__") return "";
@@ -1619,6 +1622,18 @@ onBeforeUnmount(() => {
                 type="button"
                 variant="quiet"
                 size="sm"
+                class="sg-head-routing"
+                aria-haspopup="dialog"
+                :title="t('ruleEditor.routingMap')"
+                @click="routingMapOpen = true"
+              >
+                <Waypoints class="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{{ t("ruleEditor.viewFlow") }}</span>
+              </UiButton>
+              <UiButton
+                type="button"
+                variant="quiet"
+                size="sm"
                 class="sg-desktop-only-btn"
                 :class="{ 'is-toggle-active': diagOpen }"
                 :aria-expanded="diagOpen"
@@ -1647,7 +1662,17 @@ onBeforeUnmount(() => {
                   <span class="sg-save-long">{{ isPublished ? t("admin.saveEdits") : t("rules.saveDraft") }}</span>
                   <span class="sg-save-short">{{ t("common.save") }}</span>
                 </UiButton>
-                <UiButton v-if="!isPublished" type="button" variant="primary" size="sm" :disabled="savingDraft" @click="openPublishDialog">
+                <UiButton
+                  v-if="!isPublished"
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  class="sg-head-publish"
+                  :aria-label="t('rules.publish')"
+                  :title="t('rules.publish')"
+                  :disabled="savingDraft"
+                  @click="openPublishDialog"
+                >
                   <Send class="h-3.5 w-3.5" />
                   <span>{{ t("rules.publish") }}</span>
                 </UiButton>
@@ -1902,6 +1927,25 @@ onBeforeUnmount(() => {
           @copy-ini="copyRenderedIni"
         />
       </div>
+
+      <UiDialog
+        v-model:open="routingMapOpen"
+        size="xl"
+        fullscreenable
+        fill-height
+        dialog-class="sg-routing-dialog"
+        :title="t('ruleEditor.routingMap')"
+        :description="t('ruleEditor.routingSource', { name: draft.name || t('inspection.unnamedRule') })"
+      >
+        <template #icon>
+          <span class="st-head-icon st-head-icon--blue"><Waypoints class="h-4 w-4" aria-hidden="true" /></span>
+        </template>
+        <RuleRoutingMap
+          :spec="draft.spec"
+          :local-sets="localSets"
+          :initial-filter="selectedGroupFilter"
+        />
+      </UiDialog>
     </template>
 
     <RuleShareDialog
@@ -2687,7 +2731,7 @@ onBeforeUnmount(() => {
   .sg-mobile-tabs svg { display: none; }
 }
 
-@media (max-width: 419px) {
+@media (max-width: 495px) {
   .sg-head-primary {
     gap: 6px;
   }
@@ -2706,7 +2750,7 @@ onBeforeUnmount(() => {
   }
 }
 
-@media (max-width: 385px) {
+@media (max-width: 479px) {
   .sg-head-config.el-button {
     width: 36px;
     min-width: 36px;
@@ -2715,11 +2759,17 @@ onBeforeUnmount(() => {
   .sg-head-config svg + span { display: none; }
 }
 
-@media (max-width: 359px) {
+@media (max-width: 429px) {
   .sg-head-primary .sg-save-long { display: none; }
   .sg-head-primary .sg-save-short { display: inline; }
-  .sg-head-primary :deep(.el-button:not(.sg-rule-more-btn, .sg-head-config)) { padding-inline: 8px; }
-  .sg-head-actions, .sg-head-primary { gap: 4px; }
+  .sg-head-primary :deep(.el-button:not(.sg-rule-more-btn, .sg-head-config, .sg-head-publish)),
+  .sg-head-routing.el-button { padding-inline: 6px; }
+  .sg-head-actions, .sg-head-group { gap: 4px; }
+}
+
+@media (max-width: 369px) {
+  .sg-head-publish.el-button { width: 36px; min-width: 36px; padding: 0; }
+  .sg-head-publish svg + span { display: none; }
 }
 
 </style>

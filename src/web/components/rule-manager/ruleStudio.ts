@@ -7,7 +7,7 @@ import type {
   RuleSpec,
 } from "@shared/types";
 import { buildAbsolutePublicUrl } from "@shared/urlScheme";
-import { isFinalEntry } from "../../ruleGroups";
+import { groupReference, isFinalEntry } from "../../ruleGroups";
 
 export type RuleKindFilter = "all" | "inline" | "ruleset";
 
@@ -670,21 +670,17 @@ export function renameGroupInSpec(
   const to = newName.trim();
   if (!from || !to || from === to) return next;
 
+  const renameMember = (member: string) => groupReference(member) === from ? `[]${to}` : member;
   for (const group of next.groups) {
     if (group.name.trim() === from) {
       group.name = to;
     }
-    group.members = group.members.map((member) => {
-      const m = member.trim();
-      if (m === `[]${from}`) return `[]${to}`;
-      if (m === from) return to;
-      return member;
-    });
+    group.members = group.members.map(renameMember);
     if (group.raw) {
       const segs = group.raw.split("`");
       if (segs[0]?.trim() === from) segs[0] = to;
       group.raw = segs
-        .map((seg, idx) => (idx >= 2 && seg.trim() === `[]${from}` ? `[]${to}` : seg))
+        .map((seg, idx) => (idx >= 2 ? renameMember(seg) : seg))
         .join("`");
     } else {
       group.raw = serializeGroupRaw(group);
