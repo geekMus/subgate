@@ -118,12 +118,7 @@ const {
 
 const FILTER_TABS = computed<Array<{ key: string; label: string }>>(() => [
   { key: "all", label: t("admin.all") },
-  { key: "ip", label: "IP" },
-  { key: "cidr", label: t("admin.ipCidr") },
-  { key: "domain", label: t("admin.domain") },
-  { key: "url", label: t("common.subscriptionUrl") },
-  { key: "sub_id", label: t("admin.subscriptionId") },
-  { key: "ua", label: t("blacklist.clientUa") },
+  ...Object.entries(BLACKLIST_TYPE_META).map(([key, meta]) => ({ key, label: meta.label })),
 ]);
 
 const counts = computed<Record<string, number>>(() => {

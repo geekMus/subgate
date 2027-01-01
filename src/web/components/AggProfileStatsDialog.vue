@@ -31,7 +31,7 @@ import { api } from "../api";
 import { copyToClipboard } from "../clipboard";
 import { ensureIpGeo, ipGeoText } from "../ipGeo";
 import { useCopyFeedback } from "../composables/useCopyFeedback";
-import { formatFullTime, formatTime } from "../format";
+import { formatFullTime, formatTime, subscriptionFormatLabel } from "../format";
 import AggUrlPreviewBar from "./AggUrlPreviewBar.vue";
 import ConfirmDialog from "./ui/ConfirmDialog.vue";
 import EmptyState from "./ui/EmptyState.vue";
@@ -201,12 +201,6 @@ function formatColorClass(format: string, index: number): string {
     default:
       return index % 2 === 0 ? "is-warn" : "is-brand";
   }
-}
-
-function formatDisplayName(format: string): string {
-  const key = format.toLowerCase();
-  if (!key || key === "auto") return "AUTO";
-  return format.toUpperCase();
 }
 
 function shortLinkStatus(link: ShortLinkRecord): { label: string; className: string } {
@@ -790,7 +784,7 @@ function exportLogs(): void {
                     <div class="st-dist-row-head">
                       <span class="st-dist-name">
                         <span class="st-dist-dot" :class="formatColorClass(item.name, idx)" aria-hidden="true" />
-                        <span class="mono">{{ formatDisplayName(item.name) }}</span>
+                        <span>{{ subscriptionFormatLabel(item.name || "auto") }}</span>
                       </span>
                       <span class="mono st-dist-meta">
                         {{ t("admin.times", { count: item.count }) }} · {{ percentOf(item.count, formatTotal) }}%
@@ -904,8 +898,8 @@ function exportLogs(): void {
                       <span class="st-ledger-via" :class="viaPillClass(row.via)">
                         {{ viaLabel(row.via) }}
                       </span>
-                      <span class="st-ledger-fmt mono" :class="formatColorClass(row.format || 'auto', 0)">
-                        {{ (row.format || "auto").toUpperCase() }}
+                      <span class="st-ledger-fmt" :class="formatColorClass(row.format || 'auto', 0)">
+                        {{ subscriptionFormatLabel(row.format || "auto") }}
                       </span>
                       <span v-if="row.shortCode" class="st-ledger-short mono">/d/{{ row.shortCode }}</span>
                     </div>

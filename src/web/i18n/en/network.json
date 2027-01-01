@@ -44,7 +44,7 @@
   "reserved": "Reserved",
   "routedThroughProxy": "Routed through proxy",
   "sourceSourceMsMs": "Source {source} · {ms} ms",
-  "supportsDomainsIncludingSubdomainsIpsCidr": "Supports domains (including subdomains), IPs and CIDR ranges separated by commas or newlines; loopback, private networks and Docker internal hosts always connect directly and need not be listed.",
+  "supportsDomainsIncludingSubdomainsIpsCidr": "Separate domains (including subdomains), IPs or IP ranges with commas or line breaks. Loopback, private networks and internal Docker hosts always connect directly.",
   "systemProxy": "System proxy",
   "systemProxyReadsHttpProxyHttps": "System proxy reads HTTP_PROXY / HTTPS_PROXY / ALL_PROXY / NO_PROXY; Direct ignores every proxy; loopback, private networks and Docker internal traffic always stay direct.",
   "unknownAddress": "Unknown address",

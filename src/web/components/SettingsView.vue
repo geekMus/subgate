@@ -9,6 +9,7 @@ import { formatBytes, formatInterval, formatTime } from "../format";
 import { DEFAULT_SETTINGS } from "../settingsDefaults";
 import DraftSaveBar from "./ui/DraftSaveBar.vue";
 import UiButton from "./ui/UiButton.vue";
+import UiHelpTip from "./ui/UiHelpTip.vue";
 import UiPageLoading from "./ui/UiPageLoading.vue";
 import UiSelect from "./ui/UiSelect.vue";
 import UiSwitch from "./ui/UiSwitch.vue";
@@ -435,7 +436,10 @@ onMounted(() => {
             <div class="st-settings-block rounded-card border border-line bg-surface p-3.5">
               <div class="flex items-start justify-between gap-4">
                 <div class="min-w-0">
-                  <h4 class="st-settings-block-title">{{ t("settings.forwardedClientIp") }}</h4>
+                  <div class="flex items-center gap-1">
+                    <h4 class="st-settings-block-title">{{ t("settings.forwardedClientIp") }}</h4>
+                    <UiHelpTip :title="t('settings.forwardedClientIp')" :text="t('settings.forwardedClientHelp')" />
+                  </div>
                   <p class="st-settings-block-desc">{{ t("settings.resolveRealClientIpTrustedProxies") }}</p>
                 </div>
                 <div class="flex shrink-0 items-center gap-2.5">
@@ -443,7 +447,10 @@ onMounted(() => {
                 </div>
               </div>
               <div v-if="form.trustProxy" class="mt-3">
-                <label class="st-label st-label--required">{{ t("settings.trustedProxyIpsCidrs") }}</label>
+                <div class="st-label st-label--required st-label--help">
+                  {{ t("settings.trustedProxyIpsCidrs") }}
+                  <UiHelpTip :title="t('settings.trustedProxyIpsCidrs')" :text="t('settings.trustedProxyHelp')" example="192.0.2.10, 198.51.100.0/24" />
+                </div>
                 <el-input
                   v-model="form.trustedProxies"
                   :aria-label="t('settings.trustedProxyIpsCidrs')"

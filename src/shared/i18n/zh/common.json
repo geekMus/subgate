@@ -1,4 +1,5 @@
 {
+  "failover": "故障转移",
   "helpFor": "查看「{title}」说明",
   "viewHelp": "查看说明",
   "example": "示例",

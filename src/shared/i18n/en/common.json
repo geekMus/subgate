@@ -1,4 +1,5 @@
 {
+  "failover": "Failover",
   "helpFor": "Help for {title}",
   "viewHelp": "View help",
   "example": "Example",

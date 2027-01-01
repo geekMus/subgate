@@ -5,6 +5,7 @@ import { computed } from "vue";
 import type { DockerNetworkDetail } from "@shared/types";
 import { restartPolicies, restartPolicyOption, type DockerFormErrors, type DockerFormState } from "../converterDockerForm";
 import UiButton from "./ui/UiButton.vue";
+import UiHelpTip from "./ui/UiHelpTip.vue";
 import UiCheckbox from "./ui/UiCheckbox.vue";
 import UiSelect from "./ui/UiSelect.vue";
 import UiTextarea from "./ui/UiTextarea.vue";
@@ -53,8 +54,8 @@ const networkOptions = computed(() => {
 
 const protocolOptions = computed(() => [
   { value: "", label: t("docker.unspecified") },
-  { value: "tcp", label: "tcp" },
-  { value: "udp", label: "udp" },
+  { value: "tcp", label: "TCP" },
+  { value: "udp", label: "UDP" },
 ]);
 
 const selectedRestartPolicy = computed(() => restartPolicyOption(props.form.restartPolicy));
@@ -273,7 +274,10 @@ function addPort() {
       <header class="st-form-section-head">
         <span class="st-form-section-icon"><Plus class="h-3.5 w-3.5" /></span>
         <div class="st-form-section-copy">
-          <h3 class="st-form-section-title">{{ t("docker.exposedMappedPorts") }}</h3>
+          <div class="flex items-center gap-1">
+            <h3 class="st-form-section-title">{{ t("docker.exposedMappedPorts") }}</h3>
+            <UiHelpTip :title="t('docker.exposedMappedPorts')" :text="t('docker.portMappingHelp')" example="127.0.0.1:25510 → 25500/TCP" />
+          </div>
           <p class="st-form-section-desc">{{ t("docker.setHostIpPortPublishMapping") }}</p>
         </div>
       </header>
@@ -389,7 +393,10 @@ function addPort() {
       <div class="st-form-section-body">
         <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div class="min-w-0">
-            <label class="st-label">{{ t("docker.dnsServers") }}</label>
+            <div class="st-label st-label--help">
+              {{ t("docker.dnsServers") }}
+              <UiHelpTip :title="t('docker.dnsServers')" :text="t('docker.dnsHelp')" />
+            </div>
             <UiTextarea
               v-model="form.dnsText"
               :placeholder="t('admin.ipPlaceholder')"
@@ -401,7 +408,10 @@ function addPort() {
             <p v-else class="st-hint">{{ t("docker.oneIpv4Ipv6AddressPerLine") }}</p>
           </div>
           <div class="min-w-0">
-            <label class="st-label">{{ t("docker.extraHosts") }}</label>
+            <div class="st-label st-label--help">
+              {{ t("docker.extraHosts") }}
+              <UiHelpTip :title="t('docker.extraHosts')" :text="t('docker.hostsHelp')" example="api.example.test=192.0.2.10" />
+            </div>
             <UiTextarea
               v-model="form.extraHostsText"
               :placeholder="t('docker.hostsPlaceholder')"

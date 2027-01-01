@@ -147,7 +147,7 @@ export function groupKindLabel(kind: string): string {
   switch (kind) {
     case "select": return t("inspection.manualSelection");
     case "url-test": return t("inspection.lowestLatency");
-    case "fallback": return t("inspection.failover");
+    case "fallback": return t("common.failover");
     case "load-balance": return t("inspection.loadBalancing");
     case "relay": return t("inspection.proxyChain");
     default: return kind || t("common.unknown");

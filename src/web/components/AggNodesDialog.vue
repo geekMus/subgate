@@ -11,7 +11,7 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { api } from "../api";
 import { copyToClipboard } from "../clipboard";
 import { useCopyFeedback } from "../composables/useCopyFeedback";
-import { formatFullTime } from "../format";
+import { formatFullTime, subscriptionFormatLabel } from "../format";
 import { useTablePageSize } from "../tablePageSize";
 import DataTable from "./ui/DataTable.vue";
 import type { DataTableColumn } from "./ui/dataTable";
@@ -198,7 +198,7 @@ const dialogDescription = computed(() => {
     const updated = sourceMeta.value.lastFetchAt
       ? t("profiles.lastFetchedTime", { time: formatFullTime(sourceMeta.value.lastFetchAt) })
       : t("profiles.notFetchedYet");
-    return sourceMeta.value.format ? `${sourceMeta.value.format.toUpperCase()} · ${updated}` : updated;
+    return sourceMeta.value.format ? `${subscriptionFormatLabel(sourceMeta.value.format)} · ${updated}` : updated;
   }
   return t("profiles.finalOutputNodesAfterFilteringDedup");
 });

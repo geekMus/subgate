@@ -9,6 +9,7 @@ import { useDraft } from "../composables/useDraft";
 import { DEFAULT_SETTINGS } from "../settingsDefaults";
 import DraftSaveBar from "./ui/DraftSaveBar.vue";
 import UiButton from "./ui/UiButton.vue";
+import UiHelpTip from "./ui/UiHelpTip.vue";
 import UiPageLoading from "./ui/UiPageLoading.vue";
 
 const emit = defineEmits<{
@@ -408,7 +409,10 @@ onMounted(() => {
                   </div>
 
                   <div class="st-network-field">
-                    <label class="st-label" for="network-proxy-bypass">{{ t("network.proxyBypassOptional") }}</label>
+                    <div class="st-label st-label--help">
+                      <label for="network-proxy-bypass">{{ t("network.proxyBypassOptional") }}</label>
+                      <UiHelpTip :title="t('admin.ipCidr')" :text="t('admin.cidrHelp')" example="192.0.2.0/24" />
+                    </div>
                     <el-input
                       id="network-proxy-bypass"
                       v-model="form.proxyBypass"

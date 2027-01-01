@@ -5,7 +5,6 @@
   "manualSelectionHint": "Choose a node, group or action in your client.",
   "lowestLatency": "Lowest latency",
   "lowestLatencyHint": "Check latency regularly. Switch if the improvement exceeds the tolerance.",
-  "failover": "Failover",
   "failoverHint": "Use the first available node. If it fails, try the next one in order.",
   "loadBalancing": "Load balancing",
   "loadBalancingHint": "Spread new connections across available nodes.",

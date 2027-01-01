@@ -29,7 +29,7 @@ import { computed, onMounted, reactive, ref } from "vue";
 import { internalRuleId, sameRuleConfigUrl } from "@shared/remoteConfig";
 import { api } from "../api";
 import { copyToClipboard } from "../clipboard";
-import { formatBytes, formatFullTime } from "../format";
+import { formatBytes, formatFullTime, subscriptionFormatLabel } from "../format";
 import { useCopyFeedback } from "../composables/useCopyFeedback";
 import AggExportDialog from "./AggExportDialog.vue";
 import AggNodesDialog from "./AggNodesDialog.vue";
@@ -378,6 +378,11 @@ function linkedSources(profile: AggProfileView): AggSourceView[] {
 
 function sourceMissingCount(profile: AggProfileView): number {
   return profile.sourceIds.filter((id) => !sourceMap.value.has(id)).length;
+}
+
+function sourceStatus(source: AggSourceView): string {
+  if (!source.enabled) return t("common.disabled");
+  return subscriptionFormatLabel(source.format) || t("admin.pendingFetch");
 }
 
 function sourceDotClass(source: AggSourceView): string {
@@ -1233,7 +1238,7 @@ onMounted(() => {
                   <span class="truncate">{{ source.name }}</span>
                 </span>
                 <span class="mt-0.5 block text-[11px] text-ink-3">
-                  {{ t("profiles.countNodesStatus", { count: source.nodeCount, status: source.enabled ? source.format || t("admin.pendingFetch") : t("common.disabled") }) }}
+                  {{ t("profiles.countNodesStatus", { count: source.nodeCount, status: sourceStatus(source) }) }}
                 </span>
               </span>
             </label>

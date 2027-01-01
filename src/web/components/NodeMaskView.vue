@@ -17,7 +17,7 @@ import {
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { api } from "../api";
 import { DEFAULT_SETTINGS } from "../settingsDefaults";
-import { formatBytes, formatTime } from "../format";
+import { formatBytes, formatTime, subscriptionFormatLabel } from "../format";
 import NodeMaskDetailPanel from "./NodeMaskDetailPanel.vue";
 import UiButton from "./ui/UiButton.vue";
 import UiDialog from "./ui/UiDialog.vue";
@@ -136,10 +136,15 @@ const detailTask = computed<NodeMaskTask | null>(() => {
   if (live?.status === "running") return live;
   return fetched ?? live ?? null;
 });
+
+function taskTargetLabel(task: NodeMaskTask): string {
+  return subscriptionFormatLabel(task.target || "auto");
+}
+
 const detailDialogDescription = computed(() => {
   const task = detailTask.value;
   if (!task) return t("nodeMask.viewMaskingDiffRestoreVerificationStage");
-  const parts = [t("nodeMask.targetTarget", { target: task.target || "auto" })];
+  const parts = [t("nodeMask.targetTarget", { target: taskTargetLabel(task) })];
   if (task.status !== "running") parts.push(formatDuration(task.durationMs));
   if (task.backendName) parts.push(t("nodeMask.backendName", { name: task.backendName }));
   return parts.join(" · ");
@@ -450,7 +455,7 @@ onBeforeUnmount(() => {
             <div class="nm-task-head">
               <div class="nm-task-heading">
                 <span class="st-pill st-pill--dot st-pill--accent">{{ statusLabel(task) }}</span>
-                <span class="nm-task-title">{{ t("common.target") }} <strong class="mono">{{ task.target || "auto" }}</strong></span>
+                <span class="nm-task-title">{{ t("common.target") }} <strong :title="task.target">{{ taskTargetLabel(task) }}</strong></span>
                 <span class="nm-task-id mono">#{{ task.id }}</span>
                 <span v-if="task.shortCode" class="st-pill">{{ t("admin.shortLinkCode", { code: task.shortCode }) }}</span>
               </div>
@@ -547,7 +552,7 @@ onBeforeUnmount(() => {
             </span>
             <span class="nm-record-main">
               <span class="nm-record-line">
-                <span class="nm-record-target">{{ t("common.target") }} <strong class="mono">{{ task.target || "auto" }}</strong></span>
+                <span class="nm-record-target">{{ t("common.target") }} <strong :title="task.target">{{ taskTargetLabel(task) }}</strong></span>
                 <span class="nm-record-id mono">#{{ task.id }}</span>
                 <span v-if="task.shortCode" class="st-pill">{{ t("admin.shortLinkCode", { code: task.shortCode }) }}</span>
                 <span
@@ -1128,6 +1133,10 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 4px 7px;
   min-width: 0;
+}
+.nm-task-title,
+.nm-record-target {
+  overflow-wrap: anywhere;
 }
 .nm-record-target {
   color: var(--st-ink);

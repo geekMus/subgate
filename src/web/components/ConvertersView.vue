@@ -49,6 +49,7 @@ import {
   type DockerFormState,
 } from "../converterDockerForm";
 import {
+  converterStatusMeta,
   converterTaskActionLabel,
   converterTaskStatusClass,
   converterTaskStatusLabel,
@@ -182,14 +183,6 @@ function shortDigest(value: string): string {
   return cleaned.slice(0, 12);
 }
 
-function statusMeta(inst: ConverterInstanceView): { label: string; className: string } {
-  if (inst.status === "running") return { label: t("admin.running"), className: "st-pill--ok" };
-  if (inst.status === "stopped") return { label: t("admin.stopped"), className: "" };
-  if (inst.status === "creating") return { label: t("converters.creating"), className: "st-pill--warn" };
-  if (inst.status === "error") return { label: t("admin.error"), className: "st-pill--danger" };
-  return { label: inst.status, className: "" };
-}
-
 function dockerConfigSummary(inst: ConverterInstanceView): string {
   const cfg = inst.dockerConfig;
   if (!cfg) return "";
@@ -199,7 +192,7 @@ function dockerConfigSummary(inst: ConverterInstanceView): string {
   if (cfg.mounts.length > 0) parts.push(t("converters.mountsCount", { count: cfg.mounts.length }));
   if (cfg.ports.length > 0) parts.push(t("converters.portsCount", { count: cfg.ports.length }));
   if (cfg.dns.length > 0) parts.push("DNS " + cfg.dns.length);
-  if (cfg.extraHosts.length > 0) parts.push("Hosts " + cfg.extraHosts.length);
+  if (cfg.extraHosts.length > 0) parts.push(t("docker.extraHosts") + " " + cfg.extraHosts.length);
   return parts.join(" · ");
 }
 
@@ -1274,8 +1267,8 @@ onBeforeUnmount(() => {
                   <p class="mono mt-0.5 truncate text-[11px] text-ink-3" :title="inst.url">{{ inst.url || t("converters.backendUrlNotRegistered") }}</p>
                 </div>
               </div>
-              <el-tag class="st-pill st-pill--dot shrink-0" :class="statusMeta(inst).className">
-                {{ statusMeta(inst).label }}
+              <el-tag class="st-pill st-pill--dot shrink-0" :class="converterStatusMeta(inst.status).className">
+                {{ converterStatusMeta(inst.status).label }}
               </el-tag>
             </div>
 

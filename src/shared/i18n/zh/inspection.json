@@ -5,7 +5,6 @@
   "manualSelectionHint": "在客户端选择节点、策略组或内置动作。",
   "lowestLatency": "延迟优选",
   "lowestLatencyHint": "定期检测延迟。其他节点更快且差值超过容差时，自动切换。",
-  "failover": "故障转移",
   "failoverHint": "按顺序使用首个可用节点。节点失效时，自动转到下一个可用节点。",
   "loadBalancing": "负载均衡",
   "loadBalancingHint": "把新连接分配给多个可用节点，分担流量。",

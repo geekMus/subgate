@@ -1,4 +1,6 @@
 {
+  "targetFilterHelp": "按转换链接里的 target 参数筛选。可在请求详情的「目标格式」旁查看对应的值。",
+  "targetValueHelp": "此请求的 target 参数为「{value}」。按格式筛选日志时，请填写这个值。",
   "accessedViaShortLink": "通过本站短链访问",
   "addClientIpBlacklist": "将客户端 IP 加入黑名单",
   "addIpBlacklist": "将该 IP 加入黑名单",
@@ -37,8 +39,8 @@
   "errorMessage": "错误信息",
   "failedLoadLogsReason": "加载日志失败：{reason}",
   "failedReadResponse": "响应读取失败",
-  "failoverCount": "切换×{count}",
-  "failoverTriedCountBackend": "自动切换：共尝试了 {count} 个后端",
+  "failoverCount": "故障转移 · 尝试 {count} 次",
+  "failoverTriedCountBackend": "首次请求失败后，网关改用其他可用后端。共尝试 {count} 次，包含首次请求。",
   "filterBackend": "按后端筛选",
   "filterResult": "按请求结果筛选",
   "filtersChangedClickFilterApply": "筛选条件已修改，点击筛选生效",

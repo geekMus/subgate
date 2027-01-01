@@ -50,7 +50,7 @@ bun run check && bun run check:rust && bun run test
 
 - `server/exchange/planner.rs` 供预检和执行共用。私有回读与公网原生转换共用受保护的转换引擎：A 抓取源、编译规则、核验匿名 ID 顺序、执行后处理并渲染目标格式。`EXCHANGE_INSERT_FILE` 只读启动配置，测试只用可公开的合成节点。
 - `bun test ./tests` 检查公开页预检失败和取消、规则冲突及聚合 URL。预检成功结果为 `{ok:true, target, transport}`，缺少配置字段不得放行未预检的请求。构建前端后运行 `cargo test exchange`、`cargo test node_mask` 检查 Rust 子集，完整闸门仍按上表执行。核对私有回读与 `POST /api/exchange/v2/convert` 都不泄露原名、订阅 URL、真实节点凭据、规则、筛选器或恢复映射。拒绝未知、重复、缺失 ID 和错误请求 ID，不接受脚本、客户端文件引用或客户端指定的下一跳。
-- HTTPS 集成测试只在回环上使用临时证书及测试客户端的专用信任配置，覆盖逐跳鉴权、混合池故障切换、环路、深度限制和错误回执；失败不允许降级为明文。**不修改生产信任库，不关闭 TLS 校验**。格式样例覆盖的是可表示子集，不等同所有版本的客户端实测，详见 [EXCHANGE.md](EXCHANGE.md)。
+- HTTPS 集成测试只在回环上使用临时证书及测试客户端的专用信任配置，覆盖逐跳鉴权、混合池故障转移、环路、深度限制和错误回执；失败不允许降级为明文。**不修改生产信任库，不关闭 TLS 校验**。格式样例覆盖的是可表示子集，不等同所有版本的客户端实测，详见 [EXCHANGE.md](EXCHANGE.md)。
 
 ## 3. 前端约定
 

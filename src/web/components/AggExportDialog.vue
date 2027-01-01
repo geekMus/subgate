@@ -76,7 +76,7 @@ const exportOptions = computed<ExportOption[]>(() => [
   },
   {
     value: "singbox",
-    label: "Sing-Box",
+    label: "sing-box",
     desc: "Hiddify · Karing · SFI / SFA",
   },
   {
