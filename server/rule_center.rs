@@ -2390,7 +2390,40 @@ fn source_label_for_url(raw: &str) -> String {
     raw.to_string()
 }
 
-fn build_spec_items(spec: &RuleSpec, profile: Option<&RulePostprocessProfile>) -> Vec<AnalysisItem> {
+struct InspectionLinks<'a> {
+    db: &'a crate::db::GuardDatabase,
+    base: String,
+    public_only: bool,
+}
+
+impl InspectionLinks<'_> {
+    fn rule_set_urls(&self, spec: &RuleSpec) -> HashMap<String, String> {
+        // Disabled entries are visible in the report too. Only read their formats, never the lists.
+        let mut ids: Vec<_> = spec.entries.iter()
+            .filter(|entry| entry.kind.trim().eq_ignore_ascii_case("ruleset"))
+            .map(|entry| entry.value.trim().to_ascii_lowercase())
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        // Pasted INIs can exceed the editor's entry limit. Bound SQL parameters per query.
+        let mut urls = HashMap::new();
+        for batch in ids.chunks(MAX_RULE_ENTRIES) {
+            let behaviors = self.db.rule_set_behaviors(batch, self.public_only).unwrap_or_default();
+            for (id, behavior) in behaviors {
+                let url = crate::rule_sets::ini_rule_set_url(&self.base, &id, &behavior);
+                urls.insert(id, url);
+            }
+        }
+        urls
+    }
+}
+
+fn build_spec_items(
+    spec: &RuleSpec,
+    profile: Option<&RulePostprocessProfile>,
+    links: Option<&InspectionLinks<'_>>,
+) -> Vec<AnalysisItem> {
+    let urls = links.map(|links| links.rule_set_urls(spec)).unwrap_or_default();
     let mut items = Vec::new();
     for (index, entry) in spec.entries.iter().enumerate() {
         let id = if entry.id.trim().is_empty() {
@@ -2423,7 +2456,12 @@ fn build_spec_items(spec: &RuleSpec, profile: Option<&RulePostprocessProfile>) -
         } else if is_ruleset {
             item.rule_type = "RULE-SET".into();
             item.payload = item.value.clone();
-            item.source_label = format!("ruleset:{}", item.value);
+            if let Some(url) = urls.get(&item.value.to_ascii_lowercase()) {
+                item.value.clone_from(url);
+                item.source_label.clone_from(url);
+            } else {
+                item.source_label = format!("ruleset:{}", item.value);
+            }
         } else {
             item.source_label = source_label_for_url(&item.value);
         }
@@ -2705,6 +2743,17 @@ fn is_china_signal(haystack: &str, tokens: &HashSet<String>) -> bool {
             .any(|token| token.len() > 2 && token.ends_with("cn"))
 }
 
+impl AnalysisItem {
+    // A deployment's public hostname must not influence capability or region detection.
+    fn match_value(&self) -> &str {
+        if self.kind == "ruleset" && self.rule_type == "RULE-SET" {
+            &self.payload
+        } else {
+            &self.value
+        }
+    }
+}
+
 fn item_is_china(item: &AnalysisItem) -> bool {
     let rule_type = item.rule_type.to_ascii_uppercase();
     if matches!(rule_type.as_str(), "GEOIP" | "SRC-GEOIP" | "GEOSITE") {
@@ -2713,7 +2762,7 @@ fn item_is_china(item: &AnalysisItem) -> bool {
             return true;
         }
     }
-    let haystack = format!("{} {}", item.target, item.value).to_ascii_lowercase();
+    let haystack = format!("{} {}", item.target, item.match_value()).to_ascii_lowercase();
     let tokens = ascii_tokens(&haystack);
     is_china_signal(&haystack, &tokens)
 }
@@ -2743,7 +2792,7 @@ fn add_capability_tag(tags: &mut Vec<&'static str>, tag: &'static str) {
 }
 
 fn detect_capability_tags(item: &AnalysisItem, role: &str) -> Vec<&'static str> {
-    let haystack = format!("{} {}", item.target, item.value).to_ascii_lowercase();
+    let haystack = format!("{} {}", item.target, item.match_value()).to_ascii_lowercase();
     let tokens = ascii_tokens(&haystack);
     let mut tags: Vec<&'static str> = Vec::new();
     if role == "reject" || matches_capability_keywords(&haystack, &tokens, "adblock") {
@@ -3074,7 +3123,7 @@ fn analyze_data(
             );
         }
         if item.kind == "ruleset"
-            && let Some(region) = region_from_source(&item.value)
+            && let Some(region) = region_from_source(item.match_value())
         {
             add_region_evidence(
                 &mut region_map,
@@ -3311,10 +3360,10 @@ fn analyze_data(
     }
 }
 
-pub fn inspect_dynamic_rule(rule: &DynamicRule) -> RuleInspection {
+fn inspect_dynamic_rule(rule: &DynamicRule, links: Option<&InspectionLinks<'_>>) -> RuleInspection {
     let data = AnalysisData {
         format: "ini".into(),
-        items: build_spec_items(&rule.spec, Some(&rule.profile)),
+        items: build_spec_items(&rule.spec, Some(&rule.profile), links),
         groups: rule.spec.groups.clone(),
         profile: Some(rule.profile.clone()),
     };
@@ -3327,7 +3376,11 @@ pub fn inspect_dynamic_rule(rule: &DynamicRule) -> RuleInspection {
     )
 }
 
-pub fn inspect_external_content(content: &str, name: Option<&str>) -> Result<RuleInspection, String> {
+fn inspect_external_content(
+    content: &str,
+    name: Option<&str>,
+    links: Option<&InspectionLinks<'_>>,
+) -> Result<RuleInspection, String> {
     let content = content.trim_start_matches('﻿');
     let trimmed = content.trim();
     if trimmed.is_empty() {
@@ -3367,7 +3420,7 @@ pub fn inspect_external_content(content: &str, name: Option<&str>) -> Result<Rul
         let groups = spec.groups.clone();
         let data = AnalysisData {
             format: "ini".into(),
-            items: build_spec_items(&spec, None),
+            items: build_spec_items(&spec, None, links),
             groups,
             profile: None,
         };
@@ -4450,6 +4503,19 @@ pub(crate) fn valid_public_base(settings: &RuntimeSettings) -> Option<&str> {
         && url::Url::parse(base)
             .is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some()))
     .then_some(base)
+}
+
+pub(crate) fn public_rule_base(
+    state: &AppState,
+    settings: &RuntimeSettings,
+    headers: &HeaderMap,
+    peer: IpAddr,
+) -> Option<String> {
+    valid_public_base(settings).map(str::to_owned).or_else(|| {
+        let trusted = settings.trust_proxy && state.get_trusted_proxies().contains(peer);
+        let origin = crate::proxy::request_origin(headers, trusted)?;
+        crate::proxy::extract_url_origin(&origin)
+    })
 }
 
 // The admin listener has a separate port. Match the base used by the rule editor and copy actions.
@@ -6287,7 +6353,11 @@ pub fn collect_public_inspect_targets(settings: &RuntimeSettings) -> Vec<RuleIns
     targets
 }
 
-async fn inspect_external_request(state: &AppState, body: InspectRuleRequest) -> Response {
+async fn inspect_external_request(
+    state: &AppState,
+    body: InspectRuleRequest,
+    links: &InspectionLinks<'_>,
+) -> Response {
     if let Some(url) = body
         .url
         .as_deref()
@@ -6302,7 +6372,7 @@ async fn inspect_external_request(state: &AppState, body: InspectRuleRequest) ->
             .map(str::to_string)
             .unwrap_or_else(|| source_label_for_url(url));
         return match fetch_source_rule_text(state, url).await {
-            Ok(text) => match inspect_external_content(&text, Some(&name)) {
+            Ok(text) => match inspect_external_content(&text, Some(&name), Some(links)) {
                 Ok(report) => Json(report).into_response(),
                 Err(message) => err_response(StatusCode::BAD_REQUEST, &message),
             },
@@ -6310,7 +6380,7 @@ async fn inspect_external_request(state: &AppState, body: InspectRuleRequest) ->
         };
     }
     if let Some(content) = body.content.as_deref().filter(|value| !value.trim().is_empty()) {
-        return match inspect_external_content(content, body.name.as_deref()) {
+        return match inspect_external_content(content, body.name.as_deref(), Some(links)) {
             Ok(report) => Json(report).into_response(),
             Err(message) => err_response(StatusCode::BAD_REQUEST, &message),
         };
@@ -6336,28 +6406,28 @@ fn inspect_local_rule_url(
     settings: &RuntimeSettings,
     raw_url: &str,
     name_hint: Option<&str>,
-    public_only: bool,
+    links: &InspectionLinks<'_>,
 ) -> Option<Response> {
     let raw_url = raw_url.trim();
     if raw_url.is_empty() {
         return None;
     }
     if let Some(builtin) = crate::builtin_rules::rule_from_config_url(raw_url) {
-        if public_only && !settings.builtin_rules_enabled {
+        if links.public_only && !settings.builtin_rules_enabled {
             return Some(err_response(StatusCode::NOT_FOUND, "规则不存在"));
         }
         let label = name_hint
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .unwrap_or(builtin.label);
-        return Some(match inspect_external_content(builtin.static_config, Some(label)) {
+        return Some(match inspect_external_content(builtin.static_config, Some(label), Some(links)) {
             Ok(report) => Json(report).into_response(),
             Err(message) => err_response(StatusCode::BAD_REQUEST, &message),
         });
     }
     let requested = dynamic_rule_id_from_config_url(raw_url)?;
     let rule_id = library_rule(settings, &requested).map(|rule| rule.id.clone()).unwrap_or(requested);
-    if public_only {
+    if links.public_only {
         let Some(item) = settings
             .remote_configs
             .iter()
@@ -6372,7 +6442,7 @@ fn inspect_local_rule_url(
         else {
             return Some(err_response(StatusCode::NOT_FOUND, "规则不存在"));
         };
-        let mut report = inspect_dynamic_rule(rule);
+        let mut report = inspect_dynamic_rule(rule, Some(links));
         if !item.label.trim().is_empty() {
             report.name = item.label.trim().to_string();
         }
@@ -6381,7 +6451,7 @@ fn inspect_local_rule_url(
     let Some(rule) = settings.dynamic_rules.iter().find(|rule| rule.id == rule_id) else {
         return Some(err_response(StatusCode::NOT_FOUND, "规则不存在"));
     };
-    Some(Json(inspect_dynamic_rule(rule)).into_response())
+    Some(Json(inspect_dynamic_rule(rule, Some(links))).into_response())
 }
 
 pub async fn inspect_rule_handler(
@@ -6392,30 +6462,29 @@ pub async fn inspect_rule_handler(
     if let Some(response) = crate::admin::require_auth(&headers, &state) {
         return response;
     }
+    let settings = state.get_settings();
+    let links = InspectionLinks {
+        db: &state.db,
+        base: export_public_base(&settings, &headers, state.config.port).unwrap_or_default(),
+        public_only: false,
+    };
     if let Some(rule_id) = body
         .rule_id
         .as_deref()
         .map(str::trim)
         .filter(|id| !id.is_empty())
     {
-        let settings = state.get_settings();
         let Some(rule) = settings.dynamic_rules.iter().find(|rule| rule.id == rule_id) else {
             return err_response(StatusCode::NOT_FOUND, "规则不存在");
         };
-        return Json(inspect_dynamic_rule(rule)).into_response();
+        return Json(inspect_dynamic_rule(rule, Some(&links))).into_response();
     }
-    if let Some(url) = body
-        .url
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
+    if let Some(url) = body.url.as_deref()
+        && let Some(response) = inspect_local_rule_url(&settings, url, body.name.as_deref(), &links)
     {
-        let settings = state.get_settings();
-        if let Some(response) = inspect_local_rule_url(&settings, url, body.name.as_deref(), false) {
-            return response;
-        }
+        return response;
     }
-    inspect_external_request(&state, body).await
+    inspect_external_request(&state, body, &links).await
 }
 
 pub async fn list_public_inspect_sources_handler(State(state): State<AppState>) -> Response {
@@ -6430,12 +6499,12 @@ pub async fn inspect_public_rule_handler(
     headers: HeaderMap,
     Json(body): Json<InspectRuleRequest>,
 ) -> Response {
+    let settings = state.get_settings();
     // Rate-limit unauthenticated public rule inspections per IP (max 20/min).
     {
         static INSPECT_LIMITER: OnceLock<std::sync::Mutex<HashMap<String, (u64, u32)>>> =
             OnceLock::new();
         let key = {
-            let settings = state.get_settings();
             let trusted = state.get_trusted_proxies();
             crate::ip::resolve_client_ip_with_set(
                 &headers,
@@ -6471,13 +6540,17 @@ pub async fn inspect_public_rule_handler(
             }
         }
     }
+    let links = InspectionLinks {
+        db: &state.db,
+        base: public_rule_base(&state, &settings, &headers, addr.ip()).unwrap_or_default(),
+        public_only: true,
+    };
     if let Some(rule_id) = body
         .rule_id
         .as_deref()
         .map(str::trim)
         .filter(|id| !id.is_empty())
     {
-        let settings = state.get_settings();
         let Some(item) = settings
             .remote_configs
             .iter()
@@ -6500,28 +6573,19 @@ pub async fn inspect_public_rule_handler(
                 None,
             );
         };
-        let mut report = inspect_dynamic_rule(rule);
+        let mut report = inspect_dynamic_rule(rule, Some(&links));
         if !item.label.trim().is_empty() {
             report.name = item.label.trim().to_string();
         }
         return Json(report).into_response();
     }
-    if let Some(url) = body
-        .url
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
+    let response = if let Some(url) = body.url.as_deref()
+        && let Some(response) = inspect_local_rule_url(&settings, url, body.name.as_deref(), &links)
     {
-        let settings = state.get_settings();
-        if let Some(response) = inspect_local_rule_url(&settings, url, body.name.as_deref(), true) {
-            return crate::public_error::normalize_public_json_error(
-                response,
-                crate::public_error::PublicErrorCode::RuleInspectFailed,
-            )
-            .await;
-        }
-    }
-    let response = inspect_external_request(&state, body).await;
+        response
+    } else {
+        inspect_external_request(&state, body, &links).await
+    };
     crate::public_error::normalize_public_json_error(
         response,
         crate::public_error::PublicErrorCode::RuleInspectFailed,
@@ -6990,7 +7054,7 @@ DOMAIN-SUFFIX,netflix.com,Streaming
 GEOIP,CN,DIRECT
 MATCH,Proxy
 ";
-        let report = inspect_external_content(content, Some("demo")).expect("inspect");
+        let report = inspect_external_content(content, Some("demo"), None).expect("inspect");
         assert_eq!(report.target_kind, "external");
         assert_eq!(report.summary.format, "ruleList");
         assert_eq!(report.summary.final_target, "Proxy");
@@ -7020,7 +7084,7 @@ custom_proxy_group=🌏 国内直连`select`[]DIRECT
 custom_proxy_group=🛑 广告拦截`select`[]REJECT
 custom_proxy_group=🐟 漏网之鱼`select`[]🇯🇵 日本节点`[]DIRECT
 ";
-        let report = inspect_external_content(content, Some("jp")).expect("inspect");
+        let report = inspect_external_content(content, Some("jp"), None).expect("inspect");
         assert_eq!(report.summary.format, "ini");
         assert_eq!(report.routing.final_target, "🐟 漏网之鱼");
         assert_eq!(report.routing.final_role, "proxy");
@@ -7057,7 +7121,7 @@ rules:
   - GEOIP,CN,DIRECT
   - MATCH,Proxy
 ";
-        let report = inspect_external_content(yaml, Some("yaml")).expect("inspect yaml");
+        let report = inspect_external_content(yaml, Some("yaml"), None).expect("inspect yaml");
         assert_eq!(report.summary.format, "clashYaml");
         assert_eq!(report.summary.final_target, "Proxy");
         assert_eq!(report.routing.final_role, "direct");
@@ -7089,7 +7153,7 @@ rules:
             profile,
             ..Default::default()
         };
-        let report = inspect_dynamic_rule(&rule);
+        let report = inspect_dynamic_rule(&rule, None);
         assert_eq!(report.target_kind, "internal");
         assert_eq!(report.rule_id, "dyn-test");
         assert_eq!(report.summary.final_target, "🐟 漏网之鱼");

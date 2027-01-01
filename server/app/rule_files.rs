@@ -9,7 +9,7 @@ use axum::response::Response;
 use super::{AppState, apply_security_headers, public_error_response};
 use crate::project_rules::Channel;
 use crate::rule_sets::PublicFormat;
-use crate::{aggregation, builtin_rules, project_rules, proxy, rule_center, rule_sets};
+use crate::{aggregation, builtin_rules, project_rules, rule_center, rule_sets};
 
 const TEXT: &str = "text/plain; charset=utf-8";
 const YAML: &str = "text/yaml; charset=utf-8";
@@ -142,11 +142,7 @@ fn link_rule_sets(
 
 fn ini_file(state: &AppState, path: &str, headers: &HeaderMap, peer: IpAddr) -> Option<String> {
     let settings = state.get_settings();
-    let trusted = settings.trust_proxy && state.get_trusted_proxies().contains(peer);
-    let base = rule_center::valid_public_base(&settings).map(str::to_owned).or_else(|| {
-        let origin = proxy::request_origin(headers, trusted)?;
-        proxy::extract_url_origin(&origin)
-    });
+    let base = rule_center::public_rule_base(state, &settings, headers, peer);
     let render = |ini: &str, channel| link_rule_sets(state, ini, base.as_deref(), channel);
     if let Some(filename) = path.strip_prefix(rule_center::RAW_RULE_ROUTE_PREFIX) {
         let id = filename.strip_suffix(".ini")?;

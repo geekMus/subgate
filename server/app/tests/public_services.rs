@@ -94,13 +94,21 @@ async fn public_listener_never_serves_private_snapshots() {
 
 #[tokio::test]
 async fn public_rule_inspection_exposes_only_public_config_and_reports() {
+    fn local_entry(report: &serde_json::Value) -> &serde_json::Value {
+        report["entries"]
+            .as_array().unwrap().iter()
+            .find(|entry| entry["payload"] == "cn-game-cdn-direct")
+            .expect("local ruleset reference")
+    }
+
     let fixture = r#"[custom]
 ruleset=Proxy,[]DOMAIN-SUFFIX,example.org
 ruleset=Proxy,[]FINAL
 custom_proxy_group=Proxy`select`.*
 "#;
-    let (state, public_base, _admin_base, client) = test_admin_state().await;
+    let (state, public_base, admin_base, client) = test_admin_state().await;
     let mut settings = (*state.get_settings()).clone();
+    settings.public_base_url.clear();
     assert!(!settings.remote_configs.is_empty());
     settings.remote_configs[0].label = "公开展示规则".into();
     settings.remote_configs.push(crate::models::RemoteConfigItem {
@@ -169,7 +177,10 @@ custom_proxy_group=Proxy`select`.*
     assert_eq!(report["targetKind"], "internal");
     assert_eq!(report["name"], "公开展示规则");
     assert_eq!(report["status"], "published");
-    assert!(!report["entries"].as_array().unwrap().is_empty());
+    let set_url = format!("{public_base}/rulesets/cn-game-cdn-direct.list");
+    assert_eq!(local_entry(&report)["value"], set_url);
+    assert_eq!(local_entry(&report)["sourceLabel"], set_url);
+    assert!(!report.to_string().contains("ruleset:cn-game-cdn-direct"));
     assert!(report["capabilities"].as_array().unwrap().len() > 3);
 
     for hidden_id in ["dyn-private", "dyn-draft"] {
@@ -182,6 +193,10 @@ custom_proxy_group=Proxy`select`.*
         assert_eq!(hidden.status(), StatusCode::NOT_FOUND, "{hidden_id}");
     }
 
+    let mut settings = (*state.get_settings()).clone();
+    // The host and prefix must not introduce streaming or region tags into the report.
+    settings.public_base_url = "https://netflix.example.test/japan/".into();
+    state.set_settings(settings);
     let local_url_res = client
         .post(format!("{public_base}/api/public/rules/inspect"))
         .json(&json!({ "url": "https://rules.subgate.invalid/__sg/rules/cm-online-full-cf.ini" }))
@@ -193,6 +208,43 @@ custom_proxy_group=Proxy`select`.*
     assert_eq!(local_url_report["targetKind"], "internal");
     assert_eq!(local_url_report["name"], "公开展示规则");
     assert_eq!(local_url_report["status"], "published");
+    assert_eq!(
+        local_entry(&local_url_report)["value"],
+        "https://netflix.example.test/japan/rulesets/cn-game-cdn-direct.list"
+    );
+    assert_eq!(local_entry(&local_url_report)["tags"], local_entry(&report)["tags"]);
+
+    let mut set = state.db.get_rule_set("cn-game-cdn-direct").unwrap().unwrap();
+    set.behavior = "domain".into();
+    set.content = "example.test".into();
+    state.db.upsert_rule_set(&set).unwrap();
+    let draft = "[custom]
+ruleset=DIRECT,ruleset:cn-game-cdn-direct
+ruleset=DIRECT,https://example.test/other.list
+ruleset=DIRECT,[]FINAL
+";
+    let inspect_draft = || client
+        .post(format!("{public_base}/api/public/rules/inspect"))
+        .json(&json!({"content": draft}));
+    let classical_url = "https://netflix.example.test/japan/rulesets/cn-game-cdn-direct.classical.list";
+    let shared: serde_json::Value = inspect_draft().send().await.unwrap().json().await.unwrap();
+    assert_eq!(local_entry(&shared)["value"], classical_url);
+    assert_eq!(shared["entries"][1]["value"], "https://example.test/other.list");
+    assert_eq!(shared["entries"][2]["value"], "FINAL");
+
+    state.db.set_rule_set_sharing(&set.id, false).unwrap();
+    let admin_report: serde_json::Value = client
+        .post(format!("{admin_base}/api/admin/rules/inspect"))
+        .bearer_auth("test-admin-secret")
+        .json(&json!({"content": draft}))
+        .send()
+        .await.unwrap()
+        .json()
+        .await.unwrap();
+    assert_eq!(local_entry(&admin_report)["value"], classical_url);
+    let public_report: serde_json::Value = inspect_draft().send().await.unwrap().json().await.unwrap();
+    assert_eq!(local_entry(&public_report)["value"], "cn-game-cdn-direct");
+    assert!(!public_report.to_string().contains(classical_url));
 
     for hidden_url in [
         "https://rules.subgate.invalid/__sg/rules/dyn-private.ini",
