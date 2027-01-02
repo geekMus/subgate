@@ -186,18 +186,56 @@ impl MmdbAsnField {
     }
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum MmdbPlaceOrText {
+    Map(MmdbPlace),
+    Text(String),
+}
+
+impl MmdbPlaceOrText {
+    fn pick(&self) -> Option<String> {
+        match self {
+            Self::Map(place) => place.names.as_ref().and_then(MmdbNames::pick),
+            Self::Text(s) => {
+                let t = s.trim();
+                (!t.is_empty()).then(|| t.to_string())
+            }
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum MmdbPostalOrText {
+    Map(MmdbPostal),
+    Text(String),
+}
+
+impl MmdbPostalOrText {
+    fn code(&self) -> Option<String> {
+        match self {
+            Self::Map(postal) => postal.code.clone(),
+            Self::Text(s) => {
+                let t = s.trim();
+                (!t.is_empty()).then(|| t.to_string())
+            }
+        }
+    }
+}
+
 #[derive(Debug, Deserialize, Default)]
 struct MmdbCityRecord {
-    city: Option<MmdbPlace>,
+    city: Option<MmdbPlaceOrText>,
     country: Option<MmdbCountryField>,
     registered_country: Option<MmdbCountryField>,
     iso_code: Option<String>,
     country_code: Option<String>,
     country_name: Option<String>,
     location: Option<MmdbLocation>,
-    postal: Option<MmdbPostal>,
+    postal: Option<MmdbPostalOrText>,
     traits: Option<MmdbTraits>,
-    subdivisions: Option<Vec<MmdbPlace>>,
+    subdivisions: Option<Vec<MmdbPlaceOrText>>,
     asn: Option<MmdbAsnField>,
     as_name: Option<String>,
 }
@@ -325,7 +363,14 @@ impl IpGeoResolver {
             .or_else(|| registered.and_then(MmdbCountryField::iso_code))
             .or_else(|| record.iso_code.clone())
             .or_else(|| record.country_code.clone())
-            .map(|c| c.trim().to_ascii_uppercase())
+            .map(|c| {
+                let upper = c.trim().to_ascii_uppercase();
+                if upper == "UK" {
+                    "GB".to_string()
+                } else {
+                    upper
+                }
+            })
             .filter(|c| c.len() == 2 && c.chars().all(|ch| ch.is_ascii_alphabetic()));
         let country_name = country
             .and_then(MmdbCountryField::name)
@@ -341,21 +386,13 @@ impl IpGeoResolver {
             .subdivisions
             .as_ref()
             .and_then(|list| list.first())
-            .and_then(|place| place.names.as_ref())
-            .and_then(MmdbNames::pick);
-        let city = record
-            .city
-            .as_ref()
-            .and_then(|place| place.names.as_ref())
-            .and_then(MmdbNames::pick);
+            .and_then(MmdbPlaceOrText::pick);
+        let city = record.city.as_ref().and_then(MmdbPlaceOrText::pick);
         let timezone = record
             .location
             .as_ref()
             .and_then(|location| location.time_zone.clone());
-        let postal_code = record
-            .postal
-            .as_ref()
-            .and_then(|postal| postal.code.clone());
+        let postal_code = record.postal.as_ref().and_then(MmdbPostalOrText::code);
         let traits = record.traits.as_ref();
         let isp = traits.and_then(|t| t.isp.clone());
         let organization = traits
@@ -499,7 +536,8 @@ impl IpGeoResolver {
 
         // Prefer local MMDB batch lookup first in `local` and `auto` modes so only
         // genuinely missing IPs hit online providers in `auto` mode.
-        if (mode == "local" || (mode == "auto" && !local_path.is_empty())) && !missing.is_empty() {
+        let checked_local = mode == "local" || (mode == "auto" && !local_path.is_empty());
+        if checked_local && !missing.is_empty() {
             let mut still_missing = Vec::new();
             let mut local_saved: Vec<(String, IpGeoInfo, i64)> = Vec::new();
             let saved_at = now_ms();
@@ -549,7 +587,7 @@ impl IpGeoResolver {
                 let local_path = local_path.clone();
                 handles.push(tokio::spawn(async move {
                     let info = resolver
-                        .resolve_public_one(original, key.clone(), &mode, &local_path)
+                        .resolve_public_one(original, key.clone(), &mode, &local_path, checked_local)
                         .await;
                     (key, info)
                 }));
@@ -579,8 +617,9 @@ impl IpGeoResolver {
         key: String,
         mode: &str,
         local_path: &str,
+        skip_local: bool,
     ) -> Option<IpGeoInfo> {
-        if mode == "local" || mode == "auto" {
+        if !skip_local && (mode == "local" || mode == "auto") {
             if let Ok(ip) = key.parse::<IpAddr>()
                 && let Some(geo) = self.lookup_local(&original, ip, local_path)
             {

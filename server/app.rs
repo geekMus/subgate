@@ -297,6 +297,9 @@ impl AppState {
             self.node_geo.clear_cache();
             self.geo.clear_failures();
         }
+        if previous.agg_default_refresh_minutes != next.agg_default_refresh_minutes {
+            crate::aggregation::bump_mutation_gen();
+        }
         let trusted = TrustedProxySet::parse(&next.trusted_proxies).unwrap_or_default();
         {
             let mut guard = self.settings.write().unwrap_or_else(|e| e.into_inner());
@@ -2138,16 +2141,18 @@ async fn public_fallback_handler(
         let db = Arc::clone(&state.db);
         let code_owned = code.clone();
         let renew = settings.short_link_sliding_renewal;
-        let touch_res = tokio::task::spawn_blocking(move || {
-            db.touch_short_link_access(&code_owned, now, renew)
-        })
-        .await;
-        let link = match touch_res {
-            Ok(Ok(crate::db::ShortLinkTouchOutcome::Allowed(link))) => link,
-            Ok(Ok(crate::db::ShortLinkTouchOutcome::LimitReached)) => {
-                return public_error_response(&method, &headers, StatusCode::GONE, &state);
+        let is_head = method == Method::HEAD;
+        // Read first so blocked, invalid, browser-rejected, disabled, or HEAD requests
+        // never consume short-link quota or renew expiry before the target succeeds.
+        let lookup_res = tokio::task::spawn_blocking(move || db.get_short_link_by_code(&code_owned)).await;
+        let link = match lookup_res {
+            Ok(Ok(Some(link))) if link.enabled && link.expires_at > now => {
+                if link.max_access_count.is_some_and(|limit| link.access_count >= limit) {
+                    return public_error_response(&method, &headers, StatusCode::GONE, &state);
+                }
+                link
             }
-            Ok(Ok(crate::db::ShortLinkTouchOutcome::NotFound)) => {
+            Ok(Ok(_)) => {
                 return public_error_response(&method, &headers, StatusCode::NOT_FOUND, &state);
             }
             Ok(Err(_)) | Err(_) => {
@@ -2187,6 +2192,31 @@ async fn public_fallback_handler(
         }
         if target_path != "/sub" {
             return public_error_response(&method, &headers, StatusCode::NOT_FOUND, &state);
+        }
+        if !is_head {
+            let db = Arc::clone(&state.db);
+            let code_owned = code.clone();
+            let touch_res = tokio::task::spawn_blocking(move || {
+                db.touch_short_link_access(&code_owned, now, renew)
+            })
+            .await;
+            match touch_res {
+                Ok(Ok(crate::db::ShortLinkTouchOutcome::Allowed(_))) => {}
+                Ok(Ok(crate::db::ShortLinkTouchOutcome::LimitReached)) => {
+                    return public_error_response(&method, &headers, StatusCode::GONE, &state);
+                }
+                Ok(Ok(crate::db::ShortLinkTouchOutcome::NotFound)) => {
+                    return public_error_response(&method, &headers, StatusCode::NOT_FOUND, &state);
+                }
+                Ok(Err(_)) | Err(_) => {
+                    return public_error_response(
+                        &method,
+                        &headers,
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        &state,
+                    );
+                }
+            }
         }
         // /d aliases are read-only GET/HEAD; never buffer client bodies.
         return handle_guarded_short_link(
@@ -2655,6 +2685,35 @@ async fn handle_agg_public_request(
         .unwrap_or("");
     let output_format =
         crate::aggregation::resolve_output_format(explicit_target.as_deref(), Some(ua));
+    let is_head = method == Method::HEAD;
+    if is_head {
+        let db = Arc::clone(&state.db);
+        let token_owned = raw_token.to_string();
+        let default_refresh = settings.agg_default_refresh_minutes;
+        let prep_res = tokio::task::spawn_blocking(move || {
+            crate::aggregation::prepare_profile_by_token(
+                &db,
+                &token_owned,
+                output_format,
+                default_refresh,
+                &default_name,
+            )
+        })
+        .await;
+        return match prep_res {
+            Ok(Ok(Some(prepared))) => {
+                build_agg_public_response(prepared.output, true, browser_request)
+            }
+            Ok(Ok(None)) => public_error_response(&method, headers, StatusCode::NOT_FOUND, state),
+            Ok(Err(_)) | Err(_) => public_error_response(
+                &method,
+                headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                state,
+            ),
+        };
+    }
+    let renew = settings.short_link_sliding_renewal;
     let serve_res = {
         let db = Arc::clone(&state.db);
         let token_owned = raw_token.to_string();
@@ -2665,6 +2724,18 @@ async fn handle_agg_public_request(
         let short_code_owned = short_code.unwrap_or("").to_string();
         let now = now_ms();
         tokio::task::spawn_blocking(move || {
+            if !short_code_owned.is_empty() {
+                match db.touch_short_link_access(&short_code_owned, now, renew) {
+                    Ok(crate::db::ShortLinkTouchOutcome::Allowed(_)) => {}
+                    Ok(crate::db::ShortLinkTouchOutcome::LimitReached) => {
+                        return Ok(crate::aggregation::ServeProfileOutcome::LimitReached);
+                    }
+                    Ok(crate::db::ShortLinkTouchOutcome::NotFound) => {
+                        return Ok(crate::aggregation::ServeProfileOutcome::NotFound);
+                    }
+                    Err(e) => return Err(e.to_string()),
+                }
+            }
             crate::aggregation::serve_profile_by_token_logged(
                 &db,
                 &token_owned,

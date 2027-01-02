@@ -4557,6 +4557,7 @@ fn append_no_resolve_if_needed(rule: &str) -> String {
     let kind = parts[0].trim();
     if !(kind.eq_ignore_ascii_case("IP-CIDR")
         || kind.eq_ignore_ascii_case("IP-CIDR6")
+        || kind.eq_ignore_ascii_case("IP6-CIDR")
         || kind.eq_ignore_ascii_case("GEOIP")
         || kind.eq_ignore_ascii_case("IP-ASN"))
     {

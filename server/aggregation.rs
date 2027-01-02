@@ -361,7 +361,7 @@ fn current_mutation_gen() -> u64 {
     AGG_MUTATION_GEN.load(Ordering::Relaxed)
 }
 
-fn bump_mutation_gen() {
+pub(crate) fn bump_mutation_gen() {
     AGG_MUTATION_GEN.fetch_add(1, Ordering::Relaxed);
 }
 
@@ -1969,7 +1969,8 @@ async fn enrich_node_regions(state: &AppState, nodes: &mut [StoredNode]) {
     if candidates.is_empty() {
         return;
     }
-    let budget = std::time::Duration::from_millis(crate::node_geo::ENRICH_TIMEOUT_MS);
+    // Leave headroom above the internal deadline so enrich() can return partial results and update cache.
+    let budget = std::time::Duration::from_millis(crate::node_geo::ENRICH_TIMEOUT_MS + 2_000);
     let Ok(enrichment) = tokio::time::timeout(
         budget,
         state.node_geo.enrich(&candidates, &state.geo, &settings),
@@ -1982,7 +1983,7 @@ async fn enrich_node_regions(state: &AppState, nodes: &mut [StoredNode]) {
         if classify_region_full(&node.name).1 != "OTHER" {
             continue;
         }
-        let server_key = node.server.trim().to_ascii_lowercase();
+        let server_key = crate::node_geo::normalize_host_key(&node.server);
         let Some(decision) = enrichment.decisions.get(&server_key) else {
             continue;
         };
@@ -2766,6 +2767,7 @@ fn clash_proxy_from_node(node: &StoredNode) -> Option<(String, Value)> {
     if detail.contains_key("type") {
         if detail.contains_key("port") {
             let mut map = detail.clone();
+            map.remove("sgRegion");
             let kind = map.get("type").and_then(Value::as_str)?.to_ascii_lowercase();
             if !matches!(kind.as_str(), "unknown" | "direct" | "reject") {
                 map.insert("type".into(), Value::String(kind));
@@ -4017,7 +4019,7 @@ pub async fn update_source_handler(
     if let Some(raw_internal) = input.internal_url.as_deref() {
         let trimmed = raw_internal.trim();
         if trimmed.is_empty() {
-            if !current.internal_url.is_empty() && !next.url.trim().is_empty() {
+            if !current.internal_url.is_empty() {
                 url_changed = true;
                 next.internal_url.clear();
             }
@@ -4391,7 +4393,7 @@ pub async fn source_nodes_handler(
             if supported {
                 supported_count += 1;
             }
-            let (region, region_code, _) = classify_region_full(&node.name);
+            let (region, region_code, _) = classify_node_region(node);
             let (network, tls) = source_node_network_and_tls(node, parsed_proxy.as_ref());
             let protocol = parsed_proxy
                 .as_ref()

@@ -1187,6 +1187,9 @@ fn rewrite_document(
             && let Some(members) = map_get_mut(group, "proxies").and_then(Value::as_sequence_mut)
             && remove_members(members, &removed_names)
         {
+            if members.is_empty() {
+                members.push(Value::String("DIRECT".into()));
+            }
             changed = true;
         }
         if region_names_all.contains(&name) || fallback_group_name.as_deref() == Some(name.as_str()) {
@@ -1258,15 +1261,19 @@ fn apply_extra_rules(root: &mut Mapping, extra_rules: &[String]) -> bool {
     if extras.is_empty() {
         return false;
     }
-    if map_get(root, "rules").is_none() {
+    let rule_key = if map_get(root, "rules").is_some() {
+        "rules"
+    } else if map_get(root, "Rule").is_some() {
+        "Rule"
+    } else {
         let values: Vec<Value> = extras
             .into_iter()
             .map(|rule| Value::String(rule.to_string()))
             .collect();
         map_set(root, "rules", Value::Sequence(values));
         return true;
-    }
-    let Some(seq) = map_get_mut(root, "rules").and_then(Value::as_sequence_mut) else {
+    };
+    let Some(seq) = map_get_mut(root, rule_key).and_then(Value::as_sequence_mut) else {
         return false;
     };
     let missing: Vec<Value> = extras
@@ -1469,15 +1476,46 @@ fn remove_output_groups(doc: &mut Value, patterns: &[String]) -> bool {
             .is_none_or(|name| !removed.contains_key(name))
     });
     for group in groups.iter_mut() {
+        let self_name = group
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_default();
         if let Some(members) = group.get_mut("proxies").and_then(Value::as_sequence_mut) {
-            members.retain(|member| {
-                member
-                    .as_str()
-                    .is_none_or(|name| !removed.contains_key(name))
-            });
+            let mut seen = HashSet::new();
+            let mut next = Vec::with_capacity(members.len());
+            for member in members.drain(..) {
+                let resolved = match member.as_str() {
+                    Some(name) => match removed.get(name) {
+                        Some(fallback) => {
+                            if fallback == &self_name {
+                                continue;
+                            }
+                            Value::String(fallback.clone())
+                        }
+                        None => member,
+                    },
+                    None => member,
+                };
+                if let Some(s) = resolved.as_str()
+                    && !seen.insert(s.to_string())
+                {
+                    continue;
+                }
+                next.push(resolved);
+            }
+            if next.is_empty() {
+                next.push(Value::String("DIRECT".into()));
+            }
+            *members = next;
         }
     }
-    if let Some(rules) = map_get_mut(root, "rules").and_then(Value::as_sequence_mut) {
+    let rule_key = if map_get(root, "Rule").is_some() && map_get(root, "rules").is_none() {
+        "Rule"
+    } else {
+        "rules"
+    };
+    if let Some(rules) = map_get_mut(root, rule_key).and_then(Value::as_sequence_mut) {
         for rule in rules.iter_mut() {
             let Some(text) = rule.as_str() else {
                 continue;
@@ -1592,7 +1630,12 @@ fn drop_direct_only_groups(doc: &mut Value, enabled: bool) -> bool {
     if all_removed.is_empty() {
         return false;
     }
-    if let Some(rules) = root.get_mut("rules").and_then(Value::as_sequence_mut) {
+    let rule_key = if root.contains_key("Rule") && !root.contains_key("rules") {
+        "Rule"
+    } else {
+        "rules"
+    };
+    if let Some(rules) = root.get_mut(rule_key).and_then(Value::as_sequence_mut) {
         for rule in rules.iter_mut() {
             let Some(text) = rule.as_str() else {
                 continue;
@@ -1850,7 +1893,12 @@ fn apply_dns_leak_prevention(doc: &mut Value, enabled: bool) -> bool {
     let has_rule_providers = map_get(root, "rule-providers")
         .and_then(Value::as_mapping)
         .is_some();
-    if let Some(rules) = map_get_mut(root, "rules").and_then(Value::as_sequence_mut) {
+    let rule_key = if map_get(root, "Rule").is_some() && map_get(root, "rules").is_none() {
+        "Rule"
+    } else {
+        "rules"
+    };
+    if let Some(rules) = map_get_mut(root, rule_key).and_then(Value::as_sequence_mut) {
         for (idx, rule) in rules.iter_mut().enumerate() {
             let Some(text) = rule.as_str() else {
                 continue;
@@ -1874,6 +1922,7 @@ fn apply_dns_leak_prevention(doc: &mut Value, enabled: bool) -> bool {
             }
             let needs_no_resolve = kind.eq_ignore_ascii_case("IP-CIDR")
                 || kind.eq_ignore_ascii_case("IP-CIDR6")
+                || kind.eq_ignore_ascii_case("IP6-CIDR")
                 || kind.eq_ignore_ascii_case("GEOIP")
                 || kind.eq_ignore_ascii_case("IP-ASN")
                 || (kind.eq_ignore_ascii_case("RULE-SET")
