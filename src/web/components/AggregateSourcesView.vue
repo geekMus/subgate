@@ -4,6 +4,7 @@ import type { AggProfileView, AggSourceInput, AggSourceView } from "@shared/type
 import {
   ChevronRight,
   Clock,
+  FileInput,
   FileText,
   Pencil,
   Plus,
@@ -12,7 +13,6 @@ import {
   Search,
   Server,
   Trash2,
-  Upload,
 } from "lucide-vue-next";
 import { computed, onMounted, reactive, ref } from "vue";
 import { api } from "../api";
@@ -735,7 +735,7 @@ onMounted(() => {
             {{ batchRefreshing ? t("admin.refreshing") : t("sources.refreshAll") }}
           </UiButton>
           <UiButton variant="quiet" size="sm" @click="openImport">
-            <Upload class="h-3.5 w-3.5" />
+            <FileInput class="h-3.5 w-3.5" aria-hidden="true" />
             {{ t("sources.bulkImport") }}
           </UiButton>
           <UiButton variant="primary" size="sm" @click="openCreate">
@@ -805,7 +805,7 @@ onMounted(() => {
           <template #action>
             <div class="flex flex-wrap items-center justify-center gap-2">
               <UiButton variant="quiet" size="sm" @click="openImport">
-                <Upload class="h-3.5 w-3.5" />
+                <FileInput class="h-3.5 w-3.5" aria-hidden="true" />
                 {{ t("sources.bulkImport") }}
               </UiButton>
               <UiButton variant="primary" size="sm" @click="openCreate">
@@ -1099,6 +1099,9 @@ onMounted(() => {
       size="md"
       @update:open="(value) => !value && !importing && (importOpen = false)"
     >
+      <template #icon>
+        <span class="st-head-icon st-head-icon--blue" aria-hidden="true"><FileInput class="h-4 w-4" /></span>
+      </template>
       <form id="agg-import-form" class="space-y-4" @submit.prevent="submitImport">
         <el-alert v-if="importError" :title="importError" type="error" :closable="false" show-icon class="st-el-alert" />
         <div>
@@ -1133,6 +1136,7 @@ onMounted(() => {
           :disabled="parsedImportEntries.length === 0"
           :loading="importing"
         >
+          <FileInput v-if="!importing" class="h-3.5 w-3.5" aria-hidden="true" />
           {{ importing ? t("admin.importing") : t("sources.importCount", { count: parsedImportEntries.length }) }}
         </UiButton>
       </template>

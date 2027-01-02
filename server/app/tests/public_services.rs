@@ -177,6 +177,11 @@ custom_proxy_group=Proxy`select`.*
     assert_eq!(report["targetKind"], "internal");
     assert_eq!(report["name"], "公开展示规则");
     assert_eq!(report["status"], "published");
+    let policies = report["summary"]["dynamicPolicy"]["items"]
+        .as_array()
+        .unwrap();
+    assert!(policies.iter().any(|item| item["id"] == "regionGroups"));
+    assert!(policies.iter().any(|item| item["id"] == "preventDnsLeak"));
     let set_url = format!("{public_base}/rulesets/cn-game-cdn-direct.list");
     assert_eq!(local_entry(&report)["value"], set_url);
     assert_eq!(local_entry(&report)["sourceLabel"], set_url);
@@ -208,6 +213,10 @@ custom_proxy_group=Proxy`select`.*
     assert_eq!(local_url_report["targetKind"], "internal");
     assert_eq!(local_url_report["name"], "公开展示规则");
     assert_eq!(local_url_report["status"], "published");
+    assert_eq!(
+        local_url_report["summary"]["dynamicPolicy"],
+        report["summary"]["dynamicPolicy"]
+    );
     assert_eq!(
         local_entry(&local_url_report)["value"],
         "https://netflix.example.test/japan/rulesets/cn-game-cdn-direct.list"
@@ -270,6 +279,8 @@ ruleset=DIRECT,[]FINAL
     assert_eq!(external["targetKind"], "external");
     assert_eq!(external["name"], "外部测试");
     assert_eq!(external["summary"]["format"], "ini");
+    assert!(external["summary"].get("dynamicPolicy").is_none());
+    assert_eq!(external["summary"]["dynamicFeatures"], json!([]));
 
     let invalid = client
         .post(format!("{public_base}/api/public/rules/inspect"))
@@ -301,6 +312,72 @@ ruleset=DIRECT,[]FINAL
             .status(),
         StatusCode::NOT_FOUND
     );
+}
+
+#[tokio::test]
+async fn inspect_unsaved_policy_is_admin_only_and_does_not_change_published_rules() {
+    let (state, public_base, admin_base, client) = test_admin_state().await;
+    let saved = state.get_settings();
+    let mut draft = saved.dynamic_rules[0].clone();
+    draft.profile.region_groups_enabled = false;
+    draft.profile.auto_rename_nodes = true;
+    draft.profile.node_rename_style = crate::region_policy::NodeRenameStyle::EntryPrefix;
+    draft.profile.prevent_dns_leak = false;
+    draft.profile.drop_direct_only_groups = false;
+    let input = json!({"draft": {"name": "Unsaved", "spec": draft.spec, "profile": draft.profile}});
+    let report = client
+        .post(format!("{admin_base}/api/admin/rules/inspect"))
+        .bearer_auth("test-admin-secret")
+        .json(&input)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<serde_json::Value>()
+        .await
+        .unwrap();
+    assert_eq!(report["name"], "Unsaved");
+    assert_eq!(report["status"], "draft");
+    assert_eq!(
+        report["summary"]["dynamicFeatures"],
+        json!(["nodeEntryPrefix"])
+    );
+    assert_eq!(
+        report["summary"]["dynamicPolicy"]["items"][0]["id"],
+        "nodeEntryPrefix"
+    );
+    assert_eq!(state.get_settings().dynamic_rules, saved.dynamic_rules);
+
+    let denied = client
+        .post(format!("{public_base}/api/public/rules/inspect"))
+        .json(&input)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(denied.status(), StatusCode::BAD_REQUEST);
+
+    let mut settings = (*saved).clone();
+    settings.builtin_rules_enabled = true;
+    settings.rule_postprocess = draft.profile;
+    settings.rule_postprocess.extra_rules = vec!["DOMAIN,private.example.test,DIRECT".into()];
+    state.set_settings(settings);
+    let legacy = client
+        .post(format!("{public_base}/api/public/rules/inspect"))
+        .json(&json!({"url": "/__sg/rules/subgate-online-full-cf.ini"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<serde_json::Value>()
+        .await
+        .unwrap();
+    assert_eq!(
+        legacy["summary"]["dynamicFeatures"],
+        json!(["nodeEntryPrefix", "extraRules"])
+    );
+    assert!(!legacy.to_string().contains("private.example.test"));
 }
 
 #[tokio::test]

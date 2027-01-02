@@ -1181,106 +1181,73 @@ fn migrate_default_direct_rule_set(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-const MIGRATE_DEFAULT_RULE_NAME_FLAG: &str = "migration.default_rule_name.v3";
+const MIGRATE_DEFAULT_RULE_NAME_FLAG: &str = "migration.default_rule_name.v4";
 
-/// One-time migration: rename the seeded default rule from the historical
-/// "Subgate 通用规则" / "CM 动态增强规则" to the current display name.
-/// User-customized names and descriptions are kept.
+/// Refresh only known preset text. Keep user edits, unknown fields and revision snapshots intact.
 fn migrate_default_rule_display_name(conn: &Connection) -> rusqlite::Result<()> {
-    let done: Option<String> = conn
-        .query_row(
-            "SELECT value FROM settings WHERE key = ?1",
-            [MIGRATE_DEFAULT_RULE_NAME_FLAG],
-            |row| row.get(0),
-        )
-        .ok();
-    if done.as_deref() == Some("true") {
+    use crate::project_rules::{Channel, route_id};
+    use crate::rule_center::{self, LEGACY_DEFAULT_RULE_DESCRIPTIONS, LEGACY_DEFAULT_RULE_NAMES};
+
+    if conn
+        .prepare("SELECT 1 FROM settings WHERE key = ?1 AND value = 'true'")?
+        .exists([MIGRATE_DEFAULT_RULE_NAME_FLAG])?
+    {
         return Ok(());
     }
-    let now = now_ms();
-    let legacy_names = crate::rule_center::LEGACY_DEFAULT_RULE_NAMES;
-    let legacy_descriptions = crate::rule_center::LEGACY_DEFAULT_RULE_DESCRIPTIONS;
-    let is_legacy_name = |value: &str| legacy_names.contains(&value);
-    let next_name = crate::rule_center::default_rule_name();
-    let next_description = crate::rule_center::default_rule_description();
-
-    let rules_raw: Option<String> = conn
-        .query_row(
-            "SELECT value FROM settings WHERE key = 'dynamicRules'",
-            [],
-            |row| row.get(0),
-        )
-        .ok();
-    if let Some(raw) = rules_raw
-        && let Ok(mut rules) = serde_json::from_str::<Vec<crate::rule_center::DynamicRule>>(&raw)
-    {
-        let mut changed = false;
-        for rule in &mut rules {
-            if rule.id != crate::rule_center::default_rule_id() {
-                continue;
+    let tx = conn.unchecked_transaction()?;
+    let mut rules = preset_ids::setting(&tx, "dynamicRules")?;
+    let mut configs = preset_ids::setting(&tx, "remoteConfigs")?;
+    let mut rules_changed = false;
+    let mut configs_changed = false;
+    for channel in [Channel::Stable, Channel::Test] {
+        let id = route_id(rule_center::default_rule_id(), channel);
+        let name = channel.display_name(rule_center::default_rule_name());
+        let is_legacy = |label: &serde_json::Value| {
+            let label = label.as_str().unwrap_or_default();
+            label != name
+                && LEGACY_DEFAULT_RULE_NAMES.iter().any(|old| {
+                    label == channel.display_name(old)
+                        || (channel == Channel::Test && label == format!("{}（测试版）", old))
+                })
+        };
+        for rule in rules.iter_mut().filter(|rule| rule["id"] == id) {
+            if is_legacy(&rule["name"]) {
+                rule["name"] = name.clone().into();
+                rules_changed = true;
             }
-            if is_legacy_name(&rule.name) {
-                rule.name = next_name.to_string();
-                changed = true;
+            let description = rule["description"].as_str().unwrap_or_default();
+            if LEGACY_DEFAULT_RULE_DESCRIPTIONS.contains(&description) {
+                rule["description"] = rule_center::default_rule_description().into();
+                rules_changed = true;
             }
-            if legacy_descriptions.contains(&rule.description.as_str()) {
-                rule.description = next_description.to_string();
-                changed = true;
-            }
-            if rule.source.kind == "default" && is_legacy_name(&rule.source.label) {
-                rule.source.label = next_name.to_string();
-                changed = true;
+            if rule["source"]["kind"] == "default" && is_legacy(&rule["source"]["label"]) {
+                rule["source"]["label"] = name.clone().into();
+                rules_changed = true;
             }
         }
-        if changed
-            && let Ok(updated) = serde_json::to_string(&rules)
+        for item in configs
+            .iter_mut()
+            .filter(|item| item["dynamicRuleId"] == id)
         {
-            conn.execute(
-                "INSERT INTO settings (key, value, updated_at) VALUES ('dynamicRules', ?1, ?2)
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-                rusqlite::params![updated, now],
-            )?;
+            if is_legacy(&item["label"])
+                || item["label"].as_str().is_some_and(|s| s.trim().is_empty())
+            {
+                item["label"] = name.clone().into();
+                configs_changed = true;
+            }
         }
     }
-
-    let configs_raw: Option<String> = conn
-        .query_row(
-            "SELECT value FROM settings WHERE key = 'remoteConfigs'",
-            [],
-            |row| row.get(0),
-        )
-        .ok();
-    if let Some(raw) = configs_raw
-        && let Ok(mut items) =
-            serde_json::from_str::<Vec<crate::models::RemoteConfigItem>>(&raw)
-    {
-        let mut changed = false;
-        for item in &mut items {
-            if item.dynamic_rule_id.as_deref() != Some(crate::rule_center::default_rule_id()) {
-                continue;
-            }
-            if is_legacy_name(&item.label) || item.label.trim().is_empty() {
-                item.label = next_name.to_string();
-                changed = true;
-            }
-        }
-        if changed
-            && let Ok(updated) = serde_json::to_string(&items)
-        {
-            conn.execute(
-                "INSERT INTO settings (key, value, updated_at) VALUES ('remoteConfigs', ?1, ?2)
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-                rusqlite::params![updated, now],
-            )?;
-        }
+    if rules_changed {
+        preset_ids::save(&tx, "dynamicRules", &rules)?;
     }
-
-    conn.execute(
-        "INSERT INTO settings (key, value, updated_at) VALUES (?1, 'true', ?2)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-        rusqlite::params![MIGRATE_DEFAULT_RULE_NAME_FLAG, now],
+    if configs_changed {
+        preset_ids::save(&tx, "remoteConfigs", &configs)?;
+    }
+    tx.execute(
+        "INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES (?1, 'true', ?2)",
+        params![MIGRATE_DEFAULT_RULE_NAME_FLAG, now_ms()],
     )?;
-    Ok(())
+    tx.commit()
 }
 
 const MIGRATE_DEFAULT_SUBSCRIPTION_NAME_FLAG: &str = "migration.default_subscription_name.v1";
@@ -5696,6 +5663,64 @@ mod tests {
             reloaded.dynamic_rules[0].description,
             crate::rule_center::default_rule_description()
         );
+    }
+
+    #[test]
+    fn cm_display_migration_upgrades_v3_channels_and_keeps_edits() {
+        use serde_json::json;
+
+        let db = GuardDatabase::open(":memory:").unwrap();
+        let conn = db.write_guard();
+        let name = "基于 CM_Online_Full_CF 动态增强规则";
+        let description =
+            "CM_Online_Full_CF（ACL4SSR Online Full CF）静态基座加网关动态调整的预设规则";
+        let stable = "cm-online-full-cf";
+        let dev = "cm-online-full-cf--dev";
+        let custom = json!({"id":"other", "name":"CM_Online_Full_CF"});
+        let rules = json!([
+            {"id":stable, "name":"CM_Online_Full_CF", "description":"我的描述", "custom":true},
+            {"id":dev, "name":"CM_Online_Full_CF（开发版）",
+             "description":"基于 ACL4SSR Online Full CF，覆盖常用服务、国内直连和海外代理分流。",
+             "source":{"kind":"remote", "label":dev}},
+            custom
+        ]);
+        let configs = json!([
+            {"dynamicRuleId":stable, "label":"我的公开名称"},
+            {"dynamicRuleId":dev, "label":"CM_Online_Full_CF（开发版）"}
+        ]);
+        conn.execute(
+            "DELETE FROM settings WHERE key = ?1",
+            [MIGRATE_DEFAULT_RULE_NAME_FLAG],
+        )
+        .unwrap();
+        for (key, value) in [
+            ("migration.default_rule_name.v3", json!(true)),
+            ("dynamicRules", rules),
+            ("remoteConfigs", configs),
+        ] {
+            conn.execute(
+                "INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES (?1, ?2, 0)",
+                params![key, value.to_string()],
+            )
+            .unwrap();
+        }
+        migrate_default_rule_display_name(&conn).unwrap();
+        let mut rules = preset_ids::setting(&conn, "dynamicRules").unwrap();
+        assert_eq!(rules[0]["name"], name);
+        assert_eq!(rules[0]["description"], "我的描述");
+        assert_eq!(rules[0]["custom"], true);
+        assert_eq!(rules[1]["name"], format!("{name}（开发版）"));
+        assert_eq!(rules[1]["description"], description);
+        assert_eq!(rules[1]["source"]["label"], dev);
+        assert_eq!(rules[2], custom);
+        let configs = preset_ids::setting(&conn, "remoteConfigs").unwrap();
+        assert_eq!(configs[0]["label"], "我的公开名称");
+        assert_eq!(configs[1]["label"], rules[1]["name"]);
+
+        rules[0]["name"] = "CM_Online_Full_CF".into();
+        preset_ids::save(&conn, "dynamicRules", &rules).unwrap();
+        migrate_default_rule_display_name(&conn).unwrap();
+        assert_eq!(preset_ids::setting(&conn, "dynamicRules").unwrap(), rules);
     }
 
     #[test]

@@ -13,6 +13,7 @@ import {
   ChevronRight,
   CircleAlert,
   FileCode2,
+  FileOutput,
   KeyRound,
   Layers,
   Pencil,
@@ -21,7 +22,6 @@ import {
   RotateCcw,
   Search,
   Server,
-  Share2,
   Shuffle,
   Trash2,
 } from "lucide-vue-next";
@@ -1011,7 +1011,7 @@ onMounted(() => {
           <!-- Separated subtle footer -->
           <footer class="st-agg-card__foot">
             <UiButton variant="soft" size="sm" @click="openExport(profile)">
-              <Share2 class="h-3.5 w-3.5" />
+              <FileOutput class="h-3.5 w-3.5" aria-hidden="true" />
               {{ t("profiles.export") }}
             </UiButton>
             <div class="flex flex-wrap items-center gap-0.5">

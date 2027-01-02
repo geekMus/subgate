@@ -10,6 +10,9 @@ use crate::region_groups::{
 };
 use crate::regions::{self, RegionDef};
 
+mod inspection;
+pub(crate) use inspection::PolicyInspection;
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SelectorPolicyProfile {
@@ -66,7 +69,9 @@ fn node_trait_rules() -> &'static [NodeTraitRule] {
     DATA.get_or_init(|| serde_json::from_str(include_str!("node_traits.json")).unwrap_or_default())
 }
 
-/// 从原始节点名提取至多两个优质关键词（按词表优先级）。
+const MAX_NODE_TRAITS: usize = 2;
+
+/// 从原始节点名提取优质关键词（按词表优先级）。
 pub(crate) fn extract_node_traits(name: &str) -> Vec<&'static str> {
     let lower = name.to_lowercase();
     let mut hits: Vec<&'static str> = Vec::new();
@@ -79,8 +84,16 @@ pub(crate) fn extract_node_traits(name: &str) -> Vec<&'static str> {
             hits.push(rule.label.as_str());
         }
     }
-    hits.truncate(2);
+    hits.truncate(MAX_NODE_TRAITS);
     hits
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum NodeRenameStyle {
+    #[default]
+    Numbered,
+    EntryPrefix,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -88,6 +101,8 @@ pub(crate) fn extract_node_traits(name: &str) -> Vec<&'static str> {
 pub struct RulePostprocessProfile {
     pub base_source: String,
     pub upstream_url: String,
+    /// 已有规则默认按服务器 IP 分组，节点重命名由独立开关控制。
+    pub region_groups_enabled: bool,
     pub region_naming_format: String,
     pub region_fallback_name: String,
     pub region_fallback_enabled: bool,
@@ -106,7 +121,9 @@ pub struct RulePostprocessProfile {
     pub prevent_dns_leak: bool,
     /// 按节点真实服务器 IP 归属地自动重命名节点（默认关闭）。
     pub auto_rename_nodes: bool,
-    /// 自动重命名时从原节点名保留最多两个特性词（如「家宽」「专线」）。
+    /// 旧规则沿用地区编号，也可只在原名前标明入口地区。
+    pub node_rename_style: NodeRenameStyle,
+    /// 地区编号时从原节点名保留最多两个特性词（如「家宽」「专线」）。
     #[serde(default = "default_true")]
     pub node_rename_keep_traits: bool,
 }
@@ -117,6 +134,7 @@ impl Default for RulePostprocessProfile {
         Self {
             base_source: "builtin".into(),
             upstream_url: String::new(),
+            region_groups_enabled: true,
             region_naming_format: if data.group_name_format.trim().is_empty() {
                 "{flag} {name}".into()
             } else {
@@ -133,6 +151,7 @@ impl Default for RulePostprocessProfile {
             drop_direct_only_groups: true,
             prevent_dns_leak: true,
             auto_rename_nodes: false,
+            node_rename_style: NodeRenameStyle::Numbered,
             node_rename_keep_traits: true,
         }
     }
@@ -279,6 +298,7 @@ impl GeoDecision {
 pub struct RegionPolicyConfig {
     pub priority: Vec<String>,
     pub geo_enabled: bool,
+    pub region_groups_enabled: bool,
     pub naming_format: String,
     pub fallback_name: String,
     pub fallback_enabled: bool,
@@ -290,6 +310,7 @@ pub struct RegionPolicyConfig {
     pub drop_direct_only_groups: bool,
     pub prevent_dns_leak: bool,
     pub auto_rename_nodes: bool,
+    pub node_rename_style: NodeRenameStyle,
     pub node_rename_keep_traits: bool,
 }
 
@@ -298,6 +319,7 @@ impl Default for RegionPolicyConfig {
         Self {
             priority: Vec::new(),
             geo_enabled: true,
+            region_groups_enabled: true,
             naming_format: String::new(),
             fallback_name: String::new(),
             fallback_enabled: true,
@@ -309,7 +331,35 @@ impl Default for RegionPolicyConfig {
             drop_direct_only_groups: false,
             prevent_dns_leak: false,
             auto_rename_nodes: false,
+            node_rename_style: NodeRenameStyle::Numbered,
             node_rename_keep_traits: true,
+        }
+    }
+}
+
+impl RegionPolicyConfig {
+    /// Conversion and inspection resolve the same per-rule and site-wide settings.
+    pub(crate) fn from_profile(
+        profile: &RulePostprocessProfile,
+        settings: &crate::models::RuntimeSettings,
+    ) -> Self {
+        Self {
+            priority: settings.region_priority.clone(),
+            geo_enabled: crate::node_geo::lookup_enabled(settings),
+            region_groups_enabled: profile.region_groups_enabled,
+            naming_format: profile.region_naming_format.clone(),
+            fallback_name: profile.region_fallback_name.clone(),
+            fallback_enabled: profile.region_fallback_enabled,
+            prune_unused: profile.region_prune_unused,
+            group_template: Some(profile.region_group_template.clone()),
+            selectors: Some(profile.region_selectors.clone()),
+            extra_rules: profile.extra_rules.clone(),
+            removed_groups: profile.removed_groups.clone(),
+            drop_direct_only_groups: profile.drop_direct_only_groups,
+            prevent_dns_leak: profile.prevent_dns_leak,
+            auto_rename_nodes: profile.auto_rename_nodes,
+            node_rename_style: profile.node_rename_style,
+            node_rename_keep_traits: profile.node_rename_keep_traits,
         }
     }
 }
@@ -538,14 +588,14 @@ fn parse_proxies(root: &Mapping, key: &str) -> Option<Vec<ProxyEntry>> {
     Some(out)
 }
 
-fn unique_group_name(base: &str, used: &HashSet<String>) -> String {
-    if !used.contains(base) {
-        return base.to_string();
+fn reserve_name(base: String, used: &mut HashSet<String>, separator: &str) -> String {
+    if used.insert(base.clone()) {
+        return base;
     }
     let mut index = 2usize;
     loop {
-        let candidate = format!("{base} {index}");
-        if !used.contains(&candidate) {
+        let candidate = format!("{base}{separator}{index}");
+        if used.insert(candidate.clone()) {
             return candidate;
         }
         index += 1;
@@ -662,6 +712,148 @@ fn remove_members(members: &mut Vec<Value>, removed: &HashSet<String>) -> bool {
     members.len() != before
 }
 
+fn node_display_names(
+    proxies: &[ProxyEntry],
+    locations: &[Option<&RegionDef>],
+    cfg: &RegionPolicyConfig,
+) -> Vec<String> {
+    if cfg.node_rename_style == NodeRenameStyle::EntryPrefix {
+        return proxies
+            .iter()
+            .zip(locations)
+            .map(|(proxy, location)| {
+                let Some(region) = location else {
+                    return proxy.name.clone();
+                };
+                let prefix = format!("{} {}入口 · ", region.flag, region.name_zh);
+                if proxy.name.starts_with(&prefix) {
+                    proxy.name.clone()
+                } else {
+                    format!("{prefix}{}", proxy.name)
+                }
+            })
+            .collect();
+    }
+
+    let prefixes: Vec<String> = locations
+        .iter()
+        .map(|location| {
+            location
+                .map(|region| format!("{} {}", region.flag, region.name_zh))
+                .unwrap_or_else(|| "🌐 节点".to_string())
+        })
+        .collect();
+    let mut totals = HashMap::<&str, usize>::new();
+    for prefix in &prefixes {
+        *totals.entry(prefix).or_default() += 1;
+    }
+    let mut counters = HashMap::<&str, usize>::new();
+    let mut names = Vec::with_capacity(proxies.len());
+    for (proxy, prefix) in proxies.iter().zip(&prefixes) {
+        let counter = counters.entry(prefix).or_default();
+        *counter += 1;
+        let width = totals[prefix.as_str()].to_string().len().max(2);
+        let mut name = format!("{prefix} {:0width$}", *counter);
+        if cfg.node_rename_keep_traits {
+            let traits = extract_node_traits(&proxy.name);
+            if !traits.is_empty() {
+                name.push_str(" · ");
+                name.push_str(&traits.join(" · "));
+            }
+        }
+        names.push(name);
+    }
+    names
+}
+
+fn apply_node_names(
+    root: &mut Mapping,
+    proxy_key: &str,
+    group_key: &str,
+    proxies: &mut [ProxyEntry],
+    names: Vec<String>,
+) -> bool {
+    let mut used: HashSet<String> = [
+        "DIRECT",
+        "REJECT",
+        "REJECT-DROP",
+        "PASS",
+        "GLOBAL",
+        "COMPATIBLE",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    if let Some(groups) = map_get(root, group_key).and_then(Value::as_sequence) {
+        used.extend(
+            groups
+                .iter()
+                .filter_map(|group| group.get("name")?.as_str().map(str::to_owned)),
+        );
+    }
+    // Reserve unchanged labels first so an annotated name cannot displace one.
+    for (proxy, name) in proxies.iter().zip(&names) {
+        if *name == proxy.name {
+            used.insert(name.clone());
+        }
+    }
+    let mut renamed = HashMap::new();
+    for (proxy, name) in proxies.iter_mut().zip(names) {
+        if name == proxy.name {
+            continue;
+        }
+        let name = reserve_name(name, &mut used, "-");
+        let original = std::mem::replace(&mut proxy.name, name.clone());
+        renamed.insert(original, name);
+    }
+    if renamed.is_empty() {
+        return false;
+    }
+
+    let update_name = |value: &mut Value| {
+        if let Some(old) = value.as_str()
+            && let Some(name) = renamed.get(old.trim())
+        {
+            *value = Value::String(name.clone());
+        }
+    };
+    if let Some(nodes) = map_get_mut(root, proxy_key).and_then(Value::as_sequence_mut) {
+        for name in nodes.iter_mut().filter_map(|node| node.get_mut("name")) {
+            update_name(name);
+        }
+    }
+    if let Some(groups) = map_get_mut(root, group_key).and_then(Value::as_sequence_mut) {
+        for group in groups {
+            if let Some(members) = group.get_mut("proxies").and_then(Value::as_sequence_mut) {
+                members.iter_mut().for_each(update_name);
+            }
+        }
+    }
+    let rule_key = if map_get(root, "rules").is_some() {
+        "rules"
+    } else {
+        "Rule"
+    };
+    if let Some(rules) = map_get_mut(root, rule_key).and_then(Value::as_sequence_mut) {
+        for rule in rules {
+            let Some(text) = rule.as_str() else {
+                continue;
+            };
+            let mut parts: Vec<&str> = text.split(',').collect();
+            if parts.len() < 2 {
+                continue;
+            }
+            let idx = rule_target_index(&parts);
+            if let Some(name) = renamed.get(parts[idx].trim()) {
+                parts[idx] = name;
+                *rule = Value::String(parts.join(","));
+            }
+        }
+    }
+    rewrite_dns_group_refs(root, &renamed);
+    true
+}
+
 fn rewrite_document(
     doc: &mut Value,
     geo_by_server: &HashMap<String, GeoDecision>,
@@ -678,6 +870,9 @@ fn rewrite_document(
     } else {
         return Err("no_groups".into());
     };
+    if !cfg.region_groups_enabled && !cfg.auto_rename_nodes {
+        return Ok(false);
+    }
     let mut proxies = match parse_proxies(root, proxy_key) {
         Some(items) => items,
         None => return Ok(false),
@@ -686,171 +881,61 @@ fn rewrite_document(
         return Ok(false);
     }
 
-    let mut rename_changed = false;
-    let existing_group_names: HashSet<String> = map_get(root, group_key)
-        .and_then(Value::as_sequence)
-        .map(|seq| {
-            seq.iter()
-                .filter_map(|g| g.get("name").and_then(Value::as_str))
-                .map(str::to_string)
-                .collect()
+    // Use the same high-confidence location for the displayed name and group membership.
+    let locations: Vec<_> = proxies
+        .iter()
+        .map(|proxy| {
+            proxy
+                .server
+                .as_deref()
+                .filter(|_| cfg.geo_enabled)
+                .and_then(|server| geo_by_server.get(server))
+                .filter(|geo| geo.confidence == GeoConfidence::High)
+                .and_then(|geo| geo.iso2.as_deref())
+                .and_then(regions::region_by_iso2)
         })
-        .unwrap_or_default();
-    if cfg.auto_rename_nodes {
-        let prefixes: Vec<String> = proxies
-            .iter()
-            .map(|proxy| {
-                proxy
-                    .server
-                    .as_deref()
-                    .filter(|_| cfg.geo_enabled)
-                    .and_then(|server| geo_by_server.get(server))
-                    .filter(|geo| geo.confidence == GeoConfidence::High)
-                    .and_then(|geo| geo.iso2.as_deref())
-                    .and_then(regions::region_by_iso2)
-                    .map(|region| format!("{} {}", region.flag, region.name_zh))
-                    .unwrap_or_else(|| "🌐 节点".to_string())
-            })
-            .collect();
-        let mut totals: HashMap<String, usize> = HashMap::new();
-        for prefix in &prefixes {
-            *totals.entry(prefix.clone()).or_default() += 1;
-        }
-        let mut counters: HashMap<String, usize> = HashMap::new();
-        let mut used: HashSet<String> = HashSet::from([
-            "DIRECT".to_string(),
-            "REJECT".to_string(),
-            "REJECT-DROP".to_string(),
-            "PASS".to_string(),
-            "GLOBAL".to_string(),
-            "COMPATIBLE".to_string(),
-        ]);
-        for name in &existing_group_names {
-            used.insert(name.clone());
-        }
-        let mut rename_map: HashMap<String, String> = HashMap::new();
-        let mut new_names: Vec<String> = Vec::with_capacity(proxies.len());
-        for (proxy, prefix) in proxies.iter().zip(prefixes.iter()) {
-            let counter = counters.entry(prefix.clone()).or_insert(0);
-            *counter += 1;
-            let width = totals
-                .get(prefix)
-                .copied()
-                .unwrap_or(1)
-                .to_string()
-                .len()
-                .max(2);
-            let mut base = format!("{prefix} {:0width$}", *counter);
-            if cfg.node_rename_keep_traits {
-                let traits = extract_node_traits(&proxy.name);
-                if !traits.is_empty() {
-                    base.push_str(" · ");
-                    base.push_str(&traits.join(" · "));
-                }
-            }
-            let mut candidate = base.clone();
-            let mut suffix = 2usize;
-            while used.contains(&candidate) {
-                candidate = format!("{base}-{suffix}");
-                suffix += 1;
-            }
-            used.insert(candidate.clone());
-            if candidate != proxy.name {
-                rename_map.insert(proxy.name.clone(), candidate.clone());
-            }
-            new_names.push(candidate);
-        }
-        if !rename_map.is_empty() {
-            rename_changed = true;
-            if let Some(seq) = map_get_mut(root, proxy_key).and_then(Value::as_sequence_mut) {
-                for (item, new_name) in seq.iter_mut().zip(new_names.iter()) {
-                    if let Some(map) = item.as_mapping_mut() {
-                        map_set(map, "name", Value::String(new_name.clone()));
-                    }
-                }
-            }
-            for (proxy, new_name) in proxies.iter_mut().zip(new_names) {
-                proxy.name = new_name;
-            }
-            if let Some(groups_seq) = map_get_mut(root, group_key).and_then(Value::as_sequence_mut) {
-                for group in groups_seq.iter_mut() {
-                    if let Some(members) =
-                        group.get_mut("proxies").and_then(Value::as_sequence_mut)
-                    {
-                        for member in members.iter_mut() {
-                            if let Some(old) = member.as_str()
-                                && let Some(new_name) = rename_map.get(old)
-                            {
-                                *member = Value::String(new_name.clone());
-                            }
-                        }
-                    }
-                }
-            }
-            let rule_key = if map_get(root, "rules").is_some() {
-                Some("rules")
-            } else if map_get(root, "Rule").is_some() {
-                Some("Rule")
-            } else {
-                None
-            };
-            if let Some(rk) = rule_key
-                && let Some(rules_seq) = map_get_mut(root, rk).and_then(Value::as_sequence_mut)
-            {
-                for rule in rules_seq.iter_mut() {
-                    let Some(text) = rule.as_str() else {
-                        continue;
-                    };
-                    let mut parts: Vec<&str> = text.split(',').collect();
-                    if parts.len() < 2 {
-                        continue;
-                    }
-                    let idx = rule_target_index(&parts);
-                    let target = parts[idx].trim();
-                    if let Some(new_name) = rename_map.get(target) {
-                        parts[idx] = new_name.as_str();
-                        *rule = Value::String(parts.join(","));
-                    }
-                }
-            }
-        }
+        .collect();
+    for region in locations.iter().flatten() {
+        report.source_counts.server_geo += 1;
+        *report
+            .country_counts
+            .entry(region.iso2.clone())
+            .or_default() += 1;
     }
+    report.unmatched = proxies.len() as u32 - report.source_counts.server_geo;
+    report.source_counts.fallback = report.unmatched;
 
+    let rename_changed = if cfg.auto_rename_nodes {
+        let names = node_display_names(&proxies, &locations, cfg);
+        apply_node_names(root, proxy_key, group_key, &mut proxies, names)
+    } else {
+        false
+    };
+    if !cfg.region_groups_enabled {
+        return Ok(rename_changed);
+    }
     let proxy_names: HashSet<String> = proxies.iter().map(|proxy| proxy.name.clone()).collect();
-
     let mut nodes_by_iso: HashMap<&'static str, Vec<String>> = HashMap::new();
     let mut region_defs: HashMap<&'static str, &'static RegionDef> = HashMap::new();
     let mut fallback_nodes: Vec<String> = Vec::new();
-    for proxy in &proxies {
-        // Labels identify members, never their region. A low-confidence lookup
-        // (e.g. a CDN or mixed DNS answers) must not bring name guessing back.
-        let region = proxy.server.as_deref()
-            .filter(|_| cfg.geo_enabled)
-            .and_then(|server| geo_by_server.get(server))
-            .filter(|geo| geo.confidence == GeoConfidence::High)
-            .and_then(|geo| geo.iso2.as_deref())
-            .and_then(regions::region_by_iso2);
-        if let Some(region) = region {
+    for (proxy, location) in proxies.iter().zip(locations) {
+        if let Some(region) = location {
             let key = region.iso2.as_str();
-            report.source_counts.server_geo += 1;
-            *report.country_counts.entry(region.iso2.clone()).or_insert(0) += 1;
             nodes_by_iso.entry(key).or_default().push(proxy.name.clone());
             region_defs.insert(key, region);
         } else {
             fallback_nodes.push(proxy.name.clone());
         }
     }
-    report.unmatched = fallback_nodes.len() as u32;
-    report.source_counts.fallback = report.unmatched;
 
     let groups: Vec<Value> = {
         let Some(seq) = map_get_mut(root, group_key).and_then(Value::as_sequence_mut) else {
-            return Ok(false);
+            return Ok(rename_changed);
         };
         std::mem::take(seq)
     };
     if groups.is_empty() {
-        return Ok(false);
+        return Ok(rename_changed);
     }
 
     let mut metas: Vec<Option<GroupMeta>> = Vec::with_capacity(groups.len());
@@ -964,8 +1049,7 @@ fn rewrite_document(
     let mut new_region_names: HashSet<String> = HashSet::new();
     for (region, members) in new_regions {
         let base = format_region_group_name(region, &naming_format);
-        let name = unique_group_name(&base, &used_names);
-        used_names.insert(name.clone());
+        let name = reserve_name(base, &mut used_names, " ");
         new_region_names.insert(name.clone());
         new_groups.push((
             name.clone(),
@@ -973,8 +1057,7 @@ fn rewrite_document(
         ));
     }
     if cfg.fallback_enabled && !fallback_nodes.is_empty() && fallback_group_name.is_none() {
-        let name = unique_group_name(&fallback_display_name, &used_names);
-        used_names.insert(name.clone());
+        let name = reserve_name(fallback_display_name, &mut used_names, " ");
         fallback_group_name = Some(name.clone());
         new_groups.push((
             name.clone(),
@@ -1163,9 +1246,6 @@ fn rewrite_document(
     if let Some(seq) = map_get_mut(root, group_key).and_then(Value::as_sequence_mut) {
         *seq = output;
     }
-    if apply_extra_rules(root, &cfg.extra_rules) {
-        changed = true;
-    }
     Ok(changed || rename_changed)
 }
 
@@ -1215,7 +1295,7 @@ pub fn collect_geo_candidates_from_document(
     doc: &Value,
     cfg: &RegionPolicyConfig,
 ) -> Vec<String> {
-    if !cfg.geo_enabled {
+    if !cfg.geo_enabled || (!cfg.region_groups_enabled && !cfg.auto_rename_nodes) {
         return Vec::new();
     }
     let Some(root) = doc.as_mapping() else {
@@ -1879,7 +1959,11 @@ pub fn process_clash_document(
         report.duration_ms = started.elapsed().as_millis() as u64;
         RegionPolicyOutcome { body, report }
     };
-    let original_groups = collect_group_names(&doc);
+    let original_groups = if cfg.region_groups_enabled {
+        collect_group_names(&doc)
+    } else {
+        HashSet::new()
+    };
     let rewritten = match rewrite_document(&mut doc, geo_by_server, cfg, &mut report) {
         Ok(changed) => changed,
         Err(reason) => {
@@ -1887,6 +1971,9 @@ pub fn process_clash_document(
             return finish(None, report);
         }
     };
+    let extras_added = doc
+        .as_mapping_mut()
+        .is_some_and(|root| apply_extra_rules(root, &cfg.extra_rules));
     let pruned_dns = if !original_groups.is_empty() {
         let after_rewrite = collect_group_names(&doc);
         let pruned_map: HashMap<String, String> = original_groups
@@ -1904,7 +1991,7 @@ pub fn process_clash_document(
     let dropped = drop_direct_only_groups(&mut doc, cfg.drop_direct_only_groups);
     let removed = remove_output_groups(&mut doc, &cfg.removed_groups);
     let dns_guarded = apply_dns_leak_prevention(&mut doc, cfg.prevent_dns_leak);
-    let changed = rewritten || pruned_dns || dropped || removed || dns_guarded;
+    let changed = rewritten || extras_added || pruned_dns || dropped || removed || dns_guarded;
     if !changed {
         return finish(None, report);
     }
@@ -3390,22 +3477,11 @@ rules:
             "默认应开启「移除仅含 DIRECT 的策略组」"
         );
         // 与请求路径一致地把 profile 映射为运行配置，验证默认开启会真实清理输出。
-        let cfg = RegionPolicyConfig {
-            priority: Vec::new(),
-            geo_enabled: false,
-            naming_format: profile.region_naming_format.clone(),
-            fallback_name: profile.region_fallback_name.clone(),
-            fallback_enabled: profile.region_fallback_enabled,
-            prune_unused: profile.region_prune_unused,
-            group_template: Some(profile.region_group_template.clone()),
-            selectors: Some(profile.region_selectors.clone()),
-            extra_rules: profile.extra_rules.clone(),
-            removed_groups: profile.removed_groups.clone(),
-            drop_direct_only_groups: profile.drop_direct_only_groups,
-            prevent_dns_leak: profile.prevent_dns_leak,
-            auto_rename_nodes: profile.auto_rename_nodes,
-            node_rename_keep_traits: profile.node_rename_keep_traits,
+        let settings = crate::models::RuntimeSettings {
+            geo_mode: "off".into(),
+            ..Default::default()
         };
+        let cfg = RegionPolicyConfig::from_profile(&profile, &settings);
         let yaml = r#"
 proxies:
   - { name: HK-01, type: ss, server: 1.1.1.1, port: 443 }
@@ -3907,6 +3983,64 @@ rules:
     }
 
     #[test]
+    fn old_profiles_keep_geo_grouping_and_their_rename_preference() {
+        for rename in [true, false] {
+            let profile: RulePostprocessProfile =
+                serde_json::from_value(serde_json::json!({"autoRenameNodes": rename})).unwrap();
+            assert!(profile.region_groups_enabled);
+            assert_eq!(profile.auto_rename_nodes, rename);
+            assert_eq!(profile.node_rename_style, NodeRenameStyle::Numbered);
+        }
+    }
+
+    #[test]
+    fn entry_prefix_preserves_original_labels_and_uses_the_group_location() {
+        let yaml = r#"
+proxies:
+  - {name: 日本 01, server: entry.example.test}
+  - {name: 线路 02, server: unknown.example.test}
+  - {name: 日本 03, server: entry.example.test}
+  - {name: 🇭🇰 香港入口 · 日本 03, server: unknown.example.test}
+proxy-groups:
+  - {name: Main, type: select, proxies: [日本 01, 线路 02, 日本 03, 🇭🇰 香港入口 · 日本 03]}
+dns:
+  nameserver: ["https://dns.example.test/dns-query#日本 01&h3=true"]
+rules:
+  - DOMAIN,example.test,日本 01
+  - MATCH,Main
+"#;
+        let geo = HashMap::from([("entry.example.test".into(), GeoDecision::high("HK"))]);
+        let cfg = RegionPolicyConfig {
+            auto_rename_nodes: true,
+            node_rename_style: NodeRenameStyle::EntryPrefix,
+            ..Default::default()
+        };
+        let out = process_clash_yaml(yaml.as_bytes(), &geo, &cfg);
+        let body = out.body.unwrap();
+        let doc: Value = serde_yaml::from_slice(&body).unwrap();
+        let first = "🇭🇰 香港入口 · 日本 01";
+        let third = "🇭🇰 香港入口 · 日本 03-2";
+        let fourth = "🇭🇰 香港入口 · 日本 03";
+        assert_eq!(doc["proxies"][0]["name"], first);
+        assert_eq!(doc["proxies"][1]["name"], "线路 02");
+        assert_eq!(doc["rules"][0], format!("DOMAIN,example.test,{first}"));
+        assert_eq!(
+            doc["dns"]["nameserver"][0],
+            format!("https://dns.example.test/dns-query#{first}&h3=true")
+        );
+        assert_eq!(
+            group_members(&doc, "Main"),
+            vec![first, "线路 02", third, fourth]
+        );
+        assert_eq!(group_members(&doc, "🇭🇰 香港节点"), vec![first, third]);
+        assert_eq!(
+            group_members(&doc, default_fallback_group_name()),
+            vec!["线路 02", fourth]
+        );
+        assert!(process_clash_yaml(&body, &geo, &cfg).body.is_none());
+    }
+
+    #[test]
     fn auto_rename_nodes_uses_high_confidence_server_ip_and_updates_references() {
         let yaml = r#"
 proxies:
@@ -3955,6 +4089,11 @@ rules:
             .map(|p| p["name"].as_str().unwrap())
             .collect();
         assert_eq!(names, vec!["🇭🇰 香港 01 · 家宽 · 专线", "🌐 节点 01"]);
+        assert_eq!(group_members(&doc, "🇭🇰 香港节点"), vec![names[0]]);
+        assert_eq!(
+            group_members(&doc, default_fallback_group_name()),
+            vec![names[1]]
+        );
         let members: Vec<&str> = doc["proxy-groups"][0]["proxies"]
             .as_sequence()
             .unwrap()
@@ -3982,5 +4121,48 @@ rules:
             doc_off["proxies"][0]["name"].as_str().unwrap(),
             "US-假名家宽IEPL"
         );
+        assert_eq!(
+            group_members(&doc_off, "🇭🇰 香港节点"),
+            vec!["US-假名家宽IEPL"]
+        );
+        assert_eq!(
+            group_members(&doc_off, default_fallback_group_name()),
+            vec!["神秘节点"]
+        );
+        assert!(group_members(&doc_off, "🚀 节点选择").contains(&"🇭🇰 香港节点".into()));
+
+        let rename_only = RegionPolicyConfig {
+            region_groups_enabled: false,
+            ..cfg
+        };
+        assert_eq!(
+            collect_geo_candidates(yaml.as_bytes(), &rename_only).len(),
+            2
+        );
+        let (renamed, report) = process(yaml, &geo, &rename_only);
+        let renamed = renamed.unwrap();
+        assert_eq!(group_names(&renamed), vec!["🚀 节点选择"]);
+        assert_eq!(
+            group_members(&renamed, "🚀 节点选择"),
+            vec![names[0], names[1], "DIRECT"]
+        );
+        assert_eq!(renamed["rules"], doc["rules"]);
+        assert!(report.groups_created.is_empty());
+        assert_eq!(report.source_counts.server_geo, 1);
+        assert_eq!(report.unmatched, 1);
+
+        let mut disabled = RegionPolicyConfig {
+            region_groups_enabled: false,
+            ..off
+        };
+        assert!(collect_geo_candidates(yaml.as_bytes(), &disabled).is_empty());
+        assert!(process(yaml, &geo, &disabled).0.is_none());
+        disabled.extra_rules.push("GEOIP,CN,DIRECT".into());
+        disabled.prevent_dns_leak = true;
+        let (out, _) = process(yaml, &geo, &disabled);
+        let out = out.unwrap();
+        assert_eq!(out["rules"][1], "GEOIP,CN,DIRECT,no-resolve");
+        assert_eq!(group_names(&out), vec!["🚀 节点选择"]);
+        assert_eq!(out["proxies"], doc_off["proxies"]);
     }
 }

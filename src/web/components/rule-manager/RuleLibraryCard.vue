@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { t } from "@shared/i18n";
 import {
-  CircleAlert, Clock3, Download, Eye, Files, Globe, Layers, Link2, List, MoreHorizontal,
+  CircleAlert, Clock3, Eye, FileOutput, Files, Globe, Layers, Link2, List, MoreHorizontal,
   Network, Package, Pencil, RotateCcw, Route, ScanSearch, Send, Share2, Trash2, Waypoints,
 } from "lucide-vue-next";
 import { computed, useTemplateRef } from "vue";
@@ -177,7 +177,7 @@ const shareLabel = computed(() => {
                 <Globe class="h-4 w-4" />{{ t("rules.publicPageGroup") }}
               </el-dropdown-item>
               <el-dropdown-item command="export">
-                <Download class="h-4 w-4" />{{ t("rules.exportRule") }}
+                <FileOutput class="h-4 w-4" aria-hidden="true" />{{ t("rules.exportRule") }}
               </el-dropdown-item>
             </template>
             <el-dropdown-item

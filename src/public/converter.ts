@@ -197,6 +197,8 @@ export function outputCapabilities({ targetKey, nodeList }: ConverterForm) {
     rules,
     list: targetKey !== "mellow",
     clash,
+    // Auto can resolve to Clash when the client downloads the subscription.
+    newName: targetKey === "auto" || clash,
     clashDoh: rules && clash,
     surgeDoh: rules && ["surge4", "surge5", "surge6"].includes(targetKey),
     singboxIpv6: rules && targetKey === "singbox",
@@ -283,7 +285,7 @@ export function buildSubPath(form: ConverterForm, preferredBaseUrl?: string, def
   if (form.tls13) params.push(["tls13", "true"]);
   if (form.sort) params.push(["sort", "true"]);
 
-  if (caps.clash) params.push(["new_name", String(form.newName)]);
+  if (caps.newName) params.push(["new_name", String(form.newName)]);
   if (caps.clashDoh && form.clashDoh) params.push(["clash.doh", "true"]);
   if (caps.surgeDoh && form.surgeDoh) params.push(["surge.doh", "true"]);
   if (caps.singboxIpv6 && form.singboxIpv6) {

@@ -1,7 +1,7 @@
 {
-  "name": "CM_Online_Full_CF",
+  "name": "基于 CM_Online_Full_CF 动态增强规则",
   "primary": true,
-  "description": "基于 ACL4SSR Online Full CF，覆盖常用服务、国内直连和海外代理分流。",
+  "description": "CM_Online_Full_CF（ACL4SSR Online Full CF）静态基座加网关动态调整的预设规则",
   "kind": "full",
   "tags": [{ "text": "推荐", "color": "#2563eb" }]
 }

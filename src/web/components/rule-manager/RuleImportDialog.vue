@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { t } from "@shared/i18n";
 import type { RuleDetail, RuleSetImportInput, RuleSetImportResponse, RuleSummary } from "@shared/types";
-import { CircleAlert, FileCheck2, FileUp, Import, Link2, Package, RefreshCw, Upload } from "lucide-vue-next";
+import { CircleAlert, FileCheck2, FileInput, FileUp, Link2, Package, RefreshCw } from "lucide-vue-next";
 import { computed, nextTick, ref, shallowRef, useId, useTemplateRef, watch } from "vue";
 import { api } from "../../api";
 import { formatBytes } from "../../format";
@@ -212,7 +212,7 @@ async function submit(presetId?: string, channel?: PresetChannel) {
   >
     <template #icon>
       <span class="st-head-icon" :class="ruleSet ? 'st-head-icon--violet' : 'st-head-icon--blue'" aria-hidden="true">
-        <Upload class="h-4 w-4" />
+        <FileInput class="h-4 w-4" />
       </span>
     </template>
     <template v-if="activeTab === 'preset' && (report?.enabled || catalogError)" #header-actions>
@@ -338,7 +338,7 @@ async function submit(presetId?: string, channel?: PresetChannel) {
         :disabled="activeTab === 'url' ? !url.trim() : !file"
         @click="submit()"
       >
-        <Import v-if="!busyKey" class="h-4 w-4" aria-hidden="true" />{{ t("ruleHistory.import") }}
+        <FileInput v-if="!busyKey" class="h-4 w-4" aria-hidden="true" />{{ t("ruleHistory.import") }}
       </UiButton>
     </template>
   </UiDialog>
@@ -486,7 +486,6 @@ async function submit(presetId?: string, channel?: PresetChannel) {
   }
 }
 @media (max-width: 379px) {
-  :global(.sg-import-dialog .st-dialog-heading .st-head-icon) { display: none; }
   :global(.sg-import-dialog .st-dialog-title) { font-size: 15px; }
 }
 @media (max-height: 620px) {

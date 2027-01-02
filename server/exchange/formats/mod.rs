@@ -141,7 +141,7 @@ pub(crate) fn finish(
                     }
                 }
             }
-            let root = doc.as_mapping().ok_or(Failure::OUTPUT)?;
+            let root = doc.as_mapping_mut().ok_or(Failure::OUTPUT)?;
             let provider = provider_name.filter(|_| !flag(query, "list") && target != "clashr");
             (
                 render_clash(root, provider).map_err(|_| Failure::OUTPUT)?,

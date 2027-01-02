@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { t } from "@shared/i18n";
-import { Check, CircleAlert, Copy, Import, Layers, List, LoaderCircle, Pencil, Route } from "lucide-vue-next";
+import { Check, CircleAlert, Copy, FileInput, Layers, List, LoaderCircle, Pencil, Route } from "lucide-vue-next";
 import { computed, reactive } from "vue";
 import { copyToClipboard } from "../../clipboard";
 import { useCopyFeedback } from "../../composables/useCopyFeedback";
@@ -139,7 +139,7 @@ async function copySource(url: string) {
                   :disabled="Boolean(busyKey) || loading"
                   @click="emit('import', row.id, row.channel)"
                 >
-                  <Import v-if="busyKey !== row.id" class="h-3.5 w-3.5" aria-hidden="true" />{{ t("ruleHistory.import") }}
+                  <FileInput v-if="busyKey !== row.id" class="h-3.5 w-3.5" aria-hidden="true" />{{ t("ruleHistory.import") }}
                 </UiButton>
               </div>
             </footer>

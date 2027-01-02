@@ -12,6 +12,7 @@ import {
   ClipboardPaste,
   Copy,
   ExternalLink,
+  FileInput,
   Info,
   Link2,
   Monitor,
@@ -362,8 +363,7 @@ const advancedActiveCount = computed(() => {
   }
   for (const key of ADVANCED_FLAG_FIELDS) {
     if (key === "expand" && !caps.value.rules) continue;
-    if (key === "newName" && !caps.value.clash) continue;
-    if ((key === "clashDoh" || key === "surgeDoh" || key === "singboxIpv6") && !caps.value[key]) continue;
+    if ((key === "newName" || key === "clashDoh" || key === "surgeDoh" || key === "singboxIpv6") && !caps.value[key]) continue;
     if (form[key] !== DEFAULT_FORM_VALUES[key]) count++;
   }
   return count;
@@ -2036,7 +2036,8 @@ onMounted(async () => {
                             :class="{ 'is-matched': item.matched }"
                             @click="handleQuickImportClick(item)"
                           >
-                            <ExternalLink class="pub-import-btn__icon" aria-hidden="true" />
+                            <ExternalLink v-if="item.external" class="pub-import-btn__icon" aria-hidden="true" />
+                            <FileInput v-else class="pub-import-btn__icon" aria-hidden="true" />
                             <span>{{ item.label }}</span>
                           </button>
                         </div>

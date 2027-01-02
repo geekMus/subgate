@@ -1,12 +1,12 @@
 {
   "schemaVersion": 1,
-  "updatedAt": 1798731423863,
+  "updatedAt": 1798815195051,
   "defaultRuleId": "cm-online-full-cf",
   "items": [
     {
       "id": "cm-online-full-cf",
-      "label": "CM_Online_Full_CF",
-      "description": "基于 ACL4SSR Online Full CF，覆盖常用服务、国内直连和海外代理分流。",
+      "label": "基于 CM_Online_Full_CF 动态增强规则",
+      "description": "CM_Online_Full_CF（ACL4SSR Online Full CF）静态基座加网关动态调整的预设规则",
       "file": "presets/cm-online-full-cf/routing.ini",
       "sha256": "36d8fa47c1bd5eaf0ff39fe90865676e039f68ef066485995fde50fd018549f7",
       "kind": "full",

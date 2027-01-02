@@ -3361,7 +3361,7 @@ fn build_clash_yaml(profile: &AggProfileRow, built: &BuiltProfile, format: Outpu
     };
     insert_json(&mut root, "rules", rules);
     let provider = (format == OutputFormat::Mihomo).then_some(profile.name.as_str());
-    let body = crate::exchange::formats::render_clash(&root, provider).unwrap_or_default();
+    let body = crate::exchange::formats::render_clash(&mut root, provider).unwrap_or_default();
     format!(
         "# Subgate 订阅聚合 · {}\n# 生成时间戳：{}\n{}",
         profile.name.replace('\n', " "),

@@ -1594,22 +1594,7 @@ async fn apply_region_policy_with_profile(
 ) -> bool {
     if !is_clash_family_target(target) { return true; }
     if response.body.is_empty() { return false; }
-    let config = crate::region_policy::RegionPolicyConfig {
-        priority: settings.region_priority.clone(),
-        geo_enabled: settings.region_policy_geo_fallback && !settings.geo_mode.trim().eq_ignore_ascii_case("off"),
-        naming_format: profile.region_naming_format.clone(),
-        fallback_name: profile.region_fallback_name.clone(),
-        fallback_enabled: profile.region_fallback_enabled,
-        prune_unused: profile.region_prune_unused,
-        group_template: Some(profile.region_group_template.clone()),
-        selectors: Some(profile.region_selectors.clone()),
-        extra_rules: profile.extra_rules.clone(),
-        removed_groups: profile.removed_groups.clone(),
-        drop_direct_only_groups: profile.drop_direct_only_groups,
-        prevent_dns_leak: profile.prevent_dns_leak,
-        auto_rename_nodes: profile.auto_rename_nodes,
-        node_rename_keep_traits: profile.node_rename_keep_traits,
-    };
+    let config = crate::region_policy::RegionPolicyConfig::from_profile(profile, settings);
     let prepared = crate::region_policy::parse_clash_document(&response.body);
     let mut enrichment = crate::node_geo::GeoEnrichment::default();
     if let Ok(doc) = &prepared
@@ -3381,7 +3366,14 @@ pub async fn handle_agg_rule_conversion(
         {
             ser.append_pair("expand", &expand);
         }
-        ser.append_pair("emoji", "true");
+        // Managed rules control naming themselves. Inferring a flag here would
+        // alter original names before the independent geo policies run.
+        let managed = dynamic_config_rule.is_some()
+            || (settings.builtin_rules_enabled
+                && builtin_config_rule.is_some_and(|r| r.has_region_policy()));
+        if !managed || crate::exchange::formats::flag(origin_query, "emoji") {
+            ser.append_pair("emoji", "true");
+        }
         ser.append_pair("new_name", "true");
         ser.finish()
     };

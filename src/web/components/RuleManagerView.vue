@@ -21,8 +21,9 @@ import {
   Activity,
   ArrowLeft,
   Braces,
-  Download,
   Eye,
+  FileInput,
+  FileOutput,
   FileText,
   Globe,
   History,
@@ -40,7 +41,6 @@ import {
   Send,
   Share2,
   Trash2,
-  Upload,
   Waypoints,
   Zap,
 } from "lucide-vue-next";
@@ -135,6 +135,7 @@ const pendingFocusEntryId = ref("");
 const rules = ref<RuleSummary[]>([]);
 const ruleSets = ref<RuleSetSummary[]>([]);
 const publicBaseUrl = ref("");
+const geoDisabled = ref(false);
 const localSets = computed(() => editorRuleSets(ruleSets.value, publicBaseUrl.value));
 const defaultRuleGroup = ref("");
 const loadingLibrary = ref(true);
@@ -256,6 +257,7 @@ function emptyDraft(): DynamicRule {
     profile: {
       baseSource: "builtin",
       upstreamUrl: "",
+      regionGroupsEnabled: true,
       regionNamingFormat: "",
       regionFallbackName: "",
       regionFallbackEnabled: true,
@@ -268,6 +270,7 @@ function emptyDraft(): DynamicRule {
       dropDirectOnlyGroups: true,
       preventDnsLeak: true,
       autoRenameNodes: false,
+      nodeRenameStyle: "numbered",
       nodeRenameKeepTraits: true,
     },
     createdAt: 0,
@@ -1358,15 +1361,8 @@ async function inspectCurrent() {
     if (currentRuleId.value && !workspaceDirty.value) {
       inspectReport.value = await api.inspectRule({ ruleId: currentRuleId.value });
     } else {
-      const prev = await api.previewRule({
-        name: draft.value.name,
-        spec: cloneData(draft.value.spec),
-        profile: cloneData(draft.value.profile),
-      });
-      inspectReport.value = await api.inspectRule({
-        content: prev.renderedIni,
-        name: draft.value.name.trim() || undefined,
-      });
+      const { name, spec, profile } = draftPayload();
+      inspectReport.value = await api.inspectRule({ draft: { name, spec, profile } });
     }
     inspectReportOpen.value = true;
   } catch (err) {
@@ -1507,6 +1503,7 @@ async function loadLinkBaseUrl() {
   try {
     const links = await api.getLinkSettings();
     publicBaseUrl.value = links.baseUrl;
+    geoDisabled.value = links.settings.regionPolicyGeoFallback === false || links.settings.geoMode === "off";
   } catch {
     publicBaseUrl.value = "";
     emit("notify", t("rules.publicAddressUnavailable"), "err");
@@ -1748,10 +1745,10 @@ onBeforeUnmount(() => {
                       <span class="sg-rule-menu-item"><Share2 class="h-3.5 w-3.5" />{{ t("rules.shareRouting") }}</span>
                     </el-dropdown-item>
                     <el-dropdown-item command="export" :disabled="exportingRule">
-                      <span class="sg-rule-menu-item"><Download class="h-3.5 w-3.5" />{{ t("rules.exportRule") }}</span>
+                      <span class="sg-rule-menu-item"><FileOutput class="h-3.5 w-3.5" aria-hidden="true" />{{ t("rules.exportRule") }}</span>
                     </el-dropdown-item>
                     <el-dropdown-item command="import">
-                      <span class="sg-rule-menu-item"><Upload class="h-3.5 w-3.5" />{{ t("admin.importRule") }}</span>
+                      <span class="sg-rule-menu-item"><FileInput class="h-3.5 w-3.5" aria-hidden="true" />{{ t("admin.importRule") }}</span>
                     </el-dropdown-item>
                     <el-dropdown-item
                       command="reset"
@@ -1896,6 +1893,7 @@ onBeforeUnmount(() => {
               <RuleDynamicPanel
                 :model-value="draft.profile"
                 :groups="draft.spec.groups"
+                :geo-disabled="geoDisabled"
                 :disabled="readOnlyMode"
                 @validate="scheduleValidate(180)"
               />

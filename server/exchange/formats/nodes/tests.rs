@@ -219,6 +219,28 @@ fn modern_node_fields_reach_both_targets() {
 }
 
 #[test]
+fn empty_flow_and_server_names_are_absent_in_links_and_outbounds() {
+    let doc = json!({"proxies": [
+        {"name":"V", "type":"vless", "uuid":ID, "server":"v.example", "port":443, "tls":true, "sni":"alt.example"},
+        {"name":"S", "type":"socks5", "server":"s.example", "port":1080}
+    ]});
+    for blank in [Value::Null, json!("")] {
+        let mut input = doc.clone();
+        input["proxies"][0]["flow"] = blank.clone();
+        input["proxies"][0]["servername"] = blank.clone();
+        input["proxies"][1]["sni"] = blank;
+        for target in ["mixed", "uri", "singbox"] {
+            let expected = run(target, &doc, "list=true").unwrap();
+            assert_eq!(run(target, &input, "list=true").unwrap(), expected);
+            assert!(expected.contains("alt.example"));
+        }
+    }
+    let mut invalid = doc;
+    invalid["proxies"][0]["uuid"] = Value::Null;
+    assert_eq!(run("mixed", &invalid, ""), Err(NODE));
+}
+
+#[test]
 fn invalid_or_unsupported_fields_abort_the_entire_result() {
     for (key, value) in [
         ("type", json!("unknown")),

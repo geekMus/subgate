@@ -59,12 +59,14 @@ pub(crate) fn is_dynamic_group(group: &Mapping) -> bool {
 }
 
 pub(crate) fn is_repairable_group_type(group: &Mapping) -> bool {
-    let kind = map_get(group, "type")
+    map_get(group, "type")
         .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_ascii_lowercase();
+        .is_some_and(is_repairable_group_kind)
+}
+
+pub(crate) fn is_repairable_group_kind(kind: &str) -> bool {
     matches!(
-        kind.as_str(),
+        kind.to_ascii_lowercase().as_str(),
         "select" | "url-test" | "fallback" | "load-balance"
     )
 }

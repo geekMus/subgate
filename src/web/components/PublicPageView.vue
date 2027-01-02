@@ -27,7 +27,8 @@ import {
   ImagePlus,
   CheckCheck,
   ChevronDown,
-  Download,
+  FileInput,
+  FileOutput,
   FolderPlus,
   Globe,
   GripVertical,
@@ -48,7 +49,6 @@ import {
   Tag,
   Trash2,
   TriangleAlert,
-  Upload,
   X,
 } from "lucide-vue-next";
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
@@ -1937,11 +1937,11 @@ onMounted(() => {
                 @keydown.enter.prevent
               />
               <UiButton type="button" variant="quiet" size="sm" :title="t('publicPage.importRuleConfigurations')" :aria-label="t('publicPage.importRuleConfigurations')" @click="importDialog?.open()">
-                <Upload class="h-3.5 w-3.5" />
+                <FileInput class="h-3.5 w-3.5" aria-hidden="true" />
                 {{ t("admin.importConfiguration") }}
               </UiButton>
               <UiButton type="button" variant="quiet" size="sm" :title="t('publicPage.exportRuleConfigurations')" :aria-label="t('publicPage.exportRuleConfigurations')" @click="exportDialog?.open()">
-                <Download class="h-3.5 w-3.5" />
+                <FileOutput class="h-3.5 w-3.5" aria-hidden="true" />
                 {{ t("admin.exportConfiguration") }}
               </UiButton>
               <UiButton type="button" variant="quiet" size="sm" :title="t('publicPage.addRuleManagement')" :aria-label="t('publicPage.addRuleManagement')" @click="openDynamicRulePicker">

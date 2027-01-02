@@ -234,10 +234,15 @@ export function formatLabel(format: string): string {
   }
 }
 
-export function dynamicFeatureLabel(feature: string): string {
+// Older inspection responses contain only IDs. New reports supply their own display text.
+export function legacyPolicyLabel(feature: string): string {
   switch (feature) {
     case "regionGroups":
       return t("inspection.dynamicRegionGroups");
+    case "autoRenameNodes":
+      return t("inspection.autoRenameNodes");
+    case "nodeEntryPrefix":
+      return t("inspection.nodeEntryPrefix");
     case "selectorPolicy":
       return t("inspection.selectorPolicy");
     case "extraRules":

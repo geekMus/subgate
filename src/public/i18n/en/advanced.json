@@ -57,6 +57,6 @@
   "unsupportedNodesHint": "Drop unsupported protocol nodes for Surge conversion",
   "updateInterval": "Update interval",
   "updateIntervalDays": "Update interval (days)",
-  "useNewClashFieldNamesProxies": "Use new Clash field names (proxies, proxy-groups, rules). Keep enabled for Mihomo, Clash Verge Rev, Stash, and other newer clients; turn off if older clients are incompatible.",
+  "useNewClashFieldNamesProxies": "Use modern Clash field names (proxies, proxy-groups, rules). In auto-detect mode, this applies only to Clash-family outputs. Turn it off for older clients that need legacy names.",
   "vlessNodesUdpGamingVoice": "VLESS nodes for UDP gaming / voice"
 }

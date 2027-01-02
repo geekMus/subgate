@@ -893,8 +893,7 @@ async fn agg_profile_backend_rule_conversion_ignores_bogus_public_base_url() {
         assert_eq!(nodes[2][credential], "");
         assert_eq!(nodes[3][credential], "fixture-ssr");
         assert_eq!(nodes[3]["protocol"], "");
-        assert_eq!(nodes[3].get("obfs"), Some(&serde_yaml::Value::Null));
-        assert_eq!(nodes[0]["name"], "🇭🇰 香港 01");
+        assert_eq!(nodes[0]["name"], "香港 01");
         assert_eq!(nodes[0]["server"], "hk.example.com");
         assert_eq!(nodes[0]["port"], 8388);
         assert_eq!(nodes[0][credential], "secret");
@@ -909,6 +908,7 @@ async fn agg_profile_backend_rule_conversion_ignores_bogus_public_base_url() {
         let provider = &config["proxy-providers"]["Convert Group"];
         assert_eq!(provider["type"], "inline");
         assert_eq!(provider["payload"], config["proxies"]);
+        assert!(provider["payload"][3].get("obfs").is_none());
         assert!(!body.contains("Convert Source"));
     };
     assert_provider(&converted_body);
@@ -987,6 +987,10 @@ async fn agg_profile_backend_rule_conversion_ignores_bogus_public_base_url() {
     check_result(&restored);
     let classic: serde_yaml::Value = serde_yaml::from_str(&restored).unwrap();
     assert!(classic.get("proxy-providers").is_none());
+    assert_eq!(
+        classic["proxies"][3].get("obfs"),
+        Some(&serde_yaml::Value::Null)
+    );
     let seen = seen_queries.lock().unwrap().clone();
     assert_eq!(seen.len(), 2);
     assert_ne!(seen[0], seen[1]);

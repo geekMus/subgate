@@ -29,6 +29,7 @@ export const DEFAULT_SETTINGS: RuntimeSettings = {
   rulePostprocess: {
     baseSource: "builtin",
     upstreamUrl: "",
+    regionGroupsEnabled: true,
     regionNamingFormat: "",
     regionFallbackName: "",
     regionFallbackEnabled: true,
@@ -54,6 +55,7 @@ export const DEFAULT_SETTINGS: RuntimeSettings = {
     dropDirectOnlyGroups: true,
     preventDnsLeak: true,
     autoRenameNodes: false,
+    nodeRenameStyle: "numbered",
     nodeRenameKeepTraits: true,
   },
   dynamicRules: [],

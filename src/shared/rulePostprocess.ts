@@ -78,6 +78,7 @@ export function cloneRulePostprocessProfile(profile: RulePostprocessProfile): Ru
   return {
     baseSource: profile.baseSource,
     upstreamUrl: profile.upstreamUrl,
+    regionGroupsEnabled: profile.regionGroupsEnabled !== false,
     regionNamingFormat: profile.regionNamingFormat,
     regionFallbackName: profile.regionFallbackName,
     regionFallbackEnabled: profile.regionFallbackEnabled,
@@ -90,6 +91,7 @@ export function cloneRulePostprocessProfile(profile: RulePostprocessProfile): Ru
     dropDirectOnlyGroups: profile.dropDirectOnlyGroups === true,
     preventDnsLeak: profile.preventDnsLeak !== false,
     autoRenameNodes: profile.autoRenameNodes === true,
+    nodeRenameStyle: profile.nodeRenameStyle ?? "numbered",
     nodeRenameKeepTraits: profile.nodeRenameKeepTraits !== false,
   };
 }
@@ -137,6 +139,7 @@ export function parseRulePostprocessShare(raw: string): RulePostprocessSharePars
     const profileKeys = [
       "baseSource",
       "upstreamUrl",
+      "regionGroupsEnabled",
       "regionNamingFormat",
       "regionFallbackName",
       "regionFallbackEnabled",
@@ -145,6 +148,9 @@ export function parseRulePostprocessShare(raw: string): RulePostprocessSharePars
       "regionSelectors",
       "regionAliases",
       "extraRules",
+      "autoRenameNodes",
+      "nodeRenameStyle",
+      "nodeRenameKeepTraits",
     ];
     if (!profileKeys.some((key) => key in root)) {
       return { ok: false, code: "unsupported_format" };
@@ -237,6 +243,7 @@ export function mergeRulePostprocessProfile(
   return {
     baseSource: stringOr(record.baseSource, base.baseSource),
     upstreamUrl: stringOr(record.upstreamUrl, base.upstreamUrl),
+    regionGroupsEnabled: boolOr(record.regionGroupsEnabled, base.regionGroupsEnabled),
     regionNamingFormat: stringOr(record.regionNamingFormat, base.regionNamingFormat),
     regionFallbackName: stringOr(record.regionFallbackName, base.regionFallbackName),
     regionFallbackEnabled: boolOr(record.regionFallbackEnabled, base.regionFallbackEnabled),
@@ -249,6 +256,9 @@ export function mergeRulePostprocessProfile(
     dropDirectOnlyGroups: boolOr(record.dropDirectOnlyGroups, base.dropDirectOnlyGroups),
     preventDnsLeak: boolOr(record.preventDnsLeak, base.preventDnsLeak),
     autoRenameNodes: boolOr(record.autoRenameNodes, base.autoRenameNodes),
+    nodeRenameStyle: record.nodeRenameStyle === "entryPrefix" || record.nodeRenameStyle === "numbered"
+      ? record.nodeRenameStyle
+      : base.nodeRenameStyle,
     nodeRenameKeepTraits: boolOr(record.nodeRenameKeepTraits, base.nodeRenameKeepTraits),
   };
 }

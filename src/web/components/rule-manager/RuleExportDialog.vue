@@ -7,7 +7,7 @@ import type {
   RuleSetExportMode,
   RuleSpec,
 } from "@shared/types";
-import { Check, Copy, Download, Info, ShieldAlert } from "lucide-vue-next";
+import { Check, Copy, Download, FileOutput, Info, ShieldAlert } from "lucide-vue-next";
 import { computed, ref, watch } from "vue";
 import { api } from "../../api";
 import { copyToClipboard } from "../../clipboard";
@@ -137,7 +137,7 @@ function downloadFile() {
     @closed="emit('closed')"
   >
     <template #icon>
-      <span class="st-head-icon st-head-icon--blue" aria-hidden="true"><Download class="h-4 w-4" /></span>
+      <span class="st-head-icon st-head-icon--blue" aria-hidden="true"><FileOutput class="h-4 w-4" /></span>
     </template>
     <template #header-actions>
       <button

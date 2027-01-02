@@ -12,7 +12,7 @@ const VERSION: &str = "migration.rule_packages.v1";
 
 type IdMap = HashMap<String, String>;
 
-fn setting(conn: &Connection, key: &str) -> rusqlite::Result<Vec<Value>> {
+pub(super) fn setting(conn: &Connection, key: &str) -> rusqlite::Result<Vec<Value>> {
     let raw: Option<String> = conn
         .query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| {
             row.get(0)
@@ -26,12 +26,12 @@ fn setting(conn: &Connection, key: &str) -> rusqlite::Result<Vec<Value>> {
     })
 }
 
-fn save(conn: &Connection, key: &str, value: &[Value]) -> rusqlite::Result<()> {
+pub(super) fn save(conn: &Connection, key: &str, value: &[Value]) -> rusqlite::Result<()> {
     let data = serde_json::to_string(value)
         .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
     conn.execute(
-        "UPDATE settings SET value = ?1 WHERE key = ?2",
-        params![data, key],
+        "UPDATE settings SET value = ?1, updated_at = ?2 WHERE key = ?3",
+        params![data, super::now_ms(), key],
     )?;
     Ok(())
 }
