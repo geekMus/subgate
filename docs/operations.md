@@ -23,7 +23,7 @@
 
 后台「版本信息」弹窗优先通过官方标签通道的本地镜像摘要（`RepoDigests` / 历史提交摘要）与远端 GHCR `HEAD /manifests/<tag>` 的 `Docker-Content-Digest` 比对判定「有更新」，无法获取 Docker 或远端摘要时回退日期版本号比较并显式标注判据与原因；确认有更新后可执行一键容器自更新（含在线备份、失败自动回滚），或手动执行 `docker compose pull && docker compose up -d` 升级。完整步骤、权限要求与最坏情况手动恢复见 [DEPLOY.md](DEPLOY.md#5-升级与回滚)，演练步骤见 [SELF_UPDATE_DRILL.md](SELF_UPDATE_DRILL.md)。
 
-跨版本更新内容由后端 `GET /api/admin/version/notes` 提供（`mode=pending|since_last|recent`），来源是 GitHub Releases 列表：内存 + SQLite `version.release_notes_cache` 双层缓存、ETag 条件请求（304 只刷新时间戳）、10 分钟 TTL；拉取失败时保留旧缓存并标记 `stale`。返回内容会按语言裁剪并剥离「镜像与安装」「镜像与校验」段落，破坏性变更单独标记；`/api/admin/version/check` 仅在存在与目标镜像标签严格一致的 Release 时返回摘要字段。升级感知状态保存在 `version.last_running` / `version.upgraded_from` / `version.whats_new_dismissed`，`POST /api/admin/version/whats-new/ack` 记录已读。可选设置 `SUBGATE_GITHUB_TOKEN` 提高 GitHub API 速率限制，未设置时匿名访问。
+跨版本更新内容由后端 `GET /api/admin/version/notes` 提供（默认 `mode=pending`，前端仅使用 `pending` 与 `since_last` 展示当前版本到新版或本次升级区间的日志；若显式传入不可解析的起点或终点版本号则返回空列表而非历史全量），来源是 GitHub Releases 列表：内存 + SQLite `version.release_notes_cache` 双层缓存、ETag 条件请求（304 只刷新时间戳）、10 分钟 TTL；拉取失败时保留旧缓存并标记 `stale`。返回内容会按语言裁剪并剥离「镜像与安装」「镜像与校验」段落，破坏性变更单独标记；`/api/admin/version/check` 仅在存在与目标镜像标签严格一致的 Release 时返回摘要字段。升级感知状态保存在 `version.last_running` / `version.upgraded_from` / `version.whats_new_dismissed`，`POST /api/admin/version/whats-new/ack` 记录已读。可选设置 `SUBGATE_GITHUB_TOKEN` 提高 GitHub API 速率限制，未设置时匿名访问。
 
 ## 4. 托管转换器运维
 
@@ -79,7 +79,8 @@
 
 ### 6.2 容器自更新进度
 
-- 进度按轮次展示：进行中的更新刷新页面后自动接管并继续轮询；已结束（完成 / 回滚 / 失败）的进度与历史刷新后不再显示。
-- 阶段顺序：准备 → 备份数据库 → 拉取镜像 → 停止旧容器 → 备份旧容器 → 创建新容器 → 启动 → 健康检查 → 完成。
-- 阶段状态来自后端真实 `phase`（含显式 `backing_up` / `pulling`），前端不再依赖步骤文本猜测。
+- 触发后立即在服务器后台异步执行：`POST /api/admin/version/self-update/start` 仅完成本地准入校验与初始状态落盘后即返回 `202 Accepted`（`phase: "preparing"`），GHCR 标签解析、镜像拉取、摘要校验、数据库在线备份和更新助手启动均在后台任务中独立运行，断开页面或刷新浏览器不会中止任务。
+- 进度与日志持久化在 `self-update.json`，前端通过共享状态与 `sessionStorage` 跟踪本轮 `runId`：更新进行中时顶部横幅与侧栏持续提示，刷新页面或关闭再打开弹窗均会自动接管轮询并展示完整执行步骤日志；终态结果仅向发起/跟踪该轮次的页面回显一次，不再回放旧历史。
+- 阶段顺序：准备 → 拉取镜像 → 备份数据库 → 启动助手检查 → 停止旧容器 → 备份旧容器 → 创建新容器 → 启动 → 健康检查 → 完成。
+- 阶段状态来自后端真实 `phase`（含显式 `preparing` / `pulling` / `backing_up`），前端不再依赖步骤文本猜测。
 

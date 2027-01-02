@@ -516,6 +516,80 @@ rules:
 }
 
 #[tokio::test]
+async fn degraded_geo_enrichment_skips_response_cache() {
+    let fixture = r#"proxies:
+  - name: "Unresolved Node"
+    type: vless
+    server: unresolvable-node.invalid
+    port: 443
+proxy-groups:
+  - name: "🚀 节点选择"
+    type: select
+    proxies: ["DIRECT"]
+rules:
+  - MATCH,🚀 节点选择
+"#;
+    let upstream_router = Router::new()
+        .route("/version", axum_get(|| async { "subconverter v0.9.0 mock" }))
+        .route(
+            "/sub",
+            axum_get(move || async move {
+                Response::builder()
+                    .status(StatusCode::OK)
+                    .header("content-type", "text/yaml; charset=utf-8")
+                    .body(Body::from(fixture))
+                    .unwrap()
+            }),
+        );
+    let upstream_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream_addr = upstream_listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(upstream_listener, upstream_router).await.unwrap();
+    });
+    let (state, public_base, _admin_base, client) = test_admin_state().await;
+    seed_test_backend(&state, "mock", &format!("http://{upstream_addr}"), "");
+    let mut settings = (*state.get_settings()).clone();
+    settings.geo_mode = "online".into();
+    settings.node_mask_enabled = false;
+    settings.region_policy_geo_fallback = true;
+    state.set_settings(settings);
+
+    let mut routing = (*state.pool.routing()).clone();
+    routing.cache_enabled = true;
+    routing.cache_ttl_sec = 300;
+    state.pool.set_routing(routing);
+
+    let mut serializer = url::form_urlencoded::Serializer::new(String::new());
+    serializer.append_pair("target", "clash");
+    serializer.append_pair("url", "https://sub.example.com/sub");
+    serializer.append_pair(
+        "config",
+        "https://rules.subgate.invalid/__sg/rules/subgate-online-full-cf.ini",
+    );
+    let query = serializer.finish();
+
+    let first = client
+        .get(format!("{public_base}/sub?{query}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(first.status(), StatusCode::OK);
+    let body = first.text().await.unwrap();
+    assert!(body.contains("🌐 其他节点"), "{body}");
+    assert_eq!(state.metrics.cache_misses.load(Ordering::Relaxed), 1);
+    assert_eq!(state.metrics.cache_hits.load(Ordering::Relaxed), 0);
+
+    let second = client
+        .get(format!("{public_base}/sub?{query}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(second.status(), StatusCode::OK);
+    assert_eq!(state.metrics.cache_misses.load(Ordering::Relaxed), 2);
+    assert_eq!(state.metrics.cache_hits.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
 async fn region_policy_settings_validate_and_persist() {
     let (state, public_base, admin_base, client) = test_admin_state().await;
     let auth = |req: reqwest::RequestBuilder| req.bearer_auth("test-admin-secret");

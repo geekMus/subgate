@@ -1190,7 +1190,7 @@ export interface VersionCheckResponse {
   upgradedFrom?: string | null;
 }
 
-export type VersionNotesMode = "pending" | "since_last" | "recent";
+export type VersionNotesMode = "pending" | "since_last";
 
 export interface ReleaseNoteItem {
   version: string;

@@ -5,6 +5,8 @@ import { createServer } from "vite";
 
 const API_PORT = 27101;
 const WEB_PORT = 27102;
+let mockSelfUpdateStartedAt: number | null = null;
+let mockSelfUpdateRunId: string | null = null;
 
 type MockInstance = {
   id: number;
@@ -389,40 +391,108 @@ const server = Bun.serve({
         topIps: [],
       });
     }
+    if (pathname === "/api/admin/version/self-update/start" && method === "POST") {
+      mockSelfUpdateStartedAt = Date.now();
+      mockSelfUpdateRunId = `mock-run-${mockSelfUpdateStartedAt}`;
+      return json(
+        {
+          phase: "preparing",
+          runId: mockSelfUpdateRunId,
+          startedAt: mockSelfUpdateStartedAt,
+          updatedAt: mockSelfUpdateStartedAt,
+          targetImage: "ghcr.io/geekmus/subgate:latest",
+          steps: [
+            {
+              at: mockSelfUpdateStartedAt,
+              phase: "preparing",
+              message: "已接收更新请求，正在后台准备目标镜像与更新环境",
+            },
+          ],
+        },
+        202,
+      );
+    }
     if (pathname === "/api/admin/version/self-update/status") {
-      const base = Date.now() - 96000;
-      const steps = [
-        { offset: 0, phase: "inspecting", message: "更新助手启动，正在检查容器状态" },
-        { offset: 4000, phase: "backing_up", message: "正在确认数据库备份并准备切换容器" },
-        { offset: 9000, phase: "pulling", message: "正在拉取目标镜像" },
-        { offset: 42000, phase: "stopping", message: "正在停止旧容器 subgate" },
-        { offset: 48000, phase: "renaming", message: "正在将旧容器重命名为 subgate-backup" },
-        { offset: 52000, phase: "creating", message: "正在创建新容器 subgate" },
-        { offset: 74000, phase: "starting", message: "正在启动新容器" },
-        { offset: 78000, phase: "health_checking", message: "正在验证新容器健康状态" },
-        { offset: 92000, phase: "committed", message: "新容器已就绪并完成更新" },
-      ].map((item) => ({ at: base + item.offset, phase: item.phase, message: item.message }));
+      if (!mockSelfUpdateStartedAt) {
+        return json({ phase: "idle", steps: [] });
+      }
+      const elapsed = Date.now() - mockSelfUpdateStartedAt;
+      const timeline = [
+        { at: 0, phase: "preparing", message: "已接收更新请求，正在后台准备目标镜像与更新环境" },
+        { at: 1500, phase: "pulling", message: "正在拉取目标镜像 ghcr.io/geekmus/subgate:latest" },
+        { at: 4000, phase: "backing_up", message: "正在在线备份数据库" },
+        { at: 5500, phase: "inspecting", message: "已完成镜像拉取与数据库备份，正在交由更新助手切换容器" },
+        { at: 7000, phase: "stopping", message: "正在停止旧容器 subgate" },
+        { at: 8500, phase: "creating", message: "正在创建新容器 subgate" },
+        { at: 10000, phase: "health_checking", message: "正在验证新容器公网与管理端口健康状态" },
+        { at: 12000, phase: "committed", message: "新容器已就绪并完成更新" },
+      ];
+      const steps = timeline
+        .filter((item) => elapsed >= item.at)
+        .map((item) => ({
+          at: mockSelfUpdateStartedAt! + item.at,
+          phase: item.phase,
+          message: item.message,
+        }));
+      const current = steps[steps.length - 1] ?? timeline[0]!;
       return json({
-        phase: "committed",
-        runId: "mock-run-1",
-        startedAt: base,
-        updatedAt: base + 96000,
+        phase: current.phase,
+        runId: mockSelfUpdateRunId,
+        startedAt: mockSelfUpdateStartedAt,
+        updatedAt: current.at,
         targetImage: "ghcr.io/geekmus/subgate:latest",
         steps,
+      });
+    }
+    if (pathname === "/api/admin/version/notes") {
+      const mode = url.searchParams.get("mode") || "pending";
+      const from = url.searchParams.get("from") || "2027.01.01";
+      const to = url.searchParams.get("to") || "2027.01.02";
+      const releases = [
+        {
+          version: "2027.01.02",
+          title: "v2027.01.02",
+          notes: "## ✨ 新功能\n### 更新与运维\n- 容器更新改为后台异步执行，刷新页面可继续查看进度与日志\n\n## 🐛 问题修复\n### 规则管理\n- 修复真实服务器 IP 自动分组超时与 Fake-IP 回退问题",
+          url: "https://github.com/geekMus/subgate/releases/tag/2027.01.02",
+          publishedAt: "2027-01-02T04:00:00Z",
+          pending: mode !== "since_last",
+          hasBreaking: false,
+        },
+        {
+          version: "2027.01.01.1",
+          title: "v2027.01.01.1",
+          notes: "## ⚡ 性能改进\n### 更新与运维\n- 优化镜像摘要检查与更新说明缓存",
+          url: "https://github.com/geekMus/subgate/releases/tag/2027.01.01.1",
+          publishedAt: "2027-01-01T12:00:00Z",
+          pending: mode !== "since_last",
+          hasBreaking: false,
+        },
+      ];
+      return json({
+        ok: true,
+        current: "2027.01.01",
+        latest: "2027.01.02",
+        fromVersion: from,
+        toVersion: to,
+        total: releases.length,
+        releases,
+        cachedAt: Date.now(),
+        stale: false,
+        error: null,
       });
     }
     if (pathname === "/api/admin/version/self-update/capability") {
       return json({
         available: true,
-        reason: "",
+        reason: "当前容器满足自动更新条件，支持拉取新镜像并在失败时自动回滚",
         mode: "standalone",
         dockerConnected: true,
         inContainer: true,
         containerId: "mock-container",
         containerName: "subgate",
         currentImage: "ghcr.io/geekmus/subgate:latest",
-        currentVersion: "v2026.12.29.1",
-        targetVersion: "v2026.12.29.3",
+        currentVersion: "2027.01.01",
+        targetVersion: "2027.01.02",
         targetImage: "ghcr.io/geekmus/subgate:latest",
         composeProject: null,
         multiReplica: false,
@@ -433,11 +503,15 @@ const server = Bun.serve({
       });
     }
     if (pathname === "/api/admin/version/check") {
+      const updateAvailable = !url.searchParams.get("uptodate");
       return json({
         ok: true,
-        current: "v2026.12.27.1",
-        latest: "v2026.12.27.1",
-        updateAvailable: false,
+        current: "2027.01.01",
+        latest: updateAvailable ? "2027.01.02" : "2027.01.01",
+        updateAvailable,
+        checkBasis: "tag",
+        pendingReleaseCount: updateAvailable ? 2 : 0,
+        hasBreakingChanges: false,
         checkedAt: Date.now(),
         repoUrl: "https://github.com/geekMus/subgate",
         image: "ghcr.io/geekmus/subgate",

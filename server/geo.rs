@@ -15,12 +15,14 @@ use crate::ip::normalize_ip;
 use crate::models::IpGeoInfo;
 
 const GEO_CACHE_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1000;
-const GEO_FAILURE_TTL: Duration = Duration::from_secs(300);
-const GEO_REQUEST_TIMEOUT: Duration = Duration::from_secs(4);
-const GEO_MAX_CONCURRENCY_CHUNK: usize = 3;
+const GEO_FAILURE_TTL: Duration = Duration::from_secs(30);
+const GEO_REQUEST_TIMEOUT: Duration = Duration::from_millis(3_500);
+const GEO_CONSENSUS_GRACE: Duration = Duration::from_millis(800);
+const GEO_MAX_CONCURRENCY_CHUNK: usize = 6;
 const GEO_MEM_CACHE_MAX_ENTRIES: usize = 4096;
 const GEO_CLUSTER_RADIUS_KM: f64 = 150.0;
 const GEO_FAR_RADIUS_KM: f64 = 500.0;
+const GEO_USER_AGENT: &str = concat!("Subgate/", env!("SUBGATE_VERSION"));
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum GeoProvider {
@@ -134,15 +136,70 @@ struct MmdbTraits {
     organization: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum MmdbCountryField {
+    Map(MmdbCountry),
+    Code(String),
+}
+
+impl MmdbCountryField {
+    fn iso_code(&self) -> Option<String> {
+        let raw = match self {
+            Self::Map(c) => c.iso_code.as_deref()?,
+            Self::Code(s) => s.as_str(),
+        };
+        let t = raw.trim();
+        (t.len() == 2 && t.chars().all(|ch| ch.is_ascii_alphabetic()))
+            .then(|| t.to_ascii_uppercase())
+    }
+
+    fn name(&self) -> Option<String> {
+        match self {
+            Self::Map(c) => c.names.as_ref().and_then(MmdbNames::pick),
+            Self::Code(_) => None,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum MmdbAsnField {
+    Num(u32),
+    Text(String),
+}
+
+impl MmdbAsnField {
+    fn as_u32(&self) -> Option<u32> {
+        match self {
+            Self::Num(n) => Some(*n),
+            Self::Text(s) => {
+                let t = s.trim();
+                let digits = t
+                    .strip_prefix("AS")
+                    .or_else(|| t.strip_prefix("as"))
+                    .unwrap_or(t)
+                    .trim();
+                digits.parse::<u32>().ok()
+            }
+        }
+    }
+}
+
 #[derive(Debug, Deserialize, Default)]
 struct MmdbCityRecord {
     city: Option<MmdbPlace>,
-    country: Option<MmdbCountry>,
-    registered_country: Option<MmdbCountry>,
+    country: Option<MmdbCountryField>,
+    registered_country: Option<MmdbCountryField>,
+    iso_code: Option<String>,
+    country_code: Option<String>,
+    country_name: Option<String>,
     location: Option<MmdbLocation>,
     postal: Option<MmdbPostal>,
     traits: Option<MmdbTraits>,
     subdivisions: Option<Vec<MmdbPlace>>,
+    asn: Option<MmdbAsnField>,
+    as_name: Option<String>,
 }
 
 pub fn validate_local_db_path(path: &str) -> Result<(), String> {
@@ -263,17 +320,23 @@ impl IpGeoResolver {
         let record = lookup.decode::<MmdbCityRecord>().ok().flatten()?;
         let country = record.country.as_ref();
         let registered = record.registered_country.as_ref();
-        let country_name = country
-            .and_then(|c| c.names.as_ref())
-            .and_then(MmdbNames::pick)
-            .or_else(|| {
-                registered
-                    .and_then(|c| c.names.as_ref())
-                    .and_then(MmdbNames::pick)
-            });
         let country_code = country
-            .and_then(|c| c.iso_code.clone())
-            .or_else(|| registered.and_then(|c| c.iso_code.clone()));
+            .and_then(MmdbCountryField::iso_code)
+            .or_else(|| registered.and_then(MmdbCountryField::iso_code))
+            .or_else(|| record.iso_code.clone())
+            .or_else(|| record.country_code.clone())
+            .map(|c| c.trim().to_ascii_uppercase())
+            .filter(|c| c.len() == 2 && c.chars().all(|ch| ch.is_ascii_alphabetic()));
+        let country_name = country
+            .and_then(MmdbCountryField::name)
+            .or_else(|| registered.and_then(MmdbCountryField::name))
+            .or_else(|| record.country_name.clone().filter(|s| !s.trim().is_empty()))
+            .or_else(|| {
+                country_code
+                    .as_deref()
+                    .and_then(crate::regions::region_by_iso2)
+                    .map(|r| r.name_zh.clone())
+            });
         let region = record
             .subdivisions
             .as_ref()
@@ -295,12 +358,16 @@ impl IpGeoResolver {
             .and_then(|postal| postal.code.clone());
         let traits = record.traits.as_ref();
         let isp = traits.and_then(|t| t.isp.clone());
-        let organization = traits.and_then(|t| {
-            t.organization
-                .clone()
-                .or_else(|| t.autonomous_system_organization.clone())
-        });
-        let asn = traits.and_then(|t| t.autonomous_system_number);
+        let organization = traits
+            .and_then(|t| {
+                t.organization
+                    .clone()
+                    .or_else(|| t.autonomous_system_organization.clone())
+            })
+            .or_else(|| record.as_name.clone().filter(|s| !s.trim().is_empty()));
+        let asn = traits
+            .and_then(|t| t.autonomous_system_number)
+            .or_else(|| record.asn.as_ref().and_then(MmdbAsnField::as_u32));
         build_geo(
             original,
             "local:mmdb",
@@ -430,6 +497,46 @@ impl IpGeoResolver {
             missing.push((raw, key));
         }
 
+        // Prefer local MMDB batch lookup first in `local` and `auto` modes so only
+        // genuinely missing IPs hit online providers in `auto` mode.
+        if (mode == "local" || (mode == "auto" && !local_path.is_empty())) && !missing.is_empty() {
+            let mut still_missing = Vec::new();
+            let mut local_saved: Vec<(String, IpGeoInfo, i64)> = Vec::new();
+            let saved_at = now_ms();
+            for (original, key) in missing {
+                let found = key
+                    .parse::<IpAddr>()
+                    .ok()
+                    .and_then(|ip| self.lookup_local(&original, ip, &local_path));
+                if let Some(geo) = found {
+                    self.put_mem_cached(key.clone(), geo.clone(), saved_at);
+                    local_saved.push((key, geo.clone(), saved_at));
+                    results.push(geo);
+                } else {
+                    still_missing.push((original, key));
+                }
+            }
+            if !local_saved.is_empty() {
+                let db = Arc::clone(&self.db);
+                let _ = tokio::task::spawn_blocking(move || {
+                    for (db_key, db_geo, ts) in local_saved {
+                        let _ = db.save_ip_geo(&db_key, &db_geo, ts);
+                    }
+                })
+                .await;
+            }
+            if mode == "local" {
+                for (_, key) in still_missing {
+                    if let Some((raw_ip, mut info)) = legacy_fallback.remove(&key) {
+                        info.ip = raw_ip;
+                        results.push(info);
+                    }
+                }
+                return results;
+            }
+            missing = still_missing;
+        }
+
         for chunk in missing.chunks(GEO_MAX_CONCURRENCY_CHUNK) {
             let mut handles = Vec::new();
             let mut chunk_keys = Vec::new();
@@ -521,30 +628,91 @@ impl IpGeoResolver {
         if let Ok(mut mem) = self.mem_cache.write() {
             mem.clear();
         }
-        if let Ok(mut failed) = self.failed.lock() {
-            failed.clear();
-        }
+        self.clear_failures();
         self.db.clear_ip_geo_cache()
     }
 
-    /// Query all enabled public providers concurrently and merge their answers
-    /// through the weighted consensus scorer instead of trusting the first reply.
-    async fn lookup_public(&self, key: &str) -> Option<IpGeoInfo> {
-        let mut tasks = JoinSet::new();
-        let http = self.client.current();
-        for provider in GeoProvider::ALL {
-            let client = http.clone();
-            let key = key.to_owned();
-            tasks.spawn(async move { fetch_geo_provider(&client, &key, provider).await });
+    /// Clear transient provider failure cooldowns (e.g. after proxy or geo settings change).
+    pub fn clear_failures(&self) {
+        if let Ok(mut failed) = self.failed.lock() {
+            failed.clear();
         }
-        let mut candidates = Vec::new();
-        while let Some(joined) = tasks.join_next().await {
-            if let Ok(Some(candidate)) = joined {
-                candidates.push(candidate);
+    }
+
+    /// Share the dynamic outbound HTTP client (respects global proxy configuration).
+    pub fn http_client(&self) -> crate::net_proxy::DynamicClient {
+        self.client.clone()
+    }
+
+    /// Query all enabled public providers concurrently and merge their answers
+    /// through the weighted consensus scorer with an early grace window once the
+    /// first valid answer arrives.
+    async fn lookup_public(&self, key: &str) -> Option<IpGeoInfo> {
+        let http = self.client.current();
+        let endpoints: Vec<(GeoProvider, String)> = GeoProvider::ALL
+            .into_iter()
+            .map(|provider| (provider, provider.endpoint(key)))
+            .collect();
+        lookup_public_with_endpoints(
+            &http,
+            key,
+            &endpoints,
+            GEO_CONSENSUS_GRACE,
+            GEO_REQUEST_TIMEOUT,
+        )
+        .await
+    }
+}
+
+async fn lookup_public_with_endpoints(
+    http: &Client,
+    key: &str,
+    endpoints: &[(GeoProvider, String)],
+    grace: Duration,
+    request_timeout: Duration,
+) -> Option<IpGeoInfo> {
+    let mut tasks = JoinSet::new();
+    for (provider, url) in endpoints {
+        let client = http.clone();
+        let key = key.to_owned();
+        let provider = *provider;
+        let url = url.clone();
+        tasks.spawn(async move {
+            fetch_geo_provider_url(&client, &key, provider, &url, request_timeout).await
+        });
+    }
+    let mut candidates = Vec::new();
+    let mut grace_deadline: Option<tokio::time::Instant> = None;
+    loop {
+        let joined = match grace_deadline {
+            None => match tasks.join_next().await {
+                Some(item) => item,
+                None => break,
+            },
+            Some(deadline) => match tokio::time::timeout_at(deadline, tasks.join_next()).await {
+                Ok(Some(item)) => item,
+                Ok(None) | Err(_) => break,
+            },
+        };
+        if let Ok(Some(candidate)) = joined {
+            candidates.push(candidate);
+            if grace_deadline.is_none() {
+                grace_deadline = Some(tokio::time::Instant::now() + grace);
+            }
+            if candidates.len() >= 3 {
+                let first_country = normalize_country_key(&candidates[0].info);
+                if first_country.is_some()
+                    && candidates
+                        .iter()
+                        .all(|c| normalize_country_key(&c.info) == first_country)
+                {
+                    break;
+                }
             }
         }
-        merge_geo_candidates(key, candidates)
     }
+    tasks.abort_all();
+    merge_geo_candidates(key, candidates)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -559,15 +727,17 @@ struct GeoCandidate {
     coord: Option<GeoCoord>,
 }
 
-async fn fetch_geo_provider(
+async fn fetch_geo_provider_url(
     client: &Client,
     key: &str,
     provider: GeoProvider,
+    url: &str,
+    request_timeout: Duration,
 ) -> Option<GeoCandidate> {
-    let url = provider.endpoint(key);
     let response = client
         .get(url)
-        .timeout(GEO_REQUEST_TIMEOUT)
+        .header(reqwest::header::USER_AGENT, GEO_USER_AGENT)
+        .timeout(request_timeout)
         .send()
         .await
         .ok()?;
@@ -1241,6 +1411,7 @@ fn build_geo(
     postal_code: Option<String>,
 ) -> Option<IpGeoInfo> {
     if country.is_none()
+        && country_code.is_none()
         && region.is_none()
         && city.is_none()
         && isp.is_none()
@@ -1889,5 +2060,119 @@ mod tests {
         resolver.clear_cache().unwrap();
         assert!(resolver.get_mem_cached("8.8.4.4", 0).is_none());
         assert!(db.get_ip_geo("8.8.4.4", 0).is_none());
+    }
+
+    #[test]
+    fn country_only_and_ipinfo_mmdb_records_decode_and_build() {
+        let country_only: MmdbCityRecord =
+            serde_json::from_value(json!({ "country": { "iso_code": "jp" } })).unwrap();
+        assert_eq!(
+            country_only.country.as_ref().and_then(MmdbCountryField::iso_code).as_deref(),
+            Some("JP")
+        );
+        assert!(build_geo(
+            "160.16.107.95",
+            "local:mmdb",
+            None,
+            Some("JP".into()),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .is_some());
+
+        let ipinfo_style: MmdbCityRecord = serde_json::from_value(json!({
+            "country": "HK",
+            "country_name": "Hong Kong",
+            "asn": "AS16509",
+            "as_name": "Amazon.com, Inc."
+        }))
+        .unwrap();
+        assert_eq!(
+            ipinfo_style.country.as_ref().and_then(MmdbCountryField::iso_code).as_deref(),
+            Some("HK")
+        );
+        assert_eq!(
+            ipinfo_style.asn.as_ref().and_then(MmdbAsnField::as_u32),
+            Some(16509)
+        );
+        assert_eq!(ipinfo_style.as_name.as_deref(), Some("Amazon.com, Inc."));
+    }
+
+    #[tokio::test]
+    async fn lookup_public_cuts_off_slow_provider_after_early_consensus() {
+        use axum::{Router, routing::get};
+        let app = Router::new()
+            .route(
+                "/ipinfo",
+                get(|| async {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    axum::Json(json!({ "country": "JP", "city": "Tokyo", "org": "AS9370 SAKURA" }))
+                }),
+            )
+            .route(
+                "/ip2loc",
+                get(|| async {
+                    tokio::time::sleep(Duration::from_millis(30)).await;
+                    axum::Json(json!({ "country_code": "JP", "country_name": "Japan", "asn": "9370" }))
+                }),
+            )
+            .route(
+                "/ipwho",
+                get(|| async {
+                    tokio::time::sleep(Duration::from_millis(40)).await;
+                    axum::Json(json!({ "success": true, "country": "日本", "country_code": "JP" }))
+                }),
+            )
+            .route(
+                "/slow",
+                get(|| async {
+                    tokio::time::sleep(Duration::from_secs(10)).await;
+                    axum::Json(json!({ "country_code": "US" }))
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let base = format!("http://{addr}");
+        let endpoints = vec![
+            (GeoProvider::IpInfo, format!("{base}/ipinfo")),
+            (GeoProvider::Ip2Location, format!("{base}/ip2loc")),
+            (GeoProvider::IpWhoIs, format!("{base}/ipwho")),
+            (GeoProvider::IpSb, format!("{base}/slow")),
+        ];
+        let started = Instant::now();
+        let merged = lookup_public_with_endpoints(
+            &Client::new(),
+            "160.16.107.95",
+            &endpoints,
+            Duration::from_millis(300),
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("consensus result");
+        assert!(started.elapsed() < Duration::from_millis(1_500));
+        assert_eq!(merged.country_code.as_deref(), Some("JP"));
+    }
+
+    #[tokio::test]
+    async fn resolve_many_auto_mode_prefers_local_mmdb_before_online() {
+        let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("server/tests/fixtures/GeoIP2-City-Test.mmdb");
+        let path = fixture.to_string_lossy().into_owned();
+        let db = Arc::new(GuardDatabase::open(":memory:").unwrap());
+        let resolver = IpGeoResolver::new(db, Client::new());
+        let results = resolver
+            .resolve_many(&["81.2.69.142".into()], "auto", &path)
+            .await;
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].country_code.as_deref(), Some("GB"));
+        assert_eq!(results[0].source.as_deref(), Some("local:mmdb"));
     }
 }

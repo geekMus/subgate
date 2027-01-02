@@ -669,6 +669,8 @@ pub(crate) struct DispatchResult {
     pub(crate) upstream_status: Option<u16>,
     /// Detailed failure reason for admin logs; never sent in the public response body.
     pub(crate) error_detail: Option<String>,
+    /// True when region geo enrichment degraded or timed out; caller must skip caching.
+    pub(crate) geo_degraded: bool,
 }
 
 impl DispatchResult {
@@ -694,6 +696,7 @@ impl DispatchResult {
             backend_name: None,
             from_upstream: false,
             upstream_status: None,
+            geo_degraded: false,
         }
     }
 }
@@ -1044,6 +1047,7 @@ async fn dispatch_upstream(
                     from_upstream: true,
                     upstream_status: Some(status_code),
                     error_detail,
+                    geo_degraded: false,
                 };
             }
             Err((outcome, message)) => {
@@ -1111,6 +1115,7 @@ async fn dispatch_upstream(
             from_upstream,
             upstream_status,
             error_detail,
+            geo_degraded: false,
         };
     }
 
@@ -1131,6 +1136,7 @@ async fn dispatch_upstream(
         from_upstream: false,
         upstream_status: None,
         error_detail: Some(detail),
+        geo_degraded: false,
     }
 }
 
@@ -1591,9 +1597,13 @@ async fn apply_region_policy_with_profile(
     rule_id: &str,
     profile: &crate::region_policy::RulePostprocessProfile,
     settings: &crate::models::RuntimeSettings,
-) -> bool {
-    if !is_clash_family_target(target) { return true; }
-    if response.body.is_empty() { return false; }
+) -> (bool, bool) {
+    if !is_clash_family_target(target) {
+        return (true, false);
+    }
+    if response.body.is_empty() {
+        return (false, false);
+    }
     let config = crate::region_policy::RegionPolicyConfig::from_profile(profile, settings);
     let prepared = crate::region_policy::parse_clash_document(&response.body);
     let mut enrichment = crate::node_geo::GeoEnrichment::default();
@@ -1663,7 +1673,7 @@ async fn apply_region_policy_with_profile(
             Ordering::Relaxed,
         );
     }
-    success
+    (success, enrichment.degraded)
 }
 
 /// Borrow a single settings generation from admission through retries and postprocessing.
@@ -1754,7 +1764,7 @@ impl RuleExecutionPlan<'_> {
         response: &mut CachedResponse,
         target: &str,
         allow_create: bool,
-    ) -> bool {
+    ) -> (bool, bool) {
         let policy = self
             .dynamic
             .map(|r| (r.id.as_str(), &r.profile))
@@ -1775,7 +1785,7 @@ impl RuleExecutionPlan<'_> {
             .await;
         }
         apply_region_group_repair(response, target, allow_create);
-        true
+        (true, false)
     }
 }
 
@@ -1853,15 +1863,16 @@ async fn dispatch_with_optional_mask(
         } else {
             target.as_str()
         };
-        let outcome = if !plan
+        let (finished_ok, geo_degraded) = plan
             .finish(
                 state,
                 &mut result.response,
                 policy_target,
                 allow_create_region_groups(state, parsed),
             )
-            .await
-        {
+            .await;
+        result.geo_degraded = geo_degraded;
+        let outcome = if !finished_ok {
             Err(Failure::new(502, "rule_postprocess_failed", false))
         } else if result.canonical.is_some() {
             result.canonical = Some(result.response.body.clone());
@@ -3074,6 +3085,7 @@ async fn handle_guarded_request(
                     )
                     .await;
                     let cacheable = result.from_upstream
+                        && !result.geo_degraded
                         && (200..300).contains(&result.response.status)
                         && result.response.body.len() as u64 <= routing.cache_max_body_bytes;
                     let stale = if routing.cache_stale_if_error
