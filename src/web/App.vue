@@ -26,6 +26,7 @@ import {
   LibraryBig,
   Link2,
   ListFilter,
+  Loader2,
   LogOut,
   Menu,
   Megaphone,
@@ -48,6 +49,7 @@ import type { Component } from "vue";
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from "vue";
 import { api } from "./api";
 import { applyBranding, branding } from "./branding";
+import { useSelfUpdate } from "./composables/useSelfUpdate";
 import { formatVersionLabel, installProjectAttribution } from "./project";
 import BlacklistView from "./components/BlacklistView.vue";
 import LogDetailDialog from "./components/LogDetailDialog.vue";
@@ -205,6 +207,7 @@ const lastUpgradedFrom = ref<string | null>(null);
 const upgradeBannerDismissed = ref(false);
 const versionCheckLoading = ref(false);
 const versionCheckInfo = ref<VersionCheckResponse | null>(null);
+const selfUpdate = useSelfUpdate();
 
 const stats = ref<DashboardStats | null>(null);
 const overviewHours = ref(24);
@@ -333,6 +336,14 @@ function openChangelogDialog(mode: VersionNotesMode) {
   releaseNotesMode.value = mode;
   releaseNotesOpen.value = true;
 }
+
+selfUpdate.configureHooks({
+  onNotify: (msg, tone) => notify(msg, tone),
+  onCommitted: () => {
+    void handleVersionRefresh();
+  },
+  getLatestVersion: () => versionCheckInfo.value?.latest ?? null,
+});
 
 function handleReleaseNotesOpenChange(open: boolean) {
   releaseNotesOpen.value = open;
@@ -547,6 +558,7 @@ async function checkAuth() {
     applyBranding(state);
     if (state.authenticated) {
       ensureVersionCheck();
+      void selfUpdate.syncOnBoot();
       await refreshOverview();
       startBackgroundRefresh();
     }
@@ -568,6 +580,7 @@ async function handleAuthenticated(state?: AuthState) {
   authRequired.value = true;
   workspaceBooting.value = true;
   ensureVersionCheck();
+  void selfUpdate.syncOnBoot();
   try {
     await refreshOverview();
     startBackgroundRefresh();
@@ -578,6 +591,7 @@ async function handleAuthenticated(state?: AuthState) {
 
 async function performLogout() {
   stopBackgroundRefresh();
+  selfUpdate.resetOnLogout();
   await api.logout().catch(() => {});
   authenticated.value = false;
   usingDefaultPassword.value = false;
@@ -604,6 +618,7 @@ function handleLogout() {
 function handleAuthExpired() {
   if (checkingAuth.value) return;
   stopBackgroundRefresh();
+  selfUpdate.resetOnLogout();
   authenticated.value = false;
   usingDefaultPassword.value = false;
   workspaceBooting.value = false;
@@ -767,22 +782,27 @@ onBeforeUnmount(() => {
         <button
           type="button"
           class="st-version-entry"
-          :class="{ 'st-version-entry--update': hasVersionUpdate }"
+          :class="{ 'st-version-entry--update': hasVersionUpdate || selfUpdate.isBusy.value }"
           aria-haspopup="dialog"
           :title="
-            hasVersionUpdate
-              ? t('shell.newVersionLatestAvailableViewVersion', { latest: formatVersionLabel(versionCheckInfo?.latest) })
-              : t('shell.versionDetails', { version: versionLabel })
+            selfUpdate.isBusy.value
+              ? t('updates.backgroundBannerText', { phase: selfUpdate.currentPhaseText.value })
+              : hasVersionUpdate
+                ? t('shell.newVersionLatestAvailableViewVersion', { latest: formatVersionLabel(versionCheckInfo?.latest) })
+                : t('shell.versionDetails', { version: versionLabel })
           "
           :aria-label="
-            hasVersionUpdate
-              ? t('shell.currentVersionVersionUpdateAvailableView', { version: versionLabel })
-              : t('shell.versionDetailsLabel', { version: versionLabel })
+            selfUpdate.isBusy.value
+              ? t('updates.backgroundBannerText', { phase: selfUpdate.currentPhaseText.value })
+              : hasVersionUpdate
+                ? t('shell.currentVersionVersionUpdateAvailableView', { version: versionLabel })
+                : t('shell.versionDetailsLabel', { version: versionLabel })
           "
           @click="openVersionDialog"
         >
           <span class="st-version-entry-version">{{ versionLabel }}</span>
-          <span v-if="hasVersionUpdate" class="st-version-entry-badge">{{ t("shell.update") }}</span>
+          <span v-if="selfUpdate.isBusy.value" class="st-version-entry-badge">{{ t("admin.updating") }}</span>
+          <span v-else-if="hasVersionUpdate" class="st-version-entry-badge">{{ t("shell.update") }}</span>
           <ChevronRight class="st-version-entry-chevron" aria-hidden="true" />
         </button>
       </div>
@@ -831,6 +851,26 @@ onBeforeUnmount(() => {
         <UiButton class="st-credential-banner-action" variant="primary" size="sm" @click="goChangePassword">
           {{ t("shell.changeNow") }}
         </UiButton>
+      </div>
+
+      <div v-if="selfUpdate.isBusy.value" class="st-upgrade-banner" role="status" aria-live="polite">
+        <Loader2 class="h-3.5 w-3.5 shrink-0 animate-spin st-upgrade-banner-icon" aria-hidden="true" />
+        <span class="st-upgrade-banner-text">
+          {{ t("updates.backgroundBannerText", { phase: selfUpdate.currentPhaseText.value }) }}
+          <template v-if="selfUpdate.showElapsed.value">
+            · <span class="mono">{{ t("updates.elapsedSec", { sec: selfUpdate.elapsedSeconds.value }) }}</span>
+          </template>
+        </span>
+        <div class="st-upgrade-banner-actions">
+          <button
+            type="button"
+            class="st-upgrade-banner-cta"
+            @click="openVersionDialog"
+          >
+            <span>{{ t("updates.backgroundBannerView") }}</span>
+            <ArrowRight class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          </button>
+        </div>
       </div>
 
       <div v-if="showUpgradeBanner" class="st-upgrade-banner" role="status">
@@ -1052,22 +1092,27 @@ onBeforeUnmount(() => {
             <button
               type="button"
               class="st-version-entry"
-              :class="{ 'st-version-entry--update': hasVersionUpdate }"
+              :class="{ 'st-version-entry--update': hasVersionUpdate || selfUpdate.isBusy.value }"
               aria-haspopup="dialog"
               :title="
-                hasVersionUpdate
-                  ? t('shell.newVersionLatestAvailableViewVersion', { latest: formatVersionLabel(versionCheckInfo?.latest) })
-                  : t('shell.versionDetails', { version: versionLabel })
+                selfUpdate.isBusy.value
+                  ? t('updates.backgroundBannerText', { phase: selfUpdate.currentPhaseText.value })
+                  : hasVersionUpdate
+                    ? t('shell.newVersionLatestAvailableViewVersion', { latest: formatVersionLabel(versionCheckInfo?.latest) })
+                    : t('shell.versionDetails', { version: versionLabel })
               "
               :aria-label="
-                hasVersionUpdate
-                  ? t('shell.currentVersionVersionUpdateAvailableView', { version: versionLabel })
-                  : t('shell.versionDetailsLabel', { version: versionLabel })
+                selfUpdate.isBusy.value
+                  ? t('updates.backgroundBannerText', { phase: selfUpdate.currentPhaseText.value })
+                  : hasVersionUpdate
+                    ? t('shell.currentVersionVersionUpdateAvailableView', { version: versionLabel })
+                    : t('shell.versionDetailsLabel', { version: versionLabel })
               "
               @click="openVersionDialog"
             >
               <span class="st-version-entry-version">{{ versionLabel }}</span>
-              <span v-if="hasVersionUpdate" class="st-version-entry-badge">{{ t("shell.update") }}</span>
+              <span v-if="selfUpdate.isBusy.value" class="st-version-entry-badge">{{ t("admin.updating") }}</span>
+              <span v-else-if="hasVersionUpdate" class="st-version-entry-badge">{{ t("shell.update") }}</span>
               <ChevronRight class="st-version-entry-chevron" aria-hidden="true" />
             </button>
           </div>
@@ -1080,6 +1125,7 @@ onBeforeUnmount(() => {
       :info="versionCheckInfo"
       :loading="versionCheckLoading"
       :backend-count="pool?.items.length ?? 0"
+      :upgraded-from="versionCheckInfo?.upgradedFrom ?? lastUpgradedFrom"
       @update:open="handleVersionDialogOpenChange"
       @refresh="handleVersionRefresh"
       @open-network="handleVersionDialogOpenChange(false); selectTab('network')"

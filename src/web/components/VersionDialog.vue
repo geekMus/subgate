@@ -39,8 +39,9 @@ const props = withDefaults(
     info: VersionCheckResponse | null;
     loading: boolean;
     backendCount?: number;
+    upgradedFrom?: string | null;
   }>(),
-  { backendCount: 0 },
+  { backendCount: 0, upgradedFrom: null },
 );
 
 const emit = defineEmits<{
@@ -53,14 +54,29 @@ const emit = defineEmits<{
 
 const pendingReleaseCount = computed(() => props.info?.pendingReleaseCount ?? 0);
 const hasPendingBreaking = computed(() => Boolean(props.info?.hasBreakingChanges));
+const showChangelogEntry = computed(() =>
+  Boolean(props.info?.updateAvailable || props.upgradedFrom),
+);
+const changelogTargetMode = computed<VersionNotesMode>(() =>
+  props.info?.updateAvailable ? "pending" : "since_last",
+);
 const changelogEntryDesc = computed(() => {
-  if (props.info?.updateAvailable && latestLabel.value && props.info.checkBasis !== "digest") {
-    return t("shell.changelogEntryPendingDesc", { latest: latestLabel.value });
+  if (props.info?.updateAvailable && currentLabel.value && latestLabel.value && props.info.checkBasis !== "digest") {
+    return t("shell.changelogEntryPendingDesc", {
+      from: currentLabel.value,
+      to: latestLabel.value,
+    });
   }
   if (props.info?.updateAvailable) {
     return t("shell.changelogEntryUpdateDesc");
   }
-  return t("shell.changelogEntryRecentDesc");
+  if (props.upgradedFrom && currentLabel.value) {
+    return t("shell.changelogEntrySinceLastDesc", {
+      from: formatVersionLabel(props.upgradedFrom),
+      to: currentLabel.value,
+    });
+  }
+  return t("shell.changelogEntryUpdateDesc");
 });
 
 const currentLabel = computed(() => formatVersionLabel(props.info?.current ?? ""));
@@ -240,11 +256,12 @@ const reportIssueUrl = computed(() => {
     </div>
 
     <button
+      v-if="showChangelogEntry"
       type="button"
       class="st-ver-changelog-entry"
       :class="{ 'is-update': Boolean(info?.updateAvailable) }"
       aria-haspopup="dialog"
-      @click="emit('openChangelog', info?.updateAvailable ? 'pending' : 'recent')"
+      @click="emit('openChangelog', changelogTargetMode)"
     >
       <span class="st-ver-changelog-icon-tile" aria-hidden="true">
         <ScrollText class="h-4 w-4" />

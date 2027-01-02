@@ -131,14 +131,27 @@ pub fn is_pending(version: &str, current: &str) -> bool {
 }
 
 /// 取 `(after, upto]` 区间内的版本，截断到 `max_items`，返回 `(列表, 截断前总数)`。
+/// 若显式传入了起点或终点但无法解析为日期版本，返回空列表而非退化为全部历史。
 pub fn filter_releases_between(
     all: &[RawGitHubRelease],
     after: Option<&str>,
     upto: Option<&str>,
     max_items: usize,
 ) -> (Vec<RawGitHubRelease>, usize) {
-    let lower = after.and_then(parse_version_tuple);
-    let upper = upto.and_then(parse_version_tuple);
+    let lower = match after {
+        Some(raw) => match parse_version_tuple(raw) {
+            Some(bound) => Some(bound),
+            None => return (Vec::new(), 0),
+        },
+        None => None,
+    };
+    let upper = match upto {
+        Some(raw) => match parse_version_tuple(raw) {
+            Some(bound) => Some(bound),
+            None => return (Vec::new(), 0),
+        },
+        None => None,
+    };
     let mut list: Vec<RawGitHubRelease> = sort_and_dedupe(all.to_vec())
         .into_iter()
         .filter(|item| {
@@ -640,23 +653,18 @@ pub async fn notes_handler(
     let current = env!("SUBGATE_VERSION").to_string();
     let latest = snapshot.releases.first().map(|item| item.version.clone());
     let lang = resolve_lang(&headers, query.lang.as_deref());
-    let limit = query
-        .limit
-        .unwrap_or(DEFAULT_NOTES_LIMIT)
-        .clamp(1, MAX_RELEASES);
+    let mode = query
+        .mode
+        .as_deref()
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+        .unwrap_or("pending");
     let explicit_from = clean_param(&query.from);
     let explicit_to = clean_param(&query.to);
 
-    let (items, total, from_version, to_version) = match query.mode.as_deref().map(str::trim) {
-        Some("pending") => {
-            let from = explicit_from.clone().or_else(|| Some(current.clone()));
-            let to = explicit_to.clone().or_else(|| latest.clone());
-            let (list, total) =
-                filter_releases_between(&snapshot.releases, from.as_deref(), to.as_deref(), limit);
-            let items = list.iter().map(|item| build_item(item, &lang, true)).collect();
-            (items, total, from, to)
-        }
-        Some("since_last") => {
+    let (items, total, from_version, to_version) = match mode {
+        "since_last" => {
+            let limit = query.limit.unwrap_or(MAX_RELEASES).clamp(1, MAX_RELEASES);
             let upgraded = pending_upgraded_from(&state.db, &current);
             let from = explicit_from.clone().or(upgraded.clone());
             let to = explicit_to.clone().or_else(|| Some(current.clone()));
@@ -685,7 +693,11 @@ pub async fn notes_handler(
                 (items, total, None, to)
             }
         }
-        _ => {
+        "recent" => {
+            let limit = query
+                .limit
+                .unwrap_or(DEFAULT_NOTES_LIMIT)
+                .clamp(1, MAX_RELEASES);
             let (list, total) =
                 filter_releases_recent(&snapshot.releases, explicit_to.as_deref(), limit);
             let items = list
@@ -693,6 +705,15 @@ pub async fn notes_handler(
                 .map(|item| build_item(item, &lang, is_pending(&item.version, &current)))
                 .collect();
             (items, total, None, explicit_to)
+        }
+        _ => {
+            let limit = query.limit.unwrap_or(MAX_RELEASES).clamp(1, MAX_RELEASES);
+            let from = explicit_from.clone().or_else(|| Some(current.clone()));
+            let to = explicit_to.clone().or_else(|| latest.clone());
+            let (list, total) =
+                filter_releases_between(&snapshot.releases, from.as_deref(), to.as_deref(), limit);
+            let items = list.iter().map(|item| build_item(item, &lang, true)).collect();
+            (items, total, from, to)
         }
     };
 
@@ -868,6 +889,16 @@ mod tests {
             filter_releases_between(&all, Some("2026.12.29"), Some("2026.12.31.2"), 1);
         assert_eq!(versions(&truncated), vec!["2026.12.31.2"]);
         assert_eq!(total_before, 3);
+
+        let (bad_lower, bad_lower_total) =
+            filter_releases_between(&all, Some("unknown"), Some("2026.12.31.2"), 10);
+        assert!(bad_lower.is_empty());
+        assert_eq!(bad_lower_total, 0);
+
+        let (bad_upper, bad_upper_total) =
+            filter_releases_between(&all, Some("2026.12.29"), Some("latest"), 10);
+        assert!(bad_upper.is_empty());
+        assert_eq!(bad_upper_total, 0);
     }
 
     #[test]

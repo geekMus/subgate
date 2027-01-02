@@ -1,4 +1,6 @@
 {
+  "backgroundBannerText": "Container update running in background: {phase}",
+  "backgroundBannerView": "View progress",
   "backingUpDatabase": "Backing up database…",
   "backingUpOldContainer": "Backing up old container…",
   "checkFailed": "Check failed",
@@ -48,6 +50,7 @@
   "startUpdate": "Start Update",
   "startingNewContainer": "Starting new container…",
   "startingUpdate": "Starting update…",
+  "stepLogTitle": "Background task log",
   "stoppingOldContainer": "Stopping old container…",
   "targetImage": "Target image",
   "unavailable": "Unavailable",

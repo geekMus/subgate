@@ -26,9 +26,48 @@ pub const HELPER_MAX_RETRY_COUNT: u32 = 3;
 pub const HELPER_MAX_ATTEMPTS: u32 = HELPER_MAX_RETRY_COUNT + 1;
 
 static START_LOCK: OnceLock<AsyncMutex<()>> = OnceLock::new();
+static ACTIVE_BACKGROUND_RUN: OnceLock<std::sync::Mutex<Option<String>>> = OnceLock::new();
 
 fn start_lock() -> &'static AsyncMutex<()> {
     START_LOCK.get_or_init(|| AsyncMutex::new(()))
+}
+
+fn active_background_slot() -> &'static std::sync::Mutex<Option<String>> {
+    ACTIVE_BACKGROUND_RUN.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+struct ActiveBackgroundGuard(String);
+
+impl ActiveBackgroundGuard {
+    fn register(run_id: String) -> Self {
+        let mut slot = active_background_slot()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *slot = Some(run_id.clone());
+        Self(run_id)
+    }
+}
+
+impl Drop for ActiveBackgroundGuard {
+    fn drop(&mut self) {
+        let mut slot = active_background_slot()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if slot.as_deref() == Some(self.0.as_str()) {
+            *slot = None;
+        }
+    }
+}
+
+fn is_background_job_active(run_id: Option<&str>) -> bool {
+    let slot = active_background_slot()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    match (slot.as_deref(), run_id) {
+        (Some(active), Some(id)) => active == id,
+        (Some(_), None) => true,
+        _ => false,
+    }
 }
 
 fn now_u64() -> u64 {
@@ -2427,11 +2466,6 @@ async fn run_self_update_helper_inner(
                 .await;
             return 0;
         }
-        status.push_step(
-            "pulling",
-            format!("正在拉取目标镜像 {target_image}（已存在则复用本地缓存）"),
-        );
-        let _ = write_state_atomic(state_path, &status);
         status.push_step("creating", format!("正在使用 {target_image} 创建新容器 {old_name}"));
         let _ = write_state_atomic(state_path, &status);
         match docker.create_container(Some(&old_name), &new_spec).await {
@@ -3033,6 +3067,10 @@ pub async fn reconcile_self_update_state(state: &AppState) -> Option<HelperClean
         return None;
     }
 
+    if !is_terminal_phase(&status.phase) && is_background_job_active(status.run_id.as_deref()) {
+        return None;
+    }
+
     let Ok(connected) = connect_docker_with_fallback(state, &http).await else {
         return None;
     };
@@ -3192,6 +3230,9 @@ async fn read_status_with_helper(state: &AppState) -> SelfUpdateStatus {
     let data_dir = resolve_data_dir(state);
     let state_path = data_dir.join(SELF_UPDATE_STATE_FILENAME);
     let mut status = read_self_update_status(state);
+    if !is_terminal_phase(&status.phase) && is_background_job_active(status.run_id.as_deref()) {
+        return status;
+    }
     let Some(helper_ref) = status
         .helper_container_id
         .clone()
@@ -3223,6 +3264,9 @@ async fn read_status_with_helper(state: &AppState) -> SelfUpdateStatus {
             && let Ok(_guard) = start_lock().try_lock()
         {
             let mut fresh = read_state_file(&state_path);
+            if is_background_job_active(fresh.run_id.as_deref()) {
+                return fresh;
+            }
             cleanup_helper_docker_url_file(&data_dir, fresh.started_at.or(status.started_at));
             fresh.helper_running = Some(false);
             if exit_code.is_some() {
@@ -3322,18 +3366,33 @@ pub async fn start_handler(State(state): State<AppState>, headers: HeaderMap) ->
         );
     }
     if !is_terminal_phase(&existing.phase) {
-        return json_error(StatusCode::CONFLICT, "已有自更新任务正在进行中，请等待完成或检查状态");
+        if is_background_job_active(existing.run_id.as_deref()) {
+            return json_error(StatusCode::CONFLICT, "已有自更新任务正在进行中，请等待完成或检查状态");
+        }
+        let helper_ref = existing
+            .helper_container_id
+            .clone()
+            .or_else(|| existing.helper_container_name.clone());
+        if let Some(ref href) = helper_ref {
+            let http = crate::converters::direct_http();
+            if let Ok(connected) = connect_docker_with_fallback(&state, &http).await
+                && let Ok(Some(info)) = connected.client.inspect_container_optional(href).await
+                && helper_container_is_active(&info)
+            {
+                return json_error(StatusCode::CONFLICT, "已有自更新任务正在进行中，请等待完成或检查状态");
+            }
+        }
+        // Stale non-terminal state without an active background job or helper: converge to failed before restarting.
+        let mut stale = existing;
+        cleanup_helper_docker_url_file(&data_dir, stale.started_at);
+        stale.helper_running = Some(false);
+        stale.error = Some("上一次更新任务在启动阶段中断，已自动标记为失败".to_string());
+        stale.push_step("failed", "上一次更新任务在启动阶段中断，已自动标记为失败");
+        let _ = write_state_atomic(&state_path, &stale);
     }
 
-    // 1. Resolve latest official date tag from GHCR (never accept image/container params from frontend)
-    let latest_tag = match crate::version_check::fetch_latest_official_tag(&state).await {
-        Ok(tag) => tag,
-        Err(err) => return json_error(StatusCode::BAD_GATEWAY, err),
-    };
-
-    // 2. Re-check capability and get self container inspect
-    let (cap, inspect_ctx) =
-        probe_capability_with_inspect(&state, Some(latest_tag.clone())).await;
+    // Quick local admission check only; GHCR lookup, image pull and DB backup run in background.
+    let (cap, inspect_ctx) = probe_capability_with_inspect(&state, None).await;
     if !cap.available {
         return json_error(StatusCode::BAD_REQUEST, cap.reason);
     }
@@ -3344,24 +3403,202 @@ pub async fn start_handler(State(state): State<AppState>, headers: HeaderMap) ->
         );
     };
 
-    // Re-validate official image channel whitelist
     if let Err(err) = validate_official_image(&cap.target_image) {
         return json_error(StatusCode::BAD_REQUEST, err);
     }
 
-    // 3. Pull target image and verify distribution digest before touching DB or containers
-    if let Err(err) = docker.pull_image(&cap.target_image).await {
-        let code = if is_forbidden_error(&err) {
-            StatusCode::FORBIDDEN
-        } else {
-            StatusCode::BAD_GATEWAY
-        };
-        return json_error(code, err);
+    let started_at = now_u64();
+    let backup_container_name = format!("{}-backup-{started_at}", cap.container_name);
+    let helper_name = format!("subgate-self-update-helper-{started_at}");
+    let mut status = SelfUpdateStatus {
+        run_id: None,
+        phase: "preparing".to_string(),
+        started_at: Some(started_at),
+        updated_at: Some(started_at),
+        target_image: Some(cap.target_image.clone()),
+        target_image_id: None,
+        target_digest: None,
+        old_container_id: Some(cap.container_id.clone()),
+        old_container_name: Some(cap.container_name.clone()),
+        backup_container_name: Some(backup_container_name),
+        backup_db_path: None,
+        new_container_id: None,
+        helper_container_id: None,
+        helper_container_name: Some(helper_name.clone()),
+        helper_running: Some(false),
+        helper_exit_code: None,
+        compose_mode: Some(cap.mode == "compose"),
+        compose_project: cap.compose_project.clone(),
+        attempts: Some(0),
+        error: None,
+        steps: Vec::new(),
+    };
+    status.push_step("preparing", "已接收更新请求，正在后台准备目标镜像与更新环境");
+    let run_id = status
+        .run_id
+        .clone()
+        .unwrap_or_else(|| format!("{started_at}-{:x}", std::process::id()));
+    let bg_guard = ActiveBackgroundGuard::register(run_id.clone());
+    if let Err(err) = write_state_atomic(&state_path, &status) {
+        return json_error(StatusCode::INTERNAL_SERVER_ERROR, err);
     }
 
-    let image_info = match docker.inspect_image(&cap.target_image).await {
+    crate::admin::audit(
+        &state,
+        Some(&headers),
+        "",
+        "self_update.start",
+        &cap.target_image,
+        &format!("runId={run_id}, helper={helper_name}"),
+    );
+
+    let bg_state = state.clone();
+    let bg_cap = cap;
+    let bg_status = status.clone();
+    let bg_data_dir = data_dir;
+    let bg_state_path = state_path;
+    tokio::spawn(async move {
+        run_self_update_background(
+            bg_guard,
+            bg_state,
+            docker,
+            docker_url,
+            old_inspect,
+            bg_cap,
+            bg_data_dir,
+            bg_state_path,
+            helper_name,
+            started_at,
+            bg_status,
+        )
+        .await;
+    });
+
+    localize_self_update_status(&mut status);
+    let mut res = (StatusCode::ACCEPTED, Json(status)).into_response();
+    res.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    res
+}
+
+fn fail_background_update(
+    state: &AppState,
+    state_path: &Path,
+    status: &mut SelfUpdateStatus,
+    docker_url_file: Option<&Path>,
+    target_image: &str,
+    err: String,
+    step_message: String,
+) {
+    if let Some(path) = docker_url_file {
+        let _ = fs::remove_file(path);
+    }
+    status.phase = "failed".into();
+    status.helper_running = Some(false);
+    status.error = Some(err.clone());
+    status.push_step("failed", step_message);
+    let _ = write_state_atomic(state_path, status);
+    crate::admin::audit(state, None, "", "self_update.failed", target_image, &err);
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_self_update_background(
+    _bg_guard: ActiveBackgroundGuard,
+    state: AppState,
+    docker: DockerClient,
+    docker_url: String,
+    old_inspect: Value,
+    cap: SelfUpdateCapability,
+    data_dir: PathBuf,
+    state_path: PathBuf,
+    helper_name: String,
+    started_at: u64,
+    mut status: SelfUpdateStatus,
+) {
+    let channel_tag = match validate_official_image(&cap.current_image) {
+        Ok(tag) => tag,
+        Err(err) => {
+            fail_background_update(
+                &state,
+                &state_path,
+                &mut status,
+                None,
+                &cap.target_image,
+                err.to_string(),
+                err.to_string(),
+            );
+            return;
+        }
+    };
+
+    let target_image = if channel_tag.eq_ignore_ascii_case("latest") {
+        cap.target_image.clone()
+    } else {
+        let latest_tag = match crate::version_check::fetch_latest_official_tag(&state).await {
+            Ok(tag) => tag,
+            Err(err) => {
+                fail_background_update(
+                    &state,
+                    &state_path,
+                    &mut status,
+                    None,
+                    &cap.target_image,
+                    err.clone(),
+                    format!("解析目标版本标签失败：{err}"),
+                );
+                return;
+            }
+        };
+        resolve_target_image(&cap.current_image, Some(&latest_tag))
+    };
+
+    if let Err(err) = validate_official_image(&target_image) {
+        fail_background_update(
+            &state,
+            &state_path,
+            &mut status,
+            None,
+            &target_image,
+            err.to_string(),
+            err.to_string(),
+        );
+        return;
+    }
+
+    status.target_image = Some(target_image.clone());
+    status.push_step("preparing", format!("已确认目标镜像：{target_image}"));
+    let _ = write_state_atomic(&state_path, &status);
+
+    // 1. Pull target image and verify distribution digest before touching DB or containers
+    status.push_step("pulling", format!("正在拉取目标镜像 {target_image}"));
+    let _ = write_state_atomic(&state_path, &status);
+    if let Err(err) = docker.pull_image(&target_image).await {
+        fail_background_update(
+            &state,
+            &state_path,
+            &mut status,
+            None,
+            &target_image,
+            err.clone(),
+            format!("拉取目标镜像失败：{err}"),
+        );
+        return;
+    }
+
+    let image_info = match docker.inspect_image(&target_image).await {
         Ok(v) => v,
-        Err(err) => return json_error(StatusCode::BAD_GATEWAY, err),
+        Err(err) => {
+            fail_background_update(
+                &state,
+                &state_path,
+                &mut status,
+                None,
+                &target_image,
+                err.clone(),
+                format!("读取目标镜像信息失败：{err}"),
+            );
+            return;
+        }
     };
     let target_image_id = match image_info
         .get("Id")
@@ -3369,13 +3606,34 @@ pub async fn start_handler(State(state): State<AppState>, headers: HeaderMap) ->
         .filter(|s| !s.is_empty())
     {
         Some(id) => id.to_string(),
-        None => return json_error(StatusCode::BAD_GATEWAY, "拉取目标镜像成功但未返回镜像 ID"),
+        None => {
+            let msg = "拉取目标镜像成功但未返回镜像 ID".to_string();
+            fail_background_update(
+                &state,
+                &state_path,
+                &mut status,
+                None,
+                &target_image,
+                msg.clone(),
+                msg,
+            );
+            return;
+        }
     };
 
-    let expected_digest = match docker.distribution_digest(&cap.target_image).await {
+    let expected_digest = match docker.distribution_digest(&target_image).await {
         Ok(d) => d,
         Err(err) if is_forbidden_error(&err) => {
-            return json_error(StatusCode::FORBIDDEN, err);
+            fail_background_update(
+                &state,
+                &state_path,
+                &mut status,
+                None,
+                &target_image,
+                err.clone(),
+                format!("校验远端镜像摘要权限不足：{err}"),
+            );
+            return;
         }
         Err(_) => None,
     };
@@ -3386,32 +3644,71 @@ pub async fn start_handler(State(state): State<AppState>, headers: HeaderMap) ->
             .map(|arr| arr.iter().filter_map(Value::as_str).collect())
             .unwrap_or_default();
         if !repo_digests.is_empty() && !repo_digests.iter().any(|rd| rd.contains(digest)) {
-            return json_error(
-                StatusCode::BAD_GATEWAY,
-                "本地拉取镜像摘要与远端 distribution digest 不一致，已中止更新",
+            let msg = "本地拉取镜像摘要与远端 distribution digest 不一致，已中止更新".to_string();
+            fail_background_update(
+                &state,
+                &state_path,
+                &mut status,
+                None,
+                &target_image,
+                msg.clone(),
+                msg,
             );
+            return;
         }
     }
 
-    // 4. Online SQLite backup via VACUUM INTO — failure MUST block update
-    let started_at = now_u64();
+    status.target_image_id = Some(target_image_id.clone());
+    status.target_digest = expected_digest;
+
+    // 2. Online SQLite backup via VACUUM INTO — failure MUST block update
+    status.push_step("backing_up", "正在在线备份数据库");
+    let _ = write_state_atomic(&state_path, &status);
     let backup_db_path = data_dir.join(format!("self-update-backup-{started_at}.db"));
-    if let Err(err) = state.db.backup_to(&backup_db_path) {
-        crate::admin::audit(
-            &state,
-            Some(&headers),
-            "",
-            "self_update.backup_failed",
-            &cap.target_image,
-            &err.to_string(),
-        );
-        return json_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("数据库在线备份失败，已阻止更新：{err}"),
-        );
+    let db = std::sync::Arc::clone(&state.db);
+    let backup_target = backup_db_path.clone();
+    let backup_res = tokio::task::spawn_blocking(move || db.backup_to(&backup_target)).await;
+    match backup_res {
+        Ok(Ok(())) => {
+            status.backup_db_path = Some(backup_db_path.to_string_lossy().into_owned());
+        }
+        Ok(Err(err)) => {
+            let msg = format!("数据库在线备份失败，已阻止更新：{err}");
+            crate::admin::audit(
+                &state,
+                None,
+                "",
+                "self_update.backup_failed",
+                &target_image,
+                &err.to_string(),
+            );
+            fail_background_update(
+                &state,
+                &state_path,
+                &mut status,
+                None,
+                &target_image,
+                msg.clone(),
+                msg,
+            );
+            return;
+        }
+        Err(err) => {
+            let msg = format!("数据库在线备份任务异常中止：{err}");
+            fail_background_update(
+                &state,
+                &state_path,
+                &mut status,
+                None,
+                &target_image,
+                msg.clone(),
+                msg,
+            );
+            return;
+        }
     }
 
-    // 5. Build helper container spec
+    // 3. Build, create & start helper container
     let db_path = if state.config.db_path == ":memory:" {
         data_dir.join("subgate.db").to_string_lossy().into_owned()
     } else {
@@ -3420,7 +3717,16 @@ pub async fn start_handler(State(state): State<AppState>, headers: HeaderMap) ->
     let docker_url_file = if docker_url_has_credentials(&docker_url) {
         let path = data_dir.join(format!(".self-update-docker-url-{started_at}"));
         if let Err(err) = write_helper_docker_url_file(&path, &docker_url) {
-            return json_error(StatusCode::INTERNAL_SERVER_ERROR, err);
+            fail_background_update(
+                &state,
+                &state_path,
+                &mut status,
+                None,
+                &target_image,
+                err.clone(),
+                err,
+            );
+            return;
         }
         Some(path)
     } else {
@@ -3439,67 +3745,46 @@ pub async fn start_handler(State(state): State<AppState>, headers: HeaderMap) ->
     ) {
         Ok(spec) => spec,
         Err(err) => {
-            if let Some(ref p) = docker_url_file {
-                let _ = fs::remove_file(p);
-            }
-            return json_error(StatusCode::BAD_REQUEST, err);
+            fail_background_update(
+                &state,
+                &state_path,
+                &mut status,
+                docker_url_file.as_deref(),
+                &target_image,
+                err.clone(),
+                err,
+            );
+            return;
         }
     };
 
-    let helper_name = format!("subgate-self-update-helper-{started_at}");
-    let backup_container_name = format!("{}-backup-{started_at}", cap.container_name);
-
-    let mut status = SelfUpdateStatus {
-        run_id: None,
-        phase: "inspecting".to_string(),
-        started_at: Some(started_at),
-        updated_at: Some(started_at),
-        target_image: Some(cap.target_image.clone()),
-        target_image_id: Some(target_image_id),
-        target_digest: expected_digest,
-        old_container_id: Some(cap.container_id.clone()),
-        old_container_name: Some(cap.container_name.clone()),
-        backup_container_name: Some(backup_container_name),
-        backup_db_path: Some(backup_db_path.to_string_lossy().into_owned()),
-        new_container_id: None,
-        helper_container_id: None,
-        helper_container_name: Some(helper_name.clone()),
-        helper_running: Some(false),
-        helper_exit_code: None,
-        compose_mode: Some(cap.mode == "compose"),
-        compose_project: cap.compose_project.clone(),
-        attempts: Some(0),
-        error: None,
-        steps: Vec::new(),
-    };
-    status.push_step(
-        "inspecting",
-        format!("已完成镜像拉取与数据库备份，准备启动更新助手（{}）", cap.target_image),
-    );
+    status.push_step("inspecting", "已完成镜像拉取与数据库备份，正在交由更新助手切换容器");
     if let Err(err) = write_state_atomic(&state_path, &status) {
-        if let Some(ref p) = docker_url_file {
-            let _ = fs::remove_file(p);
-        }
-        return json_error(StatusCode::INTERNAL_SERVER_ERROR, err);
+        fail_background_update(
+            &state,
+            &state_path,
+            &mut status,
+            docker_url_file.as_deref(),
+            &target_image,
+            err.clone(),
+            err,
+        );
+        return;
     }
 
-    // 6. Create & start helper container (socket proxy 403 fails fast before old container is touched)
     let helper_id = match docker.create_container(Some(&helper_name), &helper_spec).await {
         Ok(id) => id,
         Err(err) => {
-            if let Some(ref p) = docker_url_file {
-                let _ = fs::remove_file(p);
-            }
-            status.phase = "failed".into();
-            status.error = Some(err.clone());
-            status.push_step("failed", format!("创建更新助手容器失败：{err}"));
-            let _ = write_state_atomic(&state_path, &status);
-            let code = if is_forbidden_error(&err) {
-                StatusCode::FORBIDDEN
-            } else {
-                StatusCode::BAD_GATEWAY
-            };
-            return json_error(code, err);
+            fail_background_update(
+                &state,
+                &state_path,
+                &mut status,
+                docker_url_file.as_deref(),
+                &target_image,
+                err.clone(),
+                format!("创建更新助手容器失败：{err}"),
+            );
+            return;
         }
     };
 
@@ -3511,58 +3796,34 @@ pub async fn start_handler(State(state): State<AppState>, headers: HeaderMap) ->
         let (_, extra_helper_nets) = extract_helper_networks(&old_inspect);
         for net_name in extra_helper_nets {
             if let Err(err) = docker.connect_network(&net_name, &helper_id, &json!({})).await {
-                if let Some(ref p) = docker_url_file {
-                    let _ = fs::remove_file(p);
-                }
                 let _ = docker.remove_container(&helper_id).await;
-                status.phase = "failed".into();
-                status.helper_running = Some(false);
                 let msg = format!("为更新助手挂载附加网络 {net_name} 失败：{err}");
-                status.error = Some(msg.clone());
-                status.push_step("failed", msg.clone());
-                let _ = write_state_atomic(&state_path, &status);
-                let code = if is_forbidden_error(&err) {
-                    StatusCode::FORBIDDEN
-                } else {
-                    StatusCode::BAD_GATEWAY
-                };
-                return json_error(code, msg);
+                fail_background_update(
+                    &state,
+                    &state_path,
+                    &mut status,
+                    docker_url_file.as_deref(),
+                    &target_image,
+                    msg.clone(),
+                    msg,
+                );
+                return;
             }
         }
     }
 
     if let Err(err) = docker.start_container(&helper_id).await {
-        if let Some(ref p) = docker_url_file {
-            let _ = fs::remove_file(p);
-        }
         let _ = docker.remove_container(&helper_id).await;
-        status.phase = "failed".into();
-        status.helper_running = Some(false);
-        status.error = Some(err.clone());
-        status.push_step("failed", format!("启动更新助手容器失败：{err}"));
-        let _ = write_state_atomic(&state_path, &status);
-        let code = if is_forbidden_error(&err) {
-            StatusCode::FORBIDDEN
-        } else {
-            StatusCode::BAD_GATEWAY
-        };
-        return json_error(code, err);
+        fail_background_update(
+            &state,
+            &state_path,
+            &mut status,
+            docker_url_file.as_deref(),
+            &target_image,
+            err.clone(),
+            format!("启动更新助手容器失败：{err}"),
+        );
     }
-
-    crate::admin::audit(
-        &state,
-        Some(&headers),
-        "",
-        "self_update.start",
-        &cap.target_image,
-        &format!("helper={helper_name}, backup={}", backup_db_path.display()),
-    );
-
-    localize_self_update_status(&mut status);
-    let mut res = (StatusCode::ACCEPTED, Json(status)).into_response();
-    res.headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    res
 }
 
 #[cfg(test)]
@@ -5209,5 +5470,52 @@ mod tests {
             "helper-old",
             Some(1000)
         ));
+    }
+
+    #[test]
+    fn background_run_guard_tracks_active_run_and_clears_on_drop() {
+        assert!(!is_background_job_active(Some("run-alpha")));
+        {
+            let _guard = ActiveBackgroundGuard::register("run-alpha".to_string());
+            assert!(is_background_job_active(Some("run-alpha")));
+            assert!(!is_background_job_active(Some("run-beta")));
+            assert!(is_background_job_active(None));
+        }
+        assert!(!is_background_job_active(Some("run-alpha")));
+        assert!(!is_background_job_active(None));
+    }
+
+    #[tokio::test]
+    async fn fail_background_update_persists_failed_phase_and_cleans_url_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "subgate-self-update-bg-test-{}",
+            crate::db::now_ms()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let state_path = dir.join(SELF_UPDATE_STATE_FILENAME);
+        let url_file = dir.join(".self-update-docker-url-123");
+        fs::write(&url_file, "http://proxy.test:2375").unwrap();
+        let mut cfg = crate::config::ServerConfig::from_env();
+        cfg.db_path = ":memory:".into();
+        let state = AppState::new(cfg).unwrap();
+        let mut status = SelfUpdateStatus::idle();
+        status.push_step("preparing", "started");
+        write_state_atomic(&state_path, &status).unwrap();
+
+        fail_background_update(
+            &state,
+            &state_path,
+            &mut status,
+            Some(&url_file),
+            "ghcr.io/geekmus/subgate:latest",
+            "pull boom".to_string(),
+            "拉取目标镜像失败：pull boom".to_string(),
+        );
+        let persisted = read_state_file(&state_path);
+        assert_eq!(persisted.phase, "failed");
+        assert_eq!(persisted.helper_running, Some(false));
+        assert_eq!(persisted.error.as_deref(), Some("pull boom"));
+        assert!(!url_file.exists());
+        let _ = fs::remove_dir_all(&dir);
     }
 }

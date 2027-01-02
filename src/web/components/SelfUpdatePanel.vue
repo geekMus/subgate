@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { locale, t } from "@shared/i18n";
-import type { ReleaseNoteItem, SelfUpdateCapability, SelfUpdateStatus } from "@shared/types";
+import type { ReleaseNoteItem } from "@shared/types";
 import {
   AlertTriangle,
   ArrowRight,
@@ -14,8 +14,10 @@ import {
   Sparkles,
   Terminal,
 } from "lucide-vue-next";
-import { computed, onUnmounted, ref, watch } from "vue";
-import { ApiError, api } from "../api";
+import { computed, nextTick, ref, watch } from "vue";
+import { api } from "../api";
+import { useSelfUpdate } from "../composables/useSelfUpdate";
+import { formatTime } from "../format";
 import { formatVersionLabel } from "../project";
 import {
   buildUpdateSummary,
@@ -29,8 +31,6 @@ import ConfirmDialog from "./ui/ConfirmDialog.vue";
 import UiButton from "./ui/UiButton.vue";
 
 const TERMINAL_PHASES = new Set(["idle", "committed", "rolled_back", "failed", "corrupted"]);
-const BASE_POLL_MS = 1500;
-const MAX_POLL_MS = 5000;
 
 const props = withDefaults(
   defineProps<{
@@ -61,18 +61,29 @@ const emit = defineEmits<{
   openChangelog: [];
 }>();
 
-const loading = ref(false);
-const error = ref("");
-const startError = ref("");
-const authExpired = ref(false);
-const starting = ref(false);
-const reconnecting = ref(false);
-const capability = ref<SelfUpdateCapability | null>(null);
-const status = ref<SelfUpdateStatus | null>(null);
+const selfUpdate = useSelfUpdate();
+const {
+  loadingCapability: loading,
+  capabilityError: error,
+  startError,
+  authExpired,
+  starting,
+  reconnecting,
+  capability,
+  status,
+  isActivePhase,
+  isBusy,
+  showProgress,
+  elapsedSeconds,
+  showElapsed,
+  currentPhaseText,
+} = selfUpdate;
+
 const copiedKey = ref<"compose" | "dockerRun" | "">("");
 
 const expanded = ref(false);
 const detailsExpanded = ref(false);
+const stepLogRef = ref<HTMLElement | null>(null);
 
 const confirmOpen = ref(false);
 const confirmStep = ref<1 | 2>(1);
@@ -81,44 +92,11 @@ const confirmNotesExpanded = ref(false);
 const fetchedPendingNotes = ref<ReleaseNoteItem[] | null>(null);
 const fetchedPendingTotal = ref(0);
 
-const nowTick = ref(Date.now());
-let pollTimer: number | null = null;
-let elapsedTimer: number | null = null;
-let pollFailures = 0;
-let pollingActive = false;
-let lastTerminalNotifiedKey = "";
-let conflictGracePolls = 0;
-let preConflictTerminalKey = "";
-
-// 本页跟踪的更新轮次（内存态，刷新即复位）：
-// 进行中的更新自动接管，终态只有在“本页跟踪的那一轮”才展示，刷新后不再回放。
-const trackedRunKey = ref<string | null>(null);
-
-const runKey = computed(() => {
-  const st = status.value;
-  if (!st) return null;
-  if (st.runId) return st.runId;
-  return st.startedAt ? String(st.startedAt) : null;
-});
-
-const isActivePhase = computed(() => {
-  const phase = status.value?.phase;
-  return Boolean(phase && !TERMINAL_PHASES.has(phase));
-});
-
-const isBusy = computed(() => starting.value || isActivePhase.value || reconnecting.value);
-
-const showProgress = computed(() => {
-  if (starting.value || reconnecting.value) return true;
-  const st = status.value;
-  if (!st || !st.phase || st.phase === "idle") return false;
-  if (!TERMINAL_PHASES.has(st.phase)) return true;
-  return trackedRunKey.value !== null && trackedRunKey.value === runKey.value;
-});
-
 // 更新进行中（非终态）自动展开且不可折叠，回到终态后恢复可折叠
 const isLockedExpanded = computed(() => isBusy.value);
 const effectiveExpanded = computed(() => isLockedExpanded.value || expanded.value);
+
+const stepItems = computed(() => status.value?.steps ?? []);
 
 const canStartUpdate = computed(
   () =>
@@ -138,25 +116,20 @@ const statusPill = computed(() => {
   if (starting.value || isActivePhase.value) {
     return { label: t("admin.updating"), className: "st-pill--accent", dot: true };
   }
-  // 终态徽章属于「上一轮历史」：刷新后未跟踪该轮次时不展示
-  if (
-    !showProgress.value &&
-    status.value?.phase &&
-    TERMINAL_PHASES.has(status.value.phase)
-  ) {
-    return { label: t("updates.idle"), className: "", dot: false };
-  }
-  if (status.value?.phase === "committed") {
-    return { label: t("updates.updated"), className: "st-pill--ok", dot: true };
-  }
-  if (status.value?.phase === "rolled_back") {
-    return { label: t("updates.rolledBack"), className: "st-pill--warn", dot: true };
-  }
-  if (status.value?.phase === "failed") {
-    return { label: t("updates.updateFailed"), className: "st-pill--err", dot: true };
-  }
-  if (status.value?.phase === "corrupted") {
-    return { label: t("updates.updateStateCorrupted"), className: "st-pill--err", dot: true };
+  // 终态徽章属于「上一轮历史」：仅当本轮正在跟踪或刚结束时展示，其余情况回落到环境探测状态
+  if (showProgress.value) {
+    if (status.value?.phase === "committed") {
+      return { label: t("updates.updated"), className: "st-pill--ok", dot: true };
+    }
+    if (status.value?.phase === "rolled_back") {
+      return { label: t("updates.rolledBack"), className: "st-pill--warn", dot: true };
+    }
+    if (status.value?.phase === "failed") {
+      return { label: t("updates.updateFailed"), className: "st-pill--err", dot: true };
+    }
+    if (status.value?.phase === "corrupted") {
+      return { label: t("updates.updateStateCorrupted"), className: "st-pill--err", dot: true };
+    }
   }
   if (loading.value && !capability.value) {
     return { label: t("admin.checking"), className: "", dot: false };
@@ -192,50 +165,6 @@ const modeLabel = computed(() => {
   if (mode === "container" || capability.value?.inContainer) return t("updates.containerIdUnknown");
   return t("updates.nonContainer");
 });
-
-const phaseLabelMap = computed<Record<string, string>>(() => ({
-  idle: t("updates.idle"),
-  preparing: t("updates.preparingUpdate"),
-  inspecting: t("updates.inspectingContainer"),
-  backing_up: t("updates.backingUpDatabase"),
-  pulling: t("updates.pullingImage"),
-  stopping: t("updates.stoppingOldContainer"),
-  renaming: t("updates.backingUpOldContainer"),
-  creating: t("updates.creatingNewContainer"),
-  starting: t("updates.startingNewContainer"),
-  health_checking: t("updates.runningHealthCheck"),
-  committed: t("updates.updateSucceeded"),
-  rolling_back: t("updates.rollingBackPreviousVersion"),
-  rolled_back: t("updates.rolledBackPreviousVersion"),
-  failed: t("updates.updateFailed"),
-  corrupted: t("updates.updateStateCorrupted"),
-}));
-
-const currentPhaseText = computed(() => {
-  if (reconnecting.value) {
-    return t("updates.restartingContainerWaitingServiceRecover");
-  }
-  if (starting.value && !isActivePhase.value) {
-    return t("updates.startingUpdate");
-  }
-  const phase = status.value?.phase;
-  if (!phase) return t("updates.startingUpdate");
-  return phaseLabelMap.value[phase] ?? phase;
-});
-
-const elapsedSeconds = computed(() => {
-  const started = status.value?.startedAt;
-  if (!started) return 0;
-  const end =
-    isActivePhase.value || reconnecting.value
-      ? nowTick.value
-      : (status.value?.updatedAt ?? nowTick.value);
-  return Math.max(0, Math.floor((end - started) / 1000));
-});
-
-const showElapsed = computed(() =>
-  Boolean(status.value?.startedAt && (!starting.value || isActivePhase.value)),
-);
 
 const versionTransitionText = computed(() => {
   const rawCurrent = props.currentVersion || capability.value?.currentVersion || "";
@@ -409,162 +338,8 @@ function toggleDetailsExpanded() {
   detailsExpanded.value = !detailsExpanded.value;
 }
 
-function stopPolling() {
-  pollingActive = false;
-  reconnecting.value = false;
-  conflictGracePolls = 0;
-  if (pollTimer !== null) {
-    window.clearTimeout(pollTimer);
-    pollTimer = null;
-  }
-  if (elapsedTimer !== null) {
-    window.clearInterval(elapsedTimer);
-    elapsedTimer = null;
-  }
-}
-
-function startElapsedTicker() {
-  if (elapsedTimer !== null) return;
-  nowTick.value = Date.now();
-  elapsedTimer = window.setInterval(() => {
-    nowTick.value = Date.now();
-  }, 1000);
-}
-
-function scheduleNextPoll(delayMs: number) {
-  if (!pollingActive || !props.open) return;
-  if (pollTimer !== null) window.clearTimeout(pollTimer);
-  pollTimer = window.setTimeout(() => {
-    void pollOnce();
-  }, delayMs);
-}
-
-function handleTerminalTransition(st: SelfUpdateStatus) {
-  const key = `${st.phase}:${st.startedAt ?? 0}:${st.updatedAt ?? 0}`;
-  if (lastTerminalNotifiedKey === key) return;
-  lastTerminalNotifiedKey = key;
-
-  if (st.phase === "committed") {
-    const rawTarget = props.latestVersion || capability.value?.targetVersion || "";
-    const targetVer = rawTarget ? formatVersionLabel(rawTarget) : "";
-    const toastMsg = targetVer
-      ? t("updates.updatedVersionRefreshingVersionInfo", { version: targetVer })
-      : t("updates.updateComplete");
-    emit("notify", toastMsg, "ok");
-    expanded.value = false;
-    emit("updated");
-    void probe(false);
-  } else if (st.phase === "rolled_back") {
-    emit("notify", t("updates.updateRolledBack"), "err");
-  } else if (st.phase === "failed") {
-    emit("notify", t("updates.containerUpdateDidNotCompleteInspect"), "err");
-  }
-}
-
-function terminalStatusKey(st: SelfUpdateStatus | null): string {
-  if (!st || !TERMINAL_PHASES.has(st.phase)) return "";
-  return `${st.phase}:${st.startedAt ?? 0}:${st.updatedAt ?? 0}`;
-}
-
-async function pollOnce() {
-  if (!pollingActive || !props.open) return;
-  try {
-    const st = await api.selfUpdateStatus();
-    if (!pollingActive || !props.open) return;
-    pollFailures = 0;
-    reconnecting.value = false;
-    status.value = st;
-    // 进行中的更新自动接管；本页发起的更新在拿到 startedAt 后锁定到该轮次
-    if (runKey.value && (!TERMINAL_PHASES.has(st.phase ?? "") || starting.value)) {
-      trackedRunKey.value = runKey.value;
-    }
-    nowTick.value = Date.now();
-
-    if (TERMINAL_PHASES.has(st.phase)) {
-      const currentKey = terminalStatusKey(st);
-      if (
-        conflictGracePolls > 0 &&
-        (st.phase === "idle" || (preConflictTerminalKey !== "" && currentKey === preConflictTerminalKey))
-      ) {
-        conflictGracePolls -= 1;
-        startElapsedTicker();
-        scheduleNextPoll(BASE_POLL_MS);
-        return;
-      }
-      stopPolling();
-      handleTerminalTransition(st);
-    } else {
-      conflictGracePolls = 0;
-      startElapsedTicker();
-      scheduleNextPoll(BASE_POLL_MS);
-    }
-  } catch (err) {
-    if (!pollingActive || !props.open) return;
-    if (err instanceof ApiError && err.status === 401) {
-      stopPolling();
-      authExpired.value = true;
-      emit("notify", t("updates.sessionExpiredSignAgainCheckUpdate"), "err");
-      return;
-    }
-
-    const isTransientDisconnect =
-      !(err instanceof ApiError) ||
-      err.status === 502 ||
-      err.status === 503 ||
-      err.status === 504;
-
-    if (isTransientDisconnect) {
-      reconnecting.value = true;
-      startElapsedTicker();
-      pollFailures += 1;
-      const backoff = Math.min(
-        MAX_POLL_MS,
-        Math.round(BASE_POLL_MS * Math.pow(1.5, Math.min(pollFailures - 1, 6))),
-      );
-      scheduleNextPoll(backoff);
-      return;
-    }
-
-    stopPolling();
-    startError.value = err instanceof Error ? err.message : String(err);
-  }
-}
-
-function beginPolling() {
-  if (pollingActive) return;
-  pollingActive = true;
-  pollFailures = 0;
-  startElapsedTicker();
-  scheduleNextPoll(BASE_POLL_MS);
-}
-
-async function probe(showLoading = true) {
-  if (showLoading) loading.value = true;
-  error.value = "";
-  try {
-    const [capRes, statusRes] = await Promise.all([
-      api.selfUpdateCapability(props.latestVersion ?? undefined),
-      api.selfUpdateStatus(),
-    ]);
-    capability.value = capRes;
-    status.value = statusRes;
-    authExpired.value = false;
-    reconnecting.value = false;
-    if (statusRes.phase && !TERMINAL_PHASES.has(statusRes.phase)) {
-      // 首次进入发现更新正在进行：立即锁定轮次，避免下次轮询前到达终态而丢失结果
-      if (runKey.value) trackedRunKey.value = runKey.value;
-      beginPolling();
-    }
-  } catch (err) {
-    if (err instanceof ApiError && err.status === 401) {
-      authExpired.value = true;
-      stopPolling();
-      return;
-    }
-    error.value = err instanceof Error ? err.message : String(err);
-  } finally {
-    if (showLoading) loading.value = false;
-  }
+function probe(showLoading = true) {
+  return selfUpdate.probe(props.latestVersion ?? undefined, showLoading);
 }
 
 async function loadConfirmNotesFallback() {
@@ -574,7 +349,9 @@ async function loadConfirmNotesFallback() {
   try {
     const res = await api.getVersionNotes({
       mode: "pending",
-      limit: 20,
+      from: props.currentVersion || undefined,
+      to: props.latestVersion || undefined,
+      limit: 40,
       lang: locale.value,
     });
     fetchedPendingNotes.value = res.releases ?? [];
@@ -603,52 +380,8 @@ async function handleConfirmUpdate() {
   }
   confirmOpen.value = false;
   if (starting.value || isActivePhase.value) return;
-
-  const prevTerminalKey = terminalStatusKey(status.value);
-  starting.value = true;
   expanded.value = true;
-  startError.value = "";
-  authExpired.value = false;
-  lastTerminalNotifiedKey = "";
-  conflictGracePolls = 0;
-  preConflictTerminalKey = "";
-  try {
-    const started = await api.startSelfUpdate();
-    status.value = started;
-    if (runKey.value) trackedRunKey.value = runKey.value;
-    emit("notify", t("updates.containerSelfUpdateStartedWaitingNew"), "ok");
-    beginPolling();
-  } catch (err) {
-    if (err instanceof ApiError) {
-      if (err.status === 401) {
-        stopPolling();
-        authExpired.value = true;
-        emit("notify", t("updates.sessionExpiredSignAgain"), "err");
-        return;
-      }
-      if (err.status === 409) {
-        // Restore prior terminal key and grant a brief grace window while the concurrent /start
-        // request finishes pulling the image and writes the new non-terminal state file.
-        lastTerminalNotifiedKey = prevTerminalKey;
-        preConflictTerminalKey = prevTerminalKey;
-        conflictGracePolls = 12;
-        emit("notify", t("updates.selfUpdateAlreadyProgressAttachedLive"), "ok");
-        beginPolling();
-        return;
-      }
-      if (err.status === 403) {
-        startError.value = t(
-          "updates.dockerProxyPermissionDeniedHttp403",
-        );
-        return;
-      }
-      startError.value = err.message;
-      return;
-    }
-    startError.value = err instanceof Error ? err.message : String(err);
-  } finally {
-    starting.value = false;
-  }
+  await selfUpdate.startUpdate();
 }
 
 async function copyCommand(key: "compose" | "dockerRun", text: string) {
@@ -671,9 +404,7 @@ watch(
     const prevOpen = prev?.[0] ?? false;
     const prevLatest = prev?.[1];
     if (!isOpen) {
-      stopPolling();
       confirmOpen.value = false;
-      expanded.value = false;
       detailsExpanded.value = false;
       fetchedPendingNotes.value = null;
       fetchedPendingTotal.value = 0;
@@ -689,6 +420,17 @@ watch(
 );
 
 watch(
+  () => stepItems.value.length,
+  async () => {
+    if (!props.open || !stepLogRef.value) return;
+    await nextTick();
+    if (stepLogRef.value) {
+      stepLogRef.value.scrollTop = stepLogRef.value.scrollHeight;
+    }
+  },
+);
+
+watch(
   () => locale.value,
   () => {
     fetchedPendingNotes.value = null;
@@ -696,10 +438,6 @@ watch(
     if (confirmOpen.value) void loadConfirmNotesFallback();
   },
 );
-
-onUnmounted(() => {
-  stopPolling();
-});
 </script>
 
 <template>
@@ -836,6 +574,21 @@ onUnmounted(() => {
               >
                 {{ t("updates.composeNoteRememberSyncImageTag") }}
               </p>
+
+              <div v-if="stepItems.length > 0" class="st-self-update-log">
+                <p class="st-self-update-log-title">{{ t("updates.stepLogTitle") }}</p>
+                <ol ref="stepLogRef" class="st-self-update-log-list">
+                  <li
+                    v-for="(step, idx) in stepItems"
+                    :key="`${step.at}-${idx}`"
+                    class="st-self-update-log-item"
+                    :class="`is-${step.phase}`"
+                  >
+                    <span class="st-self-update-log-time mono">{{ formatTime(step.at) }}</span>
+                    <span class="st-self-update-log-msg">{{ step.message }}</span>
+                  </li>
+                </ol>
+              </div>
             </div>
 
             <!-- 第一层：核心操作区（最突出主动作） -->
@@ -1629,6 +1382,59 @@ onUnmounted(() => {
   font-size: 12px;
   line-height: 1.5;
   color: var(--st-ink-2);
+}
+
+.st-self-update-log {
+  margin-top: 4px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--st-line);
+}
+
+.st-self-update-log-title {
+  margin: 0 0 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--st-ink-3);
+}
+
+.st-self-update-log-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 180px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-y: auto;
+}
+
+.st-self-update-log-item {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--st-ink-2);
+}
+
+.st-self-update-log-item.is-failed {
+  color: var(--st-danger);
+}
+
+.st-self-update-log-item.is-committed {
+  color: var(--st-ok);
+}
+
+.st-self-update-log-time {
+  flex: none;
+  font-size: 10.5px;
+  color: var(--st-ink-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.st-self-update-log-msg {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .st-self-update-meta {
