@@ -3390,6 +3390,9 @@ pub async fn handle_agg_rule_conversion(
         ser.finish()
     };
 
+    // Parse before rewriting target=auto so RuleExecutionPlan::prepare can skip rules
+    // for auto-detected node-only clients (e.g. Shadowrocket/v2rayNG), matching /sub.
+    let parsed = parse_subscription_request("/sub", &base_query);
     let upstream_query = if requested_target == "auto" {
         let effective_ua = upstream_user_agent(headers)
             .and_then(|value| value.to_str().ok().map(str::to_owned))
@@ -3398,13 +3401,13 @@ pub async fn handle_agg_rule_conversion(
     } else {
         base_query
     };
+    let resolved_target = effective_output_target(&upstream_query, headers);
 
-    let parsed = parse_subscription_request("/sub", &upstream_query);
     let sanitized_rule_url = sanitize_public_rule_url(effective_rule_url);
     // Keep internal ephemeral callback URLs (/__sg/f/<token>) out of audit logs,
     // analytics, and domain/sub-id guard matching.
     let log_parsed = ParsedSubRequest {
-        target: parsed.target.clone(),
+        target: resolved_target.clone(),
         config_url: sanitized_rule_url.clone(),
         sub_urls: Vec::new(),
         sub_domains: Vec::new(),
@@ -3511,7 +3514,7 @@ pub async fn handle_agg_rule_conversion(
         let profile_id = prepared.profile_id;
         let client_ip_owned = client_ip.clone();
         let ua_owned = user_agent.to_string();
-        let format_owned = parsed.target.clone();
+        let format_owned = resolved_target;
         let via_owned = via.to_string();
         let short_code_owned = short_code.unwrap_or("").to_string();
         let rule_url_owned = sanitized_rule_url.clone();

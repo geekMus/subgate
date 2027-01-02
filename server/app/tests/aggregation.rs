@@ -1001,3 +1001,153 @@ async fn agg_profile_backend_rule_conversion_ignores_bogus_public_base_url() {
     assert_eq!(status["stats"]["callbackHits"], 2);
     assert_eq!(status["stats"]["tokensActive"], 0);
 }
+
+#[tokio::test]
+async fn agg_profile_auto_node_clients_skip_rules_without_unrepresentable_error() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    let (state, public_base, admin_base, client) = test_admin_state().await;
+    let auth = |req: reqwest::RequestBuilder| req.bearer_auth("test-admin-secret");
+
+    let mut settings = (*state.get_settings()).clone();
+    settings.node_mask_enabled = false;
+    settings.region_policy_geo_fallback = false;
+    settings.dynamic_rules.push(crate::rule_center::DynamicRule {
+        id: "dyn-agg-offline".into(),
+        name: "Local aggregation rule".into(),
+        status: "published".into(),
+        spec: crate::rule_center::parse_ini_content(
+            "[custom]\ncustom_proxy_group=LocalChoice`select`[]DIRECT\nruleset=LocalChoice,[]DOMAIN-SUFFIX,route.example.test\nruleset=DIRECT,[]FINAL\n",
+        )
+        .unwrap(),
+        ..Default::default()
+    });
+    state.set_settings(settings);
+
+    let credential = concat!("pass", "word");
+    let body_text = format!(
+        "proxies:
+  - {{name: '香港 01', type: ss, server: hk.example.test, port: 8388, cipher: aes-128-gcm, {credential}: secret}}
+  - {{name: '美国 01', type: vmess, server: us.example.test, port: 443, uuid: 11111111-1111-1111-1111-111111111111, cipher: aes-128-gcm, alterId: 0, tls: true}}
+"
+    );
+    let source_router = Router::new().route(
+        "/sub",
+        axum_get(move || {
+            let body = body_text.clone();
+            async move {
+                Response::builder()
+                    .status(StatusCode::OK)
+                    .header("content-type", "text/yaml; charset=utf-8")
+                    .body(Body::from(body))
+                    .unwrap()
+            }
+        }),
+    );
+    let source_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let source_addr = source_listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(source_listener, source_router).await.unwrap();
+    });
+
+    let backend_hits = Arc::new(AtomicUsize::new(0));
+    let backend_hits_ref = Arc::clone(&backend_hits);
+    let mock_sub_router = Router::new().route(
+        "/sub",
+        axum_get(move || {
+            backend_hits_ref.fetch_add(1, Ordering::Relaxed);
+            async move { "unexpected backend call" }
+        }),
+    );
+    let sub_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let sub_addr = sub_listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(sub_listener, mock_sub_router).await.unwrap();
+    });
+
+    state
+        .db
+        .insert_backend(
+            "mock-sub",
+            &format!("http://{sub_addr}"),
+            "",
+            1,
+            true,
+            false,
+            None,
+            "",
+            "manual",
+        )
+        .unwrap();
+    crate::admin::reload_pool_from_db(&state).unwrap();
+
+    let source_res: serde_json::Value = auth(
+        client.post(format!("{admin_base}/api/admin/aggregation/sources")),
+    )
+    .json(&json!({
+        "name": "Auto Node Source",
+        "url": format!("http://{source_addr}/sub")
+    }))
+    .send()
+    .await
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
+    let source_id = source_res["id"].as_i64().unwrap();
+
+    let profile_res: serde_json::Value = auth(
+        client.post(format!("{admin_base}/api/admin/aggregation/profiles")),
+    )
+    .json(&json!({
+        "name": "Auto Node Group",
+        "sourceIds": [source_id],
+        "ruleConfigUrl": "/__sg/rules/dyn-agg-offline.ini"
+    }))
+    .send()
+    .await
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
+    let token = profile_res["token"].as_str().unwrap().to_string();
+
+    let sr_res = client
+        .get(format!("{public_base}/agg/{token}"))
+        .header("user-agent", "Shadowrocket/2.2")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sr_res.status(), StatusCode::OK);
+    let sr_body = crate::parser::decode_base64_loose(&sr_res.text().await.unwrap()).unwrap();
+    let sr_text = String::from_utf8(sr_body).unwrap();
+    assert!(sr_text.contains("ss://"), "{sr_text}");
+    assert!(sr_text.contains("vmess://"), "{sr_text}");
+
+    let v2_res = client
+        .get(format!("{public_base}/agg/{token}"))
+        .header("user-agent", "v2rayNG/1.9")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(v2_res.status(), StatusCode::OK);
+    let v2_body = crate::parser::decode_base64_loose(&v2_res.text().await.unwrap()).unwrap();
+    let v2_text = String::from_utf8(v2_body).unwrap();
+    assert!(v2_text.contains("vmess://"), "{v2_text}");
+
+    let explicit_res = client
+        .get(format!("{public_base}/agg/{token}?target=mixed"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(explicit_res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        explicit_res.json::<serde_json::Value>().await.unwrap()["reason"],
+        "rule_not_representable"
+    );
+
+    assert_eq!(backend_hits.load(Ordering::Relaxed), 0);
+}
