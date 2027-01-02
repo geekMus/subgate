@@ -1982,9 +1982,13 @@ async fn enrich_node_regions(state: &AppState, nodes: &mut [StoredNode]) {
         if classify_region_full(&node.name).1 != "OTHER" {
             continue;
         }
-        let Some(decision) = enrichment.decisions.get(node.server.trim()) else {
+        let server_key = node.server.trim().to_ascii_lowercase();
+        let Some(decision) = enrichment.decisions.get(&server_key) else {
             continue;
         };
+        if decision.confidence != crate::region_policy::GeoConfidence::High {
+            continue;
+        }
         let Some(iso2) = decision.iso2.as_deref() else {
             continue;
         };

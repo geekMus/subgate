@@ -10,14 +10,16 @@ use crate::region_policy::{GeoConfidence, GeoDecision};
 use crate::regions;
 
 /// Total wall-clock budget for node geo enrichment per conversion request.
-pub const ENRICH_TIMEOUT_MS: u64 = 2_000;
+pub const ENRICH_TIMEOUT_MS: u64 = 8_000;
 const HOST_CACHE_TTL: Duration = Duration::from_secs(600);
-const HOST_NEGATIVE_CACHE_TTL: Duration = Duration::from_secs(180);
+const HOST_NEGATIVE_CACHE_TTL: Duration = Duration::from_secs(30);
 const HOST_CACHE_MAX: usize = 4_096;
-const DNS_TIMEOUT: Duration = Duration::from_millis(1_200);
-const DNS_CONCURRENCY: usize = 8;
-const ONLINE_MAX_HOSTS_PER_REQUEST: usize = 12;
-const LOCAL_MAX_HOSTS_PER_REQUEST: usize = 64;
+const DNS_TIMEOUT: Duration = Duration::from_millis(2_500);
+const DOH_TIMEOUT: Duration = Duration::from_millis(1_500);
+const DNS_CONCURRENCY: usize = 16;
+const ONLINE_MAX_HOSTS_PER_REQUEST: usize = 48;
+const LOCAL_MAX_HOSTS_PER_REQUEST: usize = 128;
+const ONLINE_GEO_BATCH_SIZE: usize = 6;
 
 pub(crate) fn lookup_enabled(settings: &RuntimeSettings) -> bool {
     settings.region_policy_geo_fallback && !settings.geo_mode.trim().eq_ignore_ascii_case("off")
@@ -85,6 +87,11 @@ impl NodeGeoResolver {
         }
     }
 
+    pub fn clear_cache(&self) {
+        if let Ok(mut cache) = self.cache.lock() {
+            cache.clear();
+        }
+    }
 
     pub async fn enrich(
         &self,
@@ -120,15 +127,22 @@ impl NodeGeoResolver {
                 }
             }
         }
-        let local = settings.geo_mode.trim().eq_ignore_ascii_case("local");
-        let max_hosts = if local { LOCAL_MAX_HOSTS_PER_REQUEST } else { ONLINE_MAX_HOSTS_PER_REQUEST };
-        // Literal IPs in local mode require neither DNS nor an external service.
+        let local_only = settings.geo_mode.trim().eq_ignore_ascii_case("local");
+        let has_local_db = local_only
+            || (settings.geo_mode.trim().eq_ignore_ascii_case("auto")
+                && !settings.geo_local_db_path.trim().is_empty());
+        let max_hosts = if has_local_db {
+            LOCAL_MAX_HOSTS_PER_REQUEST
+        } else {
+            ONLINE_MAX_HOSTS_PER_REQUEST
+        };
+        // Literal IPs with a local MMDB require neither DNS nor an external service.
         // Keep the DNS/online caps, but don't discard large local IP subscriptions.
         let mut remaining = max_hosts;
         let mut result = GeoEnrichment { decisions, cache_hits, ..Default::default() };
         let mut batch = Vec::new();
         for host in missing {
-            if !local || host.trim_matches(['[', ']']).parse::<IpAddr>().is_err() {
+            if !has_local_db || host.trim_matches(['[', ']']).parse::<IpAddr>().is_err() {
                 if remaining == 0 {
                     result.degraded = true;
                     continue;
@@ -142,9 +156,16 @@ impl NodeGeoResolver {
         }
         result.lookups = batch.len() as u32;
         // Stop slow DNS without discarding literal IPs or completed resolutions.
-        let mut resolved = HashMap::new();
+        let mut resolved: HashMap<String, DnsOutcome> = HashMap::new();
         let dns_deadline = deadline.min(tokio::time::Instant::now() + DNS_TIMEOUT);
-        if tokio::time::timeout_at(dns_deadline, resolve_hosts_batch(&batch, &mut resolved)).await.is_err() {
+        let doh_client = geo.http_client().current();
+        if tokio::time::timeout_at(
+            dns_deadline,
+            resolve_hosts_batch(&batch, &mut resolved, local_only, &doh_client),
+        )
+        .await
+        .is_err()
+        {
             result.timed_out = true;
             result.degraded = true;
         }
@@ -152,7 +173,7 @@ impl NodeGeoResolver {
         let mut unique_ips: Vec<String> = Vec::new();
         let mut seen_ips: HashSet<String> = HashSet::new();
         for host in &batch {
-            if let Some(ips) = resolved.get(host) {
+            if let Some(DnsOutcome::Resolved(ips)) = resolved.get(host) {
                 for ip in ips {
                     let raw = ip.to_string();
                     if seen_ips.insert(raw.clone()) {
@@ -164,7 +185,11 @@ impl NodeGeoResolver {
         // Preserve cache hits and completed batches if a later lookup times out.
         let mut geo_by_ip = HashMap::new();
         let mut geo_timed_out = false;
-        let batch_size = if local { LOCAL_MAX_HOSTS_PER_REQUEST } else { 3 };
+        let batch_size = if has_local_db {
+            LOCAL_MAX_HOSTS_PER_REQUEST
+        } else {
+            ONLINE_GEO_BATCH_SIZE
+        };
         for ips in unique_ips.chunks(batch_size) {
             let lookup = geo.resolve_many(ips, &settings.geo_mode, &settings.geo_local_db_path);
             let Ok(rows) = tokio::time::timeout_at(deadline, lookup).await else {
@@ -188,33 +213,61 @@ impl NodeGeoResolver {
             }
         };
         for host in &batch {
-            let Some(ips) = resolved.get(host) else { continue };
-            let infos: Vec<&IpGeoInfo> = ips
-                .iter()
-                .filter_map(|ip| geo_by_ip.get(&normalize_ip_key(&ip.to_string())))
-                .collect();
-            if geo_timed_out && infos.len() != ips.len() {
-                // Do not negative-cache an unattempted or interrupted lookup.
+            let Some(outcome) = resolved.get(host) else {
                 continue;
-            }
-            let decision = decision_from_infos(ips, &infos);
-            let expired = matches!(decision.confidence, GeoConfidence::Unknown);
-            let ttl = if expired {
-                HOST_NEGATIVE_CACHE_TTL
-            } else {
-                HOST_CACHE_TTL
             };
-            if cache.len() >= HOST_CACHE_MAX {
-                cache.clear();
+            match outcome {
+                DnsOutcome::Failed | DnsOutcome::FakeIpOnly => {
+                    // Transient DNS / Fake-IP failures must not be negative-cached.
+                    result.degraded = true;
+                }
+                DnsOutcome::UnusableOnly => {
+                    let decision = GeoDecision::default();
+                    if cache.len() >= HOST_CACHE_MAX {
+                        cache.clear();
+                    }
+                    cache.insert(
+                        host.clone(),
+                        CacheEntry {
+                            decision: decision.clone(),
+                            expires_at: Instant::now() + HOST_NEGATIVE_CACHE_TTL,
+                        },
+                    );
+                    result.decisions.insert(host.clone(), decision);
+                }
+                DnsOutcome::Resolved(ips) => {
+                    let infos: Vec<&IpGeoInfo> = ips
+                        .iter()
+                        .filter_map(|ip| geo_by_ip.get(&normalize_ip_key(&ip.to_string())))
+                        .collect();
+                    if geo_timed_out && infos.len() != ips.len() {
+                        // Do not negative-cache an unattempted or interrupted lookup.
+                        continue;
+                    }
+                    if !local_only && infos.is_empty() {
+                        // All online geo lookups failed transiently; avoid negative-caching.
+                        result.degraded = true;
+                        continue;
+                    }
+                    let decision = decision_from_infos(ips, &infos);
+                    let ttl = if matches!(decision.confidence, GeoConfidence::Unknown) {
+                        HOST_NEGATIVE_CACHE_TTL
+                    } else {
+                        HOST_CACHE_TTL
+                    };
+                    if cache.len() >= HOST_CACHE_MAX {
+                        cache.clear();
+                    }
+                    cache.insert(
+                        host.clone(),
+                        CacheEntry {
+                            decision: decision.clone(),
+                            expires_at: Instant::now() + ttl,
+                        },
+                    );
+                    result.decisions.insert(host.clone(), decision);
+                }
             }
-            cache.insert(
-                host.clone(),
-                CacheEntry {
-                    decision: decision.clone(),
-                    expires_at: Instant::now() + ttl,
-                },
-            );
-            result.decisions.insert(host.clone(), decision);
         }
         result
     }
@@ -231,15 +284,140 @@ fn normalize_ip_key(raw: &str) -> String {
         .unwrap_or_else(|_| trimmed.to_ascii_lowercase())
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum DnsOutcome {
+    Resolved(Vec<IpAddr>),
+    UnusableOnly,
+    FakeIpOnly,
+    Failed,
+}
+
+pub(crate) fn is_fake_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, _, _] = v4.octets();
+            a == 198 && (b == 18 || b == 19)
+        }
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().is_some_and(|v4| {
+            let [a, b, _, _] = v4.octets();
+            a == 198 && (b == 18 || b == 19)
+        }),
+    }
+}
+
+pub(crate) fn is_doh_eligible_domain(host: &str) -> bool {
+    let trimmed = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if trimmed.is_empty()
+        || trimmed.trim_matches(['[', ']']).parse::<IpAddr>().is_ok()
+        || !trimmed.contains('.')
+        || trimmed == "localhost"
+    {
+        return false;
+    }
+    const BLOCKED_SUFFIXES: &[&str] = &[
+        ".local",
+        ".internal",
+        ".lan",
+        ".home.arpa",
+        ".invalid",
+        ".test",
+        ".example",
+        ".localhost",
+    ];
+    !BLOCKED_SUFFIXES.iter().any(|suffix| trimmed.ends_with(suffix))
+}
+
+fn parse_doh_answer_ips(payload: &serde_json::Value) -> Vec<IpAddr> {
+    let Some(answers) = payload.get("Answer").and_then(serde_json::Value::as_array) else {
+        return Vec::new();
+    };
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for entry in answers {
+        let rr_type = entry.get("type").and_then(serde_json::Value::as_u64);
+        if !matches!(rr_type, Some(1 | 28)) {
+            continue;
+        }
+        let Some(raw) = entry.get("data").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        if let Ok(ip) = IpAddr::from_str(raw.trim())
+            && is_usable_geo_ip(ip)
+            && seen.insert(ip)
+        {
+            out.push(ip);
+        }
+    }
+    out
+}
+
+async fn fetch_doh_rr(
+    client: &reqwest::Client,
+    url: &str,
+    accept_dns_json: bool,
+) -> Vec<IpAddr> {
+    let mut req = client.get(url).timeout(DOH_TIMEOUT);
+    if accept_dns_json {
+        req = req.header(reqwest::header::ACCEPT, "application/dns-json");
+    }
+    let Ok(resp) = req.send().await else {
+        return Vec::new();
+    };
+    if !resp.status().is_success() {
+        return Vec::new();
+    }
+    let Ok(payload) = resp.json::<serde_json::Value>().await else {
+        return Vec::new();
+    };
+    parse_doh_answer_ips(&payload)
+}
+
+async fn resolve_host_via_doh(client: &reqwest::Client, host: &str) -> Option<Vec<IpAddr>> {
+    let encoded: String = url::form_urlencoded::byte_serialize(host.as_bytes()).collect();
+    for (base, accept_json) in [
+        ("https://223.5.5.5/resolve", false),
+        ("https://1.1.1.1/dns-query", true),
+    ] {
+        let url_a = format!("{base}?name={encoded}&type=A");
+        let url_aaaa = format!("{base}?name={encoded}&type=AAAA");
+        let (v4, v6) = tokio::join!(
+            fetch_doh_rr(client, &url_a, accept_json),
+            fetch_doh_rr(client, &url_aaaa, accept_json),
+        );
+        let mut seen = HashSet::new();
+        let mut combined = Vec::new();
+        for ip in v4.into_iter().chain(v6) {
+            if seen.insert(ip) {
+                combined.push(ip);
+            }
+        }
+        if !combined.is_empty() {
+            return Some(combined);
+        }
+    }
+    None
+}
+
 /// Resolve hosts in small concurrent chunks with a per-host timeout. Literal
 /// IPs bypass DNS and are filtered by public-address checks.
-async fn resolve_hosts_batch(hosts: &[String], out: &mut HashMap<String, Vec<IpAddr>>) {
+async fn resolve_hosts_batch(
+    hosts: &[String],
+    out: &mut HashMap<String, DnsOutcome>,
+    local_only: bool,
+    doh_client: &reqwest::Client,
+) {
     let mut dns_hosts: Vec<String> = Vec::new();
     for host in hosts {
         if let Ok(ip) = IpAddr::from_str(host.trim_matches(['[', ']'])) {
             out.insert(
                 host.clone(),
-                if is_usable_geo_ip(ip) { vec![ip] } else { Vec::new() },
+                if is_usable_geo_ip(ip) {
+                    DnsOutcome::Resolved(vec![ip])
+                } else if is_fake_ip(ip) {
+                    DnsOutcome::FakeIpOnly
+                } else {
+                    DnsOutcome::UnusableOnly
+                },
             );
         } else if !host.trim().is_empty() {
             dns_hosts.push(host.clone());
@@ -249,37 +427,69 @@ async fn resolve_hosts_batch(hosts: &[String], out: &mut HashMap<String, Vec<IpA
         let mut set = tokio::task::JoinSet::new();
         for host in chunk {
             let host = host.clone();
+            let client = doh_client.clone();
             set.spawn(async move {
-                let ips = resolve_one_host(&host).await;
-                (host, ips)
+                let initial = resolve_one_host(&host).await;
+                let final_outcome = match initial {
+                    DnsOutcome::FakeIpOnly if is_doh_eligible_domain(&host) => {
+                        match resolve_host_via_doh(&client, &host).await {
+                            Some(ips) => DnsOutcome::Resolved(ips),
+                            None => DnsOutcome::FakeIpOnly,
+                        }
+                    }
+                    DnsOutcome::Failed if !local_only && is_doh_eligible_domain(&host) => {
+                        match resolve_host_via_doh(&client, &host).await {
+                            Some(ips) => DnsOutcome::Resolved(ips),
+                            None => DnsOutcome::Failed,
+                        }
+                    }
+                    other => other,
+                };
+                (host, final_outcome)
             });
         }
         while let Some(result) = set.join_next().await {
-            if let Ok((host, ips)) = result {
-                out.insert(host, ips);
+            if let Ok((host, outcome)) = result {
+                out.insert(host, outcome);
             }
         }
     }
 }
 
-async fn resolve_one_host(host: &str) -> Vec<IpAddr> {
+async fn resolve_one_host(host: &str) -> DnsOutcome {
     let query = host.trim();
     if query.is_empty() {
-        return Vec::new();
+        return DnsOutcome::UnusableOnly;
     }
     let lookup = tokio::net::lookup_host((query, 0));
     let Ok(Ok(addrs)) = tokio::time::timeout(DNS_TIMEOUT, lookup).await else {
-        return Vec::new();
+        return DnsOutcome::Failed;
     };
     let mut seen = HashSet::new();
     let mut out = Vec::new();
+    let mut saw_fake = false;
+    let mut saw_unusable = false;
     for addr in addrs {
         let ip = addr.ip();
-        if is_usable_geo_ip(ip) && seen.insert(ip) {
-            out.push(ip);
+        if is_usable_geo_ip(ip) {
+            if seen.insert(ip) {
+                out.push(ip);
+            }
+        } else if is_fake_ip(ip) {
+            saw_fake = true;
+        } else {
+            saw_unusable = true;
         }
     }
-    out
+    if !out.is_empty() {
+        DnsOutcome::Resolved(out)
+    } else if saw_fake && !saw_unusable {
+        DnsOutcome::FakeIpOnly
+    } else if saw_unusable {
+        DnsOutcome::UnusableOnly
+    } else {
+        DnsOutcome::Failed
+    }
 }
 
 pub(crate) fn is_usable_geo_ip(ip: IpAddr) -> bool {
@@ -347,9 +557,10 @@ fn info_is_cdn_or_anycast(info: &IpGeoInfo) -> bool {
 
 /// Decide the country for a host from its resolved IP list and their geo rows.
 /// Mixed-country answers and CDN/Anycast networks are kept as low confidence so
-/// the region compiler ignores them.
+/// the region compiler ignores them. Partial dual-stack coverage still classifies
+/// when every resolved row agrees on one non-CDN country.
 pub(crate) fn decision_from_infos(ips: &[IpAddr], infos: &[&IpGeoInfo]) -> GeoDecision {
-    if ips.is_empty() || infos.len() != ips.len() {
+    if ips.is_empty() || infos.is_empty() {
         return GeoDecision::default();
     }
     let mut countries: Vec<String> = Vec::new();
@@ -363,9 +574,12 @@ pub(crate) fn decision_from_infos(ips: &[IpAddr], infos: &[&IpGeoInfo]) -> GeoDe
             .map(str::trim)
             .filter(|code| code.len() == 2 && code.chars().all(|ch| ch.is_ascii_alphabetic()))
         else {
-            return GeoDecision::default();
+            continue;
         };
         let code = code.to_ascii_uppercase();
+        if regions::region_by_iso2(&code).is_none() {
+            continue;
+        }
         if !countries.contains(&code) {
             countries.push(code);
         }
@@ -373,9 +587,6 @@ pub(crate) fn decision_from_infos(ips: &[IpAddr], infos: &[&IpGeoInfo]) -> GeoDe
     let Some(first) = countries.first().cloned() else {
         return GeoDecision::default();
     };
-    if regions::region_by_iso2(&first).is_none() {
-        return GeoDecision::default();
-    }
     if countries.len() > 1 || infos.iter().any(|info| info_is_cdn_or_anycast(info)) {
         return GeoDecision {
             iso2: Some(first),
@@ -448,6 +659,10 @@ mod tests {
         let mixed = decision_from_infos(&[ip, ip2], &[&gb, &us]);
         assert_eq!(mixed.confidence, GeoConfidence::Low);
 
+        let partial = decision_from_infos(&[ip, ip2], &[&gb]);
+        assert_eq!(partial.confidence, GeoConfidence::High);
+        assert_eq!(partial.iso2.as_deref(), Some("GB"));
+
         let missing = decision_from_infos(&[ip], &[]);
         assert_eq!(missing.confidence, GeoConfidence::Unknown);
         let special = IpGeoInfo {
@@ -457,6 +672,42 @@ mod tests {
         assert_eq!(
             decision_from_infos(&[ip], &[&special]).confidence,
             GeoConfidence::Unknown
+        );
+    }
+
+    #[test]
+    fn fake_ip_doh_eligibility_and_answer_parsing() {
+        assert!(is_fake_ip("198.18.0.105".parse().unwrap()));
+        assert!(is_fake_ip("198.19.255.1".parse().unwrap()));
+        assert!(!is_fake_ip("160.16.107.95".parse().unwrap()));
+        assert!(!is_fake_ip("192.168.1.1".parse().unwrap()));
+
+        assert!(is_doh_eligible_domain("node.example-host.net"));
+        assert!(!is_doh_eligible_domain("160.16.107.95"));
+        assert!(!is_doh_eligible_domain("localhost"));
+        assert!(!is_doh_eligible_domain("router.local"));
+        assert!(!is_doh_eligible_domain("svc.internal"));
+        assert!(!is_doh_eligible_domain("bad.invalid"));
+        assert!(!is_doh_eligible_domain("node.test"));
+        assert!(!is_doh_eligible_domain("node.example"));
+        assert!(!is_doh_eligible_domain("singlelabel"));
+
+        let payload = serde_json::json!({
+            "Status": 0,
+            "Answer": [
+                { "type": 5, "data": "alias.example.net." },
+                { "type": 1, "data": "198.18.0.1" },
+                { "type": 1, "data": "160.16.107.95" },
+                { "type": 28, "data": "2602:fd6f:80::175" },
+                { "type": 1, "data": "160.16.107.95" }
+            ]
+        });
+        assert_eq!(
+            parse_doh_answer_ips(&payload),
+            vec![
+                "160.16.107.95".parse::<IpAddr>().unwrap(),
+                "2602:fd6f:80::175".parse::<IpAddr>().unwrap()
+            ]
         );
     }
 
@@ -493,6 +744,10 @@ mod tests {
             second.decisions.get("81.2.69.142").map(|d| d.iso2.as_deref()),
             Some(Some("GB"))
         );
+        resolver.clear_cache();
+        let third = resolver.enrich(&candidates, &geo, &settings).await;
+        assert_eq!(third.lookups, 2);
+        assert_eq!(third.cache_hits, 0);
 
         let off = RuntimeSettings {
             geo_mode: "off".into(),

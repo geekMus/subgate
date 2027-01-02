@@ -169,6 +169,7 @@ pub(crate) async fn execute(
                         from_upstream: true,
                         upstream_status: None,
                         error_detail: None,
+                        geo_degraded: false,
                     };
                 }
                 Err(e) => {
@@ -258,6 +259,7 @@ pub(crate) async fn execute(
                     backend_name: Some(b.name.clone()),
                     from_upstream: true,
                     error_detail: None,
+                    geo_degraded: false,
                 };
             }
             Err(e) => {

@@ -281,6 +281,10 @@ impl AppState {
         let proxy_changed = previous.proxy_mode != next.proxy_mode
             || previous.proxy_url != next.proxy_url
             || previous.proxy_bypass != next.proxy_bypass;
+        let geo_changed = proxy_changed
+            || previous.geo_mode != next.geo_mode
+            || previous.geo_local_db_path != next.geo_local_db_path
+            || previous.region_policy_geo_fallback != next.region_policy_geo_fallback;
         if proxy_changed
             && let Ok(proxy) = crate::net_proxy::ResolvedProxy::from_settings(&next)
         {
@@ -288,6 +292,10 @@ impl AppState {
                 self.http.replace(client);
             }
             let _ = self.outbound.set_proxy(proxy.as_ref());
+        }
+        if geo_changed {
+            self.node_geo.clear_cache();
+            self.geo.clear_failures();
         }
         let trusted = TrustedProxySet::parse(&next.trusted_proxies).unwrap_or_default();
         {

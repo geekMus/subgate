@@ -1084,6 +1084,7 @@ pub async fn cleanup_storage(
         }
         if want_geo {
             cleared_ip_geo = blocking_state.geo.clear_cache()? as i64;
+            blocking_state.node_geo.clear_cache();
         }
         if want_audit {
             cleared_audit_logs = blocking_state.db.clear_audit_logs()? as i64;
