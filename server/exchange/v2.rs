@@ -92,7 +92,7 @@ fn project(body: &[u8]) -> Result<String, Failure> {
                 &["uuid", "cipher", "alterId"]
             }
             Some("vless") => &["uuid"],
-            Some("tuic") => &["uuid", PASSWORD],
+            Some("tuic") => &["uuid", PASSWORD, "token"],
             Some("trojan" | "hysteria2" | "anytls") => &[PASSWORD],
             Some("hysteria") => &["auth-str"],
             Some("socks5" | "http") => &[],

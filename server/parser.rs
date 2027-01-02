@@ -78,6 +78,7 @@ pub fn resolve_auto_target(user_agent: &str) -> AutoTarget {
         || ua.contains("karing")
         || ua.starts_with("sfa/")
         || ua.starts_with("sfi/")
+        || ua.starts_with("sfm/")
         || ua.starts_with("sft/")
     {
         return AutoTarget {

@@ -152,7 +152,8 @@ impl Schema<'_> {
         let credentials = match string("type") {
             "ss" | "ssr" => !string("cipher").is_empty() && self.token(string("password"), 's'),
             "trojan" | "hysteria2" | "anytls" => self.token(string("password"), 's'),
-            "vmess" | "vless" | "tuic" => self.uuid(string("uuid")),
+            "vmess" | "vless" => self.uuid(string("uuid")),
+            "tuic" => self.uuid(string("uuid")) || self.token(string("token"), 's'),
             "hysteria" => self.token(string("auth-str"), 's'),
             "socks5" | "http" => true,
             _ => false,
@@ -162,7 +163,7 @@ impl Schema<'_> {
                 let s = value.as_str().unwrap_or_default();
                 match key.as_str().unwrap_or_default() {
                     "type" | "name" | "server" | "port" => true,
-                    "password" | "username" | "auth-str" | "obfs-password" | "protocol-param"
+                    "password" | "username" | "auth-str" | "token" | "obfs-password" | "protocol-param"
                     | "obfs-param" | "fingerprint" => self.token(s, 's'),
                     "sni" | "servername" => self.host(s),
                     "uuid" => self.uuid(s),
