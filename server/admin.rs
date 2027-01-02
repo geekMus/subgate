@@ -2043,14 +2043,18 @@ fn validate_backend_internal_url(raw: &str) -> Result<String, String> {
 }
 
 pub(crate) fn reload_pool_from_db(state: &AppState) -> Result<(), String> {
+    static POOL_RELOAD_LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    let _guard = POOL_RELOAD_LOCK
+        .get_or_init(|| std::sync::Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let records = state.db.list_backends().map_err(|e| e.to_string())?;
     let store = state.db.secure_store();
     let backends = records
         .into_iter()
         .map(|r| Backend::from_record_with_store(r, state.config.secret_key.as_deref(), Some(&store)))
         .collect();
-    let routing = state.pool.routing();
-    state.pool.reload(backends, routing.as_ref().clone());
+    state.pool.reload_backends(backends);
     state.cache.purge();
     Ok(())
 }
@@ -2165,7 +2169,19 @@ pub async fn update_backend_handler(
         Ok(None) => return err_response(StatusCode::NOT_FOUND, "后端不存在"),
         Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
     };
-    if record.source == "managed" && (body.url.is_some() || body.token.is_some()) {
+    let prev_url = record.url.clone();
+    if record.source == "managed"
+        && (body.url.is_some()
+            || body.token.is_some()
+            || body
+                .internal_url
+                .as_deref()
+                .is_some_and(|u| u.trim() != record.internal_url)
+            || body
+                .name
+                .as_deref()
+                .is_some_and(|n| n.trim() != record.name))
+    {
         return err_response(
             StatusCode::BAD_REQUEST,
             "该后端由转换器实例托管，地址和 Token 请在转换器页管理",
@@ -2231,6 +2247,11 @@ pub async fn update_backend_handler(
         return err_response(StatusCode::INTERNAL_SERVER_ERROR, &msg);
     }
     crate::net_guard::shared_endpoint_cache().invalidate(&format!("backend:{id}"));
+    if record.url != prev_url {
+        state
+            .exchange
+            .clear_stale_credential(id, &record.url, &state.db);
+    }
     if let Err(e) = reload_pool_from_db(&state) {
         return err_response(StatusCode::INTERNAL_SERVER_ERROR, &e);
     }
@@ -2279,6 +2300,7 @@ pub async fn delete_backend_handler(
             if routing.canary_backend_id == Some(id) {
                 let mut next = routing.as_ref().clone();
                 next.canary_backend_id = None;
+                next.canary_percent = 0;
                 if let Err(e) = state.db.save_routing(&next) {
                     return err_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
                 }
@@ -2459,6 +2481,7 @@ pub async fn export_config_handler(
             let mut obj = json!({
                 "name": b.name,
                 "url": b.url,
+                "internalUrl": b.internal_url,
                 "weight": b.weight,
                 "enabled": b.enabled,
                 "drain": b.drain,
@@ -2534,6 +2557,13 @@ pub async fn import_config_handler(
                 Ok(u) => u,
                 Err(e) => return err_response(StatusCode::BAD_REQUEST, &e),
             };
+            let internal_url = match o.get("internalUrl").and_then(|v| v.as_str()) {
+                Some(raw) => match validate_backend_internal_url(raw) {
+                    Ok(u) => u,
+                    Err(e) => return err_response(StatusCode::BAD_REQUEST, &e),
+                },
+                None => String::new(),
+            };
             if !seen_urls.insert(url.clone()) {
                 return err_response(StatusCode::BAD_REQUEST, "导入配置中存在重复的后端地址");
             }
@@ -2579,6 +2609,7 @@ pub async fn import_config_handler(
             list.push(ConfigImportBackend {
                 name,
                 url,
+                internal_url,
                 token,
                 weight,
                 enabled,

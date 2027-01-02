@@ -17,7 +17,7 @@ use std::net::SocketAddr;
 use std::sync::{Arc, OnceLock};
 use tokio::sync::Semaphore;
 
-pub(crate) use backends::{allows_forward, requires_native};
+pub(crate) use backends::{allows_forward, requires_native, runtime_summary};
 pub use backends::{admin_routes, refresh};
 pub use error::Failure;
 pub use native::public_routes;
@@ -45,6 +45,9 @@ impl Exchange {
 
     pub fn add_exchange_stats(&self, stats: &mut serde_json::Value) {
         self.store.add_stats(stats);
+    }
+    pub(crate) fn clear_stale_credential(&self, id: i64, current_url: &str, db: &GuardDatabase) {
+        self.backends.clear_stale_credential(id, current_url, db);
     }
     pub fn new(db: &GuardDatabase) -> Self {
         Self {

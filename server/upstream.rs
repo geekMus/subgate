@@ -389,7 +389,7 @@ impl BackendPool {
         }
     }
 
-    pub fn reload(&self, backends: Vec<Backend>, routing: RoutingSettings) {
+    pub fn reload_backends(&self, backends: Vec<Backend>) {
         if let Ok(mut inner) = self.inner.lock() {
             let mut old_runtime = std::mem::take(&mut inner.runtime);
             let mut new_runtime = HashMap::new();
@@ -401,7 +401,6 @@ impl BackendPool {
                 shared.push(Arc::new(backend));
             }
             inner.backends = shared;
-            inner.routing = Arc::new(routing.normalized());
             inner.runtime = new_runtime;
         }
     }

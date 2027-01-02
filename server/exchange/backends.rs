@@ -593,14 +593,38 @@ pub(super) fn can_execute(state: &AppState, b: &Backend) -> bool {
     preferred(b, &reg.config(b)) == Transport::PrivatePull
         && reg.check(b).is_none_or(|v| v.failure.is_none())
 }
-pub(super) struct RuntimeSummary {
+impl Registry {
+    pub(crate) fn clear_stale_credential(&self, id: i64, current_url: &str, db: &GuardDatabase) {
+        let Ok(mut data) = self.inner.lock() else {
+            return;
+        };
+        let mut changed = false;
+        if let Some(c) = data.configs.get_mut(&id)
+            && !c.encrypted.is_empty()
+            && c.destination != current_url
+        {
+            c.encrypted.clear();
+            c.destination.clear();
+            changed = true;
+        }
+        if changed
+            && let Ok(raw) = serde_json::to_string(&data.configs)
+        {
+            let _ = db.set_app_setting(KEY, &raw);
+        }
+        data.checks.remove(&id);
+        data.relay_after.remove(&id);
+    }
+}
+
+pub(crate) struct RuntimeSummary {
     pub private_executors: usize,
     pub relays_ready: usize,
     pub relay_candidates: usize,
     pub ready: bool,
 }
 
-pub(super) fn runtime_summary(state: &AppState) -> RuntimeSummary {
+pub(crate) fn runtime_summary(state: &AppState) -> RuntimeSummary {
     let mut private_executors = 0usize;
     let mut relays_ready = 0usize;
     let mut relay_candidates = 0usize;
