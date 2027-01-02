@@ -220,10 +220,10 @@ pub fn normalize_short_link_target(raw: &str) -> Result<String, String> {
 }
 
 fn is_valid_agg_token(token: &str) -> bool {
-    (16..=64).contains(&token.len())
+    (4..=64).contains(&token.len())
         && token
             .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
 }
 
 fn parse_agg_token_from_path(raw_path: &str) -> Option<String> {
@@ -288,6 +288,22 @@ pub fn normalize_admin_short_link_target(raw: &str) -> Result<String, String> {
                 if !sanitized.is_empty() {
                     clean_pairs.push((lower, sanitized));
                 }
+                continue;
+            }
+            if lower == "raw" {
+                let val = value.trim().to_ascii_lowercase();
+                if !matches!(val.as_str(), "0" | "1" | "true" | "false") {
+                    return Err("参数 raw 格式不正确".into());
+                }
+                clean_pairs.push((lower, val));
+                continue;
+            }
+            if lower == "ver" {
+                let val = value.trim().to_string();
+                if !matches!(val.as_str(), "2" | "3" | "4" | "5" | "6") {
+                    return Err("参数 ver 格式不正确".into());
+                }
+                clean_pairs.push((lower, val));
                 continue;
             }
             if lower != "target" && lower != "format" {
@@ -1083,7 +1099,19 @@ mod tests {
             .unwrap(),
             format!("/agg/{token}?target=singbox")
         );
-        assert!(normalize_admin_short_link_target("/agg/short").is_err());
+        assert!(normalize_admin_short_link_target("/agg/abc").is_err());
+        assert_eq!(
+            normalize_admin_short_link_target("/agg/team_alpha-01?raw=1").unwrap(),
+            "/agg/team_alpha-01?raw=1"
+        );
+        assert_eq!(
+            normalize_admin_short_link_target("/agg/team_alpha-01?target=surge&ver=5").unwrap(),
+            "/agg/team_alpha-01?target=surge&ver=5"
+        );
+        assert_eq!(
+            extract_agg_token_from_target("/agg/team_alpha-01?raw=1").as_deref(),
+            Some("team_alpha-01")
+        );
         assert!(normalize_admin_short_link_target(&format!("/agg/{token}?foo=bar")).is_err());
         // Public normalizer stays strictly /sub-only.
         assert!(normalize_short_link_target(&format!("/agg/{token}")).is_err());

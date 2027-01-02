@@ -14,7 +14,8 @@ pub const ENRICH_TIMEOUT_MS: u64 = 8_000;
 const HOST_CACHE_TTL: Duration = Duration::from_secs(600);
 const HOST_NEGATIVE_CACHE_TTL: Duration = Duration::from_secs(30);
 const HOST_CACHE_MAX: usize = 4_096;
-const DNS_TIMEOUT: Duration = Duration::from_millis(2_500);
+const DNS_TIMEOUT: Duration = Duration::from_millis(1_500);
+const DNS_BATCH_BUDGET: Duration = Duration::from_millis(4_500);
 const DOH_TIMEOUT: Duration = Duration::from_millis(1_500);
 const DNS_CONCURRENCY: usize = 16;
 const ONLINE_MAX_HOSTS_PER_REQUEST: usize = 48;
@@ -157,7 +158,7 @@ impl NodeGeoResolver {
         result.lookups = batch.len() as u32;
         // Stop slow DNS without discarding literal IPs or completed resolutions.
         let mut resolved: HashMap<String, DnsOutcome> = HashMap::new();
-        let dns_deadline = deadline.min(tokio::time::Instant::now() + DNS_TIMEOUT);
+        let dns_deadline = deadline.min(tokio::time::Instant::now() + DNS_BATCH_BUDGET);
         let doh_client = geo.http_client().current();
         if tokio::time::timeout_at(
             dns_deadline,
@@ -273,8 +274,14 @@ impl NodeGeoResolver {
     }
 }
 
-fn normalize_host_key(server: &str) -> String {
-    server.trim().to_ascii_lowercase()
+pub(crate) fn normalize_host_key(server: &str) -> String {
+    let trimmed = server.trim();
+    if let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']'))
+        && IpAddr::from_str(inner).is_ok()
+    {
+        return inner.to_ascii_lowercase();
+    }
+    trimmed.to_ascii_lowercase()
 }
 
 fn normalize_ip_key(raw: &str) -> String {
@@ -293,16 +300,7 @@ enum DnsOutcome {
 }
 
 pub(crate) fn is_fake_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            let [a, b, _, _] = v4.octets();
-            a == 198 && (b == 18 || b == 19)
-        }
-        IpAddr::V6(v6) => v6.to_ipv4_mapped().is_some_and(|v4| {
-            let [a, b, _, _] = v4.octets();
-            a == 198 && (b == 18 || b == 19)
-        }),
-    }
+    crate::net_guard::is_fake_ip(ip)
 }
 
 pub(crate) fn is_doh_eligible_domain(host: &str) -> bool {
@@ -431,7 +429,7 @@ async fn resolve_hosts_batch(
             set.spawn(async move {
                 let initial = resolve_one_host(&host).await;
                 let final_outcome = match initial {
-                    DnsOutcome::FakeIpOnly if is_doh_eligible_domain(&host) => {
+                    DnsOutcome::FakeIpOnly if !local_only && is_doh_eligible_domain(&host) => {
                         match resolve_host_via_doh(&client, &host).await {
                             Some(ips) => DnsOutcome::Resolved(ips),
                             None => DnsOutcome::FakeIpOnly,

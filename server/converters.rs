@@ -946,12 +946,14 @@ fn settings_payload(
     source: &str,
     detected: &str,
 ) -> Value {
+    let redacted_url = crate::net_proxy::redact_proxy_credentials(&settings.docker_api_url);
+    let redacted_detected = crate::net_proxy::redact_proxy_credentials(detected);
     json!({
-        "dockerApiUrl": settings.docker_api_url,
+        "dockerApiUrl": redacted_url,
         "dockerNetwork": settings.docker_network,
         "dockerConfigured": !settings.docker_api_url.is_empty(),
         "dockerApiUrlSource": source,
-        "detectedDockerApiUrl": detected,
+        "detectedDockerApiUrl": redacted_detected,
     })
 }
 
@@ -1534,6 +1536,16 @@ async fn resolve_network(docker: &DockerClient, configured: &str) -> String {
             {
                 return name.clone();
             }
+    if let Some(info) = crate::self_update::inspect_self_container(docker, std::path::Path::new("/data")).await
+        && let Some(networks) = info
+            .pointer("/NetworkSettings/Networks")
+            .and_then(Value::as_object)
+        && let Some(name) = networks
+            .keys()
+            .find(|name| name.as_str() != "host" && name.as_str() != "none")
+    {
+        return name.clone();
+    }
     "bridge".to_string()
 }
 
@@ -1584,8 +1596,48 @@ fn container_ip(info: &Value, network: &str) -> String {
 
 async fn docker_deps(state: &AppState) -> Result<(DockerClient, ConverterSettings), String> {
     let settings = effective_settings(state);
-    let docker = DockerClient::connect(&settings.docker_api_url, &direct_http()).await?;
-    Ok((docker, settings))
+    let stored = stored_converter_settings(state);
+    let saved_url = stored.as_ref().map(|s| s.docker_api_url.as_str());
+    let detected = detected_local_docker_endpoint();
+    let mut candidates = crate::self_update::build_docker_endpoint_candidates(
+        if settings.docker_api_url.is_empty() {
+            None
+        } else {
+            Some(settings.docker_api_url.as_str())
+        },
+        None,
+        detected.as_deref(),
+    );
+    for extra in [saved_url, Some(state.config.docker_api_url.as_str())]
+        .into_iter()
+        .flatten()
+    {
+        let trimmed = extra.trim();
+        if !trimmed.is_empty() {
+            let normalized = normalize_docker_endpoint(trimmed).unwrap_or_else(|_| trimmed.to_string());
+            if !candidates.iter().any(|existing| existing == &normalized) {
+                candidates.push(normalized);
+            }
+        }
+    }
+    if candidates.is_empty() {
+        return Err("未配置可用的 Docker API 地址".into());
+    }
+    let http = direct_http();
+    let mut last_err = String::new();
+    for endpoint in candidates {
+        match DockerClient::connect(&endpoint, &http).await {
+            Ok(docker) => {
+                let mut effective = settings;
+                effective.docker_api_url = endpoint;
+                return Ok((docker, effective));
+            }
+            Err(err) => {
+                last_err = err;
+            }
+        }
+    }
+    Err(last_err)
 }
 
 async fn resolve_remote_digest(
@@ -1912,6 +1964,14 @@ fn remove_managed_backend(state: &AppState, backend_id: Option<i64>) {
     if let Some(backend_id) = backend_id {
         let _ = state.db.delete_backend(backend_id);
         let _ = crate::admin::reload_pool_from_db(state);
+        let routing = state.pool.routing();
+        if routing.canary_backend_id == Some(backend_id) {
+            let mut next = routing.as_ref().clone();
+            next.canary_backend_id = None;
+            next.canary_percent = 0;
+            let _ = state.db.save_routing(&next);
+            state.pool.set_routing(next);
+        }
     }
 }
 
@@ -2060,6 +2120,8 @@ async fn start_container_instance(
     if let Err(err) = sync_managed_backend(state, inst, &url, true).await {
         reporter.warn("登记托管后端失败，正在清理临时容器");
         cleanup_container(&docker, &inst.container_id).await;
+        inst.container_id.clear();
+        inst.container_name.clear();
         return Err(err);
     }
     reporter.success("托管后端已登记并启用");
@@ -2889,6 +2951,10 @@ async fn reconfigure_docker_instance_locked(
     reporter.info("读取 Docker 网络配置");
     let network = resolve_network(&docker, configured_network).await;
     reporter.info(format!("应用容器网络：{network}"));
+    if !new_cfg.ip_address.is_empty() {
+        let details = list_network_details(&docker).await.unwrap_or_default();
+        validate_static_ip(&details, &network, &new_cfg.ip_address)?;
+    }
     if inst.container_id.is_empty() {
         inst.set_docker_config(&new_cfg);
         inst.message = "容器配置已保存，将在启动时生效".into();
@@ -2995,6 +3061,10 @@ async fn reconfigure_docker_instance_locked(
     candidate.last_error = String::new();
     candidate.message = "容器配置已更新并重建容器".into();
     reporter.stage("backend", "切换托管后端", "正在将托管后端指向新容器");
+    let old_backend_url = old
+        .backend_id
+        .and_then(|id| state.db.get_backend(id).ok().flatten())
+        .map(|b| b.url);
     if let Err(err) = sync_managed_backend(state, &mut candidate, &new_url, true).await {
         cleanup_container(&docker, &new_container_id).await;
         restore_container_name(&docker, &old.container_id, released_name.as_deref()).await;
@@ -3005,7 +3075,19 @@ async fn reconfigure_docker_instance_locked(
         return Err(failed.last_error);
     }
     reporter.success("托管后端已切换到新容器");
-    save_instance(state, &mut candidate).await?;
+    if let Err(err) = save_instance(state, &mut candidate).await {
+        cleanup_container(&docker, &new_container_id).await;
+        restore_container_name(&docker, &old.container_id, released_name.as_deref()).await;
+        restore_stopped_old(&docker, &old, old_stopped).await;
+        if let Some(prev_url) = old_backend_url.as_deref() {
+            let mut revert = old.clone();
+            let _ = sync_managed_backend(state, &mut revert, prev_url, true).await;
+        }
+        let mut failed = old.clone();
+        failed.last_error = format!("应用容器配置失败（保存实例状态失败）：{err}");
+        let _ = save_instance(state, &mut failed).await;
+        return Err(failed.last_error);
+    }
     if !old.container_id.is_empty() {
         reporter.info("清理旧容器");
         cleanup_container(&docker, &old.container_id).await;
@@ -3198,7 +3280,7 @@ pub async fn catalog_handler(State(state): State<AppState>, headers: HeaderMap) 
         "engines": catalog(),
         "drivers": ["docker"],
         "defaults": {
-            "dockerApiUrl": settings.docker_api_url,
+            "dockerApiUrl": crate::net_proxy::redact_proxy_credentials(&settings.docker_api_url),
             "dockerNetwork": settings.docker_network,
         },
         "warnings": [
@@ -3215,11 +3297,11 @@ pub async fn get_settings_handler(State(state): State<AppState>, headers: Header
     }
     let (settings, source, detected) = effective_settings_with_meta(&state);
     Json(json!({
-        "dockerApiUrl": settings.docker_api_url,
+        "dockerApiUrl": crate::net_proxy::redact_proxy_credentials(&settings.docker_api_url),
         "dockerNetwork": settings.docker_network,
         "dockerConfigured": !settings.docker_api_url.is_empty(),
         "dockerApiUrlSource": source,
-        "detectedDockerApiUrl": detected,
+        "detectedDockerApiUrl": crate::net_proxy::redact_proxy_credentials(&detected),
         "autoUpdateCheckIntervalSec": state.config.converter_auto_update_check_sec,
     }))
     .into_response()
@@ -3240,12 +3322,24 @@ pub async fn save_settings_handler(
     if let Some(r) = crate::admin::require_auth(&headers, &state) {
         return r;
     }
+    let stored = stored_converter_settings(&state);
     let current = effective_settings(&state);
     let docker_api_url = match body.docker_api_url {
         Some(raw) => {
             let trimmed = raw.trim().to_string();
             let value = if trimmed.is_empty() {
                 String::new()
+            } else if let Some(saved_raw) = stored
+                .as_ref()
+                .map(|s| s.docker_api_url.as_str())
+                .filter(|s| !s.is_empty())
+                && trimmed == crate::net_proxy::redact_proxy_credentials(saved_raw)
+            {
+                saved_raw.to_string()
+            } else if !current.docker_api_url.is_empty()
+                && trimmed == crate::net_proxy::redact_proxy_credentials(&current.docker_api_url)
+            {
+                current.docker_api_url.clone()
             } else {
                 match normalize_docker_endpoint(&trimmed) {
                     Ok(value) => value,
@@ -3255,7 +3349,10 @@ pub async fn save_settings_handler(
             // Saving is allowed without connectivity; only the endpoint format is validated here.
             value
         }
-        None => current.docker_api_url.clone(),
+        None => stored
+            .as_ref()
+            .map(|s| s.docker_api_url.clone())
+            .unwrap_or_else(|| current.docker_api_url.clone()),
     };
     let docker_network = body
         .docker_network
@@ -3289,9 +3386,9 @@ pub async fn save_settings_handler(
         &format!(
             "dockerApiUrl={} dockerNetwork={}",
             if next.docker_api_url.is_empty() {
-                "(empty)"
+                "(empty)".to_string()
             } else {
-                &next.docker_api_url
+                crate::net_proxy::redact_proxy_credentials(&next.docker_api_url)
             },
             if next.docker_network.is_empty() {
                 "(auto)"
@@ -3560,6 +3657,7 @@ pub async fn install_instance_handler(
         &format!("#{} {}", record.id, record.name),
         &format!("engine={} driver={} image={}", record.engine, record.driver, record.image),
     );
+    let _op_guard = state.converters.ops.lock().await;
     match start_instance_inner(&state, &mut record, &TaskReporter::noop()).await {
         Ok(_) => {
             let fresh = load_instance(&state, record.id).await.unwrap_or(record);

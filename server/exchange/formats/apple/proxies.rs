@@ -372,6 +372,7 @@ fn modern(client: Client, kind: &str, f: &mut Fields, address: &str) -> Result<S
 
 pub(super) fn render(client: Client, node: &Value, list: bool) -> Result<String> {
     let mut f = Fields::new(node)?;
+    f.take("sgRegion");
     let label = f.text("name")?;
     let kind = f.text("type")?;
     let kind = kind.as_str();

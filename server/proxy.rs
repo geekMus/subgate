@@ -104,6 +104,40 @@ fn is_blocked_forward_header(name: &str) -> bool {
 const BROWSER_FALLBACK_USER_AGENT: &str = "clash-verge/v2.6.0";
 const MAX_EMPTY_NODE_RETRIES_PER_REQUEST: usize = 16;
 
+const PROXY_CLIENT_MARKERS: &[&str] = &[
+    "clash",
+    "mihomo",
+    "flclash",
+    "verge",
+    "shadowrocket",
+    "surge",
+    "loon",
+    "quantumult",
+    "sing-box",
+    "singbox",
+    "v2ray",
+    "stash",
+    "nekobox",
+    "nekoray",
+    "hiddify",
+    "karing",
+    "egern",
+    "subconverter",
+    "sub-store",
+    "substore",
+];
+
+fn is_proxy_client_ua(ua_lower: &str) -> bool {
+    PROXY_CLIENT_MARKERS
+        .iter()
+        .any(|marker| ua_lower.contains(marker))
+}
+
+fn should_rewrite_browser_ua(ua: &str) -> bool {
+    let ua_lower = ua.trim_start().to_ascii_lowercase();
+    ua_lower.starts_with("mozilla/") && !is_proxy_client_ua(&ua_lower)
+}
+
 /// 判断请求是否来自常见浏览器（用于聚合分组禁止浏览器访问与浏览器在线预览）。
 /// 已知代理客户端即使携带 `Mozilla/` 也不会被误判为浏览器。
 pub(crate) fn is_browser_request(headers: &HeaderMap) -> bool {
@@ -113,29 +147,7 @@ pub(crate) fn is_browser_request(headers: &HeaderMap) -> bool {
         .unwrap_or("")
         .trim();
     let ua_lower = ua.to_ascii_lowercase();
-    const PROXY_CLIENT_MARKERS: &[&str] = &[
-        "clash",
-        "mihomo",
-        "flclash",
-        "verge",
-        "shadowrocket",
-        "surge",
-        "loon",
-        "quantumult",
-        "sing-box",
-        "singbox",
-        "v2ray",
-        "stash",
-        "nekobox",
-        "nekoray",
-        "hiddify",
-        "karing",
-        "egern",
-        "subconverter",
-        "sub-store",
-        "substore",
-    ];
-    if PROXY_CLIENT_MARKERS.iter().any(|marker| ua_lower.contains(marker)) {
+    if is_proxy_client_ua(&ua_lower) {
         return false;
     }
     if headers
@@ -162,12 +174,7 @@ pub(crate) fn upstream_user_agent(headers: &HeaderMap) -> Option<HeaderValue> {
     let value = headers.get("user-agent")?;
     let is_browser = value
         .to_str()
-        .map(|ua| {
-            ua.trim_start()
-                .as_bytes()
-                .get(..8)
-                .is_some_and(|head| head.eq_ignore_ascii_case(b"mozilla/"))
-        })
+        .map(should_rewrite_browser_ua)
         .unwrap_or(false);
     if is_browser {
         Some(HeaderValue::from_static(BROWSER_FALLBACK_USER_AGENT))
@@ -400,12 +407,7 @@ fn cache_key_for(
     let user_agent: Cow<'_, str> = match headers.get("user-agent") {
         Some(value) => match value.to_str() {
             Ok(ua) => {
-                let is_browser = ua
-                    .trim_start()
-                    .as_bytes()
-                    .get(..8)
-                    .is_some_and(|head| head.eq_ignore_ascii_case(b"mozilla/"));
-                if is_browser {
+                if should_rewrite_browser_ua(ua) {
                     Cow::Borrowed(BROWSER_FALLBACK_USER_AGENT)
                 } else {
                     Cow::Borrowed(ua)
@@ -1732,8 +1734,62 @@ impl RuleExecutionPlan<'_> {
                 .finish();
             return Ok((self, Cow::Owned(nodes)));
         }
-        if self.dynamic.is_some() && (node_only || list) {
+        if (self.dynamic.is_some() || self.builtin.is_some()) && (node_only || list) {
             return Err(formats::UNREPRESENTABLE);
+        }
+        let managed_profile = self
+            .dynamic
+            .map(|r| &r.profile)
+            .or_else(|| {
+                self.builtin
+                    .is_some_and(|b| b.has_region_policy())
+                    .then_some(&self.settings.rule_postprocess)
+            });
+        if let Some(profile) = managed_profile {
+            let apple_target = matches!(
+                target,
+                "surge" | "loon" | "surfboard" | "quan" | "quanx" | "mellow"
+            );
+            if profile.region_groups_enabled && profile.region_fallback_enabled {
+                let kind = profile.region_group_template.kind.trim().to_ascii_lowercase();
+                let timeout = profile.region_group_template.timeout.unwrap_or(0);
+                let bad_group = target == "mellow"
+                    || (target == "quan" && kind != "select")
+                    || (matches!(target, "singbox" | "quanx")
+                        && !matches!(kind.as_str(), "select" | "url-test"))
+                    || (matches!(target, "singbox" | "quanx" | "loon")
+                        && kind != "select"
+                        && timeout > 0);
+                if bad_group {
+                    return Err(formats::UNREPRESENTABLE);
+                }
+            }
+            let bad_extra = profile.extra_rules.iter().any(|raw| {
+                let rule = raw.trim();
+                if rule.is_empty() {
+                    return false;
+                }
+                let upper = rule.to_ascii_uppercase();
+                match target {
+                    "singbox" => upper.starts_with("GEOIP,") || upper.starts_with("GEOSITE,"),
+                    _ if apple_target => {
+                        if upper.starts_with("GEOSITE,") {
+                            return true;
+                        }
+                        let mut parts = rule.split(',');
+                        if parts.next().is_some_and(|k| k.eq_ignore_ascii_case("GEOIP")) {
+                            return !parts.next().is_some_and(|v| {
+                                v.len() == 2 && v.bytes().all(|b| b.is_ascii_alphabetic())
+                            });
+                        }
+                        false
+                    }
+                    _ => false,
+                }
+            });
+            if bad_extra {
+                return Err(formats::UNREPRESENTABLE);
+            }
         }
         Ok((self, Cow::Borrowed(query)))
     }
@@ -1856,7 +1912,10 @@ async fn dispatch_with_optional_mask(
         )
         .await
     };
-    if result.from_upstream && (200..300).contains(&result.response.status) {
+    if result.from_upstream
+        && (200..300).contains(&result.response.status)
+        && !(method == Method::HEAD && result.canonical.is_none() && result.response.body.is_empty())
+    {
         // Apply the pinned policy before serializing to the requested format.
         let policy_target = if result.canonical.is_some() {
             "clash"
@@ -2339,14 +2398,16 @@ pub async fn handle_guarded_preview(
                 "Clash cannot apply URL-REGEX entries in mixed rule lists. Other rules were preserved.",
             ));
         }
-        preview.format = match effective_target.as_str() {
-            "clash" | "clashr" | "mihomo" => "clash_yaml",
-            "singbox" => "singbox_json",
-            "mixed" | "v2ray" if crate::exchange::formats::flag(upstream_query, "list") => "uri_list",
-            "mixed" | "v2ray" => "base64",
-            other => other,
+        if preview.format != "oversized" {
+            preview.format = match effective_target.as_str() {
+                "clash" | "clashr" | "mihomo" => "clash_yaml",
+                "singbox" => "singbox_json",
+                "mixed" | "v2ray" if crate::exchange::formats::flag(upstream_query, "list") => "uri_list",
+                "mixed" | "v2ray" => "base64",
+                other => other,
+            }
+            .to_owned();
         }
-        .to_owned();
         return Ok(preview);
     }
     Ok(analyze_preview_response(
@@ -3390,6 +3451,9 @@ pub async fn handle_agg_rule_conversion(
         ser.finish()
     };
 
+    // Parse before rewriting target=auto so RuleExecutionPlan::prepare can skip rules
+    // for auto-detected node-only clients (e.g. Shadowrocket/v2rayNG), matching /sub.
+    let parsed = parse_subscription_request("/sub", &base_query);
     let upstream_query = if requested_target == "auto" {
         let effective_ua = upstream_user_agent(headers)
             .and_then(|value| value.to_str().ok().map(str::to_owned))
@@ -3398,13 +3462,13 @@ pub async fn handle_agg_rule_conversion(
     } else {
         base_query
     };
+    let resolved_target = effective_output_target(&upstream_query, headers);
 
-    let parsed = parse_subscription_request("/sub", &upstream_query);
     let sanitized_rule_url = sanitize_public_rule_url(effective_rule_url);
     // Keep internal ephemeral callback URLs (/__sg/f/<token>) out of audit logs,
     // analytics, and domain/sub-id guard matching.
     let log_parsed = ParsedSubRequest {
-        target: parsed.target.clone(),
+        target: resolved_target.clone(),
         config_url: sanitized_rule_url.clone(),
         sub_urls: Vec::new(),
         sub_domains: Vec::new(),
@@ -3506,18 +3570,31 @@ pub async fn handle_agg_rule_conversion(
         *response.body_mut() = Body::empty();
     }
 
-    if (200..300).contains(&response_status) {
+    if !is_head && (200..300).contains(&response_status) {
         let db = Arc::clone(&state.db);
         let profile_id = prepared.profile_id;
         let client_ip_owned = client_ip.clone();
         let ua_owned = user_agent.to_string();
-        let format_owned = parsed.target.clone();
+        let format_owned = resolved_target;
         let via_owned = via.to_string();
         let short_code_owned = short_code.unwrap_or("").to_string();
         let rule_url_owned = sanitized_rule_url.clone();
         let node_count = prepared.output.node_count;
-        let _ = tokio::task::spawn_blocking(move || {
-            let _ = crate::aggregation::record_profile_access_by_id(
+        let renew = settings.short_link_sliding_renewal;
+        let outcome = tokio::task::spawn_blocking(move || {
+            if !short_code_owned.is_empty() {
+                match db.touch_short_link_access(&short_code_owned, ts, renew) {
+                    Ok(crate::db::ShortLinkTouchOutcome::Allowed(_)) => {}
+                    Ok(crate::db::ShortLinkTouchOutcome::LimitReached) => {
+                        return Ok(crate::aggregation::ProfileAccessOutcome::LimitReached);
+                    }
+                    Ok(crate::db::ShortLinkTouchOutcome::NotFound) => {
+                        return Ok(crate::aggregation::ProfileAccessOutcome::NotFound);
+                    }
+                    Err(e) => return Err(e.to_string()),
+                }
+            }
+            crate::aggregation::record_profile_access_by_id(
                 &db,
                 profile_id,
                 crate::aggregation::AggAccessLogInput {
@@ -3531,9 +3608,36 @@ pub async fn handle_agg_rule_conversion(
                     status: response_status,
                     ts,
                 },
-            );
+            )
         })
         .await;
+        match outcome {
+            Ok(Ok(crate::aggregation::ProfileAccessOutcome::Allowed)) => {}
+            Ok(Ok(crate::aggregation::ProfileAccessOutcome::LimitReached)) => {
+                return crate::public_error::public_json_error_with_head(
+                    StatusCode::GONE,
+                    crate::public_error::PublicErrorCode::Gone,
+                    None,
+                    is_head,
+                );
+            }
+            Ok(Ok(crate::aggregation::ProfileAccessOutcome::NotFound)) => {
+                return crate::public_error::public_json_error_with_head(
+                    StatusCode::NOT_FOUND,
+                    crate::public_error::PublicErrorCode::NotFound,
+                    None,
+                    is_head,
+                );
+            }
+            Ok(Err(_)) | Err(_) => {
+                return crate::public_error::public_json_error_with_head(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    crate::public_error::PublicErrorCode::InternalError,
+                    None,
+                    is_head,
+                );
+            }
+        }
     }
 
     response
@@ -4202,6 +4306,115 @@ Connection: close
         assert!(super::validate_public_preview_path("/sub?target=clash").is_err());
         assert!(super::validate_public_preview_path("/readconf").is_err());
         assert!(super::validate_public_preview_path("/api/admin/settings").is_err());
+    }
+
+    #[test]
+    fn mozilla_prefixed_proxy_client_ua_is_not_rewritten_as_browser() {
+        assert!(!super::should_rewrite_browser_ua(
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) Shadowrocket/2.2.50"
+        ));
+        assert!(!super::should_rewrite_browser_ua("Mozilla/5.0 Clash/1.0"));
+        assert!(super::should_rewrite_browser_ua(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0"
+        ));
+
+        let mut proxy_headers = axum::http::HeaderMap::new();
+        let shadow_ua =
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) Shadowrocket/2.2.50";
+        proxy_headers.insert(
+            "user-agent",
+            axum::http::HeaderValue::from_static(shadow_ua),
+        );
+        assert_eq!(
+            super::upstream_user_agent(&proxy_headers)
+                .and_then(|v| v.to_str().ok().map(str::to_owned))
+                .as_deref(),
+            Some(shadow_ua)
+        );
+        assert!(!super::is_browser_request(&proxy_headers));
+
+        let mut browser_headers = axum::http::HeaderMap::new();
+        browser_headers.insert(
+            "user-agent",
+            axum::http::HeaderValue::from_static(
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0",
+            ),
+        );
+        assert_eq!(
+            super::upstream_user_agent(&browser_headers)
+                .and_then(|v| v.to_str().ok().map(str::to_owned))
+                .as_deref(),
+            Some(super::BROWSER_FALLBACK_USER_AGENT)
+        );
+    }
+
+    #[test]
+    fn rule_execution_plan_rejects_builtin_list_and_incompatible_profile_fields() {
+        let builtin = crate::builtin_rules::all().first().unwrap();
+        let mut settings = crate::models::RuntimeSettings::default();
+        let query = format!(
+            "target=clash&list=true&url=https://example.com/sub&config={}",
+            builtin.route_path()
+        );
+        let parsed = super::parse_subscription_request("/sub", &query);
+        let plan = super::RuleExecutionPlan {
+            settings: &settings,
+            builtin: Some(builtin),
+            dynamic: None,
+        };
+        assert_eq!(
+            plan.prepare("/sub", &parsed, "clash", &query).err(),
+            Some(crate::exchange::formats::UNREPRESENTABLE)
+        );
+
+        // Region group template kind/timeout incompatibility
+        let q_plain = format!(
+            "target=singbox&url=https://example.com/sub&config={}",
+            builtin.route_path()
+        );
+        let p_plain = super::parse_subscription_request("/sub", &q_plain);
+        settings.rule_postprocess.region_groups_enabled = true;
+        settings.rule_postprocess.region_group_template.kind = "fallback".into();
+        let plan_bad_kind = super::RuleExecutionPlan {
+            settings: &settings,
+            builtin: Some(builtin),
+            dynamic: None,
+        };
+        assert_eq!(
+            plan_bad_kind.prepare("/sub", &p_plain, "singbox", &q_plain).err(),
+            Some(crate::exchange::formats::UNREPRESENTABLE)
+        );
+
+        settings.rule_postprocess.region_group_template.kind = "url-test".into();
+        settings.rule_postprocess.region_group_template.timeout = Some(5);
+        let plan_bad_timeout = super::RuleExecutionPlan {
+            settings: &settings,
+            builtin: Some(builtin),
+            dynamic: None,
+        };
+        assert_eq!(
+            plan_bad_timeout.prepare("/sub", &p_plain, "singbox", &q_plain).err(),
+            Some(crate::exchange::formats::UNREPRESENTABLE)
+        );
+
+        // Incompatible extra_rules on Apple targets (non-ISO2 GEOIP)
+        settings.rule_postprocess.region_group_template.timeout = None;
+        settings.rule_postprocess.prevent_dns_leak = false;
+        settings.rule_postprocess.extra_rules = vec!["GEOIP,cloudflare,DIRECT".into()];
+        let q_surge = format!(
+            "target=surge&ver=5&url=https://example.com/sub&config={}",
+            builtin.route_path()
+        );
+        let p_surge = super::parse_subscription_request("/sub", &q_surge);
+        let plan_bad_extra = super::RuleExecutionPlan {
+            settings: &settings,
+            builtin: Some(builtin),
+            dynamic: None,
+        };
+        assert_eq!(
+            plan_bad_extra.prepare("/sub", &p_surge, "surge", &q_surge).err(),
+            Some(crate::exchange::formats::UNREPRESENTABLE)
+        );
     }
 }
 

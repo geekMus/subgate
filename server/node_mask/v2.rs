@@ -401,6 +401,19 @@ fn supported(target: &str, version: u8, kind: &str) -> bool {
                 || matches!(kind, "vless" | "hysteria" | "hysteria2" | "tuic" | "anytls")
                 || (kind == "ssr" && target != "singbox")
         }
+        "clash" | "mihomo" | "clashr" => matches!(
+            kind,
+            "ss" | "ssr"
+                | "vmess"
+                | "vless"
+                | "trojan"
+                | "hysteria"
+                | "hysteria2"
+                | "tuic"
+                | "anytls"
+                | "socks5"
+                | "http"
+        ),
         _ => true,
     }
 }

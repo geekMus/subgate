@@ -3,7 +3,6 @@
   "blacklistRuleAddedPattern": "Blacklist rule added: {pattern}",
   "changelogDialogSubtitle": "Structured release history by version and area",
   "changelogEntryPendingDesc": "Review changes from {from} to {to}",
-  "changelogEntrySinceLastDesc": "Review changes from {from} to {to}",
   "changelogEntryUpdateDesc": "Review changes in the pending update",
   "changelogTitle": "Changelog",
   "changeNow": "Change Now",
@@ -19,7 +18,6 @@
   "currentVersionVersionUpdateAvailableView": "Current version {version}; update available. View version info",
   "digestMatched": "Digest matched",
   "discardLeave": "Discard and Leave",
-  "dismissUpgradeNotice": "Dismiss",
   "enterAdminPassword": "Enter the admin password",
   "enterAdminPasswordContinue": "Enter the admin password to continue",
   "failedAddBlacklistRule": "Failed to add blacklist rule",
@@ -58,7 +56,6 @@
   "notesAreaUi": "Interface & UX",
   "notesBreakingBadge": "Breaking changes",
   "notesCurrentRunning": "Current",
-  "notesEmpty": "No published release notes found for this range.",
   "notesGroupBreaking": "Important & Breaking",
   "notesGroupFeature": "Features",
   "notesGroupFix": "Bug Fixes",
@@ -80,8 +77,6 @@
   "notesStaleHint": "Showing cached release notes; refresh failed: {error}",
   "notesSubtitlePending": "{from} → {to} · {count} pending release|{from} → {to} · {count} pending releases",
   "notesSubtitleSingle": "{version} · {count} change|{version} · {count} changes",
-  "notesSubtitleUpgrade": "Upgraded from {from} to {to}",
-  "notesThisUpgrade": "This upgrade",
   "notesTimelineView": "By version",
   "notesVersionCount": "{count} release|{count} releases",
   "notesVersionList": "Releases",
@@ -110,7 +105,6 @@
   "upDate": "Up to date",
   "update": "Update",
   "updateAvailable": "Update Available",
-  "upgradedBannerText": "Updated from {from} to {current}. Review what changed in this release.",
   "versionBehindLatestReleasePullLatest": "This version is behind the latest release. Pull the latest image {image} and rebuild the container.",
   "versionDetails": "Current version {version} · View version info",
   "versionDetailsLabel": "Current version {version}. View version info",
@@ -118,6 +112,5 @@
   "versionTagComparisonFallback": "Version tag comparison (fallback)",
   "viewChangelogAction": "Open",
   "viewCurrentVersionCheckUpdatesOpen": "View the current version, check for updates, and open repository links",
-  "viewFullChangelog": "View all changes",
-  "viewWhatsNew": "View changes"
+  "viewFullChangelog": "View all changes"
 }

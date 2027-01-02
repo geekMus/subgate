@@ -92,6 +92,7 @@ fn like_pattern(raw: &str) -> String {
 pub struct ConfigImportBackend {
     pub name: String,
     pub url: String,
+    pub internal_url: String,
     pub token: Option<String>,
     pub weight: u32,
     pub enabled: bool,
@@ -3786,30 +3787,49 @@ impl GuardDatabase {
                         .unwrap_or_default(),
                 };
                 if let Some(old) = existing_by_url.get(&item.url) {
-                    tx.execute(
-                        "UPDATE backends SET name = ?1, url = ?2, token = ?3, weight = ?4, enabled = ?5,
-                            drain = ?6, timeout_ms = ?7, tags = ?8, adapter = ?9, updated_at = ?10 WHERE id = ?11",
-                        params![
-                            item.name,
-                            item.url,
-                            token,
-                            item.weight.max(1) as i64,
-                            item.enabled as i64,
-                            item.drain as i64,
-                            item.timeout_ms.map(|value| value as i64),
-                            item.tags,
-                            item.adapter,
-                            now,
-                            old.id
-                        ],
-                    )?;
+                    if old.source == "managed" {
+                        // Managed backends lock identity/endpoint/token/adapter to the converter instance.
+                        tx.execute(
+                            "UPDATE backends SET weight = ?1, enabled = ?2, drain = ?3,
+                                timeout_ms = ?4, tags = ?5, updated_at = ?6 WHERE id = ?7",
+                            params![
+                                item.weight.max(1) as i64,
+                                item.enabled as i64,
+                                item.drain as i64,
+                                item.timeout_ms.map(|value| value as i64),
+                                item.tags,
+                                now,
+                                old.id
+                            ],
+                        )?;
+                    } else {
+                        tx.execute(
+                            "UPDATE backends SET name = ?1, url = ?2, internal_url = ?3, token = ?4, weight = ?5, enabled = ?6,
+                                drain = ?7, timeout_ms = ?8, tags = ?9, adapter = ?10, updated_at = ?11 WHERE id = ?12",
+                            params![
+                                item.name,
+                                item.url,
+                                item.internal_url,
+                                token,
+                                item.weight.max(1) as i64,
+                                item.enabled as i64,
+                                item.drain as i64,
+                                item.timeout_ms.map(|value| value as i64),
+                                item.tags,
+                                item.adapter,
+                                now,
+                                old.id
+                            ],
+                        )?;
+                    }
                 } else {
                     tx.execute(
-                        "INSERT INTO backends (name, url, token, weight, enabled, drain, timeout_ms, tags, adapter, created_at, updated_at)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
+                        "INSERT INTO backends (name, url, internal_url, token, weight, enabled, drain, timeout_ms, tags, adapter, created_at, updated_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)",
                         params![
                             item.name,
                             item.url,
+                            item.internal_url,
                             token,
                             item.weight.max(1) as i64,
                             item.enabled as i64,

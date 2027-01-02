@@ -318,6 +318,16 @@ async fn check_backends(state: AppState) -> SelfCheckItem {
             format!("已启用 {enabled_count} 个后端，探测 {probed_count} 个中 {healthy} 个健康"),
             "部分后端异常，建议在后端池查看失败节点并修复或降权",
         )
+    } else if state.get_settings().node_mask_enabled
+        && !crate::exchange::runtime_summary(&state).ready
+    {
+        make_item(
+            "backends",
+            SelfCheckLevel::Warn,
+            "后端池健康",
+            format!("已启用 {enabled_count} 个后端，探测 {probed_count} 个健康，但当前没有就绪的脱敏交换后端"),
+            "请在后端池检查 Exchange 能力探测结果或确认内网回调可达",
+        )
     } else {
         make_item(
             "backends",
@@ -686,6 +696,24 @@ async fn check_rules(state: AppState) -> SelfCheckItem {
         .filter(|r| r.status == "published")
         .count();
 
+    let missing_sets = settings
+        .dynamic_rules
+        .iter()
+        .filter(|r| r.status == "published")
+        .flat_map(|r| r.spec.entries.iter())
+        .filter(|entry| entry.enabled && entry.kind == "ruleset")
+        .map(|entry| entry.value.trim().strip_prefix("ruleset:").unwrap_or(entry.value.trim()).trim())
+        .filter(|id| !id.is_empty())
+        .filter(|id| {
+            let direct = state.db.get_rule_set(id).ok().flatten();
+            if direct.is_some() {
+                return false;
+            }
+            let canon = crate::project_rules::canonical_set_id(id);
+            canon == *id || state.db.get_rule_set(canon).ok().flatten().is_none()
+        })
+        .count();
+
     if published_dynamic == 0 {
         make_item(
             "rules",
@@ -693,6 +721,14 @@ async fn check_rules(state: AppState) -> SelfCheckItem {
             "规则配置",
             format!("内置预设完整（{builtin_count} 项），暂无已发布的自定义规则"),
             "如需使用自定义分流规则，请在规则管理页发布规则",
+        )
+    } else if missing_sets > 0 {
+        make_item(
+            "rules",
+            SelfCheckLevel::Warn,
+            "规则配置",
+            format!("已发布 {published_dynamic}/{total_dynamic} 条规则，但存在 {missing_sets} 处缺失的本地规则集引用"),
+            "请在规则集管理中补齐对应规则集，或编辑相关分流规则移除失效引用",
         )
     } else {
         make_item(

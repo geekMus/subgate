@@ -592,10 +592,6 @@ export const api = {
     const query = search.toString();
     return request<VersionNotesResponse>(`/api/admin/version/notes${query ? `?${query}` : ""}`);
   },
-  ackWhatsNew: () =>
-    request<{ ok: boolean; dismissedVersion: string }>("/api/admin/version/whats-new/ack", {
-      method: "POST",
-    }),
   selfUpdateCapability: (targetVersion?: string) => {
     const query = targetVersion?.trim()
       ? `?targetVersion=${encodeURIComponent(targetVersion.trim())}`

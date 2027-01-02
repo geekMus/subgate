@@ -283,28 +283,38 @@ impl Plan {
         if self.local_sets.is_empty() {
             return Ok(());
         }
+        let mut remap: Vec<Option<usize>> = Vec::with_capacity(self.local_sets.len());
+        let local_start = self.lists.len();
+        let mut added = 0usize;
         for id in &self.local_sets {
             let record = load(id)?;
             let lines = crate::rule_sets::to_classical_lines(&record);
             if lines.is_empty() {
-                return Err(unsupported());
-            }
-            let mut text = lines.join("\n");
-            text.push('\n');
-            documents.push(text);
-        }
-        let local_start = self.lists.len();
-        for entry in &mut self.rules.entries {
-            if let Entry::LocalSet { target, index } = entry {
-                let list_idx = local_start + *index;
-                let target = target.clone();
-                *entry = Entry::List {
-                    target,
-                    index: list_idx,
-                };
+                remap.push(None);
+            } else {
+                let mut text = lines.join("\n");
+                text.push('\n');
+                documents.push(text);
+                remap.push(Some(local_start + added));
+                added += 1;
             }
         }
-        for _ in &self.local_sets {
+        let mut new_entries = Vec::with_capacity(self.rules.entries.len());
+        for entry in self.rules.entries.drain(..) {
+            match entry {
+                Entry::LocalSet { target, index } => {
+                    if let Some(list_idx) = remap.get(index).copied().flatten() {
+                        new_entries.push(Entry::List {
+                            target,
+                            index: list_idx,
+                        });
+                    }
+                }
+                other => new_entries.push(other),
+            }
+        }
+        self.rules.entries = new_entries;
+        for _ in 0..added {
             self.lists.push(
                 Url::parse("https://raw.githubusercontent.com/subgate/local/main/set.list")
                     .expect("static placeholder"),
@@ -363,11 +373,25 @@ async fn prepare_providers(
     let mut plan = Plan::parse(ini)?;
     let mut local_sets = Vec::with_capacity(plan.local_sets.len());
     for id in &plan.local_sets {
-        let record = state
+        let found = state
             .db
             .get_rule_set(id)
-            .map_err(|_| Failure::UNAVAILABLE)?
-            .ok_or(Failure::RULE)?;
+            .map_err(|_| Failure::UNAVAILABLE)?;
+        let record = match found {
+            Some(rec) => rec,
+            None => {
+                let canon = crate::project_rules::canonical_set_id(id);
+                if canon != id.as_str() {
+                    state
+                        .db
+                        .get_rule_set(canon)
+                        .map_err(|_| Failure::UNAVAILABLE)?
+                        .ok_or(Failure::RULE)?
+                } else {
+                    return Err(Failure::RULE);
+                }
+            }
+        };
         local_sets.push(record);
     }
     if let Some(url) = &plan.base {
@@ -421,11 +445,25 @@ async fn prepare_for(
             None
         };
         plan.resolve_local_sets_with(&mut documents, |id| {
-            state
+            let found = state
                 .db
                 .get_rule_set(id)
-                .map_err(|_| Failure::UNAVAILABLE)?
-                .ok_or(Failure::RULE)
+                .map_err(|_| Failure::UNAVAILABLE)?;
+            match found {
+                Some(rec) => Ok(rec),
+                None => {
+                    let canon = crate::project_rules::canonical_set_id(id);
+                    if canon != id {
+                        state
+                            .db
+                            .get_rule_set(canon)
+                            .map_err(|_| Failure::UNAVAILABLE)?
+                            .ok_or(Failure::RULE)
+                    } else {
+                        Err(Failure::RULE)
+                    }
+                }
+            }
         })?;
         if let Some(base) = base_doc {
             documents.push(base);

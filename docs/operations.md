@@ -23,7 +23,7 @@
 
 后台「版本信息」弹窗优先通过官方标签通道的本地镜像摘要（`RepoDigests` / 历史提交摘要）与远端 GHCR `HEAD /manifests/<tag>` 的 `Docker-Content-Digest` 比对判定「有更新」，无法获取 Docker 或远端摘要时回退日期版本号比较并显式标注判据与原因；确认有更新后可执行一键容器自更新（含在线备份、失败自动回滚），或手动执行 `docker compose pull && docker compose up -d` 升级。完整步骤、权限要求与最坏情况手动恢复见 [DEPLOY.md](DEPLOY.md#5-升级与回滚)，演练步骤见 [SELF_UPDATE_DRILL.md](SELF_UPDATE_DRILL.md)。
 
-跨版本更新内容由后端 `GET /api/admin/version/notes` 提供（默认 `mode=pending`，前端仅使用 `pending` 与 `since_last` 展示当前版本到新版或本次升级区间的日志；若显式传入不可解析的起点或终点版本号则返回空列表而非历史全量），来源是 GitHub Releases 列表：内存 + SQLite `version.release_notes_cache` 双层缓存、ETag 条件请求（304 只刷新时间戳）、10 分钟 TTL；拉取失败时保留旧缓存并标记 `stale`。返回内容会按语言裁剪并剥离「镜像与安装」「镜像与校验」段落，破坏性变更单独标记；`/api/admin/version/check` 仅在存在与目标镜像标签严格一致的 Release 时返回摘要字段。升级感知状态保存在 `version.last_running` / `version.upgraded_from` / `version.whats_new_dismissed`，`POST /api/admin/version/whats-new/ack` 记录已读。可选设置 `SUBGATE_GITHUB_TOKEN` 提高 GitHub API 速率限制，未设置时匿名访问。
+跨版本更新内容由后端 `GET /api/admin/version/notes` 提供（默认 `mode=pending`；管理后台界面仅在存在待更新版本时展示更新日志入口并请求 `current → latest` 区间变更，更新完成后不再弹出“已更新/查看更新日志”横幅或升级后日志入口；若显式传入不可解析的起点或终点版本号则返回空列表而非历史全量），来源是 GitHub Releases 列表：内存 + SQLite `version.release_notes_cache` 双层缓存、ETag 条件请求（304 只刷新时间戳）、10 分钟 TTL；拉取失败时保留旧缓存并标记 `stale`。返回内容会按语言裁剪并剥离「镜像与安装」「镜像与校验」段落，破坏性变更单独标记；`/api/admin/version/check` 仅在存在与目标镜像标签严格一致的 Release 时返回摘要字段。后端仍保留 `version.last_running` / `version.upgraded_from` / `version.whats_new_dismissed`、`mode=since_last` 与 `POST /api/admin/version/whats-new/ack` 以兼容现有 API。可选设置 `SUBGATE_GITHUB_TOKEN` 提高 GitHub API 速率限制，未设置时匿名访问。
 
 ## 4. 托管转换器运维
 

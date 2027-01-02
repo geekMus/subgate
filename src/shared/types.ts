@@ -1380,6 +1380,7 @@ export interface ConverterNetworksResponse {
 export interface ConverterInstanceView {
   id: number;
   name: string;
+  engine: string;
   driver: string;
   status: "running" | "stopped" | "error" | "creating" | string;
   containerId: string;

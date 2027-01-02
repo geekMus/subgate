@@ -372,19 +372,28 @@ pub fn normalize_custom_base_url(raw: &str) -> Result<String, String> {
     if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
         return Err("项目规则自定义来源需为有效的 http(s) 地址".into());
     }
-    let host = parsed.host_str().unwrap_or_default();
-    let blocked = match host.parse::<std::net::IpAddr>() {
-        Ok(ip) => {
-            ip.is_loopback()
-                || ip.is_unspecified()
-                || match ip {
-                    std::net::IpAddr::V4(v4) => v4.is_private() || v4.is_link_local(),
-                    std::net::IpAddr::V6(v6) => v6.is_unique_local() || v6.is_unicast_link_local(),
-                }
+    let Some(host) = parsed.host() else {
+        return Err("项目规则自定义来源需为有效的 http(s) 地址".into());
+    };
+    let blocked = match host {
+        url::Host::Ipv4(v4) => {
+            v4.is_loopback() || v4.is_unspecified() || v4.is_private() || v4.is_link_local()
         }
-        Err(_) => {
-            let lower = host.to_ascii_lowercase();
-            lower == "localhost" || lower.ends_with(".local") || lower.ends_with(".internal")
+        url::Host::Ipv6(v6) => {
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_unique_local()
+                || v6.is_unicast_link_local()
+                || v6.to_ipv4_mapped().is_some_and(|v4| {
+                    v4.is_loopback() || v4.is_unspecified() || v4.is_private() || v4.is_link_local()
+                })
+        }
+        url::Host::Domain(domain) => {
+            let lower = domain.to_ascii_lowercase();
+            lower == "localhost"
+                || lower.ends_with(".local")
+                || lower.ends_with(".internal")
+                || lower.ends_with(".localhost")
         }
     };
     if blocked {
@@ -653,13 +662,27 @@ pub fn verify_item(item: &CatalogItem, content: &str) -> Result<(), String> {
 }
 
 async fn fetch_text(
-    client: &reqwest::Client,
+    _client: &reqwest::Client,
     url: &str,
     limit: usize,
     etag: Option<&str>,
 ) -> Result<(Option<String>, Option<String>), String> {
-    let mut request = client
-        .get(url)
+    static SAFE_OUTBOUND: std::sync::OnceLock<crate::net_guard::OutboundClient> =
+        std::sync::OnceLock::new();
+    let outbound = SAFE_OUTBOUND.get_or_init(|| {
+        crate::net_guard::OutboundClient::new(crate::net_guard::OutboundPolicy::PublicOnly, None)
+            .expect("project_rules outbound client")
+    });
+    let parsed = outbound
+        .validate_target(url)
+        .map_err(|err| format!("地址校验失败：{}", err.message()))?;
+    outbound
+        .check_resolved(&parsed)
+        .await
+        .map_err(|err| format!("地址校验失败：{}", err.message()))?;
+    let mut request = outbound
+        .get(&parsed)
+        .map_err(|err| format!("请求失败：{}", err.message()))?
         .header(reqwest::header::USER_AGENT, "subgate-project-rules")
         .timeout(REQUEST_TIMEOUT);
     if let Some(tag) = etag {

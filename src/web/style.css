@@ -2674,23 +2674,6 @@
     border-color: var(--st-brand);
     background: color-mix(in srgb, var(--st-brand) 9%, transparent);
   }
-  .st-upgrade-banner-close {
-    display: inline-grid;
-    place-items: center;
-    width: 26px;
-    height: 26px;
-    padding: 0;
-    border: 0;
-    border-radius: 6px;
-    background: transparent;
-    color: var(--st-ink-3);
-    cursor: pointer;
-    transition: background-color 140ms ease, color 140ms ease;
-  }
-  .st-upgrade-banner-close:hover {
-    background: color-mix(in srgb, var(--st-ink) 6%, transparent);
-    color: var(--st-ink);
-  }
   @media (max-width: 639px) {
     .st-upgrade-banner {
       flex-wrap: wrap;
@@ -2703,10 +2686,6 @@
     .st-upgrade-banner-cta {
       min-height: 34px;
       padding: 0 12px;
-    }
-    .st-upgrade-banner-close {
-      width: 34px;
-      height: 34px;
     }
   }
 

@@ -267,11 +267,21 @@ pub(crate) async fn execute(
                     backends::invalidate_native(state, &b);
                 }
                 failed = e;
-                lease.finish_neutral(ms);
+                let backend_fault = matches!(
+                    e,
+                    Failure::TIMEOUT | Failure::UNAVAILABLE | Failure::UNREACHABLE | Failure::OUTPUT
+                );
+                if backend_fault {
+                    lease.finish_failure(ms, e.reason);
+                } else {
+                    lease.finish_neutral(ms);
+                }
                 if !e.retryable {
                     eligible.retain(|id| methods[id].0 != *mode);
                 }
-                if !eligible.iter().any(|id| !tried.contains(id)) {
+                if eligible.iter().any(|id| !tried.contains(id)) {
+                    state.pool.mark_failover_out(b.id);
+                } else {
                     break;
                 }
             }
@@ -346,5 +356,128 @@ mod tests {
         );
         assert_eq!(final_doc["rules"][0], "MATCH,Proxy");
         mask.finish_success();
+    }
+
+    #[tokio::test]
+    async fn execute_records_failure_and_opens_circuit_breaker_on_502() {
+        use axum::{Router, extract::Query, http::StatusCode, response::IntoResponse, routing::get};
+        use std::collections::HashMap;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        let mut cfg = ServerConfig::from_env();
+        cfg.db_path = ":memory:".into();
+        let state = AppState::new(cfg).unwrap();
+        let private_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let private_addr = private_listener.local_addr().unwrap();
+        let _ = state.exchange.listen.set(private_addr);
+        let cb_router = crate::exchange::private_router(state.clone());
+        tokio::spawn(async move {
+            axum::serve(
+                private_listener,
+                cb_router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .await
+            .unwrap();
+        });
+
+        let admin_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let admin_addr = admin_listener.local_addr().unwrap();
+        let admin_app = super::backends::admin_routes().with_state(state.clone());
+        tokio::spawn(async move {
+            axum::serve(admin_listener, admin_app).await.unwrap();
+        });
+
+        let fail_now = Arc::new(AtomicBool::new(false));
+        let fail_flag = Arc::clone(&fail_now);
+        let mock_router = Router::new().route(
+            "/sub",
+            get(move |Query(q): Query<HashMap<String, String>>| {
+                let fail_flag = Arc::clone(&fail_flag);
+                async move {
+                    if fail_flag.load(Ordering::SeqCst) {
+                        return (StatusCode::BAD_GATEWAY, "upstream boom").into_response();
+                    }
+                    let cb = q.get("url").cloned().unwrap_or_default();
+                    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+                    let body = client.get(&cb).send().await.unwrap().text().await.unwrap();
+                    (StatusCode::OK, body).into_response()
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            axum::serve(listener, mock_router).await.unwrap();
+        });
+
+        let rec = state
+            .db
+            .insert_backend(
+                "failing-after-probe",
+                &origin,
+                "",
+                1,
+                true,
+                false,
+                None,
+                "",
+                "manual",
+            )
+            .unwrap();
+        crate::admin::reload_pool_from_db(&state).unwrap();
+        state.pool.set_routing(crate::models::RoutingSettings {
+            failure_threshold: 1,
+            cooldown_sec: 60,
+            max_attempts: 1,
+            ..crate::models::RoutingSettings::default()
+        });
+        let private_base = format!("http://{private_addr}");
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let update_res = http
+            .put(format!("http://{admin_addr}/api/admin/exchange/backends/{}", rec.id))
+            .json(&serde_json::json!({ "callbackBase": private_base }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(update_res.status(), StatusCode::OK);
+        let probe_res = http
+            .post(format!(
+                "http://{admin_addr}/api/admin/exchange/backends/{}/probe",
+                rec.id
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(probe_res.status(), StatusCode::OK);
+
+        // Now flip mock backend to 502 and execute a real masked job.
+        fail_now.store(true, Ordering::SeqCst);
+        let raw = b"proxies:\n- {name: HK-01, type: socks5, server: one.example.test, port: 443}\n";
+        let headers = HeaderMap::new();
+        let job = Job {
+            target: "clash",
+            query: "target=clash&new_name=true",
+            headers: &headers,
+            aggregate: Some(raw),
+            sources: None,
+            canonical: None,
+            short_code: None,
+            ini: Some(
+                "[custom]\nruleset=Proxy,[]FINAL\ncustom_proxy_group=Proxy`select`HK`[]DIRECT\n"
+                    .into(),
+            ),
+        };
+        let res = execute(&state, job, &SelectionContext::default(), None).await;
+        assert!(!res.from_upstream);
+        assert_eq!(res.response.status, 503);
+        assert_eq!(res.failure, Some(Failure::UNAVAILABLE));
+
+        let snap = state.pool.snapshot();
+        let view = snap.items.iter().find(|i| i.id == rec.id).unwrap();
+        assert!(view.failures >= 1, "expected failures >= 1, got {}", view.failures);
+        assert_eq!(view.circuit, "open", "expected circuit breaker to open");
     }
 }
