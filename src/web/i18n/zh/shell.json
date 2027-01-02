@@ -3,7 +3,6 @@
   "blacklistRuleAddedPattern": "已添加黑名单规则：{pattern}",
   "changelogDialogSubtitle": "按版本与模块整理的更新记录",
   "changelogEntryPendingDesc": "查看从 {from} 更新至 {to} 的变更记录",
-  "changelogEntrySinceLastDesc": "查看从 {from} 升级至 {to} 的变更记录",
   "changelogEntryUpdateDesc": "查看待更新版本的变更记录",
   "changelogTitle": "更新日志",
   "changeNow": "去修改",
@@ -19,7 +18,6 @@
   "currentVersionVersionUpdateAvailableView": "当前版本 {version}，发现新版本，查看版本信息",
   "digestMatched": "摘要一致",
   "discardLeave": "放弃修改并离开",
-  "dismissUpgradeNotice": "知道了",
   "enterAdminPassword": "请输入管理密码",
   "enterAdminPasswordContinue": "输入管理密码以进入控制台",
   "failedAddBlacklistRule": "添加黑名单失败",
@@ -58,7 +56,6 @@
   "notesAreaUi": "界面与交互",
   "notesBreakingBadge": "含破坏性变更",
   "notesCurrentRunning": "当前运行",
-  "notesEmpty": "当前范围暂无已发布的更新说明。",
   "notesGroupBreaking": "重要与破坏性变更",
   "notesGroupFeature": "新功能",
   "notesGroupFix": "问题修复",
@@ -80,8 +77,6 @@
   "notesStaleHint": "当前展示缓存内容，刷新失败：{error}",
   "notesSubtitlePending": "当前 {from} → 最新 {to} · 共 {count} 个待更新版本",
   "notesSubtitleSingle": "{version} · 共 {count} 项变更",
-  "notesSubtitleUpgrade": "已从 {from} 升级至 {to}",
-  "notesThisUpgrade": "本次升级",
   "notesTimelineView": "按版本",
   "notesVersionCount": "共 {count} 个版本",
   "notesVersionList": "版本列表",
@@ -110,7 +105,6 @@
   "upDate": "已是最新",
   "update": "可更新",
   "updateAvailable": "发现新版本",
-  "upgradedBannerText": "已从 {from} 更新到 {current}，可查看本次更新内容。",
   "versionBehindLatestReleasePullLatest": "当前版本落后于最新发布版本，可以拉取 {image} 的最新镜像并重建容器。",
   "versionDetails": "当前版本 {version} · 查看版本信息",
   "versionDetailsLabel": "当前版本 {version}，查看版本信息",
@@ -118,6 +112,5 @@
   "versionTagComparisonFallback": "版本号比对（回退）",
   "viewChangelogAction": "查看",
   "viewCurrentVersionCheckUpdatesOpen": "查看当前版本、检查更新与仓库地址",
-  "viewFullChangelog": "查看变更详情",
-  "viewWhatsNew": "查看更新内容"
+  "viewFullChangelog": "查看变更详情"
 }

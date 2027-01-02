@@ -31,7 +31,6 @@ import ReleaseInlineTokens from "./ReleaseInlineTokens.vue";
 import UiButton from "./ui/UiButton.vue";
 import UiDialog from "./ui/UiDialog.vue";
 
-type ScopeKey = "pending" | "since_last";
 type ViewMode = "merged" | "timeline";
 
 const props = withDefaults(
@@ -41,7 +40,6 @@ const props = withDefaults(
     latestVersion?: string | null;
     updateAvailable?: boolean;
     hasBreakingChanges?: boolean;
-    upgradedFrom?: string | null;
     initialMode?: VersionNotesMode | null;
     fallbackNotes?: string | null;
     fallbackTitle?: string | null;
@@ -53,7 +51,6 @@ const props = withDefaults(
     latestVersion: null,
     updateAvailable: false,
     hasBreakingChanges: false,
-    upgradedFrom: null,
     initialMode: null,
     fallbackNotes: null,
     fallbackTitle: null,
@@ -67,58 +64,18 @@ const emit = defineEmits<{
   loaded: [payload: VersionNotesResponse];
 }>();
 
-const activeScope = ref<ScopeKey>("pending");
 const viewMode = ref<ViewMode>("merged");
 const loading = ref(false);
 const loadError = ref("");
 const response = ref<VersionNotesResponse | null>(null);
 const scrollContainerRef = ref<HTMLElement | null>(null);
 const activeRailId = ref("");
-const lastSinceLastFrom = ref<string | null>(null);
 
 let requestSeq = 0;
 let scrollRafId: number | null = null;
 
 const safeRepoUrl = computed(() => normalizeRepoUrl(props.repoUrl));
 const releasesPageUrl = computed(() => `${safeRepoUrl.value}/releases`);
-
-const showSinceLastOption = computed(
-  () =>
-    Boolean(props.upgradedFrom) ||
-    Boolean(lastSinceLastFrom.value) ||
-    props.initialMode === "since_last",
-);
-
-const scopeTabs = computed<{ key: ScopeKey; label: string; count?: number }[]>(() => {
-  const list: { key: ScopeKey; label: string; count?: number }[] = [];
-  if (props.updateAvailable) {
-    const count =
-      activeScope.value === "pending" && response.value
-        ? response.value.total || response.value.releases.length
-        : undefined;
-    list.push({
-      key: "pending",
-      label: t("shell.notesPendingTab"),
-      count: count && count > 0 ? count : undefined,
-    });
-  }
-  if (showSinceLastOption.value) {
-    list.push({ key: "since_last", label: t("shell.notesThisUpgrade") });
-  }
-  return list;
-});
-
-function pickDefaultScope(): ScopeKey {
-  if (props.initialMode === "since_last") return "since_last";
-  if (props.initialMode === "pending") return "pending";
-  if (props.updateAvailable) return "pending";
-  if (props.upgradedFrom || lastSinceLastFrom.value) return "since_last";
-  return "pending";
-}
-
-function defaultViewForScope(_scope: ScopeKey): ViewMode {
-  return "merged";
-}
 
 function groupLabel(key: ReleaseGroupKey, rawTitle: string): string {
   switch (key) {
@@ -183,7 +140,7 @@ const fallbackRelease = computed<ReleaseNoteItem | null>(() => {
 
 const displayReleases = computed<ReleaseNoteItem[]>(() => {
   if (rawReleases.value.length > 0) return rawReleases.value;
-  if (!loading.value && activeScope.value === "pending" && fallbackRelease.value) {
+  if (!loading.value && fallbackRelease.value) {
     return [fallbackRelease.value];
   }
   return [];
@@ -209,7 +166,7 @@ const timelineReleases = computed(() =>
 );
 
 const showViewToggle = computed(() => displayReleases.value.length > 1);
-const showToolbar = computed(() => scopeTabs.value.length > 1 || showViewToggle.value);
+const showToolbar = computed(() => showViewToggle.value);
 const effectiveView = computed<ViewMode>(() =>
   displayReleases.value.length > 1 ? viewMode.value : "merged",
 );
@@ -282,33 +239,19 @@ function formatReleaseFullDate(raw: string | null): string {
 }
 
 const dialogSubtitle = computed(() => {
-  if (activeScope.value === "pending") {
-    const from = response.value?.fromVersion || props.currentVersion;
-    const to =
-      response.value?.toVersion || props.latestVersion || displayReleases.value[0]?.version;
-    const count = Math.max(
-      displayReleases.value.length,
-      isUsingFallback.value ? 1 : response.value?.total ?? 0,
-    );
-    if (from && to && count > 0) {
-      return t("shell.notesSubtitlePending", {
-        from: formatVersionLabel(from),
-        to: formatVersionLabel(to),
-        count,
-      });
-    }
-  }
-  if (activeScope.value === "since_last") {
-    const from =
-      response.value?.fromVersion || props.upgradedFrom || lastSinceLastFrom.value;
-    const to =
-      response.value?.toVersion || props.currentVersion || displayReleases.value[0]?.version;
-    if (from && to) {
-      return t("shell.notesSubtitleUpgrade", {
-        from: formatVersionLabel(from),
-        to: formatVersionLabel(to),
-      });
-    }
+  const from = response.value?.fromVersion || props.currentVersion;
+  const to =
+    response.value?.toVersion || props.latestVersion || displayReleases.value[0]?.version;
+  const count = Math.max(
+    displayReleases.value.length,
+    isUsingFallback.value ? 1 : response.value?.total ?? 0,
+  );
+  if (from && to && count > 0) {
+    return t("shell.notesSubtitlePending", {
+      from: formatVersionLabel(from),
+      to: formatVersionLabel(to),
+      count,
+    });
   }
   const { shownCount } = merged.value.span;
   if (shownCount === 1 && displayReleases.value[0]) {
@@ -322,17 +265,9 @@ const dialogSubtitle = computed(() => {
 
 const heroRangeTitle = computed(() => {
   const { from, to } = merged.value.span;
-  if (activeScope.value === "pending") {
-    const start = response.value?.fromVersion || props.currentVersion || from;
-    const end = response.value?.toVersion || props.latestVersion || to;
-    if (start && end) return `${formatVersionLabel(start)} → ${formatVersionLabel(end)}`;
-  }
-  if (activeScope.value === "since_last") {
-    const start =
-      response.value?.fromVersion || props.upgradedFrom || lastSinceLastFrom.value || from;
-    const end = response.value?.toVersion || props.currentVersion || to;
-    if (start && end) return `${formatVersionLabel(start)} → ${formatVersionLabel(end)}`;
-  }
+  const start = response.value?.fromVersion || props.currentVersion || from;
+  const end = response.value?.toVersion || props.latestVersion || to;
+  if (start && end) return `${formatVersionLabel(start)} → ${formatVersionLabel(end)}`;
   if (from && to && from !== to) {
     return `${formatVersionLabel(from)} ~ ${formatVersionLabel(to)}`;
   }
@@ -406,25 +341,14 @@ async function loadNotes(refresh = false): Promise<void> {
   const seq = ++requestSeq;
   loading.value = true;
   loadError.value = "";
-  const scope = activeScope.value;
-  const params =
-    scope === "since_last"
-      ? {
-          mode: "since_last" as const,
-          from: props.upgradedFrom || lastSinceLastFrom.value || undefined,
-          to: props.currentVersion || undefined,
-          limit: 40,
-          lang: locale.value,
-          refresh,
-        }
-      : {
-          mode: "pending" as const,
-          from: props.currentVersion || undefined,
-          to: props.latestVersion || undefined,
-          limit: 40,
-          lang: locale.value,
-          refresh,
-        };
+  const params = {
+    mode: "pending" as const,
+    from: props.currentVersion || undefined,
+    to: props.latestVersion || undefined,
+    limit: 40,
+    lang: locale.value,
+    refresh,
+  };
 
   try {
     const data = await api.getVersionNotes(params);
@@ -441,13 +365,6 @@ async function loadNotes(refresh = false): Promise<void> {
   } finally {
     if (seq === requestSeq) loading.value = false;
   }
-}
-
-function selectScope(scope: ScopeKey): void {
-  if (activeScope.value === scope && response.value) return;
-  activeScope.value = scope;
-  viewMode.value = defaultViewForScope(scope);
-  void loadNotes(false);
 }
 
 function switchViewMode(mode: ViewMode): void {
@@ -474,23 +391,14 @@ function jumpToAnchor(id: string): void {
 }
 
 watch(
-  () => [props.open, props.initialMode, props.updateAvailable, props.upgradedFrom] as const,
-  ([isOpen, , , upgradedFrom], prev) => {
+  () => [props.open, props.initialMode, props.currentVersion, props.latestVersion] as const,
+  ([isOpen], prev) => {
     if (!isOpen) return;
-    if (upgradedFrom) lastSinceLastFrom.value = upgradedFrom;
     const prevOpen = prev?.[0] ?? false;
-    const prevMode = prev?.[1];
-    if (!prevOpen || prevMode !== props.initialMode) {
-      const scope = pickDefaultScope();
-      activeScope.value = scope;
-      viewMode.value = defaultViewForScope(scope);
-      void loadNotes(false);
-      return;
-    }
-    if (!scopeTabs.value.some((tab) => tab.key === activeScope.value)) {
-      const scope = pickDefaultScope();
-      activeScope.value = scope;
-      viewMode.value = defaultViewForScope(scope);
+    const prevCurrent = prev?.[2];
+    const prevLatest = prev?.[3];
+    if (!prevOpen || prevCurrent !== props.currentVersion || prevLatest !== props.latestVersion) {
+      viewMode.value = "merged";
       void loadNotes(false);
     }
   },
@@ -546,22 +454,6 @@ onBeforeUnmount(() => {
 
     <div class="st-rn-shell">
       <div v-if="showToolbar" class="st-rn-toolbar">
-        <div v-if="scopeTabs.length > 1" class="st-rn-tabs" role="tablist">
-          <button
-            v-for="tab in scopeTabs"
-            :key="tab.key"
-            type="button"
-            role="tab"
-            class="st-rn-tab"
-            :class="{ 'is-active': activeScope === tab.key }"
-            :aria-selected="activeScope === tab.key"
-            @click="selectScope(tab.key)"
-          >
-            <span>{{ tab.label }}</span>
-            <span v-if="tab.count" class="st-rn-tab-count mono">{{ tab.count }}</span>
-          </button>
-        </div>
-
         <div v-if="showViewToggle" class="st-rn-view-switch" role="group">
           <button
             type="button"
@@ -613,11 +505,9 @@ onBeforeUnmount(() => {
       <div v-else-if="displayReleases.length === 0" class="st-rn-state">
         <p class="st-rn-state-text">
           {{
-            activeScope === "pending"
-              ? isSameTargetVersion
-                ? t("shell.notesPendingEmptySameVersion")
-                : t("shell.notesPendingEmpty")
-              : t("shell.notesEmpty")
+            isSameTargetVersion
+              ? t("shell.notesPendingEmptySameVersion")
+              : t("shell.notesPendingEmpty")
           }}
         </p>
         <div class="st-rn-state-actions">

@@ -39,7 +39,6 @@ import {
   ShieldAlert,
   ShieldBan,
   ShieldCheck,
-  Sparkles,
   Wrench,
   X,
   Zap,
@@ -203,8 +202,6 @@ const appVersion = ref("");
 const versionDialogOpen = ref(false);
 const releaseNotesOpen = ref(false);
 const releaseNotesMode = ref<VersionNotesMode | null>(null);
-const lastUpgradedFrom = ref<string | null>(null);
-const upgradeBannerDismissed = ref(false);
 const versionCheckLoading = ref(false);
 const versionCheckInfo = ref<VersionCheckResponse | null>(null);
 const selfUpdate = useSelfUpdate();
@@ -306,31 +303,6 @@ function applyVersion(version: string | undefined) {
 }
 
 const hasVersionUpdate = computed(() => Boolean(versionCheckInfo.value?.updateAvailable));
-const upgradedFromVersion = computed(() => {
-  if (!authenticated.value || upgradeBannerDismissed.value) return "";
-  return versionCheckInfo.value?.upgradedFrom?.trim() || "";
-});
-const showUpgradeBanner = computed(() =>
-  Boolean(upgradedFromVersion.value && appVersion.value),
-);
-
-function dismissUpgradeNotice() {
-  upgradeBannerDismissed.value = true;
-  if (versionCheckInfo.value?.upgradedFrom) {
-    versionCheckInfo.value = { ...versionCheckInfo.value, upgradedFrom: null };
-  }
-  void api.ackWhatsNew().catch(() => {
-    // 静默忽略确认失败，不打断用户当前操作
-  });
-}
-
-function openWhatsNewFromBanner() {
-  lastUpgradedFrom.value = upgradedFromVersion.value || lastUpgradedFrom.value;
-  releaseNotesMode.value = "since_last";
-  releaseNotesOpen.value = true;
-  dismissUpgradeNotice();
-  ensureVersionCheck();
-}
 
 function openChangelogDialog(mode: VersionNotesMode) {
   releaseNotesMode.value = mode;
@@ -873,37 +845,6 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <div v-if="showUpgradeBanner" class="st-upgrade-banner" role="status">
-        <Sparkles class="h-3.5 w-3.5 shrink-0 st-upgrade-banner-icon" aria-hidden="true" />
-        <span class="st-upgrade-banner-text">
-          {{
-            t("shell.upgradedBannerText", {
-              from: formatVersionLabel(upgradedFromVersion),
-              current: versionLabel,
-            })
-          }}
-        </span>
-        <div class="st-upgrade-banner-actions">
-          <button
-            type="button"
-            class="st-upgrade-banner-cta"
-            @click="openWhatsNewFromBanner"
-          >
-            <span>{{ t("shell.viewWhatsNew") }}</span>
-            <ArrowRight class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            class="st-upgrade-banner-close"
-            :title="t('shell.dismissUpgradeNotice')"
-            :aria-label="t('shell.dismissUpgradeNotice')"
-            @click="dismissUpgradeNotice"
-          >
-            <X class="h-3.5 w-3.5" aria-hidden="true" />
-          </button>
-        </div>
-      </div>
-
       <UiScrollArea ref="mainRef" as="main" class="st-main" axis="y">
         <TabPanelTransition>
           <OverviewView
@@ -1125,7 +1066,6 @@ onBeforeUnmount(() => {
       :info="versionCheckInfo"
       :loading="versionCheckLoading"
       :backend-count="pool?.items.length ?? 0"
-      :upgraded-from="versionCheckInfo?.upgradedFrom ?? lastUpgradedFrom"
       @update:open="handleVersionDialogOpenChange"
       @refresh="handleVersionRefresh"
       @open-network="handleVersionDialogOpenChange(false); selectTab('network')"
@@ -1139,7 +1079,6 @@ onBeforeUnmount(() => {
       :latest-version="versionCheckInfo?.latest ?? null"
       :update-available="Boolean(versionCheckInfo?.updateAvailable)"
       :has-breaking-changes="Boolean(versionCheckInfo?.hasBreakingChanges)"
-      :upgraded-from="versionCheckInfo?.upgradedFrom ?? lastUpgradedFrom"
       :initial-mode="releaseNotesMode"
       :fallback-notes="versionCheckInfo?.releaseNotes ?? null"
       :fallback-title="versionCheckInfo?.releaseTitle ?? null"

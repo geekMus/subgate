@@ -39,9 +39,8 @@ const props = withDefaults(
     info: VersionCheckResponse | null;
     loading: boolean;
     backendCount?: number;
-    upgradedFrom?: string | null;
   }>(),
-  { backendCount: 0, upgradedFrom: null },
+  { backendCount: 0 },
 );
 
 const emit = defineEmits<{
@@ -55,25 +54,13 @@ const emit = defineEmits<{
 const pendingReleaseCount = computed(() => props.info?.pendingReleaseCount ?? 0);
 const hasPendingBreaking = computed(() => Boolean(props.info?.hasBreakingChanges));
 const showChangelogEntry = computed(() =>
-  Boolean(props.info?.updateAvailable || props.upgradedFrom),
-);
-const changelogTargetMode = computed<VersionNotesMode>(() =>
-  props.info?.updateAvailable ? "pending" : "since_last",
+  Boolean(props.info?.updateAvailable),
 );
 const changelogEntryDesc = computed(() => {
   if (props.info?.updateAvailable && currentLabel.value && latestLabel.value && props.info.checkBasis !== "digest") {
     return t("shell.changelogEntryPendingDesc", {
       from: currentLabel.value,
       to: latestLabel.value,
-    });
-  }
-  if (props.info?.updateAvailable) {
-    return t("shell.changelogEntryUpdateDesc");
-  }
-  if (props.upgradedFrom && currentLabel.value) {
-    return t("shell.changelogEntrySinceLastDesc", {
-      from: formatVersionLabel(props.upgradedFrom),
-      to: currentLabel.value,
     });
   }
   return t("shell.changelogEntryUpdateDesc");
@@ -261,7 +248,7 @@ const reportIssueUrl = computed(() => {
       class="st-ver-changelog-entry"
       :class="{ 'is-update': Boolean(info?.updateAvailable) }"
       aria-haspopup="dialog"
-      @click="emit('openChangelog', changelogTargetMode)"
+      @click="emit('openChangelog', 'pending')"
     >
       <span class="st-ver-changelog-icon-tile" aria-hidden="true">
         <ScrollText class="h-4 w-4" />
