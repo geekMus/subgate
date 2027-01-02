@@ -6461,7 +6461,11 @@ fn inspect_local_rule_url(
                 &spec,
                 &settings.rule_postprocess,
                 settings,
-                build_spec_items(&spec, None, Some(links)),
+                build_spec_items(
+                    &spec,
+                    (!links.public_only).then_some(&settings.rule_postprocess),
+                    Some(links),
+                ),
             );
             let report = analyze_data(
                 data,
@@ -6567,7 +6571,7 @@ pub async fn inspect_public_rule_handler(
     State(state): State<AppState>,
     axum::extract::ConnectInfo(addr): axum::extract::ConnectInfo<std::net::SocketAddr>,
     headers: HeaderMap,
-    Json(body): Json<InspectRuleRequest>,
+    body: Result<Json<InspectRuleRequest>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
     let settings = state.get_settings();
     // Rate-limit unauthenticated public rule inspections per IP (max 20/min).
@@ -6576,12 +6580,13 @@ pub async fn inspect_public_rule_handler(
             OnceLock::new();
         let key = {
             let trusted = state.get_trusted_proxies();
-            crate::ip::resolve_client_ip_with_set(
+            let resolved = crate::ip::resolve_client_ip_with_set(
                 &headers,
                 Some(addr.ip()),
                 settings.trust_proxy,
                 &trusted,
-            )
+            );
+            crate::ip::normalize_ip(&resolved)
         };
         let now_min = now_ms_u64() / 60_000;
         let map = INSPECT_LIMITER.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
@@ -6610,6 +6615,13 @@ pub async fn inspect_public_rule_handler(
             }
         }
     }
+    let Ok(Json(body)) = body else {
+        return crate::public_error::public_json_error(
+            StatusCode::BAD_REQUEST,
+            crate::public_error::PublicErrorCode::BadRequest,
+            None,
+        );
+    };
     let links = InspectionLinks {
         db: &state.db,
         base: public_rule_base(&state, &settings, &headers, addr.ip()).unwrap_or_default(),

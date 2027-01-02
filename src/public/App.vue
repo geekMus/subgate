@@ -120,6 +120,7 @@ interface PublicConfig {
   publicBaseUrl: string;
   defaultSubscriptionName: string;
   convertEnabled: boolean;
+  deviceIdSupported: boolean;
   shortLink: {
     enabled: boolean;
     serviceEnabled: boolean;
@@ -180,6 +181,7 @@ const config = reactive<PublicConfig>({
   publicBaseUrl: "",
   defaultSubscriptionName: "",
   convertEnabled: false,
+  deviceIdSupported: false,
   shortLink: {
     enabled: true,
     serviceEnabled: true,
@@ -375,7 +377,9 @@ const isDefaultForm = computed(() => {
   return ADVANCED_TEXT_FIELDS.every((key) => !form[key].trim()) &&
     ADVANCED_FLAG_FIELDS.every((key) => form[key] === DEFAULT_FORM_VALUES[key]);
 });
-const currentPath = computed(() => buildSubPath(form, effectiveOrigin.value, defaultRemoteConfig.value));
+const currentPath = computed(() =>
+  buildSubPath(form, effectiveOrigin.value, defaultRemoteConfig.value, config.deviceIdSupported),
+);
 const longStale = computed(
   () => Boolean(longPath.value) && longPath.value !== currentPath.value,
 );
@@ -1237,6 +1241,7 @@ onMounted(async () => {
         : (remoteConfigGroups.value[0]?.options[0]?.value.trim() ?? "");
       mode.value = preflightMode(data);
       config.convertEnabled = mode.value === "enabled";
+      config.deviceIdSupported = data.deviceIdSupported === true;
     } else {
       mode.value = "failed";
     }
@@ -1692,6 +1697,7 @@ onMounted(async () => {
                     :form="form"
                     :advanced-active-count="advancedActiveCount"
                     :interval-error="errors.interval"
+                    :device-id-supported="config.deviceIdSupported"
                     @patch="Object.assign(form, $event)"
                   />
 

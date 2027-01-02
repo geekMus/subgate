@@ -11,8 +11,9 @@ const props = defineProps<{
   form: Readonly<ConverterForm>;
   advancedActiveCount: number;
   intervalError?: string;
+  deviceIdSupported?: boolean;
 }>();
-const caps = computed(() => outputCapabilities(props.form));
+const caps = computed(() => outputCapabilities(props.form, Boolean(props.deviceIdSupported)));
 const emit = defineEmits<{ patch: [changes: Partial<ConverterForm>] }>();
 </script>
 

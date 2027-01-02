@@ -79,15 +79,20 @@ pub(super) fn response(
     Some(res)
 }
 
+fn fallback_rule_set_id(id: &str) -> Option<String> {
+    let base = id.strip_suffix(project_rules::TEST_SUFFIX).unwrap_or(id);
+    let canon = project_rules::canonical_set_id(base);
+    (canon != id).then(|| canon.to_owned())
+}
+
 fn rule_set_file(state: &AppState, path: &str) -> Option<(String, &'static str)> {
     let (id, format) = rule_sets::parse_public_route(path)?;
     let record = match state.db.get_rule_set(&id).ok()? {
         Some(record) => record,
-        None if project_rules::canonical_set_id(&id) != id => state
-            .db
-            .get_rule_set(project_rules::canonical_set_id(&id))
-            .ok()??,
-        None => return None,
+        None => {
+            let fallback = fallback_rule_set_id(&id)?;
+            state.db.get_rule_set(&fallback).ok()??
+        }
     };
     if !record.public_enabled {
         return None;
@@ -121,16 +126,23 @@ fn link_rule_sets(
     if !ini.contains("ruleset:") {
         return Some(ini.to_owned());
     }
-    let mut ids: Vec<_> = ini.lines()
-        .filter_map(|line| local_rule_set(line, project_channel).map(|(_, id)| id))
-        .collect();
+    let mut ids: Vec<String> = Vec::new();
+    for (_, id) in ini.lines().filter_map(|line| local_rule_set(line, project_channel)) {
+        if let Some(fallback) = fallback_rule_set_id(&id) {
+            ids.push(fallback);
+        }
+        ids.push(id);
+    }
     ids.sort_unstable();
     ids.dedup();
     let visible = state.db.public_rule_set_behaviors(&ids).ok()?;
     let mut result = String::with_capacity(ini.len());
     for line in ini.lines() {
         if let Some((target, id)) = local_rule_set(line, project_channel) {
-            let url = rule_sets::ini_rule_set_url(base?, &id, visible.get(&id)?);
+            let behavior = visible.get(&id).or_else(|| {
+                fallback_rule_set_id(&id).and_then(|fallback| visible.get(&fallback))
+            })?;
+            let url = rule_sets::ini_rule_set_url(base?, &id, behavior);
             result.push_str(&format!("ruleset={target},{url}"));
         } else {
             result.push_str(line);

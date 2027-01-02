@@ -825,3 +825,71 @@ async fn rule_postprocess_defaults_and_settings_validation_persist() {
         "https://rules.example.com/custom.ini"
     );
 }
+
+#[tokio::test]
+async fn admin_builtin_inspect_includes_extra_rules_and_dev_channel_links_canonical_set() {
+    let (state, public_base, admin_base, client) = test_admin_state().await;
+    let mut settings = (*state.get_settings()).clone();
+    settings.public_base_url = public_base.clone();
+    settings.rule_postprocess.extra_rules = vec!["DOMAIN-SUFFIX,extra.example.test,DIRECT".into()];
+    settings.remote_configs.push(crate::models::RemoteConfigItem {
+        group: "测试".into(),
+        label: "Dev Preset".into(),
+        url: "/__sg/rules/cm-online-full-cf--dev.ini".into(),
+        is_default: false,
+        tags: Vec::new(),
+        builtin_id: None,
+        dynamic_rule_id: None,
+    });
+    state.set_settings(settings);
+
+    let admin_report: serde_json::Value = client
+        .post(format!("{admin_base}/api/admin/rules/inspect"))
+        .bearer_auth("test-admin-secret")
+        .json(&json!({ "url": "/__sg/rules/subgate-online-full-cf.ini" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        admin_report["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["kind"] == "extra" && e["value"] == "DOMAIN-SUFFIX,extra.example.test,DIRECT"),
+        "admin builtin inspect should include extra_rules: {admin_report}"
+    );
+
+    let public_report: serde_json::Value = client
+        .post(format!("{public_base}/api/public/rules/inspect"))
+        .json(&json!({ "url": "/__sg/rules/subgate-online-full-cf.ini" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        public_report["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|e| e["kind"] != "extra"),
+        "public builtin inspect must not expose extra_rules: {public_report}"
+    );
+
+    // Ensure the canonical rule set is public and the --dev route links it cleanly.
+    let dev_ini = client
+        .get(format!("{public_base}/__sg/rules/cm-online-full-cf--dev.ini"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(dev_ini.status(), StatusCode::OK);
+    let dev_text = dev_ini.text().await.unwrap();
+    assert!(
+        dev_text.contains("/rulesets/cn-game-cdn-direct--dev."),
+        "expected --dev ini to link canonical rule set: {dev_text}"
+    );
+}

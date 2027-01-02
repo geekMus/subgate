@@ -1734,8 +1734,62 @@ impl RuleExecutionPlan<'_> {
                 .finish();
             return Ok((self, Cow::Owned(nodes)));
         }
-        if self.dynamic.is_some() && (node_only || list) {
+        if (self.dynamic.is_some() || self.builtin.is_some()) && (node_only || list) {
             return Err(formats::UNREPRESENTABLE);
+        }
+        let managed_profile = self
+            .dynamic
+            .map(|r| &r.profile)
+            .or_else(|| {
+                self.builtin
+                    .is_some_and(|b| b.has_region_policy())
+                    .then_some(&self.settings.rule_postprocess)
+            });
+        if let Some(profile) = managed_profile {
+            let apple_target = matches!(
+                target,
+                "surge" | "loon" | "surfboard" | "quan" | "quanx" | "mellow"
+            );
+            if profile.region_groups_enabled && profile.region_fallback_enabled {
+                let kind = profile.region_group_template.kind.trim().to_ascii_lowercase();
+                let timeout = profile.region_group_template.timeout.unwrap_or(0);
+                let bad_group = target == "mellow"
+                    || (target == "quan" && kind != "select")
+                    || (matches!(target, "singbox" | "quanx")
+                        && !matches!(kind.as_str(), "select" | "url-test"))
+                    || (matches!(target, "singbox" | "quanx" | "loon")
+                        && kind != "select"
+                        && timeout > 0);
+                if bad_group {
+                    return Err(formats::UNREPRESENTABLE);
+                }
+            }
+            let bad_extra = profile.extra_rules.iter().any(|raw| {
+                let rule = raw.trim();
+                if rule.is_empty() {
+                    return false;
+                }
+                let upper = rule.to_ascii_uppercase();
+                match target {
+                    "singbox" => upper.starts_with("GEOIP,") || upper.starts_with("GEOSITE,"),
+                    _ if apple_target => {
+                        if upper.starts_with("GEOSITE,") {
+                            return true;
+                        }
+                        let mut parts = rule.split(',');
+                        if parts.next().is_some_and(|k| k.eq_ignore_ascii_case("GEOIP")) {
+                            return !parts.next().is_some_and(|v| {
+                                v.len() == 2 && v.bytes().all(|b| b.is_ascii_alphabetic())
+                            });
+                        }
+                        false
+                    }
+                    _ => false,
+                }
+            });
+            if bad_extra {
+                return Err(formats::UNREPRESENTABLE);
+            }
         }
         Ok((self, Cow::Borrowed(query)))
     }
@@ -4291,6 +4345,75 @@ Connection: close
                 .and_then(|v| v.to_str().ok().map(str::to_owned))
                 .as_deref(),
             Some(super::BROWSER_FALLBACK_USER_AGENT)
+        );
+    }
+
+    #[test]
+    fn rule_execution_plan_rejects_builtin_list_and_incompatible_profile_fields() {
+        let builtin = crate::builtin_rules::all().first().unwrap();
+        let mut settings = crate::models::RuntimeSettings::default();
+        let query = format!(
+            "target=clash&list=true&url=https://example.com/sub&config={}",
+            builtin.route_path()
+        );
+        let parsed = super::parse_subscription_request("/sub", &query);
+        let plan = super::RuleExecutionPlan {
+            settings: &settings,
+            builtin: Some(builtin),
+            dynamic: None,
+        };
+        assert_eq!(
+            plan.prepare("/sub", &parsed, "clash", &query).err(),
+            Some(crate::exchange::formats::UNREPRESENTABLE)
+        );
+
+        // Region group template kind/timeout incompatibility
+        let q_plain = format!(
+            "target=singbox&url=https://example.com/sub&config={}",
+            builtin.route_path()
+        );
+        let p_plain = super::parse_subscription_request("/sub", &q_plain);
+        settings.rule_postprocess.region_groups_enabled = true;
+        settings.rule_postprocess.region_group_template.kind = "fallback".into();
+        let plan_bad_kind = super::RuleExecutionPlan {
+            settings: &settings,
+            builtin: Some(builtin),
+            dynamic: None,
+        };
+        assert_eq!(
+            plan_bad_kind.prepare("/sub", &p_plain, "singbox", &q_plain).err(),
+            Some(crate::exchange::formats::UNREPRESENTABLE)
+        );
+
+        settings.rule_postprocess.region_group_template.kind = "url-test".into();
+        settings.rule_postprocess.region_group_template.timeout = Some(5);
+        let plan_bad_timeout = super::RuleExecutionPlan {
+            settings: &settings,
+            builtin: Some(builtin),
+            dynamic: None,
+        };
+        assert_eq!(
+            plan_bad_timeout.prepare("/sub", &p_plain, "singbox", &q_plain).err(),
+            Some(crate::exchange::formats::UNREPRESENTABLE)
+        );
+
+        // Incompatible extra_rules on Apple targets (non-ISO2 GEOIP)
+        settings.rule_postprocess.region_group_template.timeout = None;
+        settings.rule_postprocess.prevent_dns_leak = false;
+        settings.rule_postprocess.extra_rules = vec!["GEOIP,cloudflare,DIRECT".into()];
+        let q_surge = format!(
+            "target=surge&ver=5&url=https://example.com/sub&config={}",
+            builtin.route_path()
+        );
+        let p_surge = super::parse_subscription_request("/sub", &q_surge);
+        let plan_bad_extra = super::RuleExecutionPlan {
+            settings: &settings,
+            builtin: Some(builtin),
+            dynamic: None,
+        };
+        assert_eq!(
+            plan_bad_extra.prepare("/sub", &p_surge, "surge", &q_surge).err(),
+            Some(crate::exchange::formats::UNREPRESENTABLE)
         );
     }
 }

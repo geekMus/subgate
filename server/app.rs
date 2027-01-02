@@ -1810,6 +1810,7 @@ async fn public_converter_config(State(state): State<AppState>) -> Response {
         ),
         "convertEnabled": settings.public_convert_enabled,
         "preflightEnabled": true,
+        "deviceIdSupported": !settings.node_mask_enabled && !crate::exchange::requires_native(&state),
         "shortLink": {
             "enabled": short_link_effective,
             "serviceEnabled": settings.short_link_enabled,
@@ -1839,7 +1840,7 @@ async fn create_public_short_link(
     State(state): State<AppState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-    Json(input): Json<PublicShortLinkCreateInput>,
+    input: Result<Json<PublicShortLinkCreateInput>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
     let settings = state.get_settings();
     if !settings.public_page_enabled || !settings.short_link_enabled || !settings.public_convert_enabled
@@ -1850,6 +1851,13 @@ async fn create_public_short_link(
             None,
         );
     }
+    let Ok(Json(input)) = input else {
+        return crate::public_error::public_json_error(
+            StatusCode::BAD_REQUEST,
+            crate::public_error::PublicErrorCode::BadRequest,
+            None,
+        );
+    };
     if let Ok(normalized) = normalize_short_link_target(&input.target_path) {
         let peer_trusted_proxy =
             settings.trust_proxy && state.get_trusted_proxies().contains(addr.ip());
@@ -1966,7 +1974,7 @@ async fn public_preview_handler(
     State(state): State<AppState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-    Json(input): Json<PublicPreviewInput>,
+    input: Result<Json<PublicPreviewInput>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
     let settings = state.get_settings();
     if !settings.public_page_enabled || !settings.public_convert_enabled {
@@ -1976,6 +1984,13 @@ async fn public_preview_handler(
             None,
         );
     }
+    let Ok(Json(input)) = input else {
+        return crate::public_error::public_json_error(
+            StatusCode::BAD_REQUEST,
+            crate::public_error::PublicErrorCode::BadRequest,
+            None,
+        );
+    };
     let path = match crate::proxy::validate_public_preview_path(&input.path) {
         Ok(path) => path,
         Err(message) => {
@@ -2359,7 +2374,11 @@ fn public_service_disabled(path: &str, settings: &RuntimeSettings) -> bool {
     if path.starts_with(crate::builtin_rules::BUILTIN_RULE_ROUTE_PREFIX) {
         return !settings.public_convert_enabled;
     }
-    if path == "/" || path.starts_with("/ui/") || path == "/api/public/config" {
+    if path == "/"
+        || path.starts_with("/ui/")
+        || path == "/api/public/config"
+        || path == "/api/public/project-rules"
+    {
         return !settings.public_page_enabled;
     }
     if path == "/api/public/short-links" {

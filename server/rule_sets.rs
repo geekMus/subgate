@@ -431,14 +431,38 @@ pub fn validate_rule_set_content(behavior: &str, content: &str) -> RuleSetValida
 }
 
 pub fn render_list_text(rs: RuleSetRecord, format: PublicFormat) -> String {
-    if format != PublicFormat::Classical || rs.behavior == "classical" {
-        return rs.content;
+    if format == PublicFormat::Classical {
+        let mut text = to_classical_lines(&rs).join("\n");
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        return text;
     }
-    let mut text = to_classical_lines(&rs).join("\n");
-    if !text.is_empty() {
-        text.push('\n');
+    let raw = rs.content.trim_start_matches('\u{feff}');
+    let mut out = String::with_capacity(raw.len());
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            out.push('\n');
+            continue;
+        }
+        if trimmed.starts_with('#') {
+            out.push_str(line);
+            out.push('\n');
+            continue;
+        }
+        if trimmed.starts_with(';') || trimmed.starts_with("//") {
+            continue;
+        }
+        let cleaned = line
+            .split_once(" #")
+            .map_or(line, |(head, _)| head.trim_end());
+        if !cleaned.trim().is_empty() {
+            out.push_str(cleaned);
+            out.push('\n');
+        }
     }
-    text
+    out
 }
 
 pub fn render_yaml_text(rs: &RuleSetRecord) -> String {
@@ -1615,6 +1639,20 @@ mod tests {
                 "IP-CIDR,198.51.100.0/24,no-resolve",
                 "IP-CIDR6,2001:db8::/32,no-resolve",
             ]
+        );
+
+        let noisy_classical = RuleSetRecord {
+            behavior: "classical".into(),
+            content: "\u{feff}# header\n// slash comment\n; semicolon comment\nDOMAIN-SUFFIX,example.org # inline note\n\nIP-CIDR,198.51.100.0/24,no-resolve\n".into(),
+            ..d_rec.clone()
+        };
+        assert_eq!(
+            render_list_text(noisy_classical.clone(), PublicFormat::List),
+            "# header\nDOMAIN-SUFFIX,example.org\n\nIP-CIDR,198.51.100.0/24,no-resolve\n"
+        );
+        assert_eq!(
+            render_list_text(noisy_classical, PublicFormat::Classical),
+            "DOMAIN-SUFFIX,example.org\nIP-CIDR,198.51.100.0/24,no-resolve\n"
         );
     }
 

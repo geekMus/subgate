@@ -190,7 +190,7 @@ export function isNodeOnlyTarget(key: string): boolean {
   return NODE_ONLY_TARGETS.has(key);
 }
 
-export function outputCapabilities({ targetKey, nodeList }: ConverterForm) {
+export function outputCapabilities({ targetKey, nodeList }: ConverterForm, deviceIdSupported = false) {
   const rules = !nodeList && !isNodeOnlyTarget(targetKey);
   const clash = ["clash", "clashr", "mihomo"].includes(targetKey);
   return {
@@ -202,7 +202,7 @@ export function outputCapabilities({ targetKey, nodeList }: ConverterForm) {
     clashDoh: rules && clash,
     surgeDoh: rules && ["surge4", "surge5", "surge6"].includes(targetKey),
     singboxIpv6: rules && targetKey === "singbox",
-    deviceId: rules && targetKey === "quanx",
+    deviceId: deviceIdSupported && rules && targetKey === "quanx",
   };
 }
 
@@ -252,9 +252,14 @@ export function sourceUrlsForForm(raw: string, preferredBaseUrl?: string): strin
 }
 
 /** Build a same-site /sub?... link; the backend is always the current gateway. */
-export function buildSubPath(form: ConverterForm, preferredBaseUrl?: string, defaultRule = ""): string {
+export function buildSubPath(
+  form: ConverterForm,
+  preferredBaseUrl?: string,
+  defaultRule = "",
+  deviceIdSupported = false,
+): string {
   const option = TARGET_OPTIONS.find((item) => item.key === form.targetKey);
-  const caps = outputCapabilities(form);
+  const caps = outputCapabilities(form, deviceIdSupported);
   const config = effectiveRule(form, defaultRule);
   if (!option || (form.nodeList && !caps.list) || (caps.rules && !isRuleUrl(config))) return "";
   const params: Array<[string, string]> = [["target", option.target]];

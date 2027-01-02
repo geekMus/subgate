@@ -92,23 +92,65 @@ impl LocalTemplate {
         }
         // Reject known conflicts at preflight, without reading a subscription or
         // downloading any rule dependencies. Recheck fetched data in the renderer.
-        let incompatible = plan.rules.groups.iter().any(|g| match target {
-            "mellow" => true,
-            "quan" => g.test.is_some(),
-            "singbox" | "quanx" => g.test.as_ref().is_some_and(|t| t.kind != "url-test"),
-            _ => false,
-        }) || plan.rules.entries.iter().any(|e| {
-            let super::Entry::Inline { rule, .. } = e else {
+        let apple_target = matches!(
+            target,
+            "quan" | "quanx" | "mellow" | "surge" | "loon" | "surfboard"
+        );
+        let test_timeout = |timing: &str| -> u32 {
+            timing
+                .split(',')
+                .nth(1)
+                .and_then(|s| s.parse::<u32>().ok())
+                .unwrap_or(0)
+        };
+        let is_non_iso2_geoip = |rule: &str| -> bool {
+            let mut parts = rule.split(',');
+            if !parts.next().is_some_and(|k| k.eq_ignore_ascii_case("GEOIP")) {
                 return false;
-            };
-            match target {
-                "singbox" => rule.starts_with("GEOIP,") || rule.starts_with("GEOSITE,"),
-                "quan" | "quanx" | "mellow" | "surge" | "loon" | "surfboard" => {
-                    rule.starts_with("GEOSITE,") || rule.split(',').take(2).eq(["GEOIP", "LAN"])
-                }
-                _ => false,
             }
-        });
+            match parts.next() {
+                Some(val) => val.len() != 2 || !val.bytes().all(|b| b.is_ascii_alphabetic()),
+                None => true,
+            }
+        };
+        let mut mismatched_probe = false;
+        if matches!(target, "quanx" | "surge") {
+            let mut probe = None;
+            for g in &plan.rules.groups {
+                if let Some(t) = &g.test {
+                    let current = (t.probe, test_timeout(&t.timing));
+                    if probe.is_some_and(|prev| prev != current) {
+                        mismatched_probe = true;
+                        break;
+                    }
+                    probe = Some(current);
+                }
+            }
+        }
+        let incompatible = (apple_target && plan.base.is_some())
+            || mismatched_probe
+            || plan.rules.groups.iter().any(|g| match target {
+                "mellow" => true,
+                "quan" => g.test.is_some(),
+                "singbox" | "quanx" => g.test.as_ref().is_some_and(|t| {
+                    t.kind != "url-test" || test_timeout(&t.timing) != 0
+                }),
+                "loon" => g
+                    .test
+                    .as_ref()
+                    .is_some_and(|t| test_timeout(&t.timing) != 0),
+                _ => false,
+            })
+            || plan.rules.entries.iter().any(|e| {
+                let super::Entry::Inline { rule, .. } = e else {
+                    return false;
+                };
+                match target {
+                    "singbox" => rule.starts_with("GEOIP,") || rule.starts_with("GEOSITE,"),
+                    _ if apple_target => rule.starts_with("GEOSITE,") || is_non_iso2_geoip(rule),
+                    _ => false,
+                }
+            });
         if incompatible {
             return Err(crate::exchange::formats::UNREPRESENTABLE);
         }
@@ -547,6 +589,43 @@ mod tests {
         for target in ["singbox", "surge", "quanx", "mellow"] {
             assert_eq!(
                 precheck(ini, target),
+                Err(crate::exchange::formats::UNREPRESENTABLE)
+            );
+        }
+
+        let cf_geoip = "[custom]\nruleset=DIRECT,[]GEOIP,cloudflare\nruleset=DIRECT,[]FINAL\n";
+        assert!(precheck(cf_geoip, "clash").is_ok());
+        for target in ["surge", "loon", "quanx", "quan", "surfboard", "mellow", "singbox"] {
+            assert_eq!(
+                precheck(cf_geoip, target),
+                Err(crate::exchange::formats::UNREPRESENTABLE)
+            );
+        }
+
+        let timeout_ini = "[custom]\nruleset=DIRECT,[]FINAL\ncustom_proxy_group=Auto`url-test`.*`http://www.gstatic.com/generate_204`300,5,50\n";
+        assert!(precheck(timeout_ini, "clash").is_ok());
+        assert!(precheck(timeout_ini, "surge").is_ok());
+        for target in ["singbox", "quanx", "loon"] {
+            assert_eq!(
+                precheck(timeout_ini, target),
+                Err(crate::exchange::formats::UNREPRESENTABLE)
+            );
+        }
+
+        let mismatch_ini = "[custom]\nruleset=DIRECT,[]FINAL\ncustom_proxy_group=A`url-test`.*`http://www.gstatic.com/generate_204`300,,50\ncustom_proxy_group=B`url-test`.*`https://cp.cloudflare.com/generate_204`300,,50\n";
+        assert!(precheck(mismatch_ini, "clash").is_ok());
+        for target in ["surge", "quanx"] {
+            assert_eq!(
+                precheck(mismatch_ini, target),
+                Err(crate::exchange::formats::UNREPRESENTABLE)
+            );
+        }
+
+        let base_ini = "[custom]\nclash_rule_base=https://raw.githubusercontent.com/example/repo/main/base.yaml\nruleset=DIRECT,[]FINAL\n";
+        assert!(precheck(base_ini, "clash").is_ok());
+        for target in ["surge", "loon", "quanx", "quan", "surfboard", "mellow"] {
+            assert_eq!(
+                precheck(base_ini, target),
                 Err(crate::exchange::formats::UNREPRESENTABLE)
             );
         }

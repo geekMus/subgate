@@ -12,6 +12,7 @@ fn public_service_disabled_maps_each_public_surface() {
         "/",
         "/ui/assets/app.js",
         "/api/public/config",
+        "/api/public/project-rules",
         "/api/public/rules/inspect/sources",
         "/api/public/rules/inspect",
     ] {
@@ -32,6 +33,7 @@ fn public_service_disabled_maps_each_public_surface() {
         "/",
         "/ui/assets/app.js",
         "/api/public/config",
+        "/api/public/project-rules",
         "/api/public/short-links",
         "/api/public/rules/inspect/sources",
         "/api/public/rules/inspect",
@@ -666,4 +668,36 @@ async fn public_proxy_blocks_private_and_metadata_targets_by_default() {
         assert_eq!(body["error"], expected_msg, "{target}: {body}");
         assert_eq!(body["status"], 400, "{target}: {body}");
     }
+}
+
+#[tokio::test]
+async fn public_endpoints_return_json_bad_request_and_gate_project_rules() {
+    let (state, public_base, _admin_base, client) = test_admin_state().await;
+    for path in [
+        "/api/public/short-links",
+        "/api/public/preview",
+        "/api/public/rules/inspect",
+    ] {
+        let res = client
+            .post(format!("{public_base}{path}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body("{bad json")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{path}");
+        let body: serde_json::Value = res.json().await.unwrap();
+        assert_eq!(body["code"], "bad_request", "{path}: {body}");
+        assert_eq!(body["status"], 400, "{path}: {body}");
+    }
+
+    let mut disabled = (*state.get_settings()).clone();
+    disabled.public_page_enabled = false;
+    state.set_settings(disabled);
+    let gated = client
+        .get(format!("{public_base}/api/public/project-rules"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(gated.status(), StatusCode::NOT_FOUND);
 }

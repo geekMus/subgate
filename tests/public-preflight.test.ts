@@ -132,6 +132,16 @@ describe("conversion output selection", () => {
     }
     expect(buildAggExportPath(link, "unknown", rule, "")).toBe("");
   });
+
+  test("only emits dev_id for Quantumult X when backend advertises deviceIdSupported", () => {
+    const form = { ...createDefaultForm(), sourceSubUrl: source, targetKey: "quanx", devid: "A1B2C3" };
+    const defaultOut = buildSubPath(form, "", rule);
+    expect(defaultOut).not.toContain("dev_id=");
+    const enabledOut = buildSubPath(form, "", rule, true);
+    expect(enabledOut).toContain("dev_id=A1B2C3");
+    const clashOut = buildSubPath({ ...form, targetKey: "clash" }, "", rule, true);
+    expect(clashOut).not.toContain("dev_id=");
+  });
 });
 
 describe("public preflight", () => {
