@@ -103,7 +103,8 @@ const canStartUpdate = computed(
     Boolean(capability.value?.available) &&
     Boolean(props.updateAvailable) &&
     !isBusy.value &&
-    !authExpired.value,
+    !authExpired.value &&
+    status.value?.phase !== "corrupted",
 );
 
 const statusPill = computed(() => {

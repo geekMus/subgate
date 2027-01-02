@@ -499,26 +499,41 @@ pub async fn fetch_version_check(state: &AppState, lang: &str) -> Value {
 
     let (latest, tags_err) = match token_result {
         Ok(token) => {
-            let tags_fut = fetch_ghcr_tags_with_token(&http, &token);
-            let head_fut = async {
-                match official_tag_for_head.as_deref() {
-                    Some(tag) => Some(fetch_ghcr_manifest_digest(&http, &token, tag).await),
-                    None => None,
-                }
-            };
-            let (tags_res, head_res) = tokio::join!(tags_fut, head_fut);
-            if let Some(res) = head_res {
-                match res {
+            if official_tag_for_head.as_deref() == Some("latest") {
+                let tags_fut = fetch_ghcr_tags_with_token(&http, &token);
+                let head_fut = fetch_ghcr_manifest_digest(&http, &token, "latest");
+                let (tags_res, head_res) = tokio::join!(tags_fut, head_fut);
+                match head_res {
                     Ok(digest) => probe.remote_digest = Some(digest),
                     Err(err) => probe.unavailable_reason = Some(err),
                 }
-            }
-            match tags_res {
-                Ok(tags) => match latest_release_tag(&tags) {
-                    Some(tag) => (Some(tag), None),
-                    None => (None, Some("镜像仓库中未找到日期版本标签".to_string())),
-                },
-                Err(err) => (None, Some(err)),
+                match tags_res {
+                    Ok(tags) => match latest_release_tag(&tags) {
+                        Some(tag) => (Some(tag), None),
+                        None => (None, Some("镜像仓库中未找到日期版本标签".to_string())),
+                    },
+                    Err(err) => (None, Some(err)),
+                }
+            } else {
+                let tags_res = fetch_ghcr_tags_with_token(&http, &token).await;
+                let (latest_tag, tags_err) = match tags_res {
+                    Ok(tags) => match latest_release_tag(&tags) {
+                        Some(tag) => (Some(tag), None),
+                        None => (None, Some("镜像仓库中未找到日期版本标签".to_string())),
+                    },
+                    Err(err) => (None, Some(err)),
+                };
+                if let Some(local_tag) = official_tag_for_head.as_deref() {
+                    // For pinned date-tag deployments, compare against the resolved latest tag
+                    // rather than HEADing the pinned tag itself (whose digest never changes).
+                    let head_tag = latest_tag.as_deref().unwrap_or(local_tag);
+                    probe.image_tag = Some(head_tag.to_string());
+                    match fetch_ghcr_manifest_digest(&http, &token, head_tag).await {
+                        Ok(digest) => probe.remote_digest = Some(digest),
+                        Err(err) => probe.unavailable_reason = Some(err),
+                    }
+                }
+                (latest_tag, tags_err)
             }
         }
         Err(err) => {

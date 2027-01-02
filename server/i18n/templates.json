@@ -370,5 +370,8 @@
   { "zh": "规则导入格式无效：{err}", "en": "Invalid rule import format: {err}" },
   { "zh": "规则标签不能超过 {MAX_RULE_IMPORT_TAGS} 个", "en": "Rule tags cannot exceed {MAX_RULE_IMPORT_TAGS}" },
   { "zh": "规则标签不能超过 {MAX_RULE_IMPORT_TAG_CHARS} 个字符", "en": "Rule tag cannot exceed {MAX_RULE_IMPORT_TAG_CHARS} characters" },
-  { "zh": "{base_label}（测试版）", "en": "{base_label} (Test)" }
+  { "zh": "{base_label}（测试版）", "en": "{base_label} (Test)" },
+  { "zh": "地址校验失败：{}", "en": "URL validation failed: {}" },
+  { "zh": "已启用 {enabled_count} 个后端，探测 {probed_count} 个健康，但当前没有就绪的脱敏交换后端", "en": "{enabled_count} backend(s) enabled and {probed_count} probed healthy, but no masked exchange backend is ready" },
+  { "zh": "已发布 {published_dynamic}/{total_dynamic} 条规则，但存在 {missing_sets} 处缺失的本地规则集引用", "en": "{published_dynamic}/{total_dynamic} rule(s) published, but {missing_sets} local rule-set reference(s) are missing" }
 ]

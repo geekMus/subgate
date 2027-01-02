@@ -288,6 +288,10 @@ async function syncOnBoot(nextHooks?: SelfUpdateHooks) {
     if (err instanceof ApiError && err.status === 401) {
       authExpired.value = true;
       stopPolling();
+    } else if (trackedRunKey.value) {
+      // Reload occurred while the upgraded container is restarting (502/503/504/network error).
+      reconnecting.value = true;
+      beginPolling();
     }
   }
 }
@@ -347,6 +351,15 @@ async function startUpdate(): Promise<"started" | "attached" | "error"> {
         return "error";
       }
       if (err.status === 409) {
+        const msg = err.message || "";
+        if (
+          status.value?.phase === "corrupted" ||
+          msg.includes("self-update.json") ||
+          msg.toLowerCase().includes("corrupt")
+        ) {
+          startError.value = msg;
+          return "error";
+        }
         lastTerminalNotifiedKey = prevTerminalKey;
         preConflictTerminalKey = prevTerminalKey;
         conflictGracePolls = 12;
@@ -365,6 +378,16 @@ async function startUpdate(): Promise<"started" | "attached" | "error"> {
     return "error";
   } finally {
     starting.value = false;
+  }
+}
+
+function pauseOnAuthExpired() {
+  const wasBusy = isBusy.value || Boolean(trackedRunKey.value);
+  stopPolling();
+  authExpired.value = true;
+  starting.value = false;
+  if (wasBusy) {
+    hooks.onNotify?.(t("updates.sessionExpiredSignAgainCheckUpdate"), "err");
   }
 }
 
@@ -403,6 +426,7 @@ export function useSelfUpdate() {
     syncOnBoot,
     probe,
     startUpdate,
+    pauseOnAuthExpired,
     resetOnLogout,
   };
 }

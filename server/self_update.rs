@@ -2547,7 +2547,7 @@ async fn run_self_update_helper_inner(
     0
 }
 
-async fn inspect_self_container(docker: &DockerClient, data_dir: &Path) -> Option<Value> {
+pub(crate) async fn inspect_self_container(docker: &DockerClient, data_dir: &Path) -> Option<Value> {
     let candidates = detect_self_container_candidates();
     for candidate in &candidates {
         if let Ok(info) = docker.inspect_container(candidate).await {
@@ -3264,7 +3264,16 @@ async fn read_status_with_helper(state: &AppState) -> SelfUpdateStatus {
             && let Ok(_guard) = start_lock().try_lock()
         {
             let mut fresh = read_state_file(&state_path);
-            if is_background_job_active(fresh.run_id.as_deref()) {
+            let fresh_helper_ref = fresh
+                .helper_container_id
+                .as_deref()
+                .or(fresh.helper_container_name.as_deref());
+            if fresh.phase == "corrupted"
+                || is_background_job_active(fresh.run_id.as_deref())
+                || fresh.run_id != status.run_id
+                || fresh.started_at != status.started_at
+                || fresh_helper_ref != Some(helper_ref.as_str())
+            {
                 return fresh;
             }
             cleanup_helper_docker_url_file(&data_dir, fresh.started_at.or(status.started_at));

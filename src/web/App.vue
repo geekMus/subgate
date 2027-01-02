@@ -590,7 +590,7 @@ function handleLogout() {
 function handleAuthExpired() {
   if (checkingAuth.value) return;
   stopBackgroundRefresh();
-  selfUpdate.resetOnLogout();
+  selfUpdate.pauseOnAuthExpired();
   authenticated.value = false;
   usingDefaultPassword.value = false;
   workspaceBooting.value = false;
