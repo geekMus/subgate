@@ -2951,6 +2951,10 @@ async fn reconfigure_docker_instance_locked(
     reporter.info("读取 Docker 网络配置");
     let network = resolve_network(&docker, configured_network).await;
     reporter.info(format!("应用容器网络：{network}"));
+    if !new_cfg.ip_address.is_empty() {
+        let details = list_network_details(&docker).await.unwrap_or_default();
+        validate_static_ip(&details, &network, &new_cfg.ip_address)?;
+    }
     if inst.container_id.is_empty() {
         inst.set_docker_config(&new_cfg);
         inst.message = "容器配置已保存，将在启动时生效".into();
@@ -3057,6 +3061,10 @@ async fn reconfigure_docker_instance_locked(
     candidate.last_error = String::new();
     candidate.message = "容器配置已更新并重建容器".into();
     reporter.stage("backend", "切换托管后端", "正在将托管后端指向新容器");
+    let old_backend_url = old
+        .backend_id
+        .and_then(|id| state.db.get_backend(id).ok().flatten())
+        .map(|b| b.url);
     if let Err(err) = sync_managed_backend(state, &mut candidate, &new_url, true).await {
         cleanup_container(&docker, &new_container_id).await;
         restore_container_name(&docker, &old.container_id, released_name.as_deref()).await;
@@ -3067,7 +3075,19 @@ async fn reconfigure_docker_instance_locked(
         return Err(failed.last_error);
     }
     reporter.success("托管后端已切换到新容器");
-    save_instance(state, &mut candidate).await?;
+    if let Err(err) = save_instance(state, &mut candidate).await {
+        cleanup_container(&docker, &new_container_id).await;
+        restore_container_name(&docker, &old.container_id, released_name.as_deref()).await;
+        restore_stopped_old(&docker, &old, old_stopped).await;
+        if let Some(prev_url) = old_backend_url.as_deref() {
+            let mut revert = old.clone();
+            let _ = sync_managed_backend(state, &mut revert, prev_url, true).await;
+        }
+        let mut failed = old.clone();
+        failed.last_error = format!("应用容器配置失败（保存实例状态失败）：{err}");
+        let _ = save_instance(state, &mut failed).await;
+        return Err(failed.last_error);
+    }
     if !old.container_id.is_empty() {
         reporter.info("清理旧容器");
         cleanup_container(&docker, &old.container_id).await;

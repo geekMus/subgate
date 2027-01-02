@@ -137,6 +137,7 @@
   { "zh": "应用容器配置失败：{err}", "en": "Failed to apply container configuration: {err}" },
   { "zh": "应用容器配置失败（新容器健康检查未通过）：{err}", "en": "Failed to apply container configuration (new container health check failed): {err}" },
   { "zh": "应用容器配置失败（切换后端失败）：{err}", "en": "Failed to apply container configuration (backend switch failed): {err}" },
+  { "zh": "应用容器配置失败（保存实例状态失败）：{err}", "en": "Failed to apply container configuration (failed to save instance state): {err}" },
   { "zh": "读取托管后端失败：{err}", "en": "Failed to read managed backend: {err}" },
   { "zh": "更新托管后端失败：{err}", "en": "Failed to update managed backend: {err}" },
   { "zh": "转换器「{}」已关联为托管后端，无需重复添加", "en": "Converter \"{}\" is already linked as a managed backend; no need to add it again" },
